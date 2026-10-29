@@ -51,7 +51,7 @@ from geometry_store import (GEOMETRY_TIERS, GeometryStoreError, geometry_info_ur
 from styled_dialog import messagebox
 
 
-DEFAULT_PRODUCT = "daedalmap"
+DEFAULT_PRODUCT = "daedalmap-mapping"
 NETWORK_PRODUCT = "daedalmap-network"
 NETWORK_EDITOR_PORT = 8124
 
@@ -1108,8 +1108,8 @@ def public_base_url() -> str:
     if explicit:
         return explicit
     engine_url = os.environ.get("DAEDALMAP_ENGINE_CURRENT_URL", "").strip()
-    if engine_url and "/downloadable/engine/" in engine_url:
-        return engine_url.split("/downloadable/engine/", 1)[0].rstrip("/")
+    if engine_url and "/downloadable/software/" in engine_url:
+        return engine_url.split("/downloadable/software/", 1)[0].rstrip("/")
     return DEFAULT_PUBLIC_BASE_URL
 
 
@@ -1117,7 +1117,7 @@ def engine_current_url() -> str:
     explicit = os.environ.get("DAEDALMAP_ENGINE_CURRENT_URL", "").strip()
     if explicit:
         return explicit
-    return f"{public_base_url()}/downloadable/engine/{DEFAULT_PRODUCT}/stable/current.json"
+    return f"{public_base_url()}/downloadable/software/{DEFAULT_PRODUCT}/stable/current.json"
 
 
 def packs_index_url() -> str:
@@ -1393,6 +1393,11 @@ def program_cards_for_view(programs: list[AvailableProgram], installed_entries: 
 
 def program_cards_for_filter(programs: list[AvailableProgram], installed_entries: list[dict],
                              view: str, local_network: Path | None = None) -> list[tuple[AvailableProgram, dict | None, bool]]:
+    # Mapping has a dedicated card and engine installer. Its Software-index
+    # record supplies the shared storefront, not a second generic install path.
+    programs = [item for item in programs if item.product != "daedalmap-mapping"]
+    installed_entries = [entry for entry in installed_entries
+                         if entry.get("product") != "daedalmap-mapping"]
     if view == "cloud":
         return [row for row in program_cards_for_view(programs, installed_entries)
                 if row[0].artifact_url and row[0].size_bytes > 0]
@@ -1660,11 +1665,13 @@ def build_runtime_env() -> dict[str, str]:
 
 def fetch_release_info(log) -> tuple[dict, dict]:
     current = read_json_url(engine_current_url(), log=log)
-    release_url = str(current.get("release_manifest_url") or "").strip()
-    if not release_url:
-        raise LauncherError("Engine current manifest is missing release_manifest_url")
+    version = str(current.get("current_version") or "").strip()
+    if (current.get("product") != DEFAULT_PRODUCT or current.get("channel") != "stable"
+            or current.get("release_manifest") != f"{version}/manifest.json"):
+        raise LauncherError("Mapping release pointer has an invalid identity or manifest path")
+    release_url = urllib.parse.urljoin(engine_current_url(), current["release_manifest"])
     release = read_json_url(release_url, log=log)
-    log("Fetched engine manifests via public HTTP URL")
+    log("Fetched Mapping manifests via public HTTP URL")
     return current, release
 
 
@@ -1675,7 +1682,7 @@ def install_engine(log) -> EngineState:
 
     version = str(release.get("version") or "").strip()
     source_commit = str(release.get("source_commit") or "").strip()
-    release_url = str(current.get("release_manifest_url") or "").strip()
+    release_url = urllib.parse.urljoin(engine_current_url(), str(current.get("release_manifest") or ""))
     artifact = release.get("artifact") or {}
     artifact_url = str(artifact.get("download_url") or "").strip()
     expected_sha = str(artifact.get("sha256") or "").strip().lower()
@@ -1763,7 +1770,7 @@ def build_and_install_local_mapping(log, *, before_replace=None) -> EngineState:
                                 text=True, encoding="utf-8", errors="replace")
         if result.returncode:
             raise LauncherError(f"Local Mapping package failed: {(result.stderr or result.stdout)[-1200:]}")
-        release_path = temporary_root / "downloadable" / "engine" / DEFAULT_PRODUCT / "stable" / version / "release.json"
+        release_path = temporary_root / "downloadable" / "software" / DEFAULT_PRODUCT / "stable" / version / "manifest.json"
         release = json.loads(release_path.read_text(encoding="utf-8"))
         artifact = release.get("artifact") if isinstance(release.get("artifact"), dict) else {}
         filename = str(artifact.get("filename") or "")

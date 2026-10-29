@@ -18,6 +18,8 @@ $zip = Join-Path $output 'DaedalMapLauncher-windows-test.zip'
 
 if (-not (Test-Path -LiteralPath $BuildPython -PathType Leaf)) { throw "Build Python missing: $BuildPython" }
 if (-not (Test-Path -LiteralPath $UvExe -PathType Leaf)) { throw "uv.exe missing: $UvExe" }
+& $BuildPython -c 'import tkinter; tkinter.Tcl()'
+if ($LASTEXITCODE -ne 0) { throw "Build Python Tcl/Tk is unavailable; PyInstaller would omit tkinter: $BuildPython" }
 $uvVersion = (& $UvExe --version).Trim()
 if ($LASTEXITCODE -ne 0 -or $uvVersion -notmatch ('^uv ' + [regex]::Escape($uvPin.version) + '(?:\s|$)')) {
     throw "Expected uv $($uvPin.version) for this launcher build; found: $uvVersion"

@@ -16,7 +16,7 @@ PRODUCT = "daedalmap-launcher"
 PLATFORM = "windows-x86_64"
 CHANNEL = "stable"
 PUBLIC_BASE_URL = "https://downloads.daedalmap.com"
-RELEASE_PREFIX = f"downloadable/launcher/{PLATFORM}/{CHANNEL}"
+RELEASE_PREFIX = f"downloadable/software/{PRODUCT}/{CHANNEL}"
 
 
 class LauncherReleaseError(ValueError):

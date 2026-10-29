@@ -53,7 +53,7 @@ def test_public_download_base_ignores_private_runtime_bucket(monkeypatch) -> Non
     monkeypatch.setenv("S3_PUBLIC_BASE_URL", "https://private-runtime.example")
     assert launcher.public_base_url() == "https://downloads.daedalmap.com"
     assert launcher.engine_current_url() == (
-        "https://downloads.daedalmap.com/downloadable/engine/daedalmap/stable/current.json")
+        "https://downloads.daedalmap.com/downloadable/software/daedalmap-mapping/stable/current.json")
     monkeypatch.setenv("DAEDALMAP_ENGINE_CURRENT_URL", launcher.engine_current_url())
     assert launcher.public_base_url() == "https://downloads.daedalmap.com"
     assert launcher.packs_index_url() == "https://downloads.daedalmap.com/downloadable/packs/index.json"
@@ -1037,6 +1037,21 @@ def test_program_tabs_separate_cloud_releases_from_installed_and_local_source(tm
     assert [(item.product, item.version) for item, _, _ in local] == [
         (current.product, "1.0"), ("daedalmap-network", "local source")]
     assert all(not update for _, _, update in local)
+
+
+def test_mapping_storefront_entry_uses_only_dedicated_mapping_card() -> None:
+    mapping = launcher.AvailableProgram("daedalmap-mapping", "Explore Map", "0.1.1",
+                                        "https://example.test/engine/release.json",
+                                        "https://example.test/engine.zip", "a" * 64, 100)
+    research = launcher.AvailableProgram("daedalmap-research-mcp", "Research MCP", "1.0.4",
+                                         "https://example.test/research/manifest.json",
+                                         "https://example.test/research.zip", "b" * 64, 100)
+    installed = [{"product": "daedalmap-mapping", "version": "0.1.1"},
+                 {"product": "daedalmap-research-mcp", "version": "1.0.4"}]
+    assert [item.product for item, _, _ in launcher.program_cards_for_filter(
+        [mapping, research], installed, "cloud")] == [research.product]
+    assert [item.product for item, _, _ in launcher.program_cards_for_filter(
+        [mapping, research], installed, "installed")] == [research.product]
 
 
 def test_program_update_rechecks_manifest_and_restores_prior_version(tmp_path, monkeypatch) -> None:

@@ -7,6 +7,7 @@ download and source export, even when it imports shared runtime code.
 
 | Tool | Source entry | Current implementation | Relationship |
 |---|---|---|---|
+| [Launcher](launcher/README.md) | `tools/launcher/` | Launcher UI, runtime manager, and Windows build script here | Installs and runs local programs; current launcher source |
 | [Mapping](mapping/README.md) | `tools/mapping/` | Root `app.py`, `mapmover/`, frontend assets | Base interactive program |
 | [Network](network/README.md) | `tools/network/` | `network/` | Optional Mapping overlay plus a standalone spreadsheet and Parquet CLI |
 | [Research MCP](research-mcp/README.md) | `tools/research-mcp/` | Local facade and selected requirements here; shared server in `tools/mcp-runtime/` | Headless standalone program |
