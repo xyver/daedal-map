@@ -1,6 +1,5 @@
 from __future__ import annotations
 
-import ipaddress
 import json
 import os
 from pathlib import Path
@@ -8,6 +7,7 @@ from contextlib import contextmanager
 from contextvars import ContextVar
 
 from mapmover.hosted_runtime_account import load_account_context
+from mapmover.security import is_loopback_host
 
 
 _catalog_surface_override: ContextVar[str | None] = ContextVar("catalog_surface_override", default=None)
@@ -139,16 +139,6 @@ def catalog_surface_scope(surface: str | None):
         _catalog_surface_override.reset(token)
 
 
-def _is_loopback_host(value: str) -> bool:
-    host = (value or "").strip().lower()
-    if host == "localhost":
-        return True
-    try:
-        return ipaddress.ip_address(host).is_loopback
-    except ValueError:
-        return False
-
-
 def _is_local_runtime() -> bool:
     """Return whether this process is the local app runtime.
 
@@ -187,7 +177,7 @@ def request_can_use_wip_catalog(request, auth_user: dict | None) -> bool:
 
     client = getattr(request, "client", None)
     client_host = getattr(client, "host", "") if client else ""
-    if not _is_local_runtime() or not _is_loopback_host(client_host):
+    if not _is_local_runtime() or not is_loopback_host(client_host):
         return False
 
     try:
@@ -221,7 +211,7 @@ def request_uses_wip_catalog(request, auth_user: dict | None) -> bool:
     local_switch_enabled = requested_surface == "wip" and requested_lane in LOCAL_RUNTIME_LANES
     return (
         _is_local_runtime()
-        and _is_loopback_host(client_host)
+        and is_loopback_host(client_host)
         and local_switch_enabled
         and request_can_use_wip_catalog(request, auth_user)
     )

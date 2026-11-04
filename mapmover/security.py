@@ -15,28 +15,36 @@ from fastapi import Request
 from mapmover.runtime_config import get_runtime_config
 
 
-def is_local_loopback_request(request: Request) -> bool:
-    """Return true only for a direct loopback caller in local runtime mode.
+def is_loopback_host(value: str) -> bool:
+    """True for ``localhost`` or a loopback IP address, ignoring an IPv6 zone."""
+    host = str(value or "").strip().split("%", 1)[0].lower()
+    if host == "localhost":
+        return True
+    try:
+        return ipaddress.ip_address(host).is_loopback
+    except ValueError:
+        return False
 
-    This deliberately ignores forwarded headers. A hosted proxy must never be
-    able to claim the unrestricted local execution lane by spoofing X-Forwarded-For.
-    """
+
+def local_install_runtime() -> bool:
+    """True only in local runtime mode on a machine with no hosted markers."""
     runtime_mode = str(get_runtime_config().get("runtime_mode", "local") or "local").strip().lower()
     deployment = str(os.getenv("DEPLOYMENT", "") or "").strip().lower()
     hosted_marker = any(
         str(os.getenv(name, "") or "").strip()
         for name in ("RAILWAY_ENVIRONMENT_ID", "RAILWAY_PROJECT_ID", "RAILWAY_SERVICE_ID")
     )
-    if runtime_mode != "local" or deployment not in {"", "local"} or hosted_marker:
-        return False
+    return runtime_mode == "local" and deployment in {"", "local"} and not hosted_marker
+
+
+def is_local_loopback_request(request: Request) -> bool:
+    """Return true only for a direct loopback caller in local runtime mode.
+
+    This deliberately ignores forwarded headers. A hosted proxy must never be
+    able to claim the unrestricted local execution lane by spoofing X-Forwarded-For.
+    """
     client = getattr(request, "client", None)
-    host = str(getattr(client, "host", "") or "").strip().split("%", 1)[0]
-    if host.lower() == "localhost":
-        return True
-    try:
-        return ipaddress.ip_address(host).is_loopback
-    except ValueError:
-        return False
+    return local_install_runtime() and is_loopback_host(getattr(client, "host", ""))
 
 
 def _normalize_origin(value: str) -> str:

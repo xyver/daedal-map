@@ -3,7 +3,6 @@
 import asyncio
 import hashlib
 import io
-import ipaddress
 import json
 import os
 import re
@@ -33,7 +32,7 @@ from mapmover.catalog_cache_policy import CONTROL_CATALOG_CACHE_TTL_SECONDS
 from mapmover.runtime_config import get_runtime_config
 from mapmover.runtime_build_info import runtime_build_info
 from mapmover.routes.disasters.helpers import msgpack_error, msgpack_response
-from mapmover.security import get_client_ip, rate_limiter
+from mapmover.security import get_client_ip, rate_limiter, is_loopback_host
 from mapmover.order_queue import order_queue
 
 
@@ -270,16 +269,6 @@ def _start_runtime_prewarm_threads() -> list[str]:
     return started
 
 
-def _is_loopback_host(value: str) -> bool:
-    host = (value or "").strip().lower()
-    if host == "localhost":
-        return True
-    try:
-        return ipaddress.ip_address(host).is_loopback
-    except ValueError:
-        return False
-
-
 def _local_wrapper_auth_state_path() -> Path:
     from mapmover.paths import STATE_DIR, ensure_dir
 
@@ -298,7 +287,7 @@ def _local_wrapper_state_allowed(request: Request) -> bool:
     return (
         str(INSTALL_MODE).strip().lower() == "local"
         and str(RUNTIME_MODE).strip().lower() == "local"
-        and _is_loopback_host(host)
+        and is_loopback_host(host)
     )
 
 
@@ -319,7 +308,7 @@ def _is_localish_url(url: str) -> bool:
 def _require_local_or_admin(req: Request):
     client = getattr(req, "client", None)
     client_host = getattr(client, "host", "") if client else ""
-    if _is_loopback_host(client_host):
+    if is_loopback_host(client_host):
         return None, None
     return _require_admin(req)
 
