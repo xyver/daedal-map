@@ -250,11 +250,6 @@ async def _historical_nws_alert_availability(req: Request, *, require_wip: bool)
     })
 
 
-@router.get("/api/wip/nws-alerts/availability")
-async def historical_nws_alert_availability(req: Request):
-    return await _historical_nws_alert_availability(req, require_wip=True)
-
-
 @router.get("/api/disasters/nws-alerts/availability")
 async def published_historical_nws_alert_availability(req: Request):
     return await _historical_nws_alert_availability(req, require_wip=False)
@@ -288,11 +283,6 @@ async def _active_historical_nws_alerts(req: Request, at: str, *, require_wip: b
                     features.append({"type": "Feature", "geometry": county_by_id[loc_id], "properties": {**props, "display": "county"}})
         features.append({"type": "Feature", "geometry": {"type": "Point", "coordinates": [float(row["longitude"]), float(row["latitude"])]}, "properties": {**props, "display": "marker"}})
     return msgpack_response({"type": "FeatureCollection", "features": features, "active_alert_count": len(active)})
-
-
-@router.get("/api/wip/nws-alerts")
-async def active_historical_nws_alerts(req: Request, at: str):
-    return await _active_historical_nws_alerts(req, at, require_wip=True)
 
 
 @router.get("/api/disasters/nws-alerts")
@@ -385,22 +375,6 @@ async def _historical_nws_alerts(
     return msgpack_response(_history_payloads[cache_key])
 
 
-@router.get("/api/wip/nws-alerts/history")
-async def historical_nws_alerts(
-    req: Request,
-    start_year: int = 2025,
-    end_year: int = 2025,
-    summary_only: bool = False,
-):
-    return await _historical_nws_alerts(
-        req,
-        start_year=start_year,
-        end_year=end_year,
-        summary_only=summary_only,
-        require_wip=True,
-    )
-
-
 @router.get("/api/disasters/nws-alerts/history")
 async def published_historical_nws_alerts(
     req: Request,
@@ -430,55 +404,8 @@ async def _historical_nws_alert_text(req: Request, product_id: str, *, require_w
         return msgpack_error("Historical NWS bulletin text is unavailable.", 500)
 
 
-@router.get("/api/wip/nws-alerts/text")
-async def historical_nws_alert_text(req: Request, product_id: str):
-    return await _historical_nws_alert_text(req, product_id, require_wip=True)
-
-
 @router.get("/api/disasters/nws-alerts/text")
 async def published_historical_nws_alert_text(req: Request, product_id: str):
     return await _historical_nws_alert_text(req, product_id, require_wip=False)
 
 
-@router.get("/api/wip/nws-alerts-v2/availability")
-async def historical_nws_alert_v2_availability(req: Request):
-    """Availability for the isolated lifecycle-corrected NWS v2 source."""
-    if not request_can_use_wip_catalog(req, get_authenticated_user(req)):
-        return msgpack_error("WIP catalog access is limited to admin accounts.", 403)
-    if not V2_EVENTS.exists():
-        return msgpack_error("Historical NWS v2 WIP data is not installed.", 404)
-    timestamps = _load_v2_events().get("_start_at")
-    years = sorted(set(timestamps.dropna().dt.year.astype(int).tolist())) if timestamps is not None else []
-    if not years:
-        return msgpack_error("No historical NWS v2 alert events are installed.", 404)
-    return msgpack_response({"available_years": years, "newest_year": years[-1], "hydrated_text_years": _available_years()})
-
-
-@router.get("/api/wip/nws-alerts-v2/history")
-async def historical_nws_alerts_v2(
-    req: Request,
-    start_year: int = 2025,
-    end_year: int = 2025,
-    summary_only: bool = False,
-):
-    """Serve isolated lifecycle-v2 playback without changing canonical NWS."""
-    if not request_can_use_wip_catalog(req, get_authenticated_user(req)):
-        return msgpack_error("WIP catalog access is limited to admin accounts.", 403)
-    if not V2_EVENTS.exists():
-        return msgpack_error("Historical NWS v2 WIP data is not installed.", 404)
-    df = _load_v2_events()
-    timestamps = df.get("_start_at")
-    years = sorted(set(timestamps.dropna().dt.year.astype(int).tolist())) if timestamps is not None else []
-    if not years:
-        return msgpack_error("No historical NWS v2 alert events are installed.", 404)
-    start_year, end_year = sorted((start_year, end_year))
-    if start_year < years[0] or end_year > years[-1]:
-        return msgpack_error("Requested NWS v2 history is outside the installed 1986-2025 event coverage.", 404)
-    payload = _history_payload_for(df, _v2_history_payloads, start_year, end_year, summary_only)
-    if summary_only:
-        return msgpack_response(payload)
-    return msgpack_response({
-        **payload,
-        "available_years": years,
-        "hydrated_text_years": _available_years(),
-    })

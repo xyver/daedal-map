@@ -2156,31 +2156,6 @@ async def get_event_by_exact_id(event_id: str, pack_id: str | None = Query(defau
         return msgpack_error(str(e), 500)
 
 
-@router.get("/api/events/search")
-async def search_events(q: str, pack_id: str | None = Query(default=None), limit: int = Query(default=10, ge=1, le=25)):
-    """Search deterministic event ids by source-specific stable names or labels."""
-    try:
-        if not str(q or "").strip():
-            return msgpack_error("Missing event search query", 400)
-
-        matches = _search_named_event_candidates(
-            q,
-            pack_id=pack_id,
-            limit=int(limit),
-        )
-        return msgpack_response(
-            {
-                "query": q,
-                "pack_id": pack_id,
-                "count": len(matches),
-                "matches": matches,
-            }
-        )
-    except Exception as e:
-        logger.error(f"Error searching events for {q}: {e}")
-        return msgpack_error(str(e), 500)
-
-
 @router.get("/api/events/chain/{loc_id:path}")
 async def get_related_event_chain(
     loc_id: str,

@@ -566,22 +566,6 @@ async def ops_points_endpoint(overlay_id: str, req: Request, bbox: str | None = 
         return msgpack_error(str(exc), 500)
 
 
-@router.get("/api/ops/openaq/stations/{location_id}")
-async def openaq_station_detail_endpoint(location_id: int, req: Request):
-    """Fetch one OpenAQ station's complete current metadata/readings on demand."""
-    if not request_uses_wip_catalog(req, get_authenticated_user(req)):
-        return msgpack_error("Unknown OpenAQ station", 404)
-    try:
-        return msgpack_response(get_station_detail(location_id))
-    except LookupError as exc:
-        return msgpack_error(str(exc), 404)
-    except ValueError as exc:
-        return msgpack_error(str(exc), 400)
-    except Exception as exc:
-        logger.exception("OpenAQ station detail error: %s", location_id)
-        return msgpack_error(str(exc), 502)
-
-
 @router.post("/api/ops/report")
 async def ops_report_endpoint(req: Request):
     try:

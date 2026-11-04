@@ -41,50 +41,6 @@ def _eruption_events_path():
     return GLOBAL_DIR / "disasters/volcanoes/events.parquet"
 
 
-@router.get("/api/volcanoes/live")
-async def get_live_volcanoes(
-    days: int = 365,
-    start_time: str = None,
-    end_time: str = None,
-    min_vei: float = None,
-    ongoing_only: bool = False,
-    limit: int = 100,
-    orderby: str = "time",
-):
-    """Fetch preliminary recent volcanic eruption updates directly from Smithsonian/GVP."""
-    try:
-        return fetch_live_volcanoes(
-            days=days,
-            start_time=start_time,
-            end_time=end_time,
-            min_vei=min_vei,
-            ongoing_only=ongoing_only,
-            limit=limit,
-            orderby=orderby,
-        )
-    except ValueError as exc:
-        return JSONResponse(
-            {
-                "error": {
-                    "code": "invalid_live_volcano_request",
-                    "message": str(exc),
-                }
-            },
-            status_code=400,
-        )
-    except Exception as exc:
-        logger.error(f"Error fetching live volcanoes: {exc}")
-        return JSONResponse(
-            {
-                "error": {
-                    "code": "live_volcano_upstream_error",
-                    "message": "Smithsonian/GVP live volcano request failed.",
-                }
-            },
-            status_code=502,
-        )
-
-
 def get_eruption_property_builders():
     """Return property builders dict for volcanic eruption GeoJSON features."""
     return {
@@ -118,25 +74,6 @@ def get_volcano_catalog_property_builders():
         "last_eruption_year": lambda r: safe_int(r, "last_eruption_year"),
         "loc_id": lambda r: r.get("loc_id", ""),
     }
-
-
-@router.get("/api/volcanoes/geojson")
-async def get_volcanoes_geojson(active_only: bool = None):
-    """Get volcanoes as GeoJSON points for map display."""
-    try:
-        volcanoes_path = GLOBAL_DIR / "disasters/volcanoes/volcanoes.parquet"
-        if not parquet_available(volcanoes_path):
-            return msgpack_error("Volcano data not available", 404)
-
-        df = select_rows(volcanoes_path)
-        if df.empty:
-            df = pd.read_parquet(volcanoes_path)
-        features = build_geojson_features(df, get_volcano_catalog_property_builders())
-
-        return msgpack_response({"type": "FeatureCollection", "features": features})
-    except Exception as e:
-        logger.error(f"Error fetching volcanoes GeoJSON: {e}")
-        return msgpack_error(str(e), 500)
 
 
 @router.get("/api/eruptions/geojson")
