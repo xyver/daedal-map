@@ -11,4 +11,6 @@ Modules:
 - ``atomic_io``: write a file through a temporary path and replace it.
 - ``schema``: every table's columns, types, nullability, and sort order.
 - ``ids``: ``loc_id`` composition and the identity rules checked at write time.
+- ``time``: periods, historical years, ISO weeks, and labels; the JavaScript
+  twin is ``static/modules/shared/time.mjs``.
 """

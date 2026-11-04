@@ -1,0 +1,135 @@
+{
+  "cases": [
+    {
+      "value": "-55500",
+      "precision": "year",
+      "epoch_ms": -1813546454400000,
+      "period_year": -55500,
+      "label": "55500 BCE"
+    },
+    {
+      "value": -500,
+      "precision": "year",
+      "epoch_ms": -77914137600000,
+      "period_year": -500,
+      "label": "500 BCE"
+    },
+    {
+      "value": "-1",
+      "precision": "year",
+      "epoch_ms": -62167219200000,
+      "period_year": -1,
+      "label": "1 BCE"
+    },
+    {
+      "value": "1",
+      "precision": "year",
+      "epoch_ms": -62135596800000,
+      "period_year": 1,
+      "label": "1"
+    },
+    {
+      "value": "50",
+      "precision": "year",
+      "epoch_ms": -60589296000000,
+      "period_year": 50,
+      "label": "50"
+    },
+    {
+      "value": "1965-04",
+      "precision": "month",
+      "epoch_ms": -149990400000,
+      "period_year": 1965,
+      "label": "Apr 1965"
+    },
+    {
+      "value": "1500-01-01",
+      "precision": "day",
+      "epoch_ms": -14831769600000,
+      "period_year": 1500,
+      "label": "Jan 1, 1500"
+    },
+    {
+      "value": "2020-04",
+      "precision": "month",
+      "epoch_ms": 1585699200000,
+      "period_year": 2020,
+      "label": "Apr 2020"
+    },
+    {
+      "value": "2020-W14",
+      "precision": "week",
+      "epoch_ms": 1585526400000,
+      "period_year": 2020,
+      "label": "Week 14, 2020"
+    },
+    {
+      "value": "2020-W01",
+      "precision": "week",
+      "epoch_ms": 1577664000000,
+      "period_year": 2020,
+      "label": "Week 1, 2020"
+    },
+    {
+      "value": "2020-W53",
+      "precision": "week",
+      "epoch_ms": 1609113600000,
+      "period_year": 2020,
+      "label": "Week 53, 2020"
+    },
+    {
+      "value": "2020-02-29",
+      "precision": "day",
+      "epoch_ms": 1582934400000,
+      "period_year": 2020,
+      "label": "Feb 29, 2020"
+    },
+    {
+      "value": "2020-04-15T13:45:30Z",
+      "precision": "instant",
+      "epoch_ms": 1586958330000,
+      "period_year": 2020,
+      "label": "Apr 15, 2020 13:45:30 UTC"
+    },
+    {
+      "value": "2020-04-15T13:45:30.250+02:00",
+      "precision": "instant",
+      "epoch_ms": 1586951130250,
+      "period_year": 2020,
+      "label": "Apr 15, 2020 11:45:30 UTC"
+    },
+    {
+      "value": 1586958330000,
+      "precision": "instant",
+      "epoch_ms": 1586958330000,
+      "period_year": 2020,
+      "label": "Apr 15, 2020 13:45:30 UTC"
+    }
+  ],
+  "errors": [
+    {
+      "value": "0",
+      "precision": "year"
+    },
+    {
+      "value": "2020-13",
+      "precision": "month"
+    },
+    {
+      "value": "2021-W53",
+      "precision": "week"
+    },
+    {
+      "value": "2021-02-29",
+      "precision": "day"
+    },
+    {
+      "value": 2020,
+      "precision": "month"
+    },
+    {
+      "value": "2020",
+      "precision": "decade"
+    }
+  ]
+}
