@@ -11,6 +11,8 @@ from mapmover.runtime.query_intent_primitives import semantic_query_text
 from mapmover.runtime.postprocess_source_helpers import source_supports_events
 from mapmover.runtime.postprocess_source_helpers import catalog_sources
 from mapmover.runtime.aggregate_primitives import apply_aggregate_query_hints
+from mapmover.runtime.query_intent_primitives import query_explicit_view_mode
+from mapmover.runtime.postprocess_source_helpers import get_catalog_source
 
 EVENT_DISPLAY_PATTERNS = [
     "show me", "show the", "display", "map of", "map the",
@@ -105,15 +107,6 @@ AGGREGATE_ONLY_PATTERNS = (
     "share",
     "rate",
 )
-
-
-def _get_catalog_source(catalog: dict, source_id: str | None) -> dict | None:
-    if not source_id:
-        return None
-    for source in catalog_sources(catalog):
-        if source.get("source_id") == source_id:
-            return source
-    return None
 
 
 def _scope_matches_region(scope: str, region: str | None) -> bool:
@@ -251,15 +244,6 @@ def _query_requests_event_window(query: str) -> bool:
     return has_event_subject and has_time_window and not has_aggregate_only
 
 
-def _query_explicit_view_mode(query: str) -> tuple[bool, bool]:
-    query_lower = semantic_query_text(query)
-    if not query_lower:
-        return False, False
-    explicit_events = any(pattern in query_lower for pattern in EXPLICIT_EVENT_VIEW_PATTERNS)
-    explicit_aggregate = any(pattern in query_lower for pattern in EXPLICIT_AGGREGATE_VIEW_PATTERNS)
-    return explicit_events, explicit_aggregate
-
-
 def _query_signals_event_vs_aggregate(query: str) -> tuple[bool, bool]:
     query_lower = semantic_query_text(query)
     if not query_lower:
@@ -276,7 +260,7 @@ def _query_prefers_event_source(query: str) -> bool:
     query_lower = semantic_query_text(query)
     if not query_lower:
         return False
-    explicit_events, explicit_aggregate = _query_explicit_view_mode(query_lower)
+    explicit_events, explicit_aggregate = query_explicit_view_mode(query_lower)
     if explicit_events and not explicit_aggregate:
         return True
     if _query_requests_event_window(query_lower):
@@ -576,7 +560,7 @@ def detect_event_mode(items: list, hints: dict = None) -> list:
 
     for item in items:
         source_id = item.get("source_id", "")
-        catalog_source = _get_catalog_source(catalog, source_id)
+        catalog_source = get_catalog_source(catalog, source_id)
         pack_id = item.get("pack_id") or (catalog_source or {}).get("pack_id")
         if pack_id and not item.get("pack_id"):
             item["pack_id"] = pack_id
@@ -588,7 +572,7 @@ def detect_event_mode(items: list, hints: dict = None) -> list:
                 if event_source_id != source_id:
                     item["_resolved_from_pack"] = True
                 source_id = event_source_id
-                catalog_source = _get_catalog_source(catalog, source_id)
+                catalog_source = get_catalog_source(catalog, source_id)
         elif wants_aggregate and pack_id:
             aggregate_source_id = _resolve_pack_aggregate_source(catalog, pack_id, item.get("region"))
             if aggregate_source_id:
@@ -596,15 +580,15 @@ def detect_event_mode(items: list, hints: dict = None) -> list:
                 if aggregate_source_id != source_id:
                     item["_resolved_from_pack"] = True
                 source_id = aggregate_source_id
-                catalog_source = _get_catalog_source(catalog, source_id)
+                catalog_source = get_catalog_source(catalog, source_id)
             else:
                 geometry_source_id = _resolve_pack_source_by_shape(catalog, pack_id, item.get("region"), "geometry_shape")
-                if geometry_source_id and _source_supports_aggregate_mode(_get_catalog_source(catalog, geometry_source_id)):
+                if geometry_source_id and _source_supports_aggregate_mode(get_catalog_source(catalog, geometry_source_id)):
                     item["source_id"] = geometry_source_id
                     if geometry_source_id != source_id:
                         item["_resolved_from_pack"] = True
                     source_id = geometry_source_id
-                    catalog_source = _get_catalog_source(catalog, source_id)
+                    catalog_source = get_catalog_source(catalog, source_id)
 
         event_file_key = _preferred_event_file_key(catalog_source)
         supports_events = source_supports_events(catalog_source)
@@ -641,7 +625,7 @@ def normalize_aggregate_metric_mode(items: list, hints: dict = None, catalog: di
     updated_items = []
     for item in items:
         source_id = item.get("source_id")
-        catalog_source = _get_catalog_source(catalog, source_id)
+        catalog_source = get_catalog_source(catalog, source_id)
         if (
             source_id
             and not item.get("mode")
