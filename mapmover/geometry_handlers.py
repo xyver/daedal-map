@@ -1678,20 +1678,6 @@ def resolve_points_to_locations(
         target_admin_level if target_admin_level is not None else max_admin_level
     )
     scope_iso3 = str(country_scope or "").strip().upper()
-    if scope_iso3 == "CAN" and not shallow_banks_only:
-        from .runtime.canada_exact_geometry import (
-            canada_query_exact_enabled,
-            resolve_canada_query_exact_points,
-        )
-
-        if canada_query_exact_enabled():
-            if include_geometry:
-                raise ValueError(
-                    "resolve_point exact mode returns loc_ids only; fetch or export the selected geometry separately"
-                )
-            return resolve_canada_query_exact_points(
-                points, target_admin_level=io_admin_level,
-            )
     normalized_points: list[dict] = []
     for index, point in enumerate(points or []):
         try:

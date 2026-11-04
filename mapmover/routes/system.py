@@ -2279,7 +2279,6 @@ async def set_local_catalog_surface(req: Request):
 @router.post("/api/local/data-plane")
 async def set_local_data_plane(req: Request):
     """Keep local desktop reads on installed files, including old callers."""
-    from mapmover.data_cascade import clear_cache as clear_data_cascade_cache
     from mapmover.duckdb_helpers import cache_clear, reset_thread_connection_pool
     from mapmover.foundation_helpers import clear_foundation_helper_cache
     from mapmover.geometry_handlers import clear_cache as clear_geometry_cache
@@ -2321,7 +2320,6 @@ async def set_local_data_plane(req: Request):
     clear_catalog_derived_mcp_caches()
     clear_foundation_helper_cache()
     clear_geometry_cache()
-    clear_data_cascade_cache()
     cache_clear()
     reset_thread_connection_pool()
     return msgpack_response({"ok": True, "changed": True, "data_plane_mode": mode})
@@ -2481,7 +2479,6 @@ async def admin_catalog_refresh(req: Request):
 async def admin_runtime_refresh(req: Request):
     """Drop warmed runtime state and kick the normal prewarmers again."""
     import mapmover.data_loading as _dl
-    from mapmover.data_cascade import clear_cache as clear_data_cascade_cache
     from mapmover.duckdb_helpers import cache_clear, reset_thread_connection_pool
     from mapmover.geometry_handlers import clear_cache as clear_geometry_cache
     from mapmover.ops_feed_registry import clear_ops_feed_registry_cache
@@ -2503,7 +2500,6 @@ async def admin_runtime_refresh(req: Request):
     clear_geometry_catalog_cache()
     clear_catalog_derived_mcp_caches()
     clear_geometry_cache()
-    clear_data_cascade_cache()
     cache_clear()
     duckdb_generation = reset_thread_connection_pool()
     cleared_sessions = session_manager.clear_all()
@@ -2522,7 +2518,6 @@ async def admin_runtime_refresh(req: Request):
             "api_discovery": True,
             "ops_feed_registry": True,
             "geometry": True,
-            "data_cascade": True,
             "duckdb_dataframe_cache": True,
             "duckdb_connection_generation": duckdb_generation,
             "session_caches": cleared_sessions,
@@ -2539,7 +2534,6 @@ async def admin_runtime_refresh(req: Request):
 async def admin_runtime_soft_refresh(req: Request):
     """Drop warmed runtime caches without clearing active session/corpus state."""
     import mapmover.data_loading as _dl
-    from mapmover.data_cascade import clear_cache as clear_data_cascade_cache
     from mapmover.duckdb_helpers import cache_clear, reset_thread_connection_pool
     from mapmover.geometry_handlers import clear_cache as clear_geometry_cache
     from mapmover.ops_feed_registry import clear_ops_feed_registry_cache
@@ -2561,7 +2555,6 @@ async def admin_runtime_soft_refresh(req: Request):
     clear_geometry_catalog_cache()
     clear_catalog_derived_mcp_caches()
     clear_geometry_cache()
-    clear_data_cascade_cache()
     cache_clear()
     duckdb_generation = reset_thread_connection_pool()
     from mapmover.control_catalog_prewarm import prewarm_control_catalogs
@@ -2579,7 +2572,6 @@ async def admin_runtime_soft_refresh(req: Request):
             "api_discovery": True,
             "ops_feed_registry": True,
             "geometry": True,
-            "data_cascade": True,
             "duckdb_dataframe_cache": True,
             "duckdb_connection_generation": duckdb_generation,
             "session_caches": False,

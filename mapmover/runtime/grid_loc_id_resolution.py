@@ -5,7 +5,7 @@ import math
 from typing import Any
 
 import pandas as pd
-from shapely.geometry import Point, box, shape
+from shapely.geometry import box, shape
 from shapely.geometry.base import BaseGeometry
 from shapely.strtree import STRtree
 
