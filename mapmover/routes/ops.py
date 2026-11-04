@@ -53,6 +53,7 @@ from mapmover.runtime.chat_route_support import (
     register_anonymous_chat_turn,
 )
 from mapmover.runtime.sse import SSE_HEADERS, encode_sse, stage_payload
+from mapmover.openaq_station_details import get_station_detail
 
 
 router = APIRouter()
@@ -1015,3 +1016,19 @@ async def ops_chat_stream_endpoint(req: Request):
             )
 
     return StreamingResponse(generate_events(), media_type="text/event-stream", headers=SSE_HEADERS)
+
+
+@router.get("/api/ops/openaq/stations/{location_id}")
+async def openaq_station_detail_endpoint(location_id: int, req: Request):
+    """Fetch one OpenAQ station's complete current metadata/readings on demand."""
+    if not request_uses_wip_catalog(req, get_authenticated_user(req)):
+        return msgpack_error("Unknown OpenAQ station", 404)
+    try:
+        return msgpack_response(get_station_detail(location_id))
+    except LookupError as exc:
+        return msgpack_error(str(exc), 404)
+    except ValueError as exc:
+        return msgpack_error(str(exc), 400)
+    except Exception as exc:
+        logger.exception("OpenAQ station detail error: %s", location_id)
+        return msgpack_error(str(exc), 502)

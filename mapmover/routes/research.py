@@ -42,6 +42,13 @@ from mapmover.runtime.chat_route_support import (
     register_anonymous_chat_turn,
 )
 from mapmover.runtime.sse import SSE_HEADERS, encode_sse, progress_payload, stage_payload
+from fastapi.responses import JSONResponse
+from mapmover.research_corpus import _annotate_manifest_saved_corpus_state
+from mapmover.research_corpus import _build_browser_install_manifest
+from mapmover.research_corpus import _decode_browser_source_artifact_payloads
+from mapmover.research_corpus import _json_safe_value
+from mapmover.research_corpus import _read_browser_artifact_bytes
+from mapmover.research_corpus import _restore_browser_install_source_snapshots
 
 
 router = APIRouter()
@@ -344,3 +351,139 @@ async def research_chat_stream_endpoint(req: Request):
         media_type="text/event-stream",
         headers=SSE_HEADERS,
     )
+
+
+@router.post("/api/research/browser-save/install-manifest")
+async def research_build_browser_install_manifest_endpoint(req: Request):
+    wants_msgpack = "application/msgpack" in str(req.headers.get("accept") or "").lower()
+    try:
+        body = await decode_json_or_msgpack_body(req)
+        corpus_id = str(body.get("corpusId") or "").strip()
+        if not corpus_id:
+            payload = {"ok": False, "error": "No corpusId provided"}
+            return msgpack_response(payload, status_code=400) if wants_msgpack else JSONResponse(payload, status_code=400)
+
+        auth_user = await get_authenticated_user_async(req)
+        user_id = (auth_user or {}).get("id")
+        if not user_id:
+            payload = {"ok": False, "error": "Authentication required"}
+            return msgpack_response(payload, status_code=401) if wants_msgpack else JSONResponse(payload, status_code=401)
+
+        saved_corpus = _load_saved_corpus_for_user(user_id, corpus_id)
+        if not saved_corpus:
+            payload = {"ok": False, "error": "Saved corpus not found"}
+            return msgpack_response(payload, status_code=404) if wants_msgpack else JSONResponse(payload, status_code=404)
+
+        install_manifest = _build_browser_install_manifest(saved_corpus)
+        payload = _json_safe_value({
+            "ok": True,
+            "install_manifest": install_manifest,
+        })
+        return msgpack_response(payload) if wants_msgpack else JSONResponse(payload)
+    except ValueError as exc:
+        payload = {"ok": False, "error": str(exc)}
+        return msgpack_response(payload, status_code=409) if wants_msgpack else JSONResponse(payload, status_code=409)
+    except Exception as exc:
+        logger.exception("Research browser install-manifest error")
+        payload = {"ok": False, "error": str(exc)}
+        return msgpack_response(payload, status_code=500) if wants_msgpack else JSONResponse(payload, status_code=500)
+
+
+@router.get("/api/research/browser-save/source-artifact/{corpus_id}/{source_id}")
+async def research_browser_source_artifact_endpoint(corpus_id: str, source_id: str, req: Request):
+    try:
+        corpus_id = str(corpus_id or "").strip()
+        source_id = str(source_id or "").strip()
+        if not corpus_id or not source_id:
+            return JSONResponse({"ok": False, "error": "Missing corpus_id or source_id"}, status_code=400)
+
+        auth_user = await get_authenticated_user_async(req)
+        user_id = (auth_user or {}).get("id")
+        if not user_id:
+            return JSONResponse({"ok": False, "error": "Authentication required"}, status_code=401)
+
+        saved_corpus = _load_saved_corpus_for_user(user_id, corpus_id)
+        if not saved_corpus:
+            return JSONResponse({"ok": False, "error": "Saved corpus not found"}, status_code=404)
+
+        install_manifest = _build_browser_install_manifest(saved_corpus)
+        source_entry = next(
+            (entry for entry in install_manifest.get("sources") or [] if str(entry.get("source_id") or "").strip() == source_id),
+            None,
+        )
+        if not source_entry:
+            return JSONResponse({"ok": False, "error": "Source is not part of the saved corpus"}, status_code=404)
+
+        artifact = source_entry.get("browser_artifact") or {}
+        storage_key = str(artifact.get("storage_key") or "").strip()
+        artifact_bytes, content_type = _read_browser_artifact_bytes(storage_key)
+        headers = {
+            "Content-Length": str(len(artifact_bytes)),
+            "Cache-Control": "private, max-age=300",
+            "Content-Disposition": f'inline; filename="{source_id}_runtime_snapshot_v1.json.gz"',
+            "X-DaedalMap-Source-Id": source_id,
+            "X-DaedalMap-Artifact-Version": str(artifact.get("artifact_version") or ""),
+            "X-DaedalMap-Sha256": str(artifact.get("sha256") or ""),
+        }
+        return Response(content=artifact_bytes, media_type=content_type or "application/gzip", headers=headers)
+    except ValueError as exc:
+        return JSONResponse({"ok": False, "error": str(exc)}, status_code=409)
+    except FileNotFoundError as exc:
+        logger.warning("Research browser source artifact missing: %s", exc)
+        return JSONResponse({"ok": False, "error": str(exc)}, status_code=404)
+    except Exception as exc:
+        logger.exception("Research browser source artifact error")
+        return JSONResponse({"ok": False, "error": str(exc)}, status_code=500)
+
+
+@router.post("/api/research/browser-save/load-install-manifest")
+async def research_load_browser_install_manifest_endpoint(req: Request):
+    wants_msgpack = "application/msgpack" in str(req.headers.get("accept") or "").lower()
+    try:
+        body = await decode_json_or_msgpack_body(req)
+        corpus_id = str(body.get("corpusId") or "").strip()
+        source_snapshots = body.get("sourceSnapshots")
+        source_artifacts = body.get("sourceArtifacts")
+        if not corpus_id:
+            payload = {"ok": False, "error": "No corpusId provided"}
+            return msgpack_response(payload, status_code=400) if wants_msgpack else JSONResponse(payload, status_code=400)
+        if isinstance(source_artifacts, list):
+            source_snapshots = _decode_browser_source_artifact_payloads(source_artifacts)
+        if not isinstance(source_snapshots, list):
+            payload = {"ok": False, "error": "No sourceArtifacts or sourceSnapshots provided"}
+            return msgpack_response(payload, status_code=400) if wants_msgpack else JSONResponse(payload, status_code=400)
+
+        auth_user = await get_authenticated_user_async(req)
+        user_id = (auth_user or {}).get("id")
+        if not user_id:
+            payload = {"ok": False, "error": "Authentication required"}
+            return msgpack_response(payload, status_code=401) if wants_msgpack else JSONResponse(payload, status_code=401)
+
+        frontend_session_id = str(body.get("sessionId") or f"browser-save:{corpus_id}").strip() or f"browser-save:{corpus_id}"
+        session_id = build_session_cache_key(frontend_session_id, auth_user)
+        saved_corpus = _load_saved_corpus_for_user(user_id, corpus_id)
+        if not saved_corpus:
+            payload = {"ok": False, "error": "Saved corpus not found"}
+            return msgpack_response(payload, status_code=404) if wants_msgpack else JSONResponse(payload, status_code=404)
+
+        manifest = _annotate_manifest_saved_corpus_state(
+            _restore_browser_install_source_snapshots(
+                session_id=session_id,
+                saved_corpus=saved_corpus,
+                source_snapshots=source_snapshots,
+            )
+        )
+        saved_name = ((manifest.get("saved_corpus") or {}).get("name") or "Saved corpus")
+        payload = _json_safe_value({
+            "ok": True,
+            "corpus": manifest,
+            "message": f'Loaded "{saved_name}" into the Research workspace from browser-saved source artifacts.',
+        })
+        return msgpack_response(payload) if wants_msgpack else JSONResponse(payload)
+    except ValueError as exc:
+        payload = {"ok": False, "error": str(exc)}
+        return msgpack_response(payload, status_code=409) if wants_msgpack else JSONResponse(payload, status_code=409)
+    except Exception as exc:
+        logger.exception("Research browser install-manifest restore error")
+        payload = {"ok": False, "error": str(exc)}
+        return msgpack_response(payload, status_code=500) if wants_msgpack else JSONResponse(payload, status_code=500)

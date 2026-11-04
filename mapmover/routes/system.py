@@ -34,6 +34,7 @@ from mapmover.runtime_config import get_runtime_config
 from mapmover.runtime_build_info import runtime_build_info
 from mapmover.routes.disasters.helpers import msgpack_error, msgpack_response
 from mapmover.security import get_client_ip, rate_limiter
+from mapmover.order_queue import order_queue
 
 
 router = APIRouter()
@@ -4144,3 +4145,222 @@ async def get_session_status_endpoint(session_id: str):
         return msgpack_error(str(e), 500)
 
 
+@router.get("/api/runtime/packs/release-markers")
+async def get_runtime_pack_release_markers(req: Request):
+    """Return optional pack release markers for release-lane visibility."""
+    _context, error = _require_admin(req)
+    if error:
+        return error
+
+    from mapmover.paths import APP_ROOT
+    global _release_marker_cache, _release_marker_cache_time
+
+    def _response(payload: dict):
+        if req.query_params.get("format") == "json":
+            return JSONResponse(payload)
+        return msgpack_response(payload)
+
+    now = time.time()
+    force_refresh = str(req.query_params.get("refresh", "") or "").strip().lower() in {"1", "true", "yes", "force"}
+    if (not force_refresh) and _release_marker_cache is not None and (now - _release_marker_cache_time) < _RELEASE_MARKER_TTL_SECONDS:
+        return _response(_release_marker_cache)
+
+    candidates = []
+    configured = os.getenv("PACK_RELEASE_MARKERS_PATH", "").strip()
+    if configured:
+        candidates.append(Path(configured))
+
+    # Local dev convenience: if the private repo is present beside the public app,
+    # surface the latest generated marker file without requiring a second server.
+    candidates.append(
+        APP_ROOT.parent / "county-map-private" / "build" / "qa" / "results" / "pack_release_markers_latest.json"
+    )
+
+    for candidate in candidates:
+        try:
+            if candidate.exists():
+                with candidate.open("r", encoding="utf-8") as fh:
+                    payload = json.load(fh)
+                if isinstance(payload, dict):
+                    _release_marker_cache = payload
+                    _release_marker_cache_time = now
+                    return _response(payload)
+        except Exception:
+            continue
+
+    try:
+        import boto3
+
+        bucket = os.getenv("S3_BUCKET", "").strip()
+        if bucket:
+            control_prefix = os.getenv("S3_CONTROL_PREFIX", "control").strip().strip("/")
+            key = f"{control_prefix}/pack_release_markers_latest.json" if control_prefix else "pack_release_markers_latest.json"
+            endpoint_url = os.getenv("S3_ENDPOINT_URL") or None
+            region = os.getenv("AWS_DEFAULT_REGION") or os.getenv("AWS_REGION") or "auto"
+            client = boto3.client("s3", endpoint_url=endpoint_url, region_name=region)
+            response = client.get_object(Bucket=bucket, Key=key)
+            payload = json.loads(response["Body"].read().decode("utf-8"))
+            if isinstance(payload, dict):
+                _release_marker_cache = payload
+                _release_marker_cache_time = now
+                return _response(payload)
+    except Exception:
+        pass
+
+    payload = {"generated_at": None, "packs": []}
+    _release_marker_cache = payload
+    _release_marker_cache_time = now
+    return _response(payload)
+
+
+@router.post("/api/orders/queue")
+async def queue_order_endpoint(req: Request):
+    """Add an order to the processing queue."""
+    try:
+        body = await decode_request_body(req)
+        items = body.get("items", [])
+        hints = body.get("hints", {})
+        frontend_session_id, session_id, auth_user = _resolve_order_session_key(req, body.get("session_id"))
+        limiter_identity = (auth_user or {}).get("id") or get_client_ip(req) or "unknown"
+        allowed, retry_after = rate_limiter.check(f"orders:queue:{limiter_identity}", limit=20, window_seconds=60)
+        if not allowed:
+            return _order_rate_limited_response("Too many queued orders. Please slow down and try again shortly.", retry_after)
+        if not items:
+            return msgpack_error("No items provided", 400)
+
+        queue_id = order_queue.add(items, hints, session_id)
+        order = order_queue.get(queue_id)
+        return msgpack_response(
+            {
+                "queue_id": queue_id,
+                "status": "queued",
+                "position": order.position if order else 0,
+                "message": order.message if order else "Queued",
+                "session_id": frontend_session_id,
+            }
+        )
+    except Exception as e:
+        logger.error(f"Error queueing order: {e}")
+        return msgpack_error(str(e), 500)
+
+
+@router.post("/api/orders/status")
+async def get_order_status_endpoint(req: Request):
+    """Get status of one or more queued orders."""
+    try:
+        body = await decode_request_body(req)
+        queue_ids = body.get("queue_ids", [])
+        _frontend_session_id, session_id, auth_user = _resolve_order_session_key(req, body.get("session_id"))
+        rate_limit = _order_status_rate_limit(req, auth_user)
+        if rate_limit:
+            return rate_limit
+        if not queue_ids:
+            return msgpack_error("No queue_ids provided", 400)
+
+        statuses = {}
+        for qid in queue_ids:
+            if not order_queue.belongs_to_session(qid, session_id):
+                statuses[qid] = {"error": "Not found", "status": "not_found"}
+                continue
+            status = order_queue.get_status(qid)
+            statuses[qid] = status if status else {"error": "Not found", "status": "not_found"}
+        return msgpack_response(statuses)
+    except Exception as e:
+        logger.error(f"Error getting order status: {e}")
+        return msgpack_error(str(e), 500)
+
+
+@router.get("/api/orders/status/{queue_id}")
+async def get_single_order_status_endpoint(queue_id: str, req: Request):
+    """Get status of a single queued order."""
+    try:
+        _frontend_session_id, session_id, auth_user = _resolve_order_session_key(req, req.query_params.get("session_id"))
+        rate_limit = _order_status_rate_limit(req, auth_user)
+        if rate_limit:
+            return rate_limit
+        if not order_queue.belongs_to_session(queue_id, session_id):
+            return msgpack_error("Order not found", 404)
+        status = order_queue.get_status(queue_id)
+        if not status:
+            return msgpack_error("Order not found", 404)
+        return msgpack_response(status)
+    except Exception as e:
+        logger.error(f"Error getting order status: {e}")
+        return msgpack_error(str(e), 500)
+
+
+@router.post("/api/orders/cancel")
+async def cancel_order_endpoint(req: Request):
+    """Cancel a pending order."""
+    try:
+        body = await decode_request_body(req)
+        queue_id = body.get("queue_id")
+        _frontend_session_id, session_id, auth_user = _resolve_order_session_key(req, body.get("session_id"))
+        rate_limit = _order_status_rate_limit(req, auth_user)
+        if rate_limit:
+            return rate_limit
+        if not queue_id:
+            return msgpack_error("No queue_id provided", 400)
+        if not order_queue.belongs_to_session(queue_id, session_id):
+            return msgpack_response({"cancelled": False, "reason": "Order not found or not owned by this session"})
+
+        cancelled = order_queue.cancel(queue_id)
+        if cancelled:
+            return msgpack_response({"cancelled": True})
+        return msgpack_response({"cancelled": False, "reason": "Order not found or already processing"})
+    except Exception as e:
+        logger.error(f"Error cancelling order: {e}")
+        return msgpack_error(str(e), 500)
+
+
+@router.get("/api/orders/session/{session_id}")
+async def get_session_orders_endpoint(session_id: str, req: Request):
+    """Get all queued orders for a session."""
+    try:
+        _frontend_session_id, scoped_session_id, auth_user = _resolve_order_session_key(req, session_id)
+        rate_limit = _order_status_rate_limit(req, auth_user)
+        if rate_limit:
+            return rate_limit
+        return msgpack_response({"orders": order_queue.get_session_orders(scoped_session_id)})
+    except Exception as e:
+        logger.error(f"Error getting session orders: {e}")
+        return msgpack_error(str(e), 500)
+
+
+@router.get("/api/orders/stats")
+async def get_queue_stats_endpoint(req: Request):
+    """Get queue statistics for monitoring/debugging."""
+    _context, error = _require_local_or_admin(req)
+    if error:
+        return error
+
+    try:
+        return msgpack_response(order_queue.stats())
+    except Exception as e:
+        logger.error(f"Error getting queue stats: {e}")
+        return msgpack_error(str(e), 500)
+
+
+def _order_rate_limited_response(message: str, retry_after: int):
+    response = msgpack_response({"error": message, "retry_after": retry_after}, 429)
+    response.headers["Retry-After"] = str(retry_after)
+    return response
+
+
+def _order_status_rate_limit(req: Request, auth_user: dict | None) -> Response | None:
+    limiter_identity = (auth_user or {}).get("id") or get_client_ip(req) or "unknown"
+    allowed, retry_after = rate_limiter.check(
+        f"orders:status:{limiter_identity}",
+        limit=int(os.getenv("ORDER_STATUS_RATE_LIMIT", "120")),
+        window_seconds=int(os.getenv("ORDER_STATUS_RATE_WINDOW_SECONDS", "60")),
+    )
+    if not allowed:
+        return _order_rate_limited_response("Too many order status requests. Please slow down and try again shortly.", retry_after)
+    return None
+
+
+def _resolve_order_session_key(req: Request, session_id: str | None):
+    frontend_session_id = str(session_id or "").strip() or "anonymous"
+    auth_user = get_authenticated_user(req)
+    scoped_session_id = build_session_cache_key(frontend_session_id, auth_user)
+    return frontend_session_id, scoped_session_id, auth_user

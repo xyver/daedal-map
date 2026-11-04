@@ -1126,3 +1126,26 @@ def _build_research_focus_geojson_from_loaded_results(session_id: str) -> dict |
         if (geojson.get("features") or []):
             return geojson
     return None
+
+
+def _decode_browser_source_artifact_payloads(source_artifacts: list[dict] | None) -> list[dict]:
+    decoded_snapshots: list[dict] = []
+    for artifact_entry in source_artifacts or []:
+        if not isinstance(artifact_entry, dict):
+            continue
+        payload = artifact_entry.get("payload")
+        if isinstance(payload, memoryview):
+            payload = payload.tobytes()
+        elif isinstance(payload, bytearray):
+            payload = bytes(payload)
+        if not isinstance(payload, (bytes, bytearray)):
+            raise ValueError("Browser source artifact payload must be binary")
+        try:
+            json_bytes = gzip.decompress(bytes(payload))
+            decoded_snapshot = json.loads(json_bytes.decode("utf-8"))
+        except Exception as exc:
+            raise ValueError(f"Could not decode browser source artifact payload: {exc}") from exc
+        if not isinstance(decoded_snapshot, dict):
+            raise ValueError("Decoded browser source artifact payload is invalid")
+        decoded_snapshots.append(decoded_snapshot)
+    return decoded_snapshots
