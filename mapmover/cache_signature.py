@@ -28,9 +28,9 @@ Usage:
 
 from dataclasses import dataclass, field, replace
 from typing import Any, Dict, FrozenSet, List, Optional, Set, Tuple, Union
-import calendar
 import json
 import math
+from import_kit.time import year_range_ms
 
 
 @dataclass(frozen=True)
@@ -578,13 +578,6 @@ def _loc_id_matches_region(loc_id: str, region_value: str) -> bool:
     return loc_id == region_value or loc_id.startswith(f"{region_value}-")
 
 
-def _year_bounds_ms(year: int) -> Tuple[int, int]:
-    """UTC [start, end] ms-epoch bounds for a calendar year (Jan 1 - Dec 31)."""
-    start = calendar.timegm((year, 1, 1, 0, 0, 0, 0, 0, 0)) * 1000
-    end = calendar.timegm((year, 12, 31, 23, 59, 59, 0, 0, 0)) * 1000 + 999
-    return start, end
-
-
 def _range_covers_year(range_time: "ClaimTime", year: int) -> bool:
     """
     Does a 'range' time claim cover a single year? v1 requires the full
@@ -592,7 +585,7 @@ def _range_covers_year(range_time: "ClaimTime", year: int) -> bool:
     policy from the JS ledger is a ledger-level query option, out of scope
     for this claim-level port -- see module docstring).
     """
-    start, end = _year_bounds_ms(year)
+    start, end = year_range_ms(year)
     return range_time.min <= start and range_time.max >= end
 
 
