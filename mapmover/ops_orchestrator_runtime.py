@@ -19,7 +19,7 @@ from urllib.parse import urlparse
 
 from mapmover.geometry_handlers import get_selection_geometries
 from mapmover.logging_analytics import logger
-from mapmover.foundation_helpers import load_reference_dict
+from mapmover.foundation_helpers import REFERENCE_DIR, load_reference_dict
 from mapmover.preprocessor_locations import detect_location_candidates
 from mapmover.routes.disasters.related import _classify_exact_event_identifier
 from mapmover.runtime.llm_policy import sampling_kwargs
@@ -52,8 +52,7 @@ except ImportError:
 
 
 PRIVATE_ROOT = Path(__file__).resolve().parents[2] / "county-map-private"
-REFERENCE_ROOT = Path(__file__).resolve().parent / "reference"
-CURRENCY_MAP_PATH = REFERENCE_ROOT / "country_currency_map.csv"
+CURRENCY_MAP_PATH = REFERENCE_DIR / "country_currency_map.csv"
 
 
 def _bounded_float_env(name: str, default: float, minimum: float) -> float:
@@ -3399,7 +3398,7 @@ def _location_candidate_from_query(query: str) -> dict | None:
     detected = detect_location_candidates(
         query,
         normalize_query_for_location_matching=normalize_query_for_location_matching,
-        reference_dir=REFERENCE_ROOT,
+        reference_dir=REFERENCE_DIR,
         load_reference_file=load_reference_dict,
     )
     candidate = detected.get("best") if isinstance(detected, dict) else None

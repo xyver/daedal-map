@@ -14,7 +14,7 @@ from typing import Optional
 
 from ..data_loading import get_source_path, load_catalog, load_source_metadata
 from .preprocess_summary import build_preprocessor_summary
-from ..foundation_helpers import load_reference_dict
+from ..foundation_helpers import REFERENCE_DIR, load_reference_dict
 from ..paths import GEOMETRY_DIR as GEOM_DIR
 from ..runtime.candidate_scoring import (
     adjust_scores_with_context as adjust_scores_with_context_impl,
@@ -91,8 +91,6 @@ SCORE_SOURCE_PARTIAL_4 = 0.5
 
 # =============================================================================
 
-CONVERSIONS_PATH = Path(__file__).parent / "conversions.json"
-REFERENCE_DIR = Path(__file__).parent / "reference"
 GEOMETRY_DIR = GEOM_DIR
 
 
