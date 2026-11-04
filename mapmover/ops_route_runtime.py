@@ -9,7 +9,7 @@ from dataclasses import dataclass
 from fastapi import Request
 from fastapi.responses import Response
 
-from mapmover import session_manager
+from mapmover.session_cache import session_manager
 from mapmover.ops_feed_registry import load_ops_feed_records, ops_feed_ids
 from mapmover.paths import ACCOUNT_URL
 from mapmover.ops_orchestrator_runtime import build_ops_report, load_current_state_snapshot

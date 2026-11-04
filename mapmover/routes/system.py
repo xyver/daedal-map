@@ -23,7 +23,11 @@ from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, Redirect
 from agent_surface_shared import agent_ai_plugin_description_for_model
 from mapmover.auth_context import build_session_cache_key, get_authenticated_user
 from mapmover.corpus_registry import corpus_registry
-from mapmover import ACCOUNT_URL, CacheSignature, CoverageClaim, clear_metadata_cache, initialize_catalog, logger, session_manager
+from mapmover.paths import ACCOUNT_URL
+from mapmover.cache_signature import CacheSignature, CoverageClaim
+from mapmover.data_loading import clear_metadata_cache, initialize_catalog
+from mapmover.logging_analytics import logger
+from mapmover.session_cache import session_manager
 from mapmover.foundation_helpers import load_reference_json
 from mapmover.catalog_surface import is_mcp_distribution_source
 from mapmover.hosted_runtime_account import load_account_context

@@ -6,7 +6,7 @@ import hashlib
 import json
 import uuid
 
-from mapmover import logger
+from mapmover.logging_analytics import logger
 from mapmover.corpus_registry import corpus_registry
 from mapmover.progress_bus import ProgressEvent
 from mapmover.research_chat_helpers import (

@@ -8,7 +8,7 @@ from urllib.parse import urljoin
 
 import requests
 
-from mapmover import logger
+from mapmover.logging_analytics import logger
 from mapmover.paths import SITE_URL
 
 

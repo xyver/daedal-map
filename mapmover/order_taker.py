@@ -7,7 +7,6 @@ from __future__ import annotations
 
 from dotenv import load_dotenv
 
-from .constants import CHAT_HISTORY_LLM_LIMIT
 from .data_loading import load_catalog
 from .llm_tools import execute_tool, format_tool_result_for_llm, format_tools_for_provider
 from .progress_bus import ProgressEvent
@@ -21,6 +20,9 @@ from .runtime.geography_reference import load_conversions
 from .runtime.prompt_runtime import build_cached_system_prompt_blocks
 from .explore_prompt import build_explore_system_prompt
 from .runtime.order_taker_response import parse_llm_response
+
+# Messages of chat history the LLM sees; the frontend sends the same number.
+CHAT_HISTORY_LLM_LIMIT = 8
 
 
 EXPLORER_TOOL_PROGRESS_MESSAGES = {

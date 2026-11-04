@@ -9,7 +9,9 @@ from typing import Any
 from fastapi import Request
 from fastapi.responses import Response
 
-from mapmover import logger, session_manager
+from mapmover.logging_analytics import logger
+
+from mapmover.session_cache import session_manager
 from mapmover.catalog_surface import catalog_surface_scope
 from mapmover.corpus_registry import corpus_registry
 from mapmover.data_loading import load_source_metadata

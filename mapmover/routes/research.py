@@ -7,7 +7,7 @@ import asyncio
 from fastapi import APIRouter, Request
 from fastapi.responses import JSONResponse, Response, StreamingResponse
 
-from mapmover import logger
+from mapmover.logging_analytics import logger
 from mapmover.auth_context import build_session_cache_key, get_authenticated_user_async
 from mapmover.logging_analytics import log_app_error, log_conversation
 from mapmover.research_chat_helpers import _word_chunks

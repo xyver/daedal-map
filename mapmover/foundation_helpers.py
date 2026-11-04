@@ -51,7 +51,6 @@ FOUNDATION_HELPER_REGISTRY = {
         "iso_codes.json",
         "query_synonyms.json",
         "stopwords.json",
-        "unit_conversions.json",
         "water_body_codes.json",
         "usa/usa_admin.json",
     ],

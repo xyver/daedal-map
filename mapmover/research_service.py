@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from mapmover import logger
+from mapmover.logging_analytics import logger
 from mapmover.catalog_surface import catalog_surface_scope
 from mapmover.corpus_registry import corpus_registry
 from mapmover.data_loading import get_catalog_packs, get_pack_metadata, load_catalog

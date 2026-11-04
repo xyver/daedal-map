@@ -14,7 +14,7 @@ import msgpack
 from fastapi.responses import Response
 from starlette.background import BackgroundTask
 
-from mapmover import logger
+from mapmover.logging_analytics import logger
 from mapmover.catalog_surface import normalize_catalog_surface, request_can_use_wip_catalog
 from mapmover.routes.disasters.helpers import msgpack_response
 from mapmover.security import get_client_ip, rate_limiter

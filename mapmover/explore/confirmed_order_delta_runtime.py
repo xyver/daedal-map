@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from mapmover import logger
+from mapmover.logging_analytics import logger
 from mapmover.runtime.confirmed_order_response_runtime import (
     build_confirmed_order_response_payload,
 )

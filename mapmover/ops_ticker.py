@@ -31,7 +31,7 @@ import time
 from datetime import datetime, timezone
 from typing import Callable
 
-from mapmover import logger
+from mapmover.logging_analytics import logger
 
 # Severity vocabulary shared across all sources, ordered most -> least urgent.
 # Adapters map their own concepts onto these; the core orders by this rank.

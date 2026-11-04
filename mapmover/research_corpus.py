@@ -15,7 +15,7 @@ from types import SimpleNamespace
 from shapely import wkt as shapely_wkt
 from shapely.geometry import mapping as shapely_mapping
 
-from mapmover import logger
+from mapmover.logging_analytics import logger
 from mapmover.api_query_runtime import execute_dataset_query, get_api_source_columns, get_api_source_spec
 from mapmover.corpus_registry import corpus_registry
 from mapmover.data_loading import get_source_path, load_catalog, load_source_metadata

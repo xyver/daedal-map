@@ -8,7 +8,7 @@ from collections.abc import Iterator
 from fastapi import APIRouter, Request
 from fastapi.responses import JSONResponse, Response, StreamingResponse
 
-from mapmover import logger
+from mapmover.logging_analytics import logger
 from mapmover.artifact_access import (
     BLOCKED_ARTIFACT_LANES,
     KNOWN_ARTIFACT_LANES,

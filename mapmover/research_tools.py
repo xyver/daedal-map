@@ -13,7 +13,7 @@ import os
 from pathlib import Path
 from typing import Any
 
-from mapmover import logger
+from mapmover.logging_analytics import logger
 from mapmover.corpus_registry import corpus_registry
 from mapmover.data_loading import (
     get_source_path,

@@ -8,7 +8,7 @@ import msgpack
 from fastapi import APIRouter, Request
 from fastapi.responses import JSONResponse
 
-from mapmover import logger
+from mapmover.logging_analytics import logger
 from mapmover.auth_context import get_authenticated_user
 from mapmover.hosted_runtime_account import load_account_context
 from mapmover.logging_analytics import hash_ip_for_analytics, log_api_query_event

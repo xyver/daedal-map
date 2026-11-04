@@ -7,7 +7,7 @@ import re
 from fastapi import APIRouter, Request
 from fastapi.responses import StreamingResponse
 
-from mapmover import logger
+from mapmover.logging_analytics import logger
 from mapmover.logging_analytics import hash_ip_for_analytics, log_app_error, log_conversation
 from mapmover.ops_route_runtime import (
     prepare_ops_chat_route_context,

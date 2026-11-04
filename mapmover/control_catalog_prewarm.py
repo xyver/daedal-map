@@ -6,7 +6,7 @@ import threading
 import time
 from datetime import datetime, timezone
 
-from mapmover import logger
+from mapmover.logging_analytics import logger
 from mapmover.catalog_cache_policy import CONTROL_CATALOG_CACHE_TTL_SECONDS
 from mapmover.catalog_surface import catalog_surface_scope
 from mapmover.data_loading import (

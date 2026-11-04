@@ -48,7 +48,9 @@ from agent_surface_shared import (
     render_security_txt,
     set_pack_id_provider,
 )
-from mapmover import initialize_catalog, load_conversions, logger
+from mapmover.data_loading import initialize_catalog
+from mapmover.geography import load_conversions
+from mapmover.logging_analytics import logger
 from mapmover.auth_context import get_authenticated_user, get_authenticated_user_async
 from mapmover.artifact_access import get_artifact_token_record
 from mapmover.caller_identity import (

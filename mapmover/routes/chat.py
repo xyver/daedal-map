@@ -7,7 +7,7 @@ from fastapi import APIRouter, Request
 from fastapi.responses import Response, StreamingResponse
 
 from mapmover.auth_context import get_authenticated_user
-from mapmover import logger
+from mapmover.logging_analytics import logger
 from mapmover.corpus_registry import corpus_registry
 from mapmover.runtime.order_executor_runtime import execute_geometry_overlay, execute_order
 from mapmover.order_taker import interpret_request

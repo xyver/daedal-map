@@ -23,7 +23,7 @@ Usage:
 import json
 import pandas as pd
 from pathlib import Path
-from . import GLOBAL_DIR
+from .paths import GLOBAL_DIR
 from .duckdb_helpers import is_cloud_mode, parquet_available, select_distinct_event_ids
 from .runtime.geography_reference import translate_loc_id_to_geometry_id
 
