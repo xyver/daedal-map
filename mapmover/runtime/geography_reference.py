@@ -491,11 +491,6 @@ def normalize_subdivision_slug(value: str, *, strip_suffixes: tuple[str, ...] = 
     return " ".join(text.split())
 
 
-def normalize_county_slug(value: str) -> str:
-    """Normalize US county/parish/borough-style slug text for lookup."""
-    return normalize_subdivision_slug(value, strip_suffixes=USA_COUNTY_EQUIVALENT_SUFFIXES)
-
-
 def derive_eurostat_geo_level(loc_id: str | None) -> str | None:
     """
     Infer canonical admin level from a Eurostat/NUTS loc_id shape.
@@ -598,11 +593,3 @@ def resolve_country_subdivision_slug_loc_id(
     return None
 
 
-def resolve_us_county_slug_loc_id(
-    region: str,
-    *,
-    load_country_parquet_func=None,
-    cache_dict: dict[tuple[str, str], str | None] | None = None,
-) -> str | None:
-    """Compatibility wrapper for the shared country subdivision slug resolver."""
-    return resolve_country_subdivision_slug_loc_id(region, cache_dict=cache_dict)

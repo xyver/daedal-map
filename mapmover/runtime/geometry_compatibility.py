@@ -54,10 +54,6 @@ def retained_legacy_loc_ids() -> set[str]:
     }
 
 
-def compatibility_loc_ids() -> set[str]:
-    return set(compatibility_aliases()) | retained_legacy_loc_ids()
-
-
 def translate_compatibility_loc_id(loc_id: str) -> str:
     value = str(loc_id or "").strip().upper()
     return compatibility_aliases().get(value, value)

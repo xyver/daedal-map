@@ -65,10 +65,6 @@ SITE_URL = str(_APP.get("site_url", "http://localhost:8080"))
 ACCOUNT_URL = f"{SITE_URL}/account"
 
 
-def get_geometry_path(geometry_type: str) -> Path:
-    return GEOMETRY_DIR / f"{geometry_type}.parquet"
-
-
 def validate_paths(verbose: bool = False) -> dict:
     paths_to_check = {
         "APP_ROOT": APP_ROOT,

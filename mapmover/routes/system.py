@@ -315,66 +315,6 @@ def _is_localish_url(url: str) -> bool:
     return host in {"", "localhost", "127.0.0.1", "::1"}
 
 
-def _storefront_pack_entries(catalog: dict) -> list[dict]:
-    """Project the same published data cards used by launcher Data into local settings."""
-    categories = catalog.get("categories") if isinstance(catalog, dict) else None
-    data = categories.get("data") if isinstance(categories, dict) else None
-    if not isinstance(data, list):
-        raise ValueError("Storefront catalog has no data pack list")
-    entries = []
-    for item in data:
-        if not isinstance(item, dict):
-            continue
-        manifest_url = str(item.get("manifestUrl") or "").strip()
-        parsed = urlparse(manifest_url)
-        parts = parsed.path.split("/")
-        try:
-            marker = parts.index("packs")
-            pack_id, path_package_id, channel = parts[marker + 1:marker + 4]
-        except (ValueError, IndexError):
-            continue
-        package_id = str(item.get("packageId") or "").strip()
-        if (not pack_id or not package_id or package_id != path_package_id or
-                channel != "stable" or parsed.scheme != "https"):
-            continue
-        current_url = parsed._replace(path="/".join(parts[:marker + 4]) + "/current.json",
-                                      params="", query="", fragment="").geturl()
-        size = item.get("size") if isinstance(item.get("size"), int) else 0
-        entries.append({
-            "pack_id": pack_id,
-            "package_id": package_id,
-            "package_tier": str(item.get("tier") or "lite").strip(),
-            "current_manifest_url": current_url,
-            "version_manifest_url": manifest_url,
-            "current_version": str(item.get("version") or "").strip(),
-            "source_name": str(item.get("title") or pack_id).strip(),
-            "description": str(item.get("description") or "").strip(),
-            "tags": item.get("badges") if isinstance(item.get("badges"), list) else [],
-            "size_bytes": size,
-            "size_mb": round(size / (1024 * 1024), 2) if size > 0 else 0.0,
-        })
-    return entries
-
-
-def _select_downloadable_pack_current_url(index_data: dict, pack_id: str, package_id: str, public_base: str) -> str:
-    """Select only an edition advertised by the public download index."""
-    packs = index_data.get("packs") if isinstance(index_data, dict) else None
-    matches = [
-        entry for entry in (packs if isinstance(packs, list) else [])
-        if isinstance(entry, dict) and str(entry.get("pack_id") or "").strip() == pack_id
-    ]
-    if not package_id:
-        package_id = f"{pack_id}-lite"
-    selected = next((entry for entry in matches if str(entry.get("package_id") or "").strip() == package_id), None)
-    if selected is None or not re.fullmatch(r"[A-Za-z0-9_-]+", pack_id) or not re.fullmatch(r"[A-Za-z0-9_-]+", package_id):
-        raise ValueError("Pack edition is not in the downloadable catalog")
-    current_url = f"{public_base}/downloadable/packs/{pack_id}/{package_id}/stable/current.json"
-    advertised_url = str(selected.get("current_manifest_url") or current_url).strip()
-    if advertised_url != current_url:
-        raise ValueError("Pack edition manifest URL does not match the download origin")
-    return current_url
-
-
 def _require_local_or_admin(req: Request):
     client = getattr(req, "client", None)
     client_host = getattr(client, "host", "") if client else ""
@@ -839,27 +779,6 @@ def _resolve_pack_temporal(pack_id: str, pack_sources: list[dict], primary: dict
         "end": _collapse_temporal_values(ends, max),
         "granularity": granularities[0] if granularities else (primary.get("temporal_coverage", {}) or {}).get("granularity"),
     }
-
-
-def _normalize_geographic_levels(*values) -> list[int]:
-    levels = set()
-    for value in values:
-        if value in (None, "", []):
-            continue
-        if isinstance(value, list):
-            for item in value:
-                if isinstance(item, int):
-                    levels.add(item)
-                elif str(item).strip().isdigit():
-                    levels.add(int(str(item).strip()))
-            continue
-        if isinstance(value, int):
-            levels.add(value)
-            continue
-        text = str(value).strip()
-        if text.isdigit():
-            levels.add(int(text))
-    return sorted(levels)
 
 
 def _build_public_pack_list(mcp_only: bool = False) -> list[dict]:

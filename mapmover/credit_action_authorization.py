@@ -66,21 +66,3 @@ def verified_credit_action_user_id(
     return token_user_id if valid else None
 
 
-def verified_credit_action(
-    request: Request,
-    *,
-    capability_id: str,
-    quote_id: str,
-    request_id: str,
-    user_id: str | None,
-    now: int | None = None,
-) -> bool:
-    """Compatibility boolean for callers that already resolved an account."""
-    return bool(verified_credit_action_user_id(
-        request,
-        capability_id=capability_id,
-        quote_id=quote_id,
-        request_id=request_id,
-        user_id=user_id,
-        now=now,
-    ))

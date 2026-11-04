@@ -460,11 +460,6 @@ def geometry_bank_id_map_for_metadata(rows: list[dict[str, Any]]) -> dict[str, s
     return resolved
 
 
-def geometry_bank_ids_for_metadata(rows: list[dict[str, Any]]) -> set[str]:
-    """Return the exact source-granular catalog bank ids for metadata rows."""
-    return set(geometry_bank_id_map_for_metadata(rows).values())
-
-
 def geometry_bank_lineage(bank_reference: str | None) -> dict[str, Any]:
     """Resolve a runtime bank id/path to catalog source/material lineage."""
     requested = str(bank_reference or "").replace("\\", "/").strip("/")

@@ -144,15 +144,6 @@ def relative_data_path(path: Path, *, data_root: Path) -> str:
     return _normalize_relative_path(relative)
 
 
-def data_artifact_ref(
-    path: Path,
-    *,
-    data_root: Path,
-    lane: ArtifactLane = "active",
-) -> PublishedArtifactRef:
-    return artifact_ref(relative_data_path(path, data_root=data_root), lane=lane)
-
-
 def _env_bool(name: str, default: bool) -> bool:
     raw = os.environ.get(name)
     if raw is None:

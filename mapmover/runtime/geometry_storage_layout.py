@@ -137,10 +137,6 @@ def released_artifact_path(
     raise ValueError(f"Released artifact hash has ambiguous active paths: {sha256}")
 
 
-def global_admin0_point_relative() -> str:
-    return "geometry/global/runtime/admin_0_point.parquet"
-
-
 def global_admin0_exact_relative() -> str:
     return "geometry/global/exact/admin_0.parquet"
 

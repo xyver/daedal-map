@@ -10,7 +10,6 @@ from __future__ import annotations
 
 import math
 import re
-from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
@@ -301,33 +300,6 @@ def _external_reference_payload(
         "relationships": relationship_rows,
         "relationship_count": len(relationships),
     })
-
-
-def resolve_gers_division(value: str, *, limit: int | None = 10) -> dict[str, Any]:
-    """Compatibility wrapper for the generic admitted external adapter."""
-    payload = resolve_external_reference(GERS_SYSTEM, value, limit=limit)
-    # Preserve the pre-registry response vocabulary while callers migrate to
-    # source_release/internal_release/external_subtype/source_level.
-    payload.setdefault("overture_release", payload.get("source_release"))
-    payload.setdefault("spine_vintage", payload.get("internal_release"))
-    payload.setdefault("overture_subtype", payload.get("external_subtype"))
-    payload.setdefault("admin_level", payload.get("source_level"))
-    payload.setdefault("iso3", payload.get("country"))
-    payload.setdefault("overlaps", payload.get("relationships") or [])
-    payload.setdefault("overlap_count", payload.get("relationship_count") or 0)
-    if payload.get("match_type") == "exact_identifier_equivalence":
-        payload["match_type"] = "exact_identifier_crosswalk"
-    if payload.get("relationship_type") == "equivalent_identity":
-        payload["relationship_type"] = "equivalence"
-    error = payload.get("error") if isinstance(payload.get("error"), dict) else {}
-    compatibility_codes = {
-        "external_id_required": "gers_id_required",
-        "external_reference_not_found": "gers_division_not_found",
-        "external_reference_has_no_equivalence": "gers_division_has_no_primary_match",
-    }
-    if error.get("code") in compatibility_codes:
-        payload["error"] = {**error, "code": compatibility_codes[error["code"]]}
-    return payload
 
 
 def _reference_family(loc_id: str, *, admin_level: Any = None) -> str | None:
@@ -1484,72 +1456,6 @@ def _published_geometry_family_index(catalog: dict[str, Any]) -> dict[str, dict[
     return families
 
 
-def geometry_catalog_discovery(
-    *, detail: str = "lite", country_scope: str | None = None,
-) -> dict[str, Any]:
-    """Return the agent-facing geometry catalog used by the unified get_catalog."""
-    catalog = load_geometry_catalog()
-    selected_country = str(country_scope or "").strip().upper()
-    family_index = _published_geometry_family_index(catalog)
-    families = []
-    for family_id, entry in sorted(family_index.items()):
-        countries = entry["countries"]
-        if selected_country:
-            countries = [item for item in countries if item["country_code"] == selected_country]
-            if not countries:
-                continue
-        row = {
-            "pack_id": family_id,
-            "label": entry["label"],
-            "short_label": entry.get("short_label"),
-            "countries": [item["country_code"] for item in countries],
-            "country_count": len(countries),
-            "scopes": entry.get("scopes") or [],
-            "release_units": [
-                {"unit_id": item["country_code"], "kind": "country", "label": item["label"]}
-                for item in countries
-            ] + list(entry.get("domain_units") or []),
-            "next_call": {
-                "tool": "get_pack",
-                "arguments": {"catalog": "geometry", "pack_id": family_id, "detail": "lite"},
-            },
-        }
-        if selected_country:
-            row["next_call"]["arguments"]["country_scope"] = selected_country
-        if detail == "full":
-            row.update({
-                "description": entry.get("description"),
-                "examples": entry.get("examples") or [],
-                "search_terms": entry.get("search_terms") or [],
-                "country_details": countries,
-                "reference_systems": sorted({
-                    str(item.get("system") or "")
-                    for item in _public_catalog_records(catalog, "reference_systems")
-                    if item.get("callable") is True
-                    and str(item.get("family_id") or "") == family_id
-                    and (not selected_country or str(item.get("country_code") or "").upper() == selected_country)
-                    and str(item.get("system") or "")
-                }),
-            })
-        families.append(_clean_json(row))
-    return _clean_json({
-        "ok": True,
-        "catalog": "geometry",
-        "detail": detail,
-        "country_scope": selected_country or None,
-        "family_count": len(families),
-        "families": families,
-        "usage": {
-            "meaning": "A listed family release unit exists and can be used through loc_id. Release units are countries or global domains.",
-            "next_step": "Call get_pack for a family. Add country_scope for a country or release_unit for a global domain when versions, vintages, levels, or artifacts are needed.",
-        },
-        "download": {
-            "download_url": "https://app.daedalmap.com/api/v1/geometry/catalog/download",
-            "media_type": "application/json",
-        },
-    })
-
-
 def geography_directory() -> dict[str, Any]:
     """Small published family/scope directory; no geometry or graph reads."""
     catalog = load_geometry_catalog()
@@ -1575,105 +1481,6 @@ def geography_directory() -> dict[str, Any]:
         "scopes": [value for _, value in sorted(scopes.items())],
         "download_url": "https://app.daedalmap.com/api/v1/geometry/catalog/download",
     }
-
-
-def geography_detail(*, family_id: str | None = None, scope_id: str | None = None,
-                     year: int | None = None) -> dict[str, Any]:
-    """Bounded metadata projection from the selected public catalog only."""
-    import re
-
-    catalog = load_geometry_catalog()
-    selection_year = year if year is not None else datetime.now(timezone.utc).year
-    index = _published_geometry_family_index(catalog)
-    scope = str(scope_id or "").strip().upper()
-    family = str(family_id or "").strip().lower()
-    if family and family not in index:
-        return {"ok": False, "error": {"code": "family_not_found", "message": f"Family '{family}' is not published."}}
-    valid_scopes = {item["country_code"] for entry in index.values() for item in entry["countries"]}
-    valid_scopes.update(unit for entry in index.values() for unit in entry.get("scopes") or [])
-    if scope and scope not in valid_scopes:
-        return {"ok": False, "error": {"code": "scope_not_found", "message": f"Scope '{scope}' is not published."}}
-
-    public_banks = _public_catalog_records(catalog, "geometry_banks")
-    country_coverage = {str(item.get("country_code") or "").upper(): item
-                        for item in _public_catalog_records(catalog, "country_family_coverage")}
-    admitted_index = catalog.get("family_edition_index")
-    has_edition_index = isinstance(admitted_index, list)
-    admitted_rows = [item for item in admitted_index or [] if isinstance(item, dict)
-                     and str(item.get("publication_status") or "").lower() in
-                     {"published", "approved_for_publication", "active", "current"}]
-    pairs = []
-    for fid, entry in sorted(index.items()):
-        if family and fid != family:
-            continue
-        units = [item["country_code"] for item in entry["countries"]] + list(entry.get("scopes") or [])
-        for unit in sorted(set(units)):
-            if scope and unit != scope:
-                continue
-            # Bank vintages are hints; the catalog does not yet prove an
-            # admitted edition timeline or effective year intervals.
-            banks = [bank for bank in public_banks
-                     if str(bank.get("scope") or "").upper() == unit
-                     and (str(bank.get("family_id") or "") == fid
-                          or fid == "administrative" and re.fullmatch(r"admin_[0-6]", str(bank.get("family") or "")))]
-            vintage_years: set[int] = set()
-            for bank in banks:
-                match = re.search(r"(?:19|20)\d{2}", str(bank.get("vintage") or ""))
-                if match:
-                    vintage_years.add(int(match.group()))
-            family_coverage = next((item for item in country_coverage.get(unit, {}).get("families") or []
-                                    if item.get("family_id") == fid), {})
-            row = {"family_id": fid, "scope_id": unit, "label": entry["label"],
-                   "coverage_status": family_coverage.get("coverage_status"),
-                   "available_levels": family_coverage.get("hierarchy_levels") or family_coverage.get("native_tier_names"),
-                   "known_vintage_years": sorted(vintage_years), "effective_year_ranges": None,
-                   "edition_index_status": "available" if has_edition_index else "not_published"}
-            editions = [item for item in admitted_rows
-                        if str(item.get("scope_id") or "").upper() == unit
-                        and str(item.get("family_id") or "") == fid
-                        and type(item.get("edition_year")) is int]
-            years = sorted({item["edition_year"] for item in editions})
-            if has_edition_index:
-                row["edition_years"] = years
-                ranges = [{"edition_year": item["edition_year"],
-                           "authority": item.get("authority"),
-                           "effective_start_year": item.get("effective_start_year"),
-                           "effective_end_year": item.get("effective_end_year")}
-                          for item in editions if item.get("effective_start_year") is not None
-                          or item.get("effective_end_year") is not None]
-                row["effective_year_ranges"] = ranges or None
-            if not has_edition_index:
-                row["year_selection"] = {"status": "edition_index_unavailable",
-                                         "requested_year": selection_year,
-                                         "year_defaulted": year is None,
-                                         "selected_edition_year": None, "double_check": True}
-            else:
-                selected = max((value for value in years if value <= selection_year), default=None)
-                row["year_selection"] = {
-                    "status": "no_previous_edition" if selected is None else
-                              "exact" if selected == selection_year else "previous_available",
-                    "requested_year": selection_year, "year_defaulted": year is None,
-                    "selected_edition_year": selected,
-                    "double_check": selected is not None and selected != selection_year,
-                    "editions": [item for item in editions if item["edition_year"] == selected],
-                }
-            pairs.append(row)
-    result = {"ok": True, "catalog": "geometry", "family_id": family or None,
-              "scope_id": scope or None, "requested_year": selection_year,
-              "year_defaulted": year is None, "coverage": pairs}
-    if scope:
-        coverage = country_coverage.get(scope)
-        if coverage:
-            result["admin_spine"] = {"active_admin_depth": coverage.get("active_admin_depth"),
-                                     "max_admin_level": coverage.get("max_admin_level"),
-                                     "hierarchy_levels": coverage.get("admin_hierarchy_levels")}
-        else:
-            profile = next((item for item in _public_catalog_records(catalog, "domain_profiles")
-                            if str(item.get("release_unit_id") or "").upper() == scope), None)
-            if profile:
-                result["admin_spine"] = {"release_unit_kind": profile.get("release_unit_kind"),
-                                         "description": profile.get("description")}
-    return _clean_json(result)
 
 
 def read_geometry_catalog(
@@ -3399,14 +3206,3 @@ def get_geometry_availability(loc_ids: list[str]) -> dict[str, Any]:
     )
 
 
-def get_geometry_reference(
-    loc_id: str, *, include_polygon: bool = False, include_info: bool = False,
-) -> dict[str, Any]:
-    """Return geometry metadata, and optionally polygon, for an exchange loc_id."""
-    payload = get_geometry_references(
-        [loc_id], include_polygon=include_polygon, include_info=include_info,
-    )
-    results = payload.get("results") or []
-    if not results:
-        return {"ok": False, "loc_id": canonicalize_loc_id(loc_id), "has_shape": False, "error": "no geometry found"}
-    return results[0]

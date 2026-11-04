@@ -210,45 +210,6 @@ def load_runtime_explainer_helpers() -> dict[str, Any]:
     }
 
 
-def _reference_country_codes() -> set[str]:
-    data = load_reference_dict("iso_codes.json") or {}
-    codes: set[str] = set()
-    for section in ("common_countries", "commonly_missing"):
-        values = (data.get(section) or {}).get("codes") or []
-        codes.update(str(value).strip().upper() for value in values if str(value).strip())
-    return codes
-
-
-def _admin0_country_universe() -> set[str]:
-    """Admin0 identities the runtime recognizes, led by the Display bank.
-
-    The Geometry Catalog overlay is the true read of which countries exist and
-    how they are tracked, and it takes its shapes from
-    `geometry/global/display/admin_0.parquet` and its facts from
-    `geometry/geometry_catalog.json`. The exact bank follows that universe so a
-    territory added to the published Display bank is recognized here without a
-    second edit to the coverage reference.
-
-    `iso_codes.json` stays in the union as a floor. The Display loader fails
-    closed when its artifact is missing, and losing that read must not quietly
-    shrink exact Admin0 containment back to the territories the shallow global
-    bank folds into their parent country.
-    """
-    codes = _reference_country_codes()
-    try:
-        display = load_global_country_display_frame()
-    except Exception:
-        return codes
-    if display is None or display.empty or "loc_id" not in display.columns:
-        return codes
-    codes.update(
-        str(value).strip().upper()
-        for value in display["loc_id"].dropna()
-        if str(value).strip()
-    )
-    return codes
-
-
 def load_country_crosswalk(iso3: str) -> dict | None:
     """Load a country crosswalk from the shared runtime helper layer."""
     iso3 = (iso3 or "").upper()

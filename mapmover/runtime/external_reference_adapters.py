@@ -638,16 +638,6 @@ def external_equivalence_matches(
     }
 
 
-def external_primary_loc_ids(
-    system: str, values: list[str], *, country_scope: str | None = None,
-    source_release: str | None = None, internal_release: str | None = None,
-) -> dict[str, list[str]]:
-    return external_equivalence_matches(
-        system, values, country_scope=country_scope, source_release=source_release,
-        internal_release=internal_release,
-    )["matches"]
-
-
 def adapter_public_entry(adapter: ExternalReferenceAdapter) -> dict[str, Any]:
     bridge = admitted_bridge(adapter)
     if bridge is None:

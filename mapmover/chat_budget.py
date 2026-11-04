@@ -151,15 +151,6 @@ def check_anonymous_chat_budget(caller_ctx: dict) -> BudgetDecision:
     )
 
 
-def invalidate_anonymous_cache(ip_hash: Optional[str], caller_binding: Optional[str] = None) -> None:
-    """Best-effort eviction. Not required for correctness; the TTL bounds drift."""
-    cache_key = caller_binding or ip_hash
-    if not cache_key:
-        return
-    with _BUDGET_CACHE_LOCK:
-        _BUDGET_CACHE.pop(cache_key, None)
-
-
 def budget_rejection_payload(decision: BudgetDecision) -> dict:
     """Standard response body for a budget rejection. Use for both chat and research."""
     return {

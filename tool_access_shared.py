@@ -811,25 +811,3 @@ def tool_sub_limit(tool_name: str, sub_key: str) -> dict:
     return entry if isinstance(entry, dict) else {}
 
 
-def paid_bulk_tool_ids() -> tuple[str, ...]:
-    return tuple(name for name in TOOL_ACCESS_REGISTRY if tool_is_paid_bulk(name))
-
-
-def licensing_permits_paid_bulk(permissions) -> bool:
-    """True only when every contributing source/bank permits paid hosted use.
-
-    ``permissions`` is the set of ``permission`` values behind the tool, taken
-    from pack metadata or geometry bank ``source_license`` entries. The rule
-    from docs/future/open_data_business_model.md is deliberately strict:
-
-    - ``paid``  -> the licence allows paid hosted API/MCP lanes
-    - ``free``  -> usable in free lanes only; must not sit behind paid access
-    - ``other`` -> unresolved research state; never treat as paid
-
-    One ``free`` or unresolved contributor disqualifies the whole tool, because
-    a bulk call can span every bank behind it.
-    """
-    values = {str(value or "").strip().lower() for value in (permissions or [])}
-    if not values:
-        return False
-    return values == {"paid"}

@@ -14,7 +14,6 @@ from typing import Any, Iterable, Optional
 import pandas as pd
 
 from ..duckdb_helpers import (
-    is_cloud_mode,
     parquet_available,
     path_to_uri,
     quote_ident,
@@ -154,20 +153,6 @@ def marine_bank_for_loc_id(loc_id: str | None) -> Optional[Path]:
     return None
 
 
-def has_marine_geometry() -> bool:
-    """True when the canonical catalog admits a complete Marine layout."""
-    domain = _active_domain_paths()
-    if domain is None:
-        return False
-    if is_cloud_mode():
-        return True
-    required = ("jurisdictions", "water_bodies", "named_water_areas", "physical_surface",
-                "bbox_index")
-    banks = domain.get("point_banks") or {"all": domain["point_bank"]}
-    return (all(Path(domain[key]).is_file() for key in required)
-            and all(Path(path).is_file() for path in banks.values()))
-
-
 @lru_cache(maxsize=4)
 def _physical_land_tree(path: str):
     """Load the release-pinned physical land mask once per immutable path."""
@@ -190,28 +175,6 @@ def marine_physical_land_contains_point(lon: float, lat: float) -> bool:
         return False
     tree = _physical_land_tree(str(domain["physical_surface"]))
     return bool(len(tree.query(Point(float(lon), float(lat)), predicate="covered_by")))
-
-
-def resolve_marine_geometry_source(loc_id: str | None) -> dict:
-    """Mirror geometry_loader.resolve_country_geometry_source for marine loc_ids.
-
-    Keys: `parquet_file` (path or None), `source_kind` (`marine_bank`/`missing`),
-    `marine_kind` (`marine_eez`/`water_body`/`named_water`/None).
-    """
-    bank = marine_bank_for_loc_id(loc_id)
-    if bank is None:
-        return {"parquet_file": None, "source_kind": "missing", "marine_kind": None}
-    accessible = parquet_available(bank)
-    return {
-        "parquet_file": bank if accessible else None,
-        "source_kind": "marine_bank" if accessible else "missing",
-        "marine_kind": (
-            ("marine_eez" if str(loc_id or "").strip().upper().startswith("EEZ-") else "marine_jurisdiction")
-            if is_marine_jurisdiction_loc_id(loc_id)
-            else "named_water" if is_named_water_loc_id(loc_id)
-            else "water_body"
-        ),
-    }
 
 
 def _read_bank(path: Path, want: Optional[set], columns: Optional[list[str]] = None) -> pd.DataFrame:

@@ -230,13 +230,6 @@ def _parquet_accessible(path: Path) -> bool:
         return False
 
 
-def get_geometry_path():
-    """Get the geometry folder path using centralized path resolution."""
-    if GEOMETRY_DIR.exists():
-        return GEOMETRY_DIR
-    return None
-
-
 def load_country_parquet(iso3: str, admin_level: int = None, columns: list[str] | None = None):
     """
     Load country geometry parquet file into cache.
@@ -1108,56 +1101,6 @@ def _load_subcounty_rows_by_loc_ids(iso3: str, loc_ids: list[str], columns: list
 
     if not frames:
         return pd.DataFrame()
-    return pd.concat(frames, ignore_index=True)
-
-
-def _load_deep_geometry_index_rows(
-    iso3: str,
-    admin_level: int,
-    parent_loc_id: str | None = None,
-    bbox: tuple | None = None,
-):
-    """
-    Load lightweight index rows for canonical deep admin levels.
-
-    This keeps admin_3/admin_4/admin_5 on the same path as the working
-    subcounty geometry loaders instead of falling back to country parquet files
-    that stop at admin_2 for countries like USA.
-    """
-    frames = []
-    index_columns = [
-        "loc_id", "parent_id", "admin_level", "name", "code",
-        "bbox_min_lon", "bbox_min_lat", "bbox_max_lon", "bbox_max_lat",
-        "centroid_lon", "centroid_lat",
-    ]
-
-    if parent_loc_id:
-        parts = parent_loc_id.split("-")
-        state_abbrev = parts[1] if len(parts) >= 2 else None
-        df = load_subcounty_geometry(
-            iso3, admin_level=admin_level, state_abbrev=state_abbrev,
-            parent_loc_id=parent_loc_id, columns=index_columns,
-        )
-        if df is None or df.empty:
-            return pd.DataFrame()
-        return df
-
-    if bbox is None:
-        return pd.DataFrame()
-
-    regions = get_regions_in_bbox(iso3, *bbox)
-    for region_code in regions:
-        df = load_subcounty_geometry(
-            iso3, admin_level=admin_level, state_abbrev=region_code,
-            bbox=bbox, columns=index_columns,
-        )
-        if df is None or df.empty:
-            continue
-        frames.append(df)
-
-    if not frames:
-        return pd.DataFrame()
-
     return pd.concat(frames, ignore_index=True)
 
 
@@ -3087,84 +3030,6 @@ def _build_metadata_based_location_info(
         "geometry_source": props.get("geometry_source"),
     }
     return _append_location_version_metadata(result, props)
-
-
-def get_location_infos(
-    loc_ids: list[str],
-    *,
-    include_memberships: bool = False,
-    fallback: bool = True,
-    graph_authoritative: bool = False,
-) -> list[dict]:
-    """Return location metadata with one grouped geometry-metadata pipeline.
-
-    The popup-oriented singular helper has several compatibility branches.
-    MCP batches should not repeat those branches for every identifier when the
-    exact metadata banks can answer the whole request together.
-    """
-    requested = [str(loc_id or "").strip() for loc_id in loc_ids if str(loc_id or "").strip()]
-    if not requested:
-        return []
-    unique = list(dict.fromkeys(requested))
-    if graph_authoritative:
-        from .runtime.reference_graph import identities
-
-        graph_rows = identities(unique, require_route=True)
-        by_id = {
-            str(row.get("loc_id") or ""): _reference_graph_info_from_identity(
-                row, {"release_id": row.get("namespace_release")},
-            )
-            for row in graph_rows if row.get("loc_id")
-        }
-        return [by_id.get(loc_id, {
-            "loc_id": loc_id, "error": "no identity in the active reference graph",
-        }) for loc_id in requested]
-    graph_infos: dict[str, dict] = {}
-    try:
-        from .runtime.reference_graph import identities, where_is_geography_data
-
-        for row in identities(unique):
-            loc_id = str(row.get("loc_id") or "")
-            family = str(row.get("geography_family") or row.get("family") or "")
-            if loc_id and family and not family.startswith("admin"):
-                graph_infos[loc_id] = _reference_graph_info_from_identity(
-                    row, where_is_geography_data(loc_id),
-                )
-    except Exception:
-        # A missing graph must leave the established exact geometry readers usable.
-        graph_infos = {}
-    geometry_ids = [loc_id for loc_id in unique if loc_id not in graph_infos]
-    rows = get_selection_geometry_metadata(geometry_ids) if geometry_ids else []
-    by_loc_id = {
-        str(row.get("loc_id") or row.get("source_loc_id") or "").strip(): row
-        for row in rows
-        if str(row.get("loc_id") or row.get("source_loc_id") or "").strip()
-    }
-    info_by_loc_id: dict[str, dict] = dict(graph_infos)
-    for loc_id in unique:
-        if loc_id in graph_infos:
-            continue
-        row = by_loc_id.get(loc_id)
-        if row is not None:
-            info_by_loc_id[loc_id] = _build_metadata_based_location_info(
-                loc_id,
-                row,
-                include_memberships=include_memberships,
-            )
-            continue
-        if not fallback:
-            info_by_loc_id[loc_id] = {"loc_id": loc_id, "error": "no geometry metadata found"}
-            continue
-        # Retain compatibility for graph-only or legacy identities while
-        # ensuring duplicate inputs pay this fallback at most once.
-        try:
-            info_by_loc_id[loc_id] = get_location_info(
-                loc_id,
-                include_memberships=include_memberships,
-            )
-        except Exception as exc:
-            info_by_loc_id[loc_id] = {"loc_id": loc_id, "error": str(exc)}
-    return [info_by_loc_id[loc_id] for loc_id in requested]
 
 
 # Default level names (fallback if conversions.json unavailable)

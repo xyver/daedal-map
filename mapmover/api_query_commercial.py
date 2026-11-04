@@ -13,10 +13,7 @@ from fastapi.responses import JSONResponse, Response
 from access_policy_shared import resolve_effective_access
 from pack_registry_shared import pack_profile
 from mapmover.paths import SITE_URL
-from mapmover.artifact_access import (
-    artifact_token_records,
-    get_artifact_token_record,
-)
+from mapmover.artifact_access import get_artifact_token_record
 
 
 COMMERCIAL_ACCESS_CHECK_PATH = "/internal/commercial-access/check"
@@ -34,10 +31,6 @@ COMMERCIAL_ACCESS_FORWARDED_HEADERS = {
 }
 def commercial_access_enabled() -> bool:
     return str(os.getenv("COMMERCIAL_ACCESS_ENABLED", "")).strip().lower() in {"1", "true", "yes", "on"}
-
-
-def trusted_artifact_tokens() -> set[str]:
-    return {record.token for record in artifact_token_records()}
 
 
 def get_trusted_artifact_token(request: Request) -> str | None:

@@ -32,12 +32,6 @@ def normalize_scope(value: Any) -> str:
     return "unknown"
 
 
-def normalize_scopes(values: Iterable[Any]) -> list[str]:
-    scopes = {normalize_scope(value) for value in values}
-    scopes.discard("unknown")
-    return sorted(scopes, key=lambda value: (value not in RESERVED_SCOPES, value)) or ["unknown"]
-
-
 def normalize_geographic_levels(entry: dict[str, Any]) -> dict[str, Any]:
     """Normalize administrative levels and explain an intentionally empty set."""
     raw = entry.get("geographic_levels")

@@ -158,22 +158,6 @@ def process_memory_snapshot() -> dict:
     return result
 
 
-def traced_allocation_top(*, limit=15) -> dict:
-    """Read existing tracing state; never turn tracing on in a live process."""
-    if not tracemalloc.is_tracing():
-        return {'enabled': False, 'instruction': 'Start the process with PYTHONTRACEMALLOC=10 for a diagnostic instance.'}
-    snapshot = tracemalloc.take_snapshot()
-    rows = []
-    for stat in snapshot.statistics('lineno')[:limit]:
-        frame = stat.traceback[0]
-        rows.append({'file': frame.filename, 'line': frame.lineno,
-                     'size_bytes': stat.size, 'block_count': stat.count})
-    current, peak = tracemalloc.get_traced_memory()
-    return {'enabled': True, 'current_bytes': current, 'peak_bytes': peak,
-            'top_allocations': rows,
-            'note': 'Traced Python allocations only. Do not sum with RSS, Arrow pool, or glibc totals.'}
-
-
 def loaded_dataframe_cache_memory() -> dict:
     """Measure already-loaded DataFrame caches without importing or populating them."""
     now = time.monotonic()
