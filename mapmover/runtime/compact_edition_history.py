@@ -10,6 +10,7 @@ import pandas as pd
 import pyarrow.parquet as pq
 import zstandard as zstd
 
+from import_kit.hashing import sha256_file
 from ..duckdb_helpers import select_rows
 from ..paths import DATA_ROOT
 
@@ -26,21 +27,13 @@ def _contained(root: Path, relative: str) -> Path:
     return path
 
 
-def _sha256(path: Path) -> str:
-    digest = hashlib.sha256()
-    with path.open("rb") as stream:
-        for chunk in iter(lambda: stream.read(1024 * 1024), b""):
-            digest.update(chunk)
-    return digest.hexdigest()
-
-
 def _pinned_object(root: Path, record: dict) -> Path:
     digest = record["sha256"]
     if (not isinstance(digest, str) or len(digest) != 64 or
             any(char not in "0123456789abcdef" for char in digest)):
         raise ValueError(f"invalid compact history object digest: {digest!r}")
     path = _contained(root, f"{digest[:2]}/{digest}")
-    if path.stat().st_size != record["size_bytes"] or _sha256(path) != digest:
+    if path.stat().st_size != record["size_bytes"] or sha256_file(path) != digest:
         raise ValueError(f"compact history object drift: {digest}")
     return path
 
@@ -67,7 +60,7 @@ def read_compact_edition_history_rows(bank_root: Path, loc_ids: list[str]) -> pd
     root = DATA_ROOT.resolve()
     manifest_pin = release["compact_history_manifest"]
     manifest_path = _contained(root, manifest_pin["path"])
-    if _sha256(manifest_path) != manifest_pin["sha256"]:
+    if sha256_file(manifest_path) != manifest_pin["sha256"]:
         raise ValueError(f"compact history manifest drift: {manifest_path}")
     object_root = _contained(root, release["compact_object_root"])
     manifest = json.loads(manifest_path.read_text(encoding="utf-8"))

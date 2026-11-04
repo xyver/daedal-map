@@ -8,7 +8,6 @@ import os
 import re
 import threading
 import time
-from datetime import datetime, timezone
 from pathlib import Path
 from urllib.parse import urlparse
 
@@ -34,6 +33,9 @@ from mapmover.runtime_build_info import runtime_build_info
 from mapmover.routes.disasters.helpers import msgpack_error, msgpack_response
 from mapmover.security import get_client_ip, rate_limiter, is_loopback_host
 from mapmover.order_queue import order_queue
+from mapmover.prewarm_status import _now
+from mapmover.paths import docs_url, public_app_url, public_site_url
+from mapmover.routes.disasters.helpers import decode_request_body
 
 
 router = APIRouter()
@@ -48,10 +50,6 @@ _public_pack_list_cache: dict[bool, dict[str, object]] = {
 }
 _public_pack_detail_cache: dict[tuple[str, bool], dict[str, object]] = {}
 _LOCAL_WRAPPER_AUTH_STATE_NAME = "local_wrapper_auth_state.json"
-
-
-def _utc_now_iso() -> str:
-    return datetime.now(timezone.utc).isoformat()
 
 
 def clear_public_pack_catalog_cache() -> None:
@@ -188,7 +186,7 @@ async def admin_access_policy_activate(req: Request):
         "policy": activated,
         "policy_revision": activated.get("policy_revision"),
         "policy_fingerprint": policy_fingerprint(activated),
-        "activated_at": _utc_now_iso(),
+        "activated_at": _now(),
         "server_safety_ceiling": {"enabled": True, "dashboard_mutable": False},
     })
 
@@ -1407,7 +1405,7 @@ def _build_live_feed_catalog_payload() -> dict:
 def _build_v1_guide_payload() -> dict:
     return {
         "guide_version": "1.0",
-        "generated_at": _utc_now_iso(),
+        "generated_at": _now(),
         "title": "DaedalMap API Guide",
         "principles": [
             "If a request can be answered as one query from one source, it belongs in the easy deterministic lane.",
@@ -1466,22 +1464,6 @@ def _current_agent_pack_ids() -> list[str]:
             if str(pack.get("pack_id") or "").strip()
         }
     return sorted(pack_ids)
-
-
-def _public_app_url() -> str:
-    from mapmover.paths import APP_URL
-
-    return str(APP_URL or "").rstrip("/")
-
-
-def _public_site_url() -> str:
-    from mapmover.paths import SITE_URL
-
-    return str(SITE_URL or "").rstrip("/")
-
-
-def _docs_url(path: str) -> str:
-    return f"{_public_site_url()}{path}"
 
 
 def _pack_is_paid(pack_id: str | None) -> bool:
@@ -1632,7 +1614,7 @@ def _build_mcp_server_card_payload(pack_id: str | None = None) -> dict:
     from mapmover.routes.mcp import get_server_description, get_server_info
     from pack_registry_shared import pack_kind
 
-    app_url = _public_app_url()
+    app_url = public_app_url()
     pack_ids = _current_agent_pack_ids()
     normalized = _normalize_mcp_facade_pack_id(pack_id)
     tools = _mcp_server_card_tools(normalized)
@@ -1664,8 +1646,8 @@ def _build_mcp_server_card_payload(pack_id: str | None = None) -> dict:
             },
         ]
     metadata = {
-        "loc_id_guide_url": _docs_url("/loc_id"),
-        "examples_url": _docs_url("/docs/agent-examples"),
+        "loc_id_guide_url": docs_url("/loc_id"),
+        "examples_url": docs_url("/docs/agent-examples"),
         "tool_count": len(tools),
     }
     if normalized:
@@ -1678,8 +1660,8 @@ def _build_mcp_server_card_payload(pack_id: str | None = None) -> dict:
             **get_server_info(normalized),
             "description": get_server_description(normalized),
         },
-        "websiteUrl": _public_site_url(),
-        "documentationUrl": _docs_url("/agents"),
+        "websiteUrl": public_site_url(),
+        "documentationUrl": docs_url("/agents"),
         "transport": "streamable-http",
         "authentication": {
             "type": "none",
@@ -1693,8 +1675,8 @@ def _build_mcp_server_card_payload(pack_id: str | None = None) -> dict:
 
 
 def _build_apis_json_payload() -> dict:
-    app_url = _public_app_url()
-    docs_url = _docs_url("/agents")
+    app_url = public_app_url()
+    docs_url = docs_url("/agents")
     return {
         "name": "DaedalMap API",
         "description": (
@@ -1732,7 +1714,7 @@ def _build_apis_json_payload() -> dict:
                 "properties": [
                     {"type": "x-mcp-transport", "value": "streamable-http"},
                     {"type": "x-mcp-registry", "value": "com.daedalmap/county-map"},
-                    {"type": "x-loc-id-guide", "url": _docs_url("/loc_id")},
+                    {"type": "x-loc-id-guide", "url": docs_url("/loc_id")},
                 ],
             },
         ],
@@ -1742,7 +1724,7 @@ def _build_apis_json_payload() -> dict:
 def _build_mcp_server_json_payload(pack_id: str | None = None) -> dict:
     from mapmover.routes.mcp import get_server_description, get_server_info, get_server_registry_meta
 
-    app_url = _public_app_url()
+    app_url = public_app_url()
     normalized = _normalize_mcp_facade_pack_id(pack_id)
     server_info = get_server_info(normalized)
     publisher_meta = get_server_registry_meta(normalized)
@@ -1757,7 +1739,7 @@ def _build_mcp_server_json_payload(pack_id: str | None = None) -> dict:
             "url": "https://github.com/xyver/daedal-map",
             "source": "github",
         },
-        "websiteUrl": _public_site_url(),
+        "websiteUrl": public_site_url(),
         "remotes": [
             {
                 "type": "streamable-http",
@@ -1768,12 +1750,6 @@ def _build_mcp_server_json_payload(pack_id: str | None = None) -> dict:
             "io.modelcontextprotocol.registry/publisher-provided": publisher_meta
         },
     }
-
-
-async def decode_request_body(request: Request) -> dict:
-    """Decode MessagePack request body."""
-    body_bytes = await request.body()
-    return msgpack.unpackb(body_bytes, raw=False)
 
 
 @router.get("/health")
@@ -4055,7 +4031,7 @@ async def post_local_wrapper_auth_state(request: Request):
         "plan_id": str(body.get("plan_id") or "").strip() or None,
         "account_url": str(body.get("account_url") or "").strip() or None,
         "balance_micro_usd": int(body.get("balance_micro_usd") or 0) if str(body.get("balance_micro_usd") or "").strip() else None,
-        "updated_at": _utc_now_iso(),
+        "updated_at": _now(),
     }
     try:
         _local_wrapper_auth_state_path().write_text(json.dumps(sanitized, indent=2), encoding="utf-8")

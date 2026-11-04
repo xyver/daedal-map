@@ -7,9 +7,9 @@ active corpus manifest.
 
 from __future__ import annotations
 
-import re
 
 from mapmover.runtime.preprocess_primitives import detect_time_patterns as detect_time_patterns_impl
+from mapmover.ops_preprocessor import _detect_boolean
 
 
 DISPLAY_PATTERNS = [
@@ -48,11 +48,6 @@ GEO_TERMS = [
     "counties",
     "county",
 ]
-
-
-def _detect_boolean(query: str, patterns: list[str]) -> bool:
-    text = str(query or "").lower()
-    return any(re.search(pattern, text) for pattern in patterns)
 
 
 def _detect_geography_terms(query: str) -> list[str]:

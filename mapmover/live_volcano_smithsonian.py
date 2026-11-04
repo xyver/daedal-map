@@ -2,13 +2,14 @@ from __future__ import annotations
 
 from datetime import datetime, timedelta, timezone
 import math
-import os
 from typing import Any
 from urllib.parse import urlencode
 
 import requests
 
 from mapmover.runtime.result_cap import apply_row_count_cap_to_payload
+from mapmover.live_earthquake_usgs import _utc_now
+from mapmover.live_earthquake_usgs import _env_int
 
 
 GVP_WFS = "https://webservices.volcano.si.edu/geoserver/GVP-VOTW/ows"
@@ -18,16 +19,6 @@ MAX_DAYS = 730
 DEFAULT_LIMIT = 100
 MAX_LIMIT = 500
 DEFAULT_TIMEOUT_SECONDS = 120
-
-
-def _env_int(name: str, default: int) -> int:
-    raw = str(os.getenv(name, "")).strip()
-    if not raw:
-        return default
-    try:
-        return max(1, int(raw))
-    except ValueError:
-        return default
 
 
 def _max_days() -> int:
@@ -40,10 +31,6 @@ def _max_limit() -> int:
 
 def _timeout_seconds() -> int:
     return _env_int("LIVE_VOLCANO_TIMEOUT_SECONDS", DEFAULT_TIMEOUT_SECONDS)
-
-
-def _utc_now() -> datetime:
-    return datetime.now(timezone.utc)
 
 
 def _parse_datetime(value: Any, field_name: str) -> datetime:

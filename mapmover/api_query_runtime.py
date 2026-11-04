@@ -21,6 +21,14 @@ DEFAULT_LIMIT = 100
 MAX_LIMIT = 1000
 
 
+def format_query_time_value(value: Any) -> Any:
+    if isinstance(value, datetime):
+        return value.isoformat()
+    if isinstance(value, date):
+        return value.isoformat()
+    return value
+
+
 @dataclass(frozen=True)
 class ApiMetricSpec:
     metric_id: str
@@ -1064,14 +1072,6 @@ def is_temporal_time_field(spec: ApiSourceSpec) -> bool:
     }
 
 
-def normalize_time_value_for_response(value: Any) -> Any:
-    if isinstance(value, datetime):
-        return value.isoformat()
-    if isinstance(value, date):
-        return value.isoformat()
-    return value
-
-
 def parse_analysis_dimensions(
     metadata: dict[str, Any],
     *,
@@ -1641,8 +1641,8 @@ def get_api_source_time_bounds(spec: ApiSourceSpec) -> tuple[Any | None, Any | N
     max_value = row.get("max_value")
     if is_temporal_time_field(spec):
         return (
-            normalize_time_value_for_response(min_value),
-            normalize_time_value_for_response(max_value),
+            format_query_time_value(min_value),
+            format_query_time_value(max_value),
         )
     return (
         int(min_value) if min_value is not None else None,

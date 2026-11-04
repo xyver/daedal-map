@@ -9,6 +9,8 @@ import pandas as pd
 
 from mapmover.runtime.geography_reference import canonicalize_loc_id
 from mapmover.runtime.source_hints import resolve_geo_contract
+from mapmover.execution.item_processing import _source_country
+from mapmover.execution.item_processing import _resolve_usa_state_prefix
 
 USA_STATE_ABBREVIATIONS = {
     "alabama": "AL",
@@ -207,27 +209,6 @@ def _source_max_admin_level(metadata: dict | None) -> int | None:
             candidates.append(int(text[6:]))
 
     return max(candidates) if candidates else None
-
-
-def _source_country(metadata: dict | None) -> str:
-    if not isinstance(metadata, dict):
-        return ""
-    coverage = metadata.get("geographic_coverage") if isinstance(metadata.get("geographic_coverage"), dict) else {}
-    return str(coverage.get("country") or metadata.get("country") or "").strip().upper()
-
-
-def _resolve_usa_state_prefix(region: str | None) -> str:
-    if not region:
-        return ""
-
-    region_text = str(region or "").strip().lower().replace("_", " ").replace("-", " ")
-    for suffix in (" state", " usa", " us"):
-        if region_text.endswith(suffix):
-            region_text = region_text[: -len(suffix)].strip()
-    abbrev = USA_STATE_ABBREVIATIONS.get(region_text) or USA_STATE_ABBREVIATION_VALUES.get(region_text)
-    if abbrev:
-        return f"USA-{abbrev}"
-    return ""
 
 
 def collect_source_metadata(

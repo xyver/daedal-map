@@ -33,9 +33,9 @@ from mapmover.mcp_execution import (
     MCPExecutionTimeoutError,
     run_mcp_blocking,
 )
+from mapmover.api_query_runtime import format_query_time_value
 from mapmover.api_query_scope import (
     build_query_scope,
-    format_query_time_value,
     normalize_region_ids,
     parse_time_filter,
     query_scope_rejection,

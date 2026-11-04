@@ -4,7 +4,6 @@ import asyncio
 import os
 import hashlib
 import time
-import msgpack
 from fastapi import APIRouter, Request
 from fastapi.responses import JSONResponse
 
@@ -42,6 +41,8 @@ from mapmover.geometry_handlers import (
 )
 from mapmover.paths import COUNTRIES_DIR
 from mapmover.routes.disasters.helpers import msgpack_error, msgpack_response
+from mapmover.point_bulk_policy import point_bulk_shape_error
+from mapmover.routes.disasters.helpers import decode_request_body
 
 
 router = APIRouter()
@@ -78,17 +79,6 @@ def _caller_included_point_limit(caller_identity, *, free_limit: int, paid_limit
         return paid_limit
     resolved = tool_effective_item_limit("resolve_point", lane=lane, default=free_limit)
     return max(free_limit, min(int(resolved or free_limit), paid_limit))
-
-
-def _point_bulk_shape_error(*, point_count: int, country_scope: str | None, target_admin_level: int | None, bulk_preset: str | None = None, lookup_mode: str = "standard", threshold: int) -> dict | None:
-    from mapmover.point_bulk_policy import point_bulk_shape_error
-
-    return point_bulk_shape_error(
-        point_count=point_count, country_scope=country_scope,
-        target_admin_level=target_admin_level, bulk_preset=bulk_preset,
-        lookup_mode=lookup_mode,
-        threshold=threshold,
-    )
 
 
 def _onboarding_context(body: dict) -> dict:
@@ -151,12 +141,6 @@ def _point_lookup_target_admin_level(value=None) -> int | None:
         return max(0, int(raw))
     except ValueError:
         return None
-
-
-async def decode_request_body(request: Request) -> dict:
-    """Decode MessagePack request body."""
-    body_bytes = await request.body()
-    return msgpack.unpackb(body_bytes, raw=False)
 
 
 @router.get("/geometry/countries")
@@ -553,7 +537,7 @@ async def resolve_points_json_endpoint(req: Request):
     )
     if mode_error is not None:
         return JSONResponse({"error": mode_error}, status_code=400)
-    shape_error = _point_bulk_shape_error(
+    shape_error = point_bulk_shape_error(
         point_count=len(points), country_scope=country_scope,
         target_admin_level=target_admin_level, bulk_preset=bulk_preset,
         lookup_mode=lookup_mode, threshold=limit,

@@ -14,6 +14,8 @@ from .source_hints import (
     source_geometry_kind,
     source_geometry_subkind,
 )
+from mapmover.runtime.order_routing import _currency_granularity_source_id
+from mapmover.runtime.derived_results import _coerce_year_key
 
 
 def _should_enforce_event_count_intent(
@@ -33,32 +35,6 @@ def _should_enforce_event_count_intent(
         return False
     matches = get_metric_alias_matches(metadata, query)
     return bool(matches) and {metric for _, metric in matches} == {"event_count"}
-
-
-def _coerce_year_hint(value) -> int | None:
-    if value is None or isinstance(value, bool):
-        return None
-    if isinstance(value, int):
-        return value
-    if isinstance(value, float):
-        return int(value)
-    text = str(value).strip()
-    if len(text) >= 4 and text[:4].isdigit():
-        return int(text[:4])
-    return None
-
-
-def _currency_granularity_source_id(item: dict) -> str | None:
-    if str(item.get("pack_id") or "").strip() != "currency":
-        return None
-    granularity = str(item.get("time_granularity") or "").strip().lower()
-    if granularity == "weekly":
-        return "fx_usd_historical_weekly"
-    if granularity == "monthly":
-        return "fx_usd_historical_monthly"
-    if granularity == "daily":
-        return "fx_usd_historical"
-    return None
 
 
 def _apply_nri_highest_risk_filter(item: dict, metadata: dict | None, query: str, metric: str | None) -> None:
@@ -477,11 +453,11 @@ def validate_item(
         only_defaulted_time = bool(item.get("_defaulted_time_range")) and not item.get("_time_hint_applied")
         if (not has_explicit_time) or only_defaulted_time:
             default_window = comparison_hints.get("default_window") or {}
-            start_year = _coerce_year_hint(comparison_intent.get("start_year")) or _coerce_year_hint(default_window.get("start_year"))
-            end_year = _coerce_year_hint(comparison_intent.get("end_year"))
+            start_year = _coerce_year_key(comparison_intent.get("start_year")) or _coerce_year_key(default_window.get("start_year"))
+            end_year = _coerce_year_key(comparison_intent.get("end_year"))
             if end_year is None:
                 temporal = metadata.get("temporal_coverage") or {}
-                end_year = _coerce_year_hint(temporal.get("end"))
+                end_year = _coerce_year_key(temporal.get("end"))
             if start_year is not None and end_year is not None and start_year <= end_year:
                 item["year_start"] = start_year
                 item["year_end"] = end_year

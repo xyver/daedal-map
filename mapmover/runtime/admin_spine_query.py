@@ -16,12 +16,13 @@ from shapely import from_wkb
 from shapely.geometry import Point
 import pandas as pd
 
-from ..duckdb_helpers import is_cloud_mode, lease_query_connection, path_to_uri
+from ..duckdb_helpers import is_cloud_mode, path_to_uri
 from ..paths import COUNTRY_GEOMETRY_DIR, DATA_ROOT
 from .geometry_catalog import load_geometry_catalog
 from .geometry_storage_layout import country_admin_spine_root
 from .published_artifacts import artifact_ref, read_artifact_json
 from .geometry_spine import geometry_spine_index_for_frame
+from mapmover.runtime.reference_graph import _connection
 
 
 META_COLUMNS = """
@@ -183,10 +184,6 @@ def _published_layout_manifest_available(iso3: str, relative_path: str) -> bool:
         and str(payload.get("country") or "").upper() == iso3
         and payload.get("layout_policy") == "national_admin_0_3_plus_admin_1_owned_deep"
     )
-
-
-def _connection():
-    return lease_query_connection()
 
 
 def _metadata_with_geometry(connection, path: Path, lon: float, lat: float,

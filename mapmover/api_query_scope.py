@@ -7,6 +7,7 @@ from typing import Any
 
 from fastapi.responses import JSONResponse
 
+from mapmover.api_query_runtime import format_query_time_value
 from mapmover.api_query_runtime import is_temporal_time_field
 from mapmover.api_query_shared import build_api_error_response
 from mapmover.runtime.api_contract_normalization import (
@@ -43,14 +44,6 @@ def _build_query_scope_cap_info(scope: dict[str, Any]) -> dict[str, Any]:
         "cap_kind": "display_warning",
         "measure": "query_scope",
     }
-
-
-def format_query_time_value(value: Any) -> Any:
-    if isinstance(value, datetime):
-        return value.isoformat()
-    if isinstance(value, date):
-        return value.isoformat()
-    return value
 
 
 def parse_temporal_filter_value(raw_value: Any) -> str:

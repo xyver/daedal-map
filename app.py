@@ -18,6 +18,7 @@ from pathlib import Path
 
 from dotenv import load_dotenv
 from mapmover.runtime_env_files import runtime_env_file_candidates
+from mapmover.live_earthquake_usgs import _env_int
 
 
 def _load_runtime_env() -> None:
@@ -113,20 +114,6 @@ os.environ.setdefault(RUNTIME_POLICY_FILE_ENV, str(STATE_DIR / "access_policy_ac
 HARD_GATED_SURFACES = frozenset({"agent_api_paid", "agent_api_mcp", "point_lookup"})
 
 
-def _get_request_ip(request: Request) -> str | None:
-    return get_client_ip(request)
-
-
-def _parse_env_int(name: str, default: int) -> int:
-    raw = str(os.getenv(name, "")).strip()
-    if not raw:
-        return default
-    try:
-        return max(1, int(raw))
-    except ValueError:
-        return default
-
-
 def _get_402index_verify_token() -> str:
     return str(os.getenv("INDEX402_VERIFY_TOKEN", "")).strip()
 
@@ -163,26 +150,26 @@ def _rate_limit_config_for_surface(
     if surface == "agent_api_discovery":
         return surface_rate_limit(
             surface,
-            default_limit=_parse_env_int("AGENT_API_DISCOVERY_RATE_LIMIT", 25),
-            default_window_seconds=_parse_env_int("AGENT_API_DISCOVERY_RATE_WINDOW_SECONDS", 10),
+            default_limit=_env_int("AGENT_API_DISCOVERY_RATE_LIMIT", 25),
+            default_window_seconds=_env_int("AGENT_API_DISCOVERY_RATE_WINDOW_SECONDS", 10),
         )
     if surface == "human_app_catalog":
         return surface_rate_limit(
             surface,
-            default_limit=_parse_env_int("APP_CATALOG_RATE_LIMIT", 60),
-            default_window_seconds=_parse_env_int("APP_CATALOG_RATE_WINDOW_SECONDS", 10),
+            default_limit=_env_int("APP_CATALOG_RATE_LIMIT", 60),
+            default_window_seconds=_env_int("APP_CATALOG_RATE_WINDOW_SECONDS", 10),
         )
     if surface == "point_lookup":
         return surface_rate_limit(
             surface,
-            default_limit=_parse_env_int("POINT_LOOKUP_RATE_LIMIT", 25),
-            default_window_seconds=_parse_env_int("POINT_LOOKUP_RATE_WINDOW_SECONDS", 60),
+            default_limit=_env_int("POINT_LOOKUP_RATE_LIMIT", 25),
+            default_window_seconds=_env_int("POINT_LOOKUP_RATE_WINDOW_SECONDS", 60),
         )
     if surface == "agent_api_paid":
         return surface_rate_limit(
             surface,
-            default_limit=_parse_env_int("AGENT_API_PAID_RATE_LIMIT", 12),
-            default_window_seconds=_parse_env_int("AGENT_API_PAID_RATE_WINDOW_SECONDS", 60),
+            default_limit=_env_int("AGENT_API_PAID_RATE_LIMIT", 12),
+            default_window_seconds=_env_int("AGENT_API_PAID_RATE_WINDOW_SECONDS", 60),
         )
     if surface == "agent_api_mcp":
         lane = "free" if access_tier == "anonymous" else access_tier
@@ -192,8 +179,8 @@ def _rate_limit_config_for_surface(
         return surface_rate_limit(
             surface,
             tier=lane,
-            default_limit=_parse_env_int("AGENT_API_MCP_RATE_LIMIT", defaults["limit"]),
-            default_window_seconds=_parse_env_int(
+            default_limit=_env_int("AGENT_API_MCP_RATE_LIMIT", defaults["limit"]),
+            default_window_seconds=_env_int(
                 "AGENT_API_MCP_RATE_WINDOW_SECONDS", defaults["window_seconds"]
             ),
         )
@@ -205,11 +192,11 @@ def _shared_runtime_rate_limit_for_path(path: str, *, authenticated: bool = Fals
     if path.startswith(("/api/", "/geometry/", "/debug/", "/reference/")):
         return surface_rate_limit(
             "shared_runtime_authenticated" if authenticated else "shared_runtime_anonymous",
-            default_limit=_parse_env_int(
+            default_limit=_env_int(
                 "SHARED_RUNTIME_AUTH_RATE_LIMIT" if authenticated else "SHARED_RUNTIME_ANON_RATE_LIMIT",
                 240 if authenticated else 120,
             ),
-            default_window_seconds=_parse_env_int(
+            default_window_seconds=_env_int(
                 "SHARED_RUNTIME_AUTH_RATE_WINDOW_SECONDS" if authenticated else "SHARED_RUNTIME_ANON_RATE_WINDOW_SECONDS",
                 60,
             ),
@@ -576,7 +563,7 @@ async def static_no_cache(request: Request, call_next):
         except ValueError:
             max_body_bytes = None
     else:
-        max_body_bytes = _parse_env_int("MAX_REQUEST_BODY_BYTES", 1_048_576)
+        max_body_bytes = _env_int("MAX_REQUEST_BODY_BYTES", 1_048_576)
     content_length = request.headers.get("content-length")
     if content_length and max_body_bytes is not None:
         try:
@@ -689,8 +676,8 @@ async def static_no_cache(request: Request, call_next):
         and not local_unrestricted
     ):
         hard_limits = (
-            ("minute", _parse_env_int("DAEDALMAP_HARD_GATED_REQUESTS_PER_MINUTE", 240), 60),
-            ("hour", _parse_env_int("DAEDALMAP_HARD_GATED_REQUESTS_PER_HOUR", 3000), 3600),
+            ("minute", _env_int("DAEDALMAP_HARD_GATED_REQUESTS_PER_MINUTE", 240), 60),
+            ("hour", _env_int("DAEDALMAP_HARD_GATED_REQUESTS_PER_HOUR", 3000), 3600),
         )
         hard_keys = [caller_identity.binding]
         if ip_hash:

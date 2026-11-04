@@ -195,3 +195,8 @@ def build_geojson_features(df, property_builders: dict, lat_col: str = "latitude
         )
 
     return features
+
+
+async def decode_request_body(request) -> dict:
+    """Decode a MessagePack request body."""
+    return msgpack.unpackb(await request.body(), raw=False)

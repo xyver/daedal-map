@@ -23,6 +23,7 @@ from pathlib import Path, PurePosixPath, PureWindowsPath
 from typing import Any, Literal
 
 from ..runtime_config import force_remote_data_reads, get_data_plane_mode, get_runtime_config
+from import_kit.hashing import sha256_file
 
 
 ArtifactLane = Literal["active", "published"]
@@ -264,14 +265,6 @@ def _write_index(entries: dict[str, dict[str, Any]]) -> None:
             pass
 
 
-def _sha256_file(path: Path) -> str:
-    digest = hashlib.sha256()
-    with path.open("rb") as stream:
-        for chunk in iter(lambda: stream.read(1024 * 1024), b""):
-            digest.update(chunk)
-    return digest.hexdigest()
-
-
 def _verified_local_file(path: Path, entry: dict[str, Any]) -> bool:
     try:
         stat = path.stat()
@@ -286,7 +279,7 @@ def _verified_local_file(path: Path, entry: dict[str, Any]) -> bool:
     signature = (stat.st_size, stat.st_mtime_ns, expected_sha)
     if cached == signature:
         return True
-    if _sha256_file(path).lower() != expected_sha:
+    if sha256_file(path).lower() != expected_sha:
         return False
     _VERIFIED_FILES[verification_key] = signature
     return True

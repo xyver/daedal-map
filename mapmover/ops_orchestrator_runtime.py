@@ -28,6 +28,7 @@ from mapmover.runtime.preprocess_user_intents import normalize_query_for_locatio
 from mapmover.runtime_config import get_runtime_config
 from mapmover.paths import DATA_ROOT
 from mapmover.ops_feed_registry import ops_feed_ids, ops_feed_record
+from mapmover.ops_ticker import _short_area
 
 try:
     import boto3
@@ -5017,18 +5018,9 @@ def _nws_alerts_from_snapshot(snapshot: dict | None) -> list[dict]:
     return [alert for alert in alerts if isinstance(alert, dict)]
 
 
-def _short_nws_area(area: object) -> str:
-    parts = [p.strip() for p in str(area or "").split(";") if p.strip()]
-    if not parts:
-        return ""
-    if len(parts) <= 2:
-        return "; ".join(parts)
-    return "; ".join(parts[:2]) + f" +{len(parts) - 2} more"
-
-
 def _nws_alert_label(alert: dict) -> str:
     event = str(alert.get("event") or "NWS alert").strip()
-    area = _short_nws_area(alert.get("area"))
+    area = _short_area(alert.get("area"))
     if area:
         return f"{event} - {area}"
     return event

@@ -8,7 +8,6 @@ their own ZIP, NWS, tribal, or admin-specific conversion logic.
 
 from __future__ import annotations
 
-import math
 import re
 from pathlib import Path
 from typing import Any
@@ -53,6 +52,7 @@ from .family_admin_crosswalk import (
     resolve_family_to_admin,
     resolve_family_ids_to_admin,
 )
+import math
 
 
 LOC_ID_SYSTEM = "daedalmap.loc_id"
@@ -109,6 +109,23 @@ SYSTEM_ALIASES = {
     "census_fips": "us_census_geoid",
     **external_system_aliases(),
 }
+
+
+def _clean_json(value: Any) -> Any:
+    if value is None or isinstance(value, (str, bool, int)):
+        return value
+    if isinstance(value, float):
+        return None if math.isnan(value) or math.isinf(value) else value
+    if hasattr(value, "item"):
+        try:
+            return _clean_json(value.item())
+        except Exception:
+            pass
+    if isinstance(value, dict):
+        return {str(key): _clean_json(item) for key, item in value.items()}
+    if isinstance(value, (list, tuple)):
+        return [_clean_json(item) for item in value]
+    return str(value)
 
 
 def _normalize_system(system: str | None) -> str:
@@ -380,23 +397,6 @@ def _attach_public_alias_resolution(result: dict[str, Any], resolution: dict[str
         "public_alias": resolution.get("public_alias"),
         "public_alias_reference_system": resolution.get("reference_system"),
     }
-
-
-def _clean_json(value: Any) -> Any:
-    if value is None or isinstance(value, (str, bool, int)):
-        return value
-    if isinstance(value, float):
-        return None if math.isnan(value) or math.isinf(value) else value
-    if hasattr(value, "item"):
-        try:
-            return _clean_json(value.item())
-        except Exception:
-            pass
-    if isinstance(value, dict):
-        return {str(key): _clean_json(item) for key, item in value.items()}
-    if isinstance(value, (list, tuple)):
-        return [_clean_json(item) for item in value]
-    return str(value)
 
 
 def geometry_supersession_notice(

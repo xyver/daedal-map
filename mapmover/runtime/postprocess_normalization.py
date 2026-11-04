@@ -3,19 +3,7 @@
 from __future__ import annotations
 
 import json
-
-
-def _coerce_temporal_year(value) -> int | None:
-    if value is None or isinstance(value, bool):
-        return None
-    if isinstance(value, int):
-        return value
-    if isinstance(value, float):
-        return int(value)
-    text = str(value).strip()
-    if len(text) >= 4 and text[:4].isdigit():
-        return int(text[:4])
-    return None
+from mapmover.runtime.derived_results import _coerce_year_key
 
 
 def _normalize_filter_alias_text(value) -> str:
@@ -337,7 +325,7 @@ def apply_comparison_defaults(
     end_year = derived_intent.get("end_year")
     if not end_year:
         temporal = metadata.get("temporal_coverage") or {}
-        end_year = _coerce_temporal_year(temporal.get("end"))
+        end_year = _coerce_year_key(temporal.get("end"))
 
     if start_year and end_year and int(start_year) <= int(end_year):
         item["year_start"] = int(start_year)

@@ -75,6 +75,8 @@ from tool_access_shared import (
     tool_quote,
     tool_sub_limit,
 )
+from mapmover.point_bulk_policy import point_bulk_shape_error
+from mapmover.paths import docs_url, public_app_url, public_site_url
 
 
 router = APIRouter()
@@ -1249,21 +1251,6 @@ def _caller_included_item_limit(tool_name: str, caller_identity, *, free_limit: 
     return max(free_limit, min(int(resolved or free_limit), paid_limit))
 
 
-def _point_bulk_shape_error(
-    *, point_count: int, country_scope: str | None, target_admin_level: int | None,
-    bulk_preset: str | None = None, lookup_mode: str = "standard", threshold: int
-) -> dict[str, Any] | None:
-    """Require a predictable one-country/one-level plan for non-preview work."""
-    from mapmover.point_bulk_policy import point_bulk_shape_error
-
-    return point_bulk_shape_error(
-        point_count=point_count, country_scope=country_scope,
-        target_admin_level=target_admin_level, bulk_preset=bulk_preset,
-        lookup_mode=lookup_mode,
-        threshold=threshold,
-    )
-
-
 def _point_lookup_quote_payload(
     *,
     tool_name: str,
@@ -1813,22 +1800,6 @@ def get_server_registry_meta(pack_id: str | None = None) -> dict[str, Any]:
     return dict(profile.get("registry_meta") or {})
 
 
-def _public_app_url() -> str:
-    from mapmover.paths import APP_URL
-
-    return str(APP_URL or "").rstrip("/")
-
-
-def _public_site_url() -> str:
-    from mapmover.paths import SITE_URL
-
-    return str(SITE_URL or "").rstrip("/")
-
-
-def _docs_url(path: str) -> str:
-    return f"{_public_site_url()}{path}"
-
-
 def _mcp_origin_allowed(request: Request) -> bool:
     origin = str(request.headers.get("origin") or "").strip()
     if not origin:
@@ -2323,8 +2294,8 @@ def _resource_definitions() -> list[dict[str, Any]]:
 
 
 def _read_resource(uri: str, pack_id: str | None = None) -> dict[str, Any] | None:
-    app_url = _public_app_url()
-    site_url = _public_site_url()
+    app_url = public_app_url()
+    site_url = public_site_url()
     normalized_pack_id = _normalize_pack_id(pack_id)
     if uri == "daedalmap://guide":
         return _resource_text_result(
@@ -2915,7 +2886,7 @@ async def _execute_point_lookup_tool(
             if launch_free_bulk
             else _caller_included_item_limit(execution_tool_name, caller_identity, free_limit=limit, paid_limit=paid_limit)
         )
-        shape_error = _point_bulk_shape_error(
+        shape_error = point_bulk_shape_error(
             point_count=len(points), country_scope=country_scope,
             target_admin_level=target_admin_level, bulk_preset=bulk_preset,
             lookup_mode=lookup_mode, threshold=limit,

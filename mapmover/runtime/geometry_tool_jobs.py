@@ -14,7 +14,6 @@ import gzip
 import hashlib
 import io
 import json
-import math
 import time
 import uuid
 import zipfile
@@ -28,6 +27,7 @@ from .admin_hierarchy import infer_admin_level_from_loc_id
 from .admin_spine_query import query_descendant_scope
 from .country_geography import get_country_supported_deep_admin_levels
 from .geography_reference import translate_geometry_id_to_local_id
+from .reference_exchange import _clean_json
 from .reference_exchange import (
     convert_reference,
     convert_references_batch,
@@ -62,23 +62,6 @@ _RESERVED_OUTPUT_PREFIX = "daedalmap_"
 GEOMETRY_EXPORT_INLINE_LIMIT = 250
 CONVERSION_INLINE_LIMIT = 7_500
 CONVERSION_ESTIMATE_SAMPLE_LIMIT = 32
-
-
-def _clean_json(value: Any) -> Any:
-    if value is None or isinstance(value, (str, bool, int)):
-        return value
-    if isinstance(value, float):
-        return None if math.isnan(value) or math.isinf(value) else value
-    if hasattr(value, "item"):
-        try:
-            return _clean_json(value.item())
-        except Exception:
-            pass
-    if isinstance(value, dict):
-        return {str(key): _clean_json(item) for key, item in value.items()}
-    if isinstance(value, (list, tuple)):
-        return [_clean_json(item) for item in value]
-    return str(value)
 
 
 def _conversion_contract_error(payload: dict[str, Any], *, allow_row_count: bool) -> dict[str, Any] | None:
@@ -566,7 +549,6 @@ def _quote_id(prefix: str, payload: dict[str, Any], quote: dict[str, Any]) -> st
         default=str,
     )
     return f"{prefix}_" + hashlib.sha256(basis.encode("utf-8")).hexdigest()[:24]
-
 
 
 def _new_job(

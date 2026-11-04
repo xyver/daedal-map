@@ -102,3 +102,15 @@ if __name__ == "__main__":
     print(f"  RUNTIME_CONFIG_PATH: {RUNTIME_CONFIG_PATH}")
     print("=" * 60)
     validate_paths(verbose=True)
+
+
+def public_app_url() -> str:
+    return str(APP_URL or "").rstrip("/")
+
+
+def public_site_url() -> str:
+    return str(SITE_URL or "").rstrip("/")
+
+
+def docs_url(path: str) -> str:
+    return f"{public_site_url()}{path}"

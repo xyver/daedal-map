@@ -9,38 +9,7 @@ import pandas as pd
 from mapmover.runtime.result_cap import apply_cap_info_to_payload
 from mapmover.runtime.retry_primitives import execute_event_retry_fallback
 from mapmover.data_loading import source_data_version
-
-
-def _build_default_time_note(items: list) -> str | None:
-    defaulted_ranges = []
-    for item in items or []:
-        if not isinstance(item, dict):
-            continue
-        defaulted = item.get("_defaulted_time_range")
-        if isinstance(defaulted, dict):
-            defaulted_ranges.append(defaulted)
-
-    if not defaulted_ranges:
-        return None
-
-    first = defaulted_ranges[0]
-    same_ranges = all(
-        entry.get("year_start") == first.get("year_start")
-        and entry.get("year_end") == first.get("year_end")
-        and entry.get("available_start") == first.get("available_start")
-        and entry.get("available_end") == first.get("available_end")
-        for entry in defaulted_ranges[1:]
-    )
-
-    if same_ranges:
-        shown = f"{first.get('year_start')}-{first.get('year_end')}"
-        available_start = first.get("available_start")
-        available_end = first.get("available_end")
-        if available_start and available_end:
-            return f"Showing {shown} by default; data available for {available_start}-{available_end} if you want more history."
-        return f"Showing {shown} by default because no time range was specified."
-
-    return "Showing default 10-year windows for items without a time range. Ask for a broader period if you want more history."
+from mapmover.execution.event_execution import _build_default_time_note
 
 
 def _source_info_entry(source_id: str, metadata: dict) -> dict:

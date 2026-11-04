@@ -7,6 +7,10 @@ from mapmover.data_loading import load_catalog
 from mapmover.foundation_helpers import load_reference_json
 from mapmover.paths import DATA_ROOT
 from mapmover.runtime.source_hints import source_geometry_kind
+from mapmover.runtime.query_intent_primitives import semantic_query_text
+from mapmover.runtime.postprocess_source_helpers import source_supports_events
+from mapmover.runtime.postprocess_source_helpers import catalog_sources
+from mapmover.runtime.aggregate_primitives import apply_aggregate_query_hints
 
 EVENT_DISPLAY_PATTERNS = [
     "show me", "show the", "display", "map of", "map the",
@@ -103,27 +107,10 @@ AGGREGATE_ONLY_PATTERNS = (
 )
 
 
-def _semantic_query_text(query: str) -> str:
-    text = str(query or "").strip()
-    if not text:
-        return ""
-    marker = " qa mode:"
-    lower = text.lower()
-    idx = lower.find(marker)
-    if idx >= 0:
-        text = text[:idx]
-    return text.strip().lower()
-
-
-def _catalog_sources(catalog: dict) -> list[dict]:
-    sources = catalog.get("sources", [])
-    return sources if isinstance(sources, list) else []
-
-
 def _get_catalog_source(catalog: dict, source_id: str | None) -> dict | None:
     if not source_id:
         return None
-    for source in _catalog_sources(catalog):
+    for source in catalog_sources(catalog):
         if source.get("source_id") == source_id:
             return source
     return None
@@ -140,13 +127,6 @@ def _scope_matches_region(scope: str, region: str | None) -> bool:
     if scope == "global":
         return True
     return value.startswith(scope.lower())
-
-
-def _source_supports_events(source: dict | None) -> bool:
-    data_type = (source or {}).get("data_type")
-    if isinstance(data_type, list):
-        return "events" in data_type
-    return data_type == "events"
 
 
 def _source_geojson_shape(catalog_source: dict | None) -> str:
@@ -241,7 +221,7 @@ def _item_disaster_key(item: dict, catalog_source: dict | None) -> str | None:
 
 
 def _query_has_time_window(query: str) -> bool:
-    query_lower = _semantic_query_text(query)
+    query_lower = semantic_query_text(query)
     if not query_lower:
         return False
     if re.search(r"\b(?:since|from|between|during|in)\s+\d{4}\b", query_lower):
@@ -262,7 +242,7 @@ def _query_has_time_window(query: str) -> bool:
 
 
 def _query_requests_event_window(query: str) -> bool:
-    query_lower = _semantic_query_text(query)
+    query_lower = semantic_query_text(query)
     if not query_lower:
         return False
     has_event_subject = any(pattern in query_lower for pattern in EVENT_DISPLAY_PATTERNS)
@@ -272,7 +252,7 @@ def _query_requests_event_window(query: str) -> bool:
 
 
 def _query_explicit_view_mode(query: str) -> tuple[bool, bool]:
-    query_lower = _semantic_query_text(query)
+    query_lower = semantic_query_text(query)
     if not query_lower:
         return False, False
     explicit_events = any(pattern in query_lower for pattern in EXPLICIT_EVENT_VIEW_PATTERNS)
@@ -281,7 +261,7 @@ def _query_explicit_view_mode(query: str) -> tuple[bool, bool]:
 
 
 def _query_signals_event_vs_aggregate(query: str) -> tuple[bool, bool]:
-    query_lower = _semantic_query_text(query)
+    query_lower = semantic_query_text(query)
     if not query_lower:
         return False, False
     wants_events = any(pattern in query_lower for pattern in EVENT_DISPLAY_PATTERNS)
@@ -293,7 +273,7 @@ def _query_signals_event_vs_aggregate(query: str) -> tuple[bool, bool]:
 
 
 def _query_prefers_event_source(query: str) -> bool:
-    query_lower = _semantic_query_text(query)
+    query_lower = semantic_query_text(query)
     if not query_lower:
         return False
     explicit_events, explicit_aggregate = _query_explicit_view_mode(query_lower)
@@ -351,36 +331,6 @@ def apply_disaster_semantic_filters(item: dict, catalog_source: dict | None, que
         item["filters"] = filters
 
 
-def _apply_aggregate_query_hints(item: dict, query: str) -> None:
-    item["mode"] = "aggregate"
-    item.pop("event_file", None)
-
-    if item.get("aggregate_use_rolling") is None and ("rolling" in query or "last 10 years" in query or "past 10 years" in query):
-        item["aggregate_use_rolling"] = True
-        item["aggregate_window_years"] = 10
-    elif item.get("aggregate_use_rolling") is None and ("last 20 years" in query or "past 20 years" in query):
-        item["aggregate_use_rolling"] = True
-        item["aggregate_window_years"] = 20
-    elif item.get("aggregate_use_rolling") is None and ("last 30 years" in query or "past 30 years" in query):
-        item["aggregate_use_rolling"] = True
-        item["aggregate_window_years"] = 30
-
-    if "historically" in query:
-        item["aggregate_all_years"] = True
-
-    if "countries" in query or "country" in query:
-        item["aggregate_rollup_level"] = "admin_0"
-    elif "counties" in query or "county" in query:
-        item["aggregate_rollup_level"] = "admin_2"
-    elif not item.get("region") and not item.get("aggregate_rollup_level"):
-        geo_terms = (
-            "county", "counties", "state", "states", "province", "provinces",
-            "district", "districts", "tract", "tracts", "admin_1", "admin_2", "admin_3",
-        )
-        if not any(term in query for term in geo_terms):
-            item["aggregate_rollup_level"] = "admin_0"
-
-
 def _preferred_event_file_key(catalog_source: dict | None) -> str | None:
     files = (catalog_source or {}).get("files") or {}
     if not isinstance(files, dict):
@@ -388,7 +338,7 @@ def _preferred_event_file_key(catalog_source: dict | None) -> str | None:
     for key in ("events", "fires", "storms", "positions", "tracks"):
         if key in files:
             return key
-    if _source_supports_events(catalog_source):
+    if source_supports_events(catalog_source):
         return "events"
     return None
 
@@ -402,7 +352,7 @@ def _resolve_pack_source_by_shape(
     if not pack_id:
         return None
     pack_sources = [
-        s for s in _catalog_sources(catalog)
+        s for s in catalog_sources(catalog)
         if s.get("pack_id") == pack_id and s.get("geojson_shape") == desired_shape
     ]
     if not pack_sources:
@@ -429,7 +379,7 @@ def _resolve_pack_aggregate_source(
     if not pack_id:
         return None
     pack_sources = [
-        s for s in _catalog_sources(catalog)
+        s for s in catalog_sources(catalog)
         if s.get("pack_id") == pack_id and _source_supports_aggregate_mode(s)
     ]
     if not pack_sources:
@@ -478,7 +428,7 @@ def resolve_pack_source_for_metric(
 ) -> str | None:
     if not pack_id or not metric:
         return None
-    pack_sources = [s for s in _catalog_sources(catalog) if s.get("pack_id") == pack_id]
+    pack_sources = [s for s in catalog_sources(catalog) if s.get("pack_id") == pack_id]
     if not pack_sources:
         return None
 
@@ -563,7 +513,7 @@ def resolve_pack_source(
     if not pack_id:
         return None
 
-    pack_sources = [s for s in _catalog_sources(catalog) if s.get("pack_id") == pack_id]
+    pack_sources = [s for s in catalog_sources(catalog) if s.get("pack_id") == pack_id]
     if not pack_sources:
         return None
 
@@ -657,7 +607,7 @@ def detect_event_mode(items: list, hints: dict = None) -> list:
                     catalog_source = _get_catalog_source(catalog, source_id)
 
         event_file_key = _preferred_event_file_key(catalog_source)
-        supports_events = _source_supports_events(catalog_source)
+        supports_events = source_supports_events(catalog_source)
 
         if supports_events and event_file_key and wants_events and not wants_aggregate:
             metric = item.get("metric", "")
@@ -675,7 +625,7 @@ def detect_event_mode(items: list, hints: dict = None) -> list:
                 if metric in ("*", "all", "all_metrics", ""):
                     item.pop("metric", None)
         elif wants_aggregate and _source_supports_aggregate_mode(catalog_source):
-            _apply_aggregate_query_hints(item, query)
+            apply_aggregate_query_hints(item, query)
 
         updated_items.append(item)
 
@@ -698,7 +648,7 @@ def normalize_aggregate_metric_mode(items: list, hints: dict = None, catalog: di
             and (catalog_source or {}).get("metrics")
             and _source_supports_aggregate_mode(catalog_source)
         ):
-            _apply_aggregate_query_hints(item, query)
+            apply_aggregate_query_hints(item, query)
         updated_items.append(item)
     return updated_items
 
@@ -712,7 +662,7 @@ def source_supports_aggregate_mode(catalog_source: dict | None) -> bool:
 
 
 def apply_aggregate_query_hints(item: dict, query: str) -> None:
-    _apply_aggregate_query_hints(item, query)
+    apply_aggregate_query_hints(item, query)
 
 
 def reroute_item_to_event_sibling(item: dict, catalog: dict) -> bool:

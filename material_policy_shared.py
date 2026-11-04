@@ -8,10 +8,7 @@ label. A missing ``material_policy`` fails closed.
 from __future__ import annotations
 
 from typing import Any, Iterable
-
-
-def _clean(value: Any) -> str:
-    return str(value or "").strip().lower()
+from access_policy_shared import _normalized_id
 
 
 def material_access_facts(record: dict[str, Any] | None) -> dict[str, Any]:
@@ -29,12 +26,12 @@ def material_access_facts(record: dict[str, Any] | None) -> dict[str, Any]:
             "download": bool(surfaces.get("download", redistribution.get("allowed"))),
         }
         return {
-            "permission": _clean(policy.get("permission")) or None,
+            "permission": _normalized_id(policy.get("permission")) or None,
             "publication_cleared": bool(hosted.get("publication_ready")),
             "free_hosted_allowed": bool(hosted.get("free_allowed")),
             "paid_hosted_allowed": bool(hosted.get("paid_allowed")),
-            "maximum_hosted_lane": _clean(hosted.get("maximum_lane")) or "blocked",
-            "redistribution": _clean(redistribution.get("status")) or "unknown",
+            "maximum_hosted_lane": _normalized_id(hosted.get("maximum_lane")) or "blocked",
+            "redistribution": _normalized_id(redistribution.get("status")) or "unknown",
             "redistribution_allowed": bool(redistribution.get("allowed")),
             "surface_access": surface_access,
             "attribution": dict(policy.get("attribution") or {}),

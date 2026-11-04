@@ -63,6 +63,7 @@ from ..runtime.preprocessor_context_runtime import (
     get_sorted_location_names,
     load_parquet_names,
 )
+from mapmover.runtime.preprocessor_context_runtime import load_reference_file
 
 
 logger = logging.getLogger(__name__)
@@ -108,11 +109,6 @@ def load_conversions() -> dict:
     from ..runtime.geography_reference import load_conversions as load_conversions_impl
 
     return load_conversions_impl() or {}
-
-
-def load_reference_file(filepath: Path) -> Optional[dict]:
-    """Compatibility shim to the shared runtime foundation helper loader."""
-    return load_reference_dict(filepath)
 
 
 def search_locations_globally(name: str, admin_level: int = None, limit_countries: list = None) -> list:

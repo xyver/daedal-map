@@ -15,7 +15,6 @@ from typing import Any, Callable
 
 from ..paths import GEOMETRY_DIR
 from ..catalog_cache_policy import control_catalog_cache_epoch
-from ..runtime_config import get_data_plane_mode
 from .published_artifacts import read_artifact_json
 from geometry_catalog_shared import (
     build_geometry_capability_summary,
@@ -25,6 +24,7 @@ from geometry_catalog_shared import (
 )
 from material_policy_shared import combine_material_access
 from .geometry_storage_layout import country_catalog_relative
+from mapmover.duckdb_helpers import is_cloud_mode
 
 
 CATALOG_PATH = GEOMETRY_DIR / "geometry_catalog.json"
@@ -49,12 +49,12 @@ def _merge_crosswalks(payload: dict[str, Any]) -> dict[str, Any]:
     if payload.get("crosswalks"):
         return payload
     crosswalks = None
-    if _is_cloud_mode():
+    if is_cloud_mode():
         try:
             crosswalks = read_artifact_json("geometry/crosswalk_catalog.json", lane="active")
         except Exception:
             crosswalks = None
-    if not isinstance(crosswalks, dict) and not _is_cloud_mode():
+    if not isinstance(crosswalks, dict) and not is_cloud_mode():
         try:
             crosswalks = json.loads(CROSSWALK_CATALOG_PATH.read_text(encoding="utf-8"))
         except (OSError, json.JSONDecodeError):
@@ -64,10 +64,6 @@ def _merge_crosswalks(payload: dict[str, Any]) -> dict[str, Any]:
 
 def _normalize(value: str | None) -> str:
     return re.sub(r"[^a-z0-9]+", " ", str(value or "").lower()).strip()
-
-
-def _is_cloud_mode() -> bool:
-    return get_data_plane_mode() == "cloud"
 
 
 def _fetch_geometry_catalog_from_s3() -> dict[str, Any] | None:
@@ -85,7 +81,7 @@ def _catalog_cache_epoch() -> int:
 @lru_cache(maxsize=2)
 def _load_geometry_catalog_cached(_epoch: int) -> dict[str, Any]:
     """Load the generated schema-1.1 geometry catalog."""
-    if _is_cloud_mode():
+    if is_cloud_mode():
         try:
             payload = _fetch_geometry_catalog_from_s3()
             if isinstance(payload, dict):
@@ -93,7 +89,7 @@ def _load_geometry_catalog_cached(_epoch: int) -> dict[str, Any]:
         except Exception:
             pass
 
-    if not _is_cloud_mode():
+    if not is_cloud_mode():
         try:
             payload = json.loads(CATALOG_PATH.read_text(encoding="utf-8"))
             if isinstance(payload, dict):
@@ -126,7 +122,7 @@ def load_geometry_catalog() -> dict[str, Any]:
 def refresh_geometry_catalog(*, validate: Callable[[dict[str, Any]], None] | None = None) -> dict[str, Any]:
     """Prefetch the next catalog epoch without changing the current geometry view."""
     global _geometry_catalog_prefetch
-    if _is_cloud_mode():
+    if is_cloud_mode():
         payload = _fetch_geometry_catalog_from_s3()
     else:
         payload = json.loads(CATALOG_PATH.read_text(encoding="utf-8"))
@@ -147,14 +143,14 @@ def _load_country_geometry_catalog_cached(country: str, _epoch: int) -> dict[str
     if not re.fullmatch(r"[A-Z]{3}", country):
         return _empty_country_catalog(country)
     relative = country_catalog_relative(country)
-    if _is_cloud_mode():
+    if is_cloud_mode():
         try:
             payload = read_artifact_json(relative, lane="active")
             if isinstance(payload, dict) and str(payload.get("country_code") or "").upper() == country:
                 return payload
         except Exception:
             pass
-    if not _is_cloud_mode():
+    if not is_cloud_mode():
         for path in (
             GEOMETRY_DIR.parent / relative,
             GEOMETRY_DIR / "countries" / country / f"{country}_catalog.json",

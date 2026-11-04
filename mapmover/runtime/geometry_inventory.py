@@ -30,6 +30,8 @@ from functools import lru_cache
 from typing import Any
 
 from .geometry_catalog import load_geometry_catalog
+from geometry_catalog_shared import _country_code
+from geometry_catalog_shared import _as_int
 
 
 # Lifecycle vocabulary from the geography family framework. Kept in one place
@@ -86,17 +88,6 @@ def family_state_label(value: Any) -> str:
     if state in FAMILY_STATE_LABELS:
         return FAMILY_STATE_LABELS[state]
     return state.replace("_", " ").strip().capitalize() or "Not inventoried"
-
-
-def _as_int(value: Any) -> int | None:
-    try:
-        return int(value)
-    except (TypeError, ValueError):
-        return None
-
-
-def _scope_code(value: Any) -> str:
-    return str(value or "").strip().upper()
 
 
 def _coverage_rows(catalog: dict[str, Any]) -> list[dict[str, Any]]:
@@ -162,7 +153,7 @@ def _program_card(row: dict[str, Any]) -> dict[str, Any]:
         if isinstance(family, dict)
     ]
     return {
-        "country_code": _scope_code(row.get("country_code")),
+        "country_code": _country_code(row.get("country_code")),
         "label": row.get("label"),
         "program_scope": row.get("program_scope"),
         "strongest_claim": row.get("strongest_claim"),
@@ -212,7 +203,7 @@ def build_depth_index(catalog: dict[str, Any]) -> tuple[dict[str, dict[str, Any]
     inventory/admission record may raise active runtime depth above the shared
     bank. Candidate depth remains visible as separate metadata.
     """
-    rows_by_code = {_scope_code(row.get("country_code")): row for row in _coverage_rows(catalog)}
+    rows_by_code = {_country_code(row.get("country_code")): row for row in _coverage_rows(catalog)}
     global_row = rows_by_code.get("GLOBAL") or {}
     global_depth = _as_int(global_row.get("max_admin_level"))
     if global_depth is None:
@@ -242,7 +233,7 @@ def build_depth_index(catalog: dict[str, Any]) -> tuple[dict[str, dict[str, Any]
     for row in catalog.get("global_admin_baseline") or []:
         if not isinstance(row, dict):
             continue
-        code = _scope_code(row.get("country_code"))
+        code = _country_code(row.get("country_code"))
         level = _as_int(row.get("max_admin_level"))
         if not code or code in index or level is None:
             continue
@@ -262,7 +253,7 @@ def build_depth_index(catalog: dict[str, Any]) -> tuple[dict[str, dict[str, Any]
 
 def country_capability_record(catalog: dict[str, Any], country_scope: str) -> dict[str, Any] | None:
     """Project one machine-readable country record from the overlay's index."""
-    country_code = _scope_code(country_scope)
+    country_code = _country_code(country_scope)
     if not country_code:
         return None
     depth_index, _global_entry = build_depth_index(catalog)
@@ -271,12 +262,12 @@ def country_capability_record(catalog: dict[str, Any], country_scope: str) -> di
         return None
     baseline = next((
         item for item in catalog.get("global_admin_baseline") or []
-        if isinstance(item, dict) and _scope_code(item.get("country_code")) == country_code
+        if isinstance(item, dict) and _country_code(item.get("country_code")) == country_code
     ), {})
     profile = next((
         item for item in catalog.get("country_profiles") or []
         if isinstance(item, dict)
-        and _scope_code(item.get("country_code")) == country_code
+        and _country_code(item.get("country_code")) == country_code
         and str(item.get("release_status") or "") in {"approved_for_publication", "published"}
     ), {})
     program = resolved.get("program") or {}
@@ -552,7 +543,7 @@ def _build_geometry_inventory_payload_cached(_epoch: int) -> dict[str, Any]:
             geometry = getattr(row, "geometry", None)
             if not geometry:
                 continue
-            loc_id = _scope_code(getattr(row, "loc_id", ""))
+            loc_id = _country_code(getattr(row, "loc_id", ""))
             if not loc_id:
                 continue
             name = str(getattr(row, "name", "") or loc_id)

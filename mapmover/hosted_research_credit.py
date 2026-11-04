@@ -10,6 +10,7 @@ import requests
 
 from mapmover.logging_analytics import logger
 from mapmover.paths import SITE_URL
+from mapmover.hosted_runtime_events import hosted_runtime_control_internal_token
 
 
 RESEARCH_CREDIT_CHECK_PATH = "/internal/research-credit/check"
@@ -22,7 +23,7 @@ RESEARCH_TOP_UP_URL = "/account?tab=payments"
 
 
 def hosted_research_credit_enabled() -> bool:
-    return bool(hosted_research_credit_internal_token())
+    return bool(hosted_runtime_control_internal_token())
 
 
 def hosted_research_credit_timeout_seconds() -> float:
@@ -40,10 +41,6 @@ def hosted_research_credit_base_url() -> str:
     return configured or SITE_URL.rstrip("/")
 
 
-def hosted_research_credit_internal_token() -> str:
-    return str(os.getenv("CLOUD_INTERNAL_API_TOKEN", "")).strip()
-
-
 def _billable_identity(caller_ctx: dict[str, Any] | None) -> tuple[str, str]:
     caller_kind = str((caller_ctx or {}).get("caller_kind") or "").strip().lower()
     user_id = str((caller_ctx or {}).get("auth_user_id") or "").strip()
@@ -56,7 +53,7 @@ def _post_internal(path: str, payload: dict[str, Any]) -> tuple[int, dict[str, A
         "Accept": "application/json",
         "Content-Type": "application/json",
     }
-    token = hosted_research_credit_internal_token()
+    token = hosted_runtime_control_internal_token()
     if token:
         headers["x-internal-api-key"] = token
     response = requests.post(

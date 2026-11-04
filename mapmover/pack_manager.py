@@ -12,7 +12,6 @@ import hashlib
 import json
 import logging
 import shutil
-from datetime import datetime, timezone
 from pathlib import Path
 
 from .artifact_utils import sha256_file
@@ -24,13 +23,10 @@ from .pack_state import (
     save_pack_state,
 )
 from .paths import DATA_ROOT, PACKS_ROOT, ensure_dir
+from mapmover.prewarm_status import _now
 
 
 logger = logging.getLogger("mapmover")
-
-
-def _now_iso() -> str:
-    return datetime.now(timezone.utc).isoformat()
 
 
 def _load_json(path: Path) -> dict:
@@ -81,7 +77,7 @@ def _build_manifest(pack_id: str, pack_version: str, data_root: Path, catalog_fr
         "version": 1,
         "pack_id": pack_id,
         "pack_version": pack_version,
-        "generated_at": _now_iso(),
+        "generated_at": _now(),
         "source_ids": _normalize_pack_ids(
             src.get("source_id")
             for src in catalog_fragment.get("sources", [])
@@ -121,7 +117,7 @@ def _install_pack_record(
             "manifest_path": str(manifest_path),
             "manifest_hash": manifest_hash,
             "source_ids": [src.get("source_id") for src in catalog_fragment.get("sources", []) if src.get("source_id")],
-            "installed_at": _now_iso(),
+            "installed_at": _now(),
             "status": "installed",
         }
     )
@@ -204,7 +200,7 @@ def install_pack_from_local_catalog(
                 "version": 1,
                 "pack_id": pack_id,
                 "pack_version": "local-dev",
-                "generated_at": _now_iso(),
+                "generated_at": _now(),
                 "source_count": len(pack_sources),
             },
             fh,
