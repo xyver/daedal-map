@@ -117,23 +117,16 @@ def _read_shape_partition(path: Path, loc_ids: list[str]) -> pd.DataFrame:
     else:
         geometry_expression = '"geometry"'
     selected = ", ".join(f'"{column}"' for column in ordinary)
-    # DuckDB's multi-value IN and OR-equality filters scan most row groups in
-    # these sorted exact-shape banks. Separate exact BETWEEN clauses use the
-    # file's loc_id min/max statistics and skip unrelated geometry row groups.
-    # Bound SQL size for bulk callers while retaining this same route.
+    # On DuckDB 2.0 one IN list prunes geometry row groups of these sorted
+    # banks as tightly as per-ID BETWEEN predicates, without their per-ID cost.
     unique_ids = sorted(set(loc_ids))
     try:
-        chunks = []
-        for start in range(0, len(unique_ids), 64):
-            selected_ids = unique_ids[start:start + 64]
-            predicate = " OR ".join('(\"loc_id\" BETWEEN ? AND ?)' for _ in selected_ids)
-            sql = f"SELECT {selected}, {geometry_expression} FROM read_parquet(?) WHERE {predicate}"
-            chunks.append(run_df(
-                sql,
-                [path_to_uri(path), *(value for loc_id in selected_ids for value in (loc_id, loc_id))],
-                raw_geoparquet=geometry_expression.startswith('"geometry" AS'),
-            ))
-        return pd.concat(chunks, ignore_index=True) if len(chunks) > 1 else chunks[0]
+        placeholders = ", ".join("?" for _ in unique_ids)
+        return run_df(
+            f'SELECT {selected}, {geometry_expression} FROM read_parquet(?) WHERE "loc_id" IN ({placeholders})',
+            [path_to_uri(path), *unique_ids],
+            raw_geoparquet=geometry_expression.startswith('"geometry" AS'),
+        )
     except Exception as exc:
         if "Out of Memory" not in str(exc):
             raise
