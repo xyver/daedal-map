@@ -13,6 +13,7 @@ from dataclasses import dataclass, asdict
 from typing import Any, Dict, Iterable, Optional, Tuple
 
 import pandas as pd
+from mapmover.source_time_contract import GRANULARITY_ALIASES
 
 
 _METHOD_ALIASES = {
@@ -30,17 +31,6 @@ _METHOD_ALIASES = {
     "max": "max",
 }
 
-_GRANULARITY_ALIASES = {
-    "day": "daily",
-    "daily": "daily",
-    "week": "weekly",
-    "weekly": "weekly",
-    "month": "monthly",
-    "monthly": "monthly",
-    "year": "yearly",
-    "yearly": "yearly",
-    "annual": "yearly",
-}
 
 _FREQ_BY_GRANULARITY = {
     "daily": "D",
@@ -89,7 +79,8 @@ def normalize_method(value: Optional[str], default: str = "mean") -> str:
 def normalize_granularity(value: Optional[str], default: str = "yearly") -> str:
     if not value:
         return default
-    return _GRANULARITY_ALIASES.get(str(value).strip().lower(), default)
+    normalized = GRANULARITY_ALIASES.get(str(value).strip().lower())
+    return normalized if normalized in _FREQ_BY_GRANULARITY else default
 
 
 def build_aggregation_spec(order_item: Dict[str, Any], source_metadata: Optional[Dict[str, Any]] = None) -> AggregationSpec:

@@ -8,8 +8,7 @@ effective year bounds.
 from __future__ import annotations
 
 from typing import Any
-import pandas as pd
-from import_kit.time import year_of
+from import_kit.time import epoch_ms_of, year_of
 
 
 def metadata_metric_year_range(metadata: dict | None, metric_id: str | None) -> tuple[int | None, int | None]:
@@ -71,26 +70,21 @@ def build_metric_year_ranges(
     return result
 
 
+GRANULARITY_ALIASES = {
+    "annual": "yearly", "year": "yearly", "yearly": "yearly",
+    "month": "monthly", "monthly": "monthly",
+    "week": "weekly", "weekly": "weekly",
+    "day": "daily", "daily": "daily", "date": "daily",
+    "timestamp": "timestamp", "datetime": "timestamp", "event": "timestamp", "events": "timestamp",
+}
+
+
 def normalize_time_granularity(value: str | None) -> str | None:
+    """The runtime granularity name for a source's declared time granularity."""
     text = str(value or "").strip().lower()
     if not text:
         return None
-    aliases = {
-        "annual": "yearly",
-        "year": "yearly",
-        "yearly": "yearly",
-        "monthly": "monthly",
-        "month": "monthly",
-        "weekly": "weekly",
-        "week": "weekly",
-        "daily": "daily",
-        "day": "daily",
-        "timestamp": "timestamp",
-        "datetime": "timestamp",
-        "event": "timestamp",
-        "events": "timestamp",
-    }
-    return aliases.get(text, text)
+    return GRANULARITY_ALIASES.get(text, text)
 
 
 def metadata_time_field(metadata: dict | None) -> str | None:
@@ -135,23 +129,7 @@ def resolve_temporal_axis(metadata: dict | None, available_columns: list[str] | 
 
 
 def coerce_temporal_key(value: Any, granularity: str | None) -> int | None:
-    normalized = normalize_time_granularity(granularity) or "yearly"
-    if normalized == "yearly":
+    """Time key for a row value: the year for yearly sources, else epoch ms."""
+    if (normalize_time_granularity(granularity) or "yearly") == "yearly":
         return year_of(value)
-
-    if isinstance(value, bool):
-        return None
-    if isinstance(value, (int, float)) and value is not None:
-        numeric = int(value)
-        abs_numeric = abs(numeric)
-        if abs_numeric >= 100_000_000_000:
-            return numeric
-        if abs_numeric >= 100_000_000:
-            return numeric * 1000
-
-    parsed = pd.to_datetime(value, errors="coerce", utc=True)
-    if pd.isna(parsed):
-        return year_of(value)
-    if parsed.year < 1970:
-        return parsed.year
-    return int(parsed.timestamp() * 1000)
+    return epoch_ms_of(value)

@@ -68,6 +68,23 @@ def test_year_of_dates():
     assert kit_time.year_of(dt.datetime(2001, 1, 1, tzinfo=dt.timezone.utc)) == 2001
 
 
+def test_epoch_ms_of():
+    import datetime as dt
+
+    import numpy as np
+
+    assert kit_time.epoch_ms_of(dt.datetime(1965, 4, 1)) == -149990400000
+    assert kit_time.epoch_ms_of(dt.datetime(2020, 4, 15, 15, 45, 30, tzinfo=dt.timezone(dt.timedelta(hours=2)))) \
+        == kit_time.parse("2020-04-15T13:45:30Z", "instant")[0]
+    assert kit_time.epoch_ms_of(dt.date(1500, 1, 1)) == kit_time.parse("1500-01-01", "day")[0]
+    assert kit_time.epoch_ms_of(np.datetime64("1965-04-01T00:00:00")) == -149990400000
+    assert kit_time.epoch_ms_of(np.datetime64("NaT")) is None
+    assert kit_time.epoch_ms_of("1965-04") == -149990400000
+    assert kit_time.epoch_ms_of(1586958330000) == 1586958330000
+    assert kit_time.epoch_ms_of(1586958330) == 1586958330  # never treated as seconds
+    assert kit_time.epoch_ms_of("April") is None
+
+
 def test_label_never_finer_than_precision():
     ms, _ = kit_time.parse("2020-04", "month")
     assert kit_time.format(ms, "month") == "Apr 2020"

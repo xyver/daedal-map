@@ -194,6 +194,43 @@ def year_of(value) -> int | None:
     return int(match[1]) or None
 
 
+def epoch_ms_of(value) -> int | None:
+    """UTC epoch milliseconds of a date-like value, or None.
+
+    Accepts a ``datetime`` (aware values are converted to UTC, naive ones are
+    taken as UTC), a ``date``, a ``numpy.datetime64``, an ISO 8601 instant,
+    day, or month string, or a number, which is taken as epoch milliseconds
+    (the wire form) and never reinterpreted by its size. Works for any year,
+    including years before 1970 and before year 1.
+    """
+    import datetime as _dt
+
+    if value is None or isinstance(value, bool):
+        return None
+    if isinstance(value, _dt.datetime):
+        if value.tzinfo is not None:
+            value = value.astimezone(_dt.timezone.utc)
+        return (days_from_civil(value.year, value.month, value.day) * MS_PER_DAY
+                + (value.hour * 3600 + value.minute * 60 + value.second) * 1000
+                + value.microsecond // 1000)
+    if isinstance(value, _dt.date):
+        return days_from_civil(value.year, value.month, value.day) * MS_PER_DAY
+    if type(value).__name__ == "datetime64":
+        if str(value) == "NaT":
+            return None
+        return int(value.astype("datetime64[ms]").astype("int64"))
+    if isinstance(value, int):
+        return value
+    if isinstance(value, float):
+        return int(value) if value.is_integer() else None
+    for precision in ("instant", "day", "month"):
+        try:
+            return parse(value, precision)[0]
+        except ValueError:
+            continue
+    return None
+
+
 # Stored form -------------------------------------------------------------------
 
 def epoch_us(epoch_ms: int) -> int:

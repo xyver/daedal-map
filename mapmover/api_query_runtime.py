@@ -16,6 +16,7 @@ from .duckdb_helpers import parquet_available, parquet_columns, path_to_uri, quo
 from .paths import DATA_ROOT
 from .runtime.aggregate_primitives import resolve_aggregate_admin2_dir
 from import_kit.time import year_of
+from mapmover.source_time_contract import normalize_time_granularity
 
 
 DEFAULT_LIMIT = 100
@@ -1216,28 +1217,6 @@ def _get_mcp_pack_source_ids(pack_id: str) -> list[str]:
         if source_spec is not None:
             source_ids.append(source_id)
     return sorted(set(source_ids))
-
-
-def normalize_time_granularity(value: str | None) -> str | None:
-    normalized = str(value or "").strip().lower()
-    if not normalized:
-        return None
-    alias_map = {
-        "event": "timestamp",
-        "events": "timestamp",
-        "day": "daily",
-        "daily": "daily",
-        "date": "daily",
-        "week": "weekly",
-        "weekly": "weekly",
-        "month": "monthly",
-        "monthly": "monthly",
-        "year": "yearly",
-        "yearly": "yearly",
-        "timestamp": "timestamp",
-        "datetime": "timestamp",
-    }
-    return alias_map.get(normalized, normalized)
 
 
 def resolve_pack_sources_for_metrics(pack_id: str, metrics: list[str]) -> dict[str, Any]:
