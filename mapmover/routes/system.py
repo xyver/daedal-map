@@ -1,7 +1,6 @@
 """System, settings, queue, and cache API router endpoints."""
 
 import asyncio
-import csv
 import hashlib
 import io
 import ipaddress
@@ -10,8 +9,6 @@ import os
 import re
 import threading
 import time
-import urllib.error
-import urllib.request
 from datetime import datetime, timezone
 from pathlib import Path
 from urllib.parse import urlparse
@@ -24,7 +21,6 @@ from agent_surface_shared import agent_ai_plugin_description_for_model
 from mapmover.auth_context import build_session_cache_key, get_authenticated_user
 from mapmover.corpus_registry import corpus_registry
 from mapmover.paths import ACCOUNT_URL
-from mapmover.cache_signature import CacheSignature, CoverageClaim
 from mapmover.data_loading import clear_metadata_cache, initialize_catalog
 from mapmover.logging_analytics import logger
 from mapmover.session_cache import session_manager
@@ -32,14 +28,12 @@ from mapmover.foundation_helpers import load_reference_json
 from mapmover.catalog_surface import is_mcp_distribution_source
 from mapmover.hosted_runtime_account import load_account_context
 from mapmover.hosted_runtime_events import submit_runtime_feedback
-from mapmover.order_queue import order_queue
-from mapmover.pack_downloader import _geometry_edition_projection, _load_json_from_ref
 from mapmover.prewarm_status import begin_prewarm, prewarm_readiness, run_prewarm_task, run_prewarm_task_after
 from mapmover.catalog_cache_policy import CONTROL_CATALOG_CACHE_TTL_SECONDS
 from mapmover.runtime_config import get_runtime_config
 from mapmover.runtime_build_info import runtime_build_info
 from mapmover.routes.disasters.helpers import msgpack_error, msgpack_response
-from mapmover.security import get_client_ip, is_https_request, rate_limiter
+from mapmover.security import get_client_ip, rate_limiter
 
 
 router = APIRouter()
@@ -307,56 +301,6 @@ def _local_wrapper_state_allowed(request: Request) -> bool:
     )
 
 
-def _hosted_pack_surface_locked() -> bool:
-    from mapmover.paths import INSTALL_MODE, RUNTIME_MODE
-
-    return RUNTIME_MODE == "cloud" or str(INSTALL_MODE).strip().lower() != "local"
-
-
-def _pack_install_error(message: str, status_code: int = 403):
-    return msgpack_error(message, status_code)
-
-
-def _require_hosted_pack_local_disabled() -> Response | None:
-    if _hosted_pack_surface_locked():
-        return _pack_install_error("Local-path pack installs are disabled in hosted mode", 403)
-    return None
-
-
-def _require_hosted_https_ref(ref_value: str | None, field_name: str) -> Response | None:
-    if not _hosted_pack_surface_locked() or not ref_value:
-        return None
-    parsed = urlparse(str(ref_value).strip())
-    if parsed.scheme.lower() != "https":
-        return _pack_install_error(f"{field_name} must use https in hosted mode", 403)
-    if not parsed.netloc:
-        return _pack_install_error(f"{field_name} must be an absolute https URL in hosted mode", 403)
-    return None
-
-
-def _require_hosted_allowed_ref_host(ref_value: str | None, field_name: str) -> Response | None:
-    if not _hosted_pack_surface_locked() or not ref_value:
-        return None
-    allowed_hosts = {
-        host.strip().lower()
-        for host in os.getenv("HOSTED_PACK_REF_ALLOWED_HOSTS", "").split(",")
-        if host.strip()
-    }
-    if not allowed_hosts:
-        return _pack_install_error(
-            "Hosted pack ref installs require HOSTED_PACK_REF_ALLOWED_HOSTS to be configured",
-            503,
-        )
-    parsed = urlparse(str(ref_value).strip())
-    host = (parsed.hostname or "").strip().lower()
-    if host and host in allowed_hosts:
-        return None
-    return _pack_install_error(
-        f"{field_name} host is not allowed in hosted mode",
-        403,
-    )
-
-
 def _configured_host(url: str) -> str:
     parsed = urlparse((url or "").strip())
     return (parsed.netloc or parsed.path or "").split("/", 1)[0].lower()
@@ -369,26 +313,6 @@ def _hosted_auth_enabled() -> bool:
 def _is_localish_url(url: str) -> bool:
     host = _configured_host(url)
     return host in {"", "localhost", "127.0.0.1", "::1"}
-
-
-def _downloadable_public_base_url() -> str:
-    explicit = str(os.getenv("DAEDALMAP_PUBLIC_BASE_URL", "")).strip().rstrip("/")
-    if explicit:
-        return explicit
-    engine_url = str(os.getenv("DAEDALMAP_ENGINE_CURRENT_URL", "")).strip()
-    if engine_url and "/downloadable/engine/" in engine_url:
-        return engine_url.split("/downloadable/engine/", 1)[0].rstrip("/")
-    return "https://downloads.daedalmap.com"
-
-
-def _read_public_json(url: str) -> dict:
-    request = urllib.request.Request(
-        str(url).strip(),
-        headers={"User-Agent": "DaedalMapRuntime/0.1 (+http://127.0.0.1:7000)"},
-    )
-    with urllib.request.urlopen(request, timeout=20) as response:
-        data = json.loads(response.read().decode("utf-8"))
-    return data if isinstance(data, dict) else {}
 
 
 def _storefront_pack_entries(catalog: dict) -> list[dict]:
@@ -451,80 +375,12 @@ def _select_downloadable_pack_current_url(index_data: dict, pack_id: str, packag
     return current_url
 
 
-def _read_runtime_config_payload(path: Path) -> dict:
-    if not path.exists():
-        return {}
-    try:
-        data = json.loads(path.read_text(encoding="utf-8"))
-    except Exception:
-        return {}
-    return data if isinstance(data, dict) else {}
-
-
-def _derive_storage_root_from_paths(paths_payload: dict) -> str:
-    if not isinstance(paths_payload, dict):
-        return ""
-    for key in ("data_root", "packs_root", "config_dir", "state_dir"):
-        raw = str(paths_payload.get(key) or "").strip()
-        if raw:
-            try:
-                return str(Path(raw).resolve().parent)
-            except Exception:
-                return str(Path(raw).parent)
-    return ""
-
-
-def _build_runtime_storage_payload(storage_root: Path, runtime_config_path: Path) -> dict:
-    root = Path(storage_root)
-    return {
-        "install_mode": "local",
-        "runtime_mode": "local",
-        "paths": {
-            "config_dir": str(root / "config"),
-            "state_dir": str(root / "state"),
-            "cache_dir": str(root / "cache"),
-            "log_dir": str(root / "logs"),
-            "data_root": str(root / "data"),
-            "packs_root": str(root / "packs"),
-            "runtime_config_path": str(runtime_config_path),
-        },
-        "local_wrapper": {
-            "storage_root": str(root),
-        },
-    }
-
-
 def _require_local_or_admin(req: Request):
     client = getattr(req, "client", None)
     client_host = getattr(client, "host", "") if client else ""
     if _is_loopback_host(client_host):
         return None, None
     return _require_admin(req)
-
-
-def _order_rate_limited_response(message: str, retry_after: int):
-    response = msgpack_response({"error": message, "retry_after": retry_after}, 429)
-    response.headers["Retry-After"] = str(retry_after)
-    return response
-
-
-def _resolve_order_session_key(req: Request, session_id: str | None):
-    frontend_session_id = str(session_id or "").strip() or "anonymous"
-    auth_user = get_authenticated_user(req)
-    scoped_session_id = build_session_cache_key(frontend_session_id, auth_user)
-    return frontend_session_id, scoped_session_id, auth_user
-
-
-def _order_status_rate_limit(req: Request, auth_user: dict | None) -> Response | None:
-    limiter_identity = (auth_user or {}).get("id") or get_client_ip(req) or "unknown"
-    allowed, retry_after = rate_limiter.check(
-        f"orders:status:{limiter_identity}",
-        limit=int(os.getenv("ORDER_STATUS_RATE_LIMIT", "120")),
-        window_seconds=int(os.getenv("ORDER_STATUS_RATE_WINDOW_SECONDS", "60")),
-    )
-    if not allowed:
-        return _order_rate_limited_response("Too many order status requests. Please slow down and try again shortly.", retry_after)
-    return None
 
 
 def _admin_error(req: Request, message: str, status_code: int):
@@ -985,17 +841,6 @@ def _resolve_pack_temporal(pack_id: str, pack_sources: list[dict], primary: dict
     }
 
 
-def _infer_supported_query_shapes(data_type: str, temporal: dict) -> list[str]:
-    shapes = ["single_year_multi_location"]
-    start = temporal.get("start")
-    end = temporal.get("end")
-    if start not in (None, "") and end not in (None, "") and start != end:
-        shapes.extend(["multi_year_single_location", "multi_year_multi_location"])
-    if str(data_type or "").strip().lower() == "events":
-        shapes.append("filtered_event_query")
-    return shapes
-
-
 def _normalize_geographic_levels(*values) -> list[int]:
     levels = set()
     for value in values:
@@ -1015,64 +860,6 @@ def _normalize_geographic_levels(*values) -> list[int]:
         if text.isdigit():
             levels.add(int(text))
     return sorted(levels)
-
-
-def _sample_questions_for_pack(pack_id: str, data_type: str, title: str) -> list[str]:
-    samples = {
-        "worldpop": [
-            "Show me population of Canada from 2000 to 2020",
-            "Show me population of European countries in 2000",
-        ],
-        "un_sdg": [
-            "Show me poverty in African countries in 2012",
-            "Show SDG 3 progress in Asian countries from 2000 to 2010",
-        ],
-        "currency": [
-            "Show FX rates for Argentina from 2010 to 2024",
-            "Compare FX rates for Argentina, Brazil, and Chile in 2020",
-        ],
-        "earthquakes": [
-            "Show earthquake counts for Japan from 2000 to 2020",
-            "Compare earthquake counts for Japan, Chile, and Indonesia in 2011",
-        ],
-        "floods": [
-            "Show flood impacts for Bangladesh from 2000 to 2019",
-            "Show flood impacts across South Asian countries in 2015",
-        ],
-        "hurricanes": [
-            "Show hurricane frequency for Mexico from 1995 to 2024",
-            "Show hurricane frequency across Gulf Coast countries from 1995 to 2024",
-        ],
-        "tsunamis": [
-            "Show tsunami impacts across Pacific coastal countries in 2011",
-            "Show tsunami impacts across Pacific countries from 2000 to 2020",
-        ],
-        "tornadoes": [
-            "Show tornado counts for Texas from 1990 to 2020",
-            "Compare the 10-year rolling tornado count for Texas counties between the 1990s and 2010s",
-        ],
-        "volcanoes": [
-            "Compare volcano exposure for Indonesia, Japan, and the Philippines in 2020",
-            "Show volcano exposure across Indonesia, Japan, and the Philippines from 2000 to 2020",
-        ],
-        "wildfires": [
-            "Show wildfire exposure for California from 2004 to 2024",
-            "Show me the areas with the highest wildfire exposure over the past 20 years",
-        ],
-        "fairfax_climate": [
-            "Show Fairfax land surface temperature from 2024 to 2025",
-            "Compare Fairfax heat by geography in 2025",
-        ],
-        "world_factbook": [
-            "Show infrastructure indicators for Canada in the latest year",
-            "Compare economic profile fields for Canada, USA, and Mexico",
-        ],
-    }
-    if pack_id in samples:
-        return samples[pack_id]
-    if str(data_type or "").strip().lower() == "events":
-        return [f"Show {title} events for one region in a time range"]
-    return [f"Show {title} values for one or more regions over time"]
 
 
 def _build_public_pack_list(mcp_only: bool = False) -> list[dict]:
@@ -2070,127 +1857,6 @@ def _build_mcp_server_json_payload(pack_id: str | None = None) -> dict:
         ],
         "_meta": {
             "io.modelcontextprotocol.registry/publisher-provided": publisher_meta
-        },
-    }
-
-
-def _build_v1_catalog_payload() -> dict:
-    catalog_packs = []
-    for pack in _build_public_pack_list(mcp_only=True):
-        detail = _build_public_pack_detail(pack.get("pack_id", ""), mcp_only=True) or {}
-        temporal = {
-            "start": (detail.get("temporal_coverage") or {}).get("start", pack.get("temporal_start")),
-            "end": (detail.get("temporal_coverage") or {}).get("end", pack.get("temporal_end")),
-        }
-        data_type = detail.get("data_type") or pack.get("data_type", "")
-        title = (
-            pack.get("pack_name")
-            or pack.get("title")
-            or detail.get("pack_name")
-            or detail.get("title")
-            or pack.get("source_name")
-            or pack.get("pack_id")
-        )
-        geographic_levels = _normalize_geographic_levels(
-            detail.get("geographic_level"),
-            [source.get("geographic_level") for source in detail.get("subsources") or []],
-        )
-        catalog_packs.append({
-            "pack_id": pack.get("pack_id"),
-            "pack_name": title,
-            "title": title,
-            "short_description": pack.get("description", ""),
-            "category": pack.get("category", "other"),
-            "data_types": [data_type] if data_type else [],
-            "scopes": [pack.get("scope")] if pack.get("scope") else [],
-            "geographic_levels": geographic_levels,
-            "temporal_start": temporal.get("start"),
-            "temporal_end": temporal.get("end"),
-            "metric_count": len(detail.get("metrics") or {}),
-            "source_count": pack.get("source_count", 0),
-            "upstream_sources": pack.get("upstream_sources") or detail.get("upstream_sources") or [],
-            "supported_query_shapes": _infer_supported_query_shapes(data_type, temporal),
-            "sample_questions": _sample_questions_for_pack(pack.get("pack_id", ""), data_type, title)[:1],
-            "free_detail": True,
-            "paid_data_calls": _pack_is_paid(pack.get("pack_id")),
-            "query_target_type": "source",
-        })
-
-    return {
-        "catalog_version": "1.0",
-        "generated_at": _utc_now_iso(),
-        "source_mode": "public_runtime",
-        "pack_count": len(catalog_packs),
-        "packs": catalog_packs,
-    }
-
-
-def _build_v1_pack_payload(pack_id: str) -> dict | None:
-    pack = _build_public_pack_detail(pack_id, mcp_only=True)
-    if not pack:
-        return None
-
-    temporal = pack.get("temporal_coverage") or {}
-    data_type = pack.get("data_type", "")
-    title = (
-        pack.get("pack_name")
-        or pack.get("title")
-        or pack.get("source_name")
-        or pack_id
-    )
-    pack_sources = []
-    for source in pack.get("subsources") or []:
-        source_temporal = source.get("temporal_coverage") or {}
-        source_metrics = source.get("metrics") or {}
-        pack_sources.append({
-            "source_id": source.get("source_id"),
-            "source_name": source.get("source_name"),
-            "path": source.get("path"),
-            "data_type": data_type,
-            "short_description": source.get("description", ""),
-            "metric_count": len(source_metrics),
-            "metric_ids": sorted(source_metrics.keys()),
-            "temporal_coverage": source_temporal,
-            "time_field": "year" if source_temporal.get("granularity") == "yearly" else "time",
-            "location_field": "loc_id",
-            "supported_query_shapes": _infer_supported_query_shapes(data_type, source_temporal or temporal),
-            "queryable": True,
-        })
-
-    return {
-        "pack_version": "1.0",
-        "generated_at": _utc_now_iso(),
-        "pack": {
-            "pack_id": pack_id,
-            "pack_name": title,
-            "title": title,
-            "description": pack.get("description", ""),
-            "source_count": pack.get("source_count", 0),
-            "source_ids": pack.get("source_ids", []),
-            "upstream_sources": pack.get("upstream_sources") or [],
-            "data_types": [data_type] if data_type else [],
-            "category": pack.get("category", "other"),
-            "location": {
-                "scopes": [pack.get("scope")] if pack.get("scope") else [],
-                "geographic_levels": [],
-                "coverage_description": pack.get("coverage_description", ""),
-            },
-            "topic_tags": pack.get("topic_tags") or [],
-            "temporal_coverage": temporal,
-            "metric_count": len(pack.get("metrics") or {}),
-            "metrics": pack.get("metrics") or {},
-            "supported_query_shapes": _infer_supported_query_shapes(data_type, temporal),
-            "sample_questions": _sample_questions_for_pack(pack_id, data_type, title),
-            "query_dimensions": {
-                "source": "single_required_for_execution",
-                "data": "single_or_variable_within_source",
-                "location": "single_or_variable",
-                "time": "single_or_variable",
-            },
-            "query_rule": "easy_if_one_query_one_source",
-            "free_detail": True,
-            "paid_data_calls": _pack_is_paid(pack_id),
-            "sources": pack_sources,
         },
     }
 
@@ -4565,42 +4231,5 @@ async def get_session_status_endpoint(session_id: str):
     except Exception as e:
         logger.error(f"Error getting session status: {e}")
         return msgpack_error(str(e), 500)
-
-
-def _cache_claims_delta(cache, need_claims_json: list) -> list:
-    """
-    Task L4: diff a batch of claim JSON dicts against this session's cache.
-
-    Each need claim is bridged against a per-source claim built from the
-    session's legacy CacheSignature inventory (CacheSignature.to_claim()).
-    This mirrors the 'want' path below, which is also session-wide rather
-    than per-key -- session_cache.py does not yet track claims/sources
-    natively, so this is a translation point, not a new source of truth.
-    A per-source-aware ledger (record/in-flight/versions) is L5/L6 work;
-    see coverage_ledger_implementation.md Task L4/L5/L6.
-    """
-    results = []
-    combined = cache.inventory.combined_signature() if cache else None
-    for idx, need_json in enumerate(need_claims_json):
-        try:
-            need = CoverageClaim.from_json_dict(need_json)
-        except ValueError as e:
-            results.append({"index": idx, "error": str(e)})
-            continue
-
-        if combined is None:
-            results.append({"index": idx, "covered": False, "missing": [need.to_json_dict()]})
-            continue
-
-        held = combined.to_claim(source=need.source)
-        missing = held.diff(need)
-        results.append(
-            {
-                "index": idx,
-                "covered": len(missing) == 0,
-                "missing": [m.to_json_dict() for m in missing],
-            }
-        )
-    return results
 
 

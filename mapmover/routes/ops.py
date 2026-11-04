@@ -41,7 +41,6 @@ from mapmover.ops_point_feeds import (
     build_point_overlay_for_snapshot,
     is_point_feed,
 )
-from mapmover.openaq_station_details import get_station_detail
 from mapmover.auth_context import get_authenticated_user
 from mapmover.catalog_surface import request_uses_wip_catalog
 from mapmover.orchestrator_registry import get_orchestrator
@@ -576,7 +575,7 @@ async def ops_report_endpoint(req: Request):
         if rejection_payload is not None:
             log_conversation(
                 route_context.frontend_session_id if route_context else body.get("sessionId", "anonymous"),
-                query,
+                "ops_view",
                 rejection_payload.get("message", ""),
                 surface="ops",
                 intent=rejection_payload.get("error_code") or "anonymous_budget_blocked",

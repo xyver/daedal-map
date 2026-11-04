@@ -23,6 +23,3 @@ def get_orchestrator(lane_id: str):
         raise KeyError(f"Unknown orchestrator lane: {lane_id}") from exc
 
 
-def list_orchestrators() -> dict[str, object]:
-    """Return the shared orchestrator registry."""
-    return dict(_ORCHESTRATOR_REGISTRY)

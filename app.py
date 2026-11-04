@@ -36,7 +36,7 @@ from fastapi import FastAPI, Request
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.middleware.gzip import GZipMiddleware
 from fastapi.exception_handlers import http_exception_handler
-from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, PlainTextResponse
+from fastapi.responses import HTMLResponse, JSONResponse, PlainTextResponse
 from fastapi.staticfiles import StaticFiles
 from starlette.exceptions import HTTPException as StarletteHTTPException
 
@@ -51,7 +51,7 @@ from agent_surface_shared import (
 from mapmover.data_loading import initialize_catalog
 from mapmover.geography import load_conversions
 from mapmover.logging_analytics import logger
-from mapmover.auth_context import get_authenticated_user, get_authenticated_user_async
+from mapmover.auth_context import get_authenticated_user_async
 from mapmover.artifact_access import get_artifact_token_record
 from mapmover.caller_identity import (
     ANON_SESSION_COOKIE,
@@ -975,7 +975,6 @@ if RUNTIME_MODE == "local" and network_root:
                 raise
         else:
             app.include_router(network_mapping_router)
-
 
 
 if __name__ == "__main__":

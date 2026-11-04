@@ -20,8 +20,6 @@ Usage:
 """
 
 import json
-from typing import Optional
-from pathlib import Path
 
 from .data_loading import (
     load_source_metadata,
@@ -502,31 +500,6 @@ def _format_prompt(tools: list) -> str:
     ])
 
     return "\n".join(lines)
-
-
-def parse_prompt_tool_call(response: str) -> Optional[dict]:
-    """
-    Parse a tool call from a prompt-based response.
-
-    Returns dict with 'tool' and 'params' if found, else None.
-    """
-    import re
-
-    # Look for JSON block with tool call
-    json_match = re.search(r'```json\s*(\{[^`]+\})\s*```', response, re.DOTALL)
-    if not json_match:
-        # Try without code block
-        json_match = re.search(r'\{"tool":\s*"[^"]+",\s*"params":\s*\{[^}]+\}\}', response)
-
-    if json_match:
-        try:
-            data = json.loads(json_match.group(1) if '```' in response else json_match.group(0))
-            if "tool" in data and "params" in data:
-                return data
-        except json.JSONDecodeError:
-            pass
-
-    return None
 
 
 # =============================================================================

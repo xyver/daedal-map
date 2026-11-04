@@ -160,20 +160,6 @@ def _global_admin0_path(
     return legacy if legacy.is_file() else clean
 
 
-def global_admin0_exact_path(data_root: Path, *, cloud_mode: bool) -> Path:
-    return _global_admin0_path(
-        data_root / "geometry", global_admin0_exact_relative(), "geometry/admin0/full.parquet",
-        cloud_mode=cloud_mode,
-    )
-
-
-def global_admin0_display_path(data_root: Path, *, cloud_mode: bool) -> Path:
-    return _global_admin0_path(
-        data_root / "geometry", global_admin0_display_relative(), "geometry/admin0/display.parquet",
-        cloud_mode=cloud_mode,
-    )
-
-
 def global_admin0_exact_path_from_geometry_root(
     geometry_root: Path, *, cloud_mode: bool,
 ) -> Path:

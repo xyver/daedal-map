@@ -30,7 +30,6 @@ from .geometry_catalog import (
     load_country_geometry_catalog,
     load_geometry_catalog,
     published_geometry_catalog_records,
-    public_geometry_catalog_records,
     resolve_geometry_name,
 )
 from .external_reference_adapters import (
@@ -39,7 +38,6 @@ from .external_reference_adapters import (
     adapter_public_entry,
     admitted_external_adapters,
     edge_dict,
-    external_primary_loc_ids,
     external_system_aliases,
     get_external_adapter,
     lookup_external_edges,
@@ -332,11 +330,6 @@ def resolve_gers_division(value: str, *, limit: int | None = 10) -> dict[str, An
     return payload
 
 
-def gers_primary_loc_ids(values: Any) -> dict[str, list[str]]:
-    """Compatibility wrapper; only equivalence edges participate."""
-    return external_primary_loc_ids(GERS_SYSTEM, list(values or []))
-
-
 def _reference_family(loc_id: str, *, admin_level: Any = None) -> str | None:
     if admin_level is not None:
         return classify_loc_id_family(loc_id)
@@ -350,20 +343,6 @@ def _reference_family(loc_id: str, *, admin_level: Any = None) -> str | None:
     except Exception:
         pass
     return classify_loc_id_family(loc_id)
-
-
-def _canonical_graph_loc_id(loc_id: str) -> str:
-    """Resolve a preferred public loc_id without guessing between targets."""
-    canonical = canonicalize_loc_id(loc_id)
-    try:
-        from .reference_graph import resolve_public_loc_id
-
-        resolved = resolve_public_loc_id(canonical)
-        if resolved.get("ok") and resolved.get("loc_id"):
-            return str(resolved["loc_id"])
-    except Exception:
-        pass
-    return canonical
 
 
 def resolve_loc_id_input(loc_id: str) -> dict[str, Any]:
@@ -1695,242 +1674,6 @@ def geography_detail(*, family_id: str | None = None, scope_id: str | None = Non
                 result["admin_spine"] = {"release_unit_kind": profile.get("release_unit_kind"),
                                          "description": profile.get("description")}
     return _clean_json(result)
-
-
-def geometry_pack_detail(
-    pack_id: str, *, country_scope: str | None = None,
-    release_unit: str | None = None, detail: str = "lite",
-) -> dict[str, Any]:
-    """Describe one geometry family globally or within one selected country."""
-    catalog = load_geometry_catalog()
-    requested = str(pack_id or "").strip()
-    selected_country = str(country_scope or "").strip().upper()
-    selected_unit = str(release_unit or "").strip().upper()
-    family_index = _published_geometry_family_index(catalog)
-    references = _public_catalog_records(catalog, "reference_systems")
-
-    normalized = SYSTEM_ALIASES.get(requested.lower(), requested.lower())
-    family_id = normalized if normalized in family_index else ""
-    if not family_id:
-        family_id = next((
-            candidate for candidate, system in FAMILY_DEFAULT_SYSTEMS.items()
-            if normalized == system and candidate in family_index
-        ), "")
-    if not family_id:
-        for system in references:
-            identifiers = {
-                str(system.get("system") or "").strip().lower(),
-                str(system.get("reference_system_id") or "").strip().lower(),
-            }
-            if normalized in identifiers or requested.lower() in identifiers:
-                family_id = str(system.get("family_id") or "").strip()
-                break
-    family = family_index.get(family_id)
-    if not family:
-        return {
-            "ok": False,
-            "catalog": "geometry",
-            "pack_id": requested,
-            "error": {
-                "code": "geometry_family_not_found",
-                "message": f"Geometry family or reference system '{requested}' is not published.",
-            },
-        }
-
-    countries = family["countries"]
-    domain_units = list(family.get("domain_units") or [])
-    if selected_country:
-        countries = [item for item in countries if item["country_code"] == selected_country]
-        if not countries:
-            return {
-                "ok": False,
-                "catalog": "geometry",
-                "pack_id": family_id,
-                "country_scope": selected_country,
-                "error": {
-                    "code": "geometry_family_not_found_for_country",
-                    "message": f"Family '{family_id}' is not published for {selected_country}.",
-                },
-            }
-    if selected_unit and selected_unit not in {item["unit_id"] for item in domain_units}:
-        return {
-            "ok": False,
-            "catalog": "geometry",
-            "pack_id": family_id,
-            "release_unit": selected_unit,
-            "error": {
-                "code": "geometry_family_not_found_for_release_unit",
-                "message": f"Family '{family_id}' is not published in release unit {selected_unit}.",
-            },
-        }
-
-    base = {
-        "ok": True,
-        "catalog": "geometry",
-        "kind": "geometry_family",
-        "pack_id": family_id,
-        "requested_as": requested if requested != family_id else None,
-        "label": family.get("label"),
-        "short_label": family.get("short_label"),
-        "description": family.get("description"),
-        "country_scope": selected_country or None,
-        "release_unit": selected_unit or None,
-        "country_count": len(countries),
-        "countries": [item["country_code"] for item in countries],
-        "scopes": family.get("scopes") or [],
-        "release_units": [
-            {"unit_id": item["country_code"], "kind": "country", "label": item["label"]}
-            for item in countries
-        ] + domain_units,
-        "detail": detail,
-        "next_step": {
-            "tool": "convert_reference",
-            "arguments": {
-                "from_system": "<system listed by this family>",
-                "value": "<identifier>",
-                "to_system": "daedalmap.loc_id",
-            },
-        },
-    }
-    if not selected_country and not selected_unit and countries:
-        base["next_step"] = {
-            "tool": "get_pack",
-            "arguments": {
-                "catalog": "geometry",
-                "pack_id": family_id,
-                "country_scope": "<ISO3 from countries>",
-                "detail": "full",
-            },
-        }
-        base["usage"] = (
-            "This family-level view answers where the family exists. Call get_pack again with "
-            "country_scope for country-specific versions, vintages, levels, and artifacts."
-        )
-        base["country_detail_call"] = {
-            "tool": "get_pack",
-            "arguments": {
-                "catalog": "geometry",
-                "pack_id": family_id,
-                "country_scope": "<ISO3 from countries>",
-                "detail": "full",
-            },
-        }
-        base["release_unit_detail_calls"] = [
-            {
-                "tool": "get_pack",
-                "arguments": {
-                    "catalog": "geometry",
-                    "pack_id": family_id,
-                    "release_unit": item["unit_id"],
-                    "detail": "full",
-                },
-            }
-            for item in domain_units
-        ]
-        return _clean_json(base)
-
-    if not selected_country:
-        default_system = FAMILY_DEFAULT_SYSTEMS.get(family_id, family_id)
-        domains = []
-        for profile in _public_catalog_records(catalog, "domain_profiles"):
-            if selected_unit and str(profile.get("release_unit_id") or "").upper() != selected_unit:
-                continue
-            if family_id not in {str(value or "") for value in profile.get("family_ids") or []}:
-                continue
-            active = profile.get("active_release") if isinstance(profile.get("active_release"), dict) else {}
-            domain = {
-                "scope": profile.get("release_unit_id"),
-                "label": profile.get("label"),
-                "release_id": active.get("release_id") or profile.get("release_id"),
-                "release_version": active.get("release_version") or profile.get("release_version"),
-                "publication_status": active.get("publication_status") or profile.get("release_status"),
-            }
-            if detail == "full":
-                domain["family"] = next((
-                    dict(item) for item in profile.get("family_coverage") or []
-                    if isinstance(item, dict) and str(item.get("family_id") or "") == family_id
-                ), {})
-                domain["package_recipes"] = list(profile.get("package_recipes") or [])
-            domains.append(domain)
-        base["domains"] = domains
-        base["next_step"] = {
-            "tool": "convert_reference",
-            "arguments": {
-                "from_system": default_system,
-                "value": "<identifier>",
-                "to_system": "daedalmap.loc_id",
-            },
-        }
-        base["usage"] = (
-            "This is a published non-country geometry release unit; no ISO3 country drill-down is required."
-            if selected_unit else
-            "This family is published only in non-country geometry release units; select release_unit if more than one is listed."
-        )
-        return _clean_json(base)
-
-    coverage_record: dict[str, Any] = {}
-    for coverage in _public_catalog_records(catalog, "country_family_coverage"):
-        if str(coverage.get("country_code") or "").upper() != selected_country:
-            continue
-        coverage_record = next((
-            dict(item) for item in coverage.get("families") or []
-            if isinstance(item, dict)
-            and item.get("available") is True
-            and str(item.get("family_id") or "") == family_id
-        ), {})
-        break
-    family_systems = [
-        dict(item) for item in references
-        if item.get("callable") is True
-        and str(item.get("country_code") or "").upper() == selected_country
-        and str(item.get("family_id") or "") == family_id
-    ]
-    if family_systems:
-        base["next_step"]["arguments"]["from_system"] = family_systems[0].get("system") or family_id
-    profile = next((
-        dict(item) for item in _public_catalog_records(catalog, "country_profiles")
-        if str(item.get("country_code") or "").upper() == selected_country
-    ), {})
-    base["reference_systems"] = family_systems
-    base["country_details"] = countries
-    base["release"] = {
-        key: profile.get(key)
-        for key in ("release_id", "release_version", "graph_release_id", "release_status")
-        if profile.get(key) is not None
-    }
-    if detail == "full":
-        base["family"] = coverage_record
-        systems = {str(item.get("system") or "") for item in family_systems}
-        crosswalks = [
-            item for item in _public_catalog_records(catalog, "crosswalks")
-            if str(item.get("country_code") or "").upper() == selected_country
-            and (
-                str(item.get("source_family_id") or "") == family_id
-                or str(item.get("target_family_id") or "") == family_id
-                or str(item.get("source_system") or "") in systems
-                or str(item.get("target_system") or "") in systems
-            )
-        ]
-        base["crosswalk_count"] = len(crosswalks)
-        base["crosswalks"] = [
-            {key: item.get(key) for key in (
-                "crosswalk_id", "source_system", "target_system", "source_family_id",
-                "target_family_id", "relationship_type", "relationship_vintage",
-                "cardinality", "row_count", "publication_status", "callable",
-            ) if item.get(key) is not None}
-            for item in crosswalks
-        ]
-    else:
-        base["family"] = {
-            key: coverage_record.get(key)
-            for key in (
-                "family_id", "label", "publication_status", "coverage_status",
-                "coverage_complete", "max_admin_level", "native_tier_names",
-                "subtypes", "source_ids", "source_releases",
-            )
-            if coverage_record.get(key) is not None
-        }
-    return _clean_json(base)
 
 
 def read_geometry_catalog(

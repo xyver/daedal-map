@@ -717,65 +717,6 @@ def log_missing_geometry(country_names, query=None, dataset=None, region=None):
         )
 
 
-def log_error_to_cloud(error_type, error_message, query=None, tb=None, metadata=None):
-    """
-    Log errors to the hosted control plane for centralized tracking.
-
-    Args:
-        error_type: Type of error (e.g., "JSONDecodeError", "ValueError")
-        error_message: The error message
-        query: The query that caused the error (if applicable)
-        tb: Traceback string
-        metadata: Additional context
-    """
-    event_sink = get_hosted_event_sink()
-    if event_sink:
-        _submit_background(
-            event_sink.log_error,
-            error_type=error_type,
-            error_message=error_message,
-            query=query,
-            traceback=tb,
-            metadata=metadata,
-        )
-
-
-def log_missing_region_to_cloud(region_name, query=None, dataset=None):
-    """
-    Log missing region lookups to the hosted control plane for tracking gaps in conversions.json.
-
-    Args:
-        region_name: The region name that failed lookup
-        query: The query that triggered this
-        dataset: The dataset being queried
-    """
-    event_sink = get_hosted_event_sink()
-    if event_sink:
-        _submit_background(
-            event_sink.log_missing_region,
-            region_name=region_name,
-            query=query,
-            dataset=dataset,
-        )
-
-    # Also log locally for backup
-    if _local_logs_enabled:
-        try:
-            log_dir = logs_dir / "analytics"
-            log_dir.mkdir(parents=True, exist_ok=True)
-            log_file = log_dir / "missing_regions.jsonl"
-            with open(log_file, 'a', encoding='utf-8') as f:
-                entry = {
-                    "timestamp": datetime.now().isoformat(),
-                    "region_name": region_name,
-                    "query": query,
-                    "dataset": dataset
-                }
-                f.write(json.dumps(entry) + "\n")
-        except Exception as e:
-            logger.error(f"Failed to log missing region locally: {e}")
-
-
 def log_data_quality_issue_to_cloud(
     issue_type,
     name,

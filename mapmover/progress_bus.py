@@ -118,6 +118,3 @@ class ProgressBus:
 
 # Sentinel for callers who want to keep their function signature flat
 # but pass "no progress reporting" without a None check at every site.
-def noop_emitter(event: ProgressEvent) -> None:  # pragma: no cover
-    """No-op emitter for callers that do not want progress reporting."""
-    return None

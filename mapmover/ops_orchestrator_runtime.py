@@ -2363,18 +2363,6 @@ def _ops_timeline_entry_time(entry: dict) -> datetime | None:
     return None
 
 
-def _ops_timeline_cadence_seconds(snapshot: dict | None) -> int | None:
-    """Derive the collector cadence from its existing snapshot envelope."""
-    if not isinstance(snapshot, dict):
-        return None
-    fetched_at = _parse_iso_datetime(snapshot.get("fetched_at"))
-    expected_next_at = _parse_iso_datetime(snapshot.get("expected_next_at"))
-    if fetched_at is None or expected_next_at is None:
-        return None
-    seconds = int((expected_next_at - fetched_at).total_seconds())
-    return seconds if seconds > 0 else None
-
-
 def _ops_timeline_entries(feed: str, snapshot: dict | None, history_entries: list[dict]) -> list[dict]:
     """Return unique changed snapshots, ordered for a short Ops scrubber."""
     by_identity: dict[tuple[str, str], dict] = {}

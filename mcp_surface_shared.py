@@ -102,32 +102,6 @@ def _data_sort_schema() -> dict:
     }
 
 
-def _query_props() -> dict:
-    return {
-        "request_id": {"type": "string", "description": "Optional caller-supplied request id for tracing and idempotency."},
-        "metrics": {"type": "array", "items": {"type": "string"}, "description": "Metric ids to return."},
-        "filters": {"type": "object", "description": "Structured filters including time ranges, region_ids, and compare clauses."},
-        "sort": {"anyOf": [{"type": "array"}, {"type": "object"}], "description": "Optional sort instructions for row-returning queries."},
-        "limit": {"type": "integer", "minimum": 1, "maximum": 500, "description": "Maximum number of rows to return."},
-        "output": {"type": "object", "description": "Optional output controls such as response format hints."},
-    }
-
-
-def _query_tool(name: str, title: str, description: str, required: list[str]) -> dict:
-    return {
-        "name": name,
-        "title": title,
-        "description": description,
-        "inputSchema": {
-            "type": "object",
-            "properties": dict(_query_props()),
-            "required": list(required),
-            "additionalProperties": False,
-        },
-        "annotations": {"readOnlyHint": True},
-    }
-
-
 def build_mcp_instructions(*, safety_notice: str | None = None) -> str:
     flow = " -> ".join(step["tool"] for step in data_access_workflow()["steps"])
     base = (

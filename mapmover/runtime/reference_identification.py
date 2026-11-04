@@ -13,7 +13,6 @@ from collections import defaultdict
 from typing import Any, Callable
 
 from .external_reference_adapters import (
-    GERS_SYSTEM,
     admitted_external_adapters,
     external_equivalence_matches,
     external_system_aliases,

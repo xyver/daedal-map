@@ -52,26 +52,3 @@ def get_display_items(items: list, derived_specs: list | None = None) -> list:
     return display
 
 
-def format_validation_messages(order: dict) -> list[str]:
-    """Format validation results as lightweight human-readable messages."""
-    messages: list[str] = []
-    items = order.get("items", [])
-
-    for item in items:
-        if item.get("for_derivation"):
-            continue
-
-        if item.get("_valid"):
-            source = item.get("source_id", "?")
-            metric = item.get("metric_label") or item.get("metric", "?")
-            messages.append(f"+ {metric}: Found in {source}")
-        else:
-            metric = item.get("metric", "?")
-            error = item.get("_error", "Unknown error")
-            messages.append(f"- {metric}: {error}")
-
-    for spec in order.get("derived_specs", []):
-        label = spec.get("label", "Derived")
-        messages.append(f"+ {label} (calculated)")
-
-    return messages

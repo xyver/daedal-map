@@ -17,7 +17,7 @@ import uuid
 from datetime import datetime, timezone
 from pathlib import Path
 
-from .paths import DATA_ROOT, PACKS_ROOT, RUNTIME_MODE, SETTINGS_PATH, STATE_DIR, ensure_dir
+from .paths import DATA_ROOT, PACKS_ROOT, RUNTIME_MODE, STATE_DIR, ensure_dir
 from .catalog_surface import filter_catalog_for_product_surface
 
 
@@ -534,34 +534,3 @@ def build_active_catalog(full_catalog: dict, state: dict | None = None, catalog_
     return active_catalog
 
 
-def set_active_pack_ids(pack_ids: list[str], catalog_mode: str | None = None) -> dict:
-    state = load_pack_state()
-    state["active_pack_ids"] = _normalize_pack_ids(pack_ids)
-    if catalog_mode:
-        state["catalog_mode"] = catalog_mode
-    elif state.get("catalog_mode") == "unmanaged_data_root":
-        state["catalog_mode"] = "managed_packs"
-    return save_pack_state(state)
-
-
-def get_runtime_pack_summary(full_catalog: dict) -> dict:
-    state = load_pack_state()
-    active_catalog = build_active_catalog(full_catalog, state)
-    return {
-        "catalog_mode": state.get("catalog_mode"),
-        "pack_state_path": str(PACK_STATE_PATH),
-        "managed_data_root_marker": str(MANAGED_DATA_ROOT_MARKER),
-        "managed_data_root_ready": MANAGED_DATA_ROOT_MARKER.exists(),
-        "packs_root": str(PACKS_ROOT),
-        "data_root": str(DATA_ROOT),
-        "settings_path": str(SETTINGS_PATH),
-        "installed_packs": state.get("installed_packs", []),
-        "installed_pack_ids": get_installed_pack_ids(state),
-        "active_pack_ids": active_catalog.get("runtime_pack_state", {}).get("active_pack_ids", []),
-        "active_source_count": active_catalog.get("total_sources", 0),
-        "published_pack_count": len({
-            src.get("pack_id")
-            for src in full_catalog.get("sources", [])
-            if src.get("pack_id")
-        }),
-    }

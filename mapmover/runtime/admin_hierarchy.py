@@ -1,6 +1,5 @@
 from __future__ import annotations
 
-from pathlib import Path
 from typing import Optional
 
 import pandas as pd
@@ -133,5 +132,3 @@ def get_children(loc_id: str) -> list[str]:
     return [canonicalize_loc_id(value) for value in children["loc_id"].tolist()]
 
 
-def clear_admin_hierarchy_cache() -> None:
-    _BASE_GEOMETRY_CACHE.clear()

@@ -65,24 +65,6 @@ SITE_URL = str(_APP.get("site_url", "http://localhost:8080"))
 ACCOUNT_URL = f"{SITE_URL}/account"
 
 
-def get_country_dir(iso3: str) -> Path:
-    return COUNTRIES_DIR / iso3.upper()
-
-
-def get_country_index(iso3: str) -> Path:
-    return get_country_dir(iso3) / "index.json"
-
-
-def get_country_geometry_dir(iso3: str) -> Path:
-    return COUNTRY_GEOMETRY_DIR / iso3.upper()
-
-
-def get_dataset_path(scope: str, dataset: str, filename: str = "events.parquet") -> Path:
-    if scope.lower() == "global":
-        return GLOBAL_DIR / dataset / filename
-    return COUNTRIES_DIR / scope.upper() / dataset / filename
-
-
 def get_geometry_path(geometry_type: str) -> Path:
     return GEOMETRY_DIR / f"{geometry_type}.parquet"
 

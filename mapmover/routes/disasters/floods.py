@@ -4,8 +4,14 @@ from fastapi import APIRouter
 
 from mapmover.disaster_filters import apply_location_filters, get_default_min_year
 from mapmover.duckdb_helpers import (
-    duckdb_available, is_cloud_mode, is_default_preload_range, make_cache_key, make_preload_cache_key, parquet_available,
-    resolve_flood_events_path, select_filtered_event_rows, select_filtered_event_rows_cached,
+    duckdb_available,
+    is_default_preload_range,
+    make_cache_key,
+    make_preload_cache_key,
+    parquet_available,
+    resolve_flood_events_path,
+    select_filtered_event_rows,
+    select_filtered_event_rows_cached,
 )
 from mapmover.logging_analytics import logger
 from mapmover.paths import GLOBAL_DIR

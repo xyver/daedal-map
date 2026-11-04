@@ -8,7 +8,6 @@ from pathlib import Path
 from typing import Any
 import re
 
-import pandas as pd
 
 from .data_loading import get_source_path, load_catalog, load_source_metadata
 from .catalog_cache_policy import control_catalog_cache_epoch
@@ -1215,20 +1214,6 @@ def resolve_effective_time_spec(spec: ApiSourceSpec, time_filter: dict[str, Any]
         return spec
 
     return replace(spec, time_field="timestamp", time_granularity="timestamp")
-
-
-def get_pack_source_ids(pack_id: str) -> list[str]:
-    normalized_pack_id = str(pack_id or "").strip()
-    if not normalized_pack_id:
-        return []
-    catalog = load_catalog()
-    source_ids = []
-    for source in catalog.get("sources", []):
-        if str(source.get("pack_id") or "").strip() == normalized_pack_id:
-            source_id = str(source.get("source_id") or "").strip()
-            if source_id and source_id != "world_factbook_overlap":
-                source_ids.append(source_id)
-    return sorted(set(source_ids))
 
 
 def _get_mcp_pack_source_ids(pack_id: str) -> list[str]:

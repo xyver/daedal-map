@@ -152,14 +152,6 @@ def _artifact_source_ids(artifacts: list[dict] | None) -> list[str]:
     return resolved
 
 
-def _artifacts_match_saved_corpus(artifacts: list[dict] | None, saved_corpus: dict | None) -> bool:
-    expected = set(_expected_saved_corpus_source_ids(saved_corpus))
-    if not expected:
-        return True
-    actual = set(_artifact_source_ids(artifacts))
-    return actual == expected
-
-
 def _annotate_manifest_saved_corpus_state(manifest: dict) -> dict:
     if not isinstance(manifest, dict):
         return manifest
@@ -1011,29 +1003,6 @@ def _restore_saved_corpus_from_published_browser_artifacts(session_id: str, save
         saved_corpus=saved_corpus,
         source_snapshots=_published_browser_install_source_snapshots(saved_corpus),
     )
-
-
-def _decode_browser_source_artifact_payloads(source_artifacts: list[dict] | None) -> list[dict]:
-    decoded_snapshots: list[dict] = []
-    for artifact_entry in source_artifacts or []:
-        if not isinstance(artifact_entry, dict):
-            continue
-        payload = artifact_entry.get("payload")
-        if isinstance(payload, memoryview):
-            payload = payload.tobytes()
-        elif isinstance(payload, bytearray):
-            payload = bytes(payload)
-        if not isinstance(payload, (bytes, bytearray)):
-            raise ValueError("Browser source artifact payload must be binary")
-        try:
-            json_bytes = gzip.decompress(bytes(payload))
-            decoded_snapshot = json.loads(json_bytes.decode("utf-8"))
-        except Exception as exc:
-            raise ValueError(f"Could not decode browser source artifact payload: {exc}") from exc
-        if not isinstance(decoded_snapshot, dict):
-            raise ValueError("Decoded browser source artifact payload is invalid")
-        decoded_snapshots.append(decoded_snapshot)
-    return decoded_snapshots
 
 
 def _focus_entities_from_coverage(coverage: dict) -> tuple[int | None, list[str]]:

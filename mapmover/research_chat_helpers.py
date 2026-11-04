@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import json
-from mapmover.logging_analytics import logger
 
 
 PROMPT_ARTIFACT_WINDOW = 64

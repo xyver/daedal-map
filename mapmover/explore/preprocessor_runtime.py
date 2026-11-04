@@ -60,9 +60,7 @@ from ..runtime.preprocessor_runtime import build_preprocessor_signal_bundle
 from ..runtime.preprocessor_context_runtime import (
     format_filter_description,
     get_countries_in_viewport,
-    get_relevant_sources_with_metrics,
     get_sorted_location_names,
-    load_country_index,
     load_parquet_names,
 )
 

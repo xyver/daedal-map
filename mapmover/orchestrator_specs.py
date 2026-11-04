@@ -98,15 +98,3 @@ ORCHESTRATOR_SPECS = {
 }
 
 
-def get_orchestrator_spec(lane_id: str) -> OrchestratorSpec:
-    """Return the declared spec for one lane."""
-    key = str(lane_id or "").strip().lower()
-    try:
-        return ORCHESTRATOR_SPECS[key]
-    except KeyError as exc:
-        raise KeyError(f"Unknown orchestrator lane: {lane_id}") from exc
-
-
-def list_orchestrator_specs() -> dict[str, OrchestratorSpec]:
-    """Return the full orchestrator spec registry."""
-    return dict(ORCHESTRATOR_SPECS)

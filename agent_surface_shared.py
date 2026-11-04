@@ -136,10 +136,6 @@ def example_free_pack_ids(limit: int = 4) -> tuple[str, ...]:
     return free_pack_ids()[:limit]
 
 
-def example_paid_pack_ids(limit: int = 2) -> tuple[str, ...]:
-    return paid_pack_ids()[:limit]
-
-
 def example_facade_ids(limit: int = 6) -> tuple[str, ...]:
     return facade_pack_ids()[:limit]
 
@@ -149,10 +145,6 @@ def _code_list(items, *, prefix: str = "", conjunction: str = "or") -> str:
     if len(quoted) <= 1:
         return "".join(quoted)
     return ", ".join(quoted[:-1]) + f", {conjunction} {quoted[-1]}"
-
-
-def current_pack_code_bullets() -> str:
-    return "\n".join(f"- `{pack_id}`" for pack_id in current_pack_ids())
 
 
 def facade_link_bullets(app_origin: str) -> str:

@@ -73,10 +73,6 @@ def get_artifact_token_record(request: Request) -> ArtifactTokenRecord | None:
     return match_artifact_token(artifact_bearer_token(request))
 
 
-def artifact_lane_requires_token(lane: str) -> bool:
-    return str(lane or "").strip().lower() in TOKEN_ARTIFACT_LANES
-
-
 def artifact_lane_is_public(lane: str) -> bool:
     return str(lane or "").strip().lower() == PUBLIC_ARTIFACT_LANE
 

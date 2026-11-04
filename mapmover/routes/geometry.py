@@ -42,14 +42,6 @@ from mapmover.geometry_handlers import (
 )
 from mapmover.paths import COUNTRIES_DIR
 from mapmover.routes.disasters.helpers import msgpack_error, msgpack_response
-from mapmover.runtime.reference_exchange import (
-    convert_reference,
-    get_geometry_reference,
-    list_reference_systems,
-    loc_id_references,
-    resolve_reference,
-)
-from mapmover.runtime.geography_relationships import compare_geographies
 
 
 router = APIRouter()
@@ -849,24 +841,5 @@ async def resolve_points_json_endpoint(req: Request):
         logger.warning(f"Point lookup batch analytics failed: {exc}")
 
     return JSONResponse(payload, status_code=status_code, headers=response_headers)
-
-
-def _internal_json_allowed(req: Request):
-    _context, error = _require_local_or_admin(req)
-    if error:
-        status_code = getattr(error, "status_code", 403) or 403
-        message = "Unauthorized" if status_code == 401 else "Forbidden"
-        return JSONResponse({"ok": False, "error": message}, status_code=status_code)
-    return error
-
-
-async def _json_body(req: Request) -> tuple[dict, JSONResponse | None]:
-    try:
-        body = await req.json()
-    except Exception:
-        return {}, JSONResponse({"ok": False, "error": "Invalid JSON request body"}, status_code=400)
-    if not isinstance(body, dict):
-        return {}, JSONResponse({"ok": False, "error": "JSON request body must be an object"}, status_code=400)
-    return body, None
 
 

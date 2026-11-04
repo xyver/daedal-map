@@ -140,7 +140,6 @@ from .order_validation import (
     validate_execution_items as validate_execution_items_impl,
 )
 from .execution_normalization import (
-    coerce_date_year as coerce_date_year_impl,
     coerce_year as coerce_year_impl,
     extract_date_window as extract_date_window_impl,
     normalize_geo_level as normalize_geo_level_impl,

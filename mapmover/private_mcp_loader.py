@@ -15,12 +15,6 @@ _PROVIDER_CACHE: dict[str, ModuleType] = {}
 _SCAN_COMPLETE = False
 
 
-def clear_private_mcp_provider_cache() -> None:
-    global _SCAN_COMPLETE
-    _PROVIDER_CACHE.clear()
-    _SCAN_COMPLETE = False
-
-
 def get_private_mcp_provider(provider_slug: str) -> ModuleType | None:
     _scan_private_mcp_bundle_roots()
     return _PROVIDER_CACHE.get(str(provider_slug or "").strip().lower())

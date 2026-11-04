@@ -45,11 +45,9 @@ from .catalog_cache_policy import (
 )
 from .pack_state import build_active_catalog
 from pack_registry_shared import pack_profile, pack_routing_hints
-from .paths import CATALOG_PATH, COUNTRIES_DIR, DATA_ROOT, GEOMETRY_DIR, WIP_CATALOG_PATH
-from .duckdb_helpers import select_rows
+from .paths import CATALOG_PATH, DATA_ROOT, WIP_CATALOG_PATH
 from .request_risk_gate import block_gate, safe_gate
-from .runtime.geometry_loader import resolve_country_geometry_source
-from .runtime_config import force_remote_data_reads, get_data_plane_mode, get_runtime_config
+from .runtime_config import force_remote_data_reads, get_data_plane_mode
 
 logger = logging.getLogger("mapmover")
 
@@ -209,11 +207,6 @@ def _hydrate_api_guide_payload(payload: dict | None) -> dict:
     return hydrated
 
 
-def get_data_folder():
-    """Get the data folder path (resolved via paths.py)."""
-    return DATA_ROOT
-
-
 def get_catalog_path():
     """Get the catalog.json path (resolved via paths.py)."""
     return CATALOG_PATH
@@ -260,11 +253,6 @@ def _agent_catalog_output_root() -> Path:
     if configured:
         return Path(configured)
     return Path(__file__).resolve().parents[2] / "agent_catalog" / "output"
-
-
-def _api_catalog_output_root() -> Path:
-    """Compatibility alias for older tests and local overrides."""
-    return _agent_catalog_output_root()
 
 
 def _load_json_from_runtime_or_s3(relative_path: str, *, use_agent_prefix: bool = False, use_api_prefix: bool = False) -> dict | None:
@@ -1083,36 +1071,6 @@ def load_source_reference(source_id: str):
         return None
 
 
-def get_source_by_topic(topic: str):
-    """
-    Find sources that match a topic keyword.
-
-    Args:
-        topic: Topic to search for (e.g., 'co2', 'population', 'health')
-
-    Returns:
-        list: Matching source entries from catalog
-    """
-    global data_catalog
-    topic_lower = topic.lower()
-
-    matches = []
-    for source in data_catalog.get("sources", []):
-        # Check topic_tags
-        if any(topic_lower in tag.lower() for tag in source.get("topic_tags", [])):
-            matches.append(source)
-            continue
-        # Check keywords
-        if any(topic_lower in kw.lower() for kw in source.get("keywords", [])):
-            matches.append(source)
-            continue
-        # Check source_id
-        if topic_lower in source.get("source_id", "").lower():
-            matches.append(source)
-
-    return matches
-
-
 def initialize_catalog():
     """
     Initialize the data catalog by loading catalog.json.
@@ -1193,51 +1151,6 @@ def clear_catalog_cache():
     _full_catalog_cache_time = 0.0
     _full_catalog_missing_time = 0.0
     logger.info("Catalog caches cleared")
-
-
-def get_geometry_folder():
-    """Get the geometry folder path (resolved via paths.py)."""
-    return GEOMETRY_DIR
-
-
-def get_countries_folder():
-    """Get the countries folder path (resolved via paths.py)."""
-    return COUNTRIES_DIR
-
-
-def load_geometry_for_country(iso3: str):
-    """
-    Load geometry through the canonical country-to-global-baseline order:
-    1. released country authority spine
-    2. admitted country geometry bank
-    3. crosswalk into the geoBoundaries global baseline
-    4. the geoBoundaries global baseline directly
-
-    Returns:
-        tuple: (GeoDataFrame, crosswalk_dict or None)
-    """
-    import pandas as pd
-
-    resolved = resolve_country_geometry_source(iso3)
-    parquet_file = resolved["parquet_file"]
-    crosswalk = resolved["crosswalk"]
-    source_kind = resolved["source_kind"]
-
-    if crosswalk:
-        logger.debug(f"Loaded crosswalk for {iso3}: {len(crosswalk.get('mappings', {}))} mappings")
-
-    if parquet_file is not None:
-        try:
-            gdf = select_rows(parquet_file)
-            if gdf.empty:
-                gdf = pd.read_parquet(parquet_file)
-            logger.debug(f"Loaded {len(gdf)} features from {source_kind} geometry {parquet_file}")
-            return gdf, crosswalk
-        except Exception as e:
-            logger.warning(f"Error loading {parquet_file}: {e}")
-
-    logger.warning(f"No geometry found for {iso3}")
-    return None, crosswalk
 
 
 def fetch_geometries_by_loc_ids(loc_ids: list) -> dict:

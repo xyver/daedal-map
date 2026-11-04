@@ -20,7 +20,6 @@ from shapely import from_wkb
 from shapely.geometry import mapping
 
 from .duckdb_helpers import is_cloud_mode, parquet_columns, path_to_uri, run_df
-from .orchestrator_specs import list_orchestrator_specs
 from .paths import COUNTRIES_DIR, COUNTRY_GEOMETRY_DIR, DATA_ROOT, GEOMETRY_DIR
 from .runtime.explainer_response import build_explainer_response, looks_like_explainer_question
 from .runtime.geometry_storage_layout import (
@@ -192,11 +191,6 @@ def load_reference_dict(relative_path: str | Path) -> dict | None:
 def get_foundation_helper_registry() -> dict[str, Any]:
     """Return the declared runtime-owned helper assets."""
     return FOUNDATION_HELPER_REGISTRY
-
-
-def load_orchestrator_specs() -> dict[str, Any]:
-    """Return the shared orchestrator spec registry."""
-    return list_orchestrator_specs()
 
 
 def load_runtime_result_cap_helpers() -> dict[str, Any]:

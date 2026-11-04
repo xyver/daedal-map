@@ -92,11 +92,6 @@ def get_default_min_year(disaster_type: str, fallback: int = 2000) -> int:
     return meta.get("default_min_year", fallback)
 
 
-def get_all_disaster_metadata() -> dict:
-    """Get metadata for all disaster types."""
-    return _load_metadata()
-
-
 def apply_location_filters(
     df: pd.DataFrame,
     disaster_type: str,
@@ -178,45 +173,3 @@ def get_affected_event_ids(
         return set()
 
 
-def get_events_for_location(
-    disaster_type: str,
-    loc_id: str,
-    include_children: bool = True
-) -> dict:
-    """
-    Get summary of disaster events for a location.
-
-    Args:
-        disaster_type: Type of disaster
-        loc_id: Location ID (e.g., "USA-CA" or "USA-CA-037")
-        include_children: If True, includes events affecting child regions
-
-    Returns:
-        Dict with event counts and sample event IDs
-    """
-    loc_id = translate_loc_id_to_geometry_id(loc_id)
-    areas_path = _resolve_event_areas_path(disaster_type, loc_id)
-    if not parquet_available(areas_path):
-        return {"count": 0, "event_ids": []}
-
-    try:
-        affected_events = set(select_distinct_event_ids(
-            areas_path,
-            loc_id,
-            exact=not include_children,
-            limit=100,
-        ))
-        if not affected_events and areas_path.exists():
-            areas_df = pd.read_parquet(areas_path)
-            if include_children:
-                mask = areas_df['affected_loc_id'].str.startswith(loc_id, na=False)
-            else:
-                mask = areas_df['affected_loc_id'] == loc_id
-            affected_events = areas_df[mask]['event_id'].unique()
-
-        return {
-            "count": len(affected_events),
-            "event_ids": list(affected_events[:100])  # Limit sample
-        }
-    except Exception:
-        return {"count": 0, "event_ids": []}

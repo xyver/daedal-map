@@ -1,7 +1,6 @@
 """Historical NWS alert frames for WIP review and published Explore playback."""
 from functools import lru_cache
 import json
-from pathlib import Path
 import re
 
 import pandas as pd
@@ -117,66 +116,6 @@ def _events_active_at(moment: pd.Timestamp) -> pd.DataFrame:
         )
     df = _load_events()
     return df[(df["_start_at"] <= moment) & (df["_end_at"] > moment)].copy()
-
-
-def _load_v2_events() -> pd.DataFrame:
-    """Keep the isolated lifecycle-v2 event index resident for local testing."""
-    global _v2_events_df
-    if _v2_events_df is None:
-        _v2_events_df = pd.read_parquet(V2_EVENTS)
-        _v2_events_df["_start_at"] = pd.to_datetime(_v2_events_df["start_time"], utc=True, errors="coerce")
-        _v2_events_df["_end_at"] = pd.to_datetime(_v2_events_df["end_time"], utc=True, errors="coerce")
-    return _v2_events_df
-
-
-def _history_payload_for(
-    df: pd.DataFrame,
-    cache: dict[tuple[int, int], dict],
-    start_year: int,
-    end_year: int,
-    summary_only: bool,
-) -> dict:
-    """Build a compact NWS playback payload for either source generation."""
-    cache_key = (start_year, end_year)
-    if cache_key not in cache:
-        range_start = pd.Timestamp(f"{start_year}-01-01T00:00:00Z")
-        range_end = pd.Timestamp(f"{end_year + 1}-01-01T00:00:00Z")
-        frame = df[
-            (df["_start_at"] < range_end)
-            & (df["_end_at"] >= range_start)
-            & (df["_end_at"] > df["_start_at"])
-        ]
-        needed = sorted({loc for value in frame.get("affected_loc_ids", []) for loc in str(value or "").split("|") if loc})
-        county = get_selection_geometries(needed) if needed else {"features": []}
-        counties = {
-            str((feature.get("properties") or {}).get("loc_id")): feature.get("geometry")
-            for feature in county.get("features", [])
-            if (feature.get("properties") or {}).get("loc_id") and feature.get("geometry")
-        }
-        events = []
-        for row in frame.to_dict("records"):
-            starts_at, ends_at = row.get("_start_at"), row.get("_end_at")
-            if pd.isna(starts_at) or pd.isna(ends_at):
-                continue
-            raw_geometry = row.get("native_geometry_geojson")
-            events.append({
-                "id": str(row.get("event_id") or ""),
-                "start": int(starts_at.timestamp() * 1000),
-                "end": int(ends_at.timestamp() * 1000),
-                "point": [float(row["longitude"]), float(row["latitude"])],
-                "geometry": json.loads(raw_geometry) if raw_geometry else None,
-                "county_ids": [loc for loc in str(row.get("affected_loc_ids") or "").split("|") if loc],
-                "properties": _event_properties(row),
-            })
-        cache[cache_key] = {
-            "events": events, "counties": counties,
-            "start": int(range_start.timestamp() * 1000),
-            "end": int((range_end - pd.Timedelta(milliseconds=1)).timestamp() * 1000),
-        }
-    payload = cache[cache_key]
-    if summary_only:
-        return {"event_count": int(len(payload.get("events") or [])), "start": payload["start"], "end": payload["end"]}
-    return payload
 
 
 def _event_properties(row: dict) -> dict:

@@ -11,12 +11,7 @@ from shapely.strtree import STRtree
 
 from ..foundation_helpers import load_reference_json
 from .admin_hierarchy import infer_admin_level_from_loc_id
-from .geography_reference import (
-    classify_loc_id_family,
-    derive_eurostat_geo_level,
-    is_eez_loc_id,
-    is_water_body_loc_id,
-)
+from .geography_reference import classify_loc_id_family, derive_eurostat_geo_level
 
 _WATER_BODY_CODES_CACHE: dict[str, str] | None = None
 

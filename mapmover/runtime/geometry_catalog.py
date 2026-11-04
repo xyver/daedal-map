@@ -11,7 +11,6 @@ import json
 import re
 from fnmatch import fnmatchcase
 from functools import lru_cache
-from pathlib import Path
 from typing import Any, Callable
 
 from ..paths import GEOMETRY_DIR

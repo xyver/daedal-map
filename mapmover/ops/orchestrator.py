@@ -6,7 +6,6 @@ from mapmover.ops_prompt import build_ops_system_prompt
 from mapmover.ops_orchestrator_runtime import run_ops_chat
 from mapmover.ops_watch_runtime import preload_ops_watch_scope
 from mapmover.orchestrator_specs import OPS_ORCHESTRATOR_SPEC, OrchestratorSpec
-from mapmover.progress_bus import ProgressEvent
 from mapmover.runtime.orchestrator_base import BaseOrchestrator
 
 

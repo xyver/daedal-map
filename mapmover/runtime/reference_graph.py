@@ -20,7 +20,6 @@ from typing import Any, Callable
 
 from ..duckdb_helpers import is_cloud_mode, lease_query_connection, parquet_columns, path_to_uri, select_rows
 from ..paths import DATA_ROOT
-from ..runtime_config import get_runtime_config
 from .published_artifacts import read_artifact_bytes, read_artifact_json, relative_data_path
 from .geometry_catalog import load_geometry_catalog
 from .geometry_storage_layout import (
@@ -381,12 +380,6 @@ def global_reference_graph_root() -> Path | None:
     return root
 
 
-def graph_root_for_loc_id(loc_id: str | None) -> Path | None:
-    """Pick the graph owning a loc_id, using its country prefix."""
-    roots = graph_roots_for_loc_id(loc_id)
-    return roots[0] if roots else None
-
-
 def graph_roots_for_loc_id(loc_id: str | None) -> list[Path]:
     """Select the owning country graph, or the global graph for unknown IDs."""
     prefix = str(loc_id or "").split("-", 1)[0].strip().upper()
@@ -669,15 +662,6 @@ def _table_source_for_roots(
         return ""
     joined = ", ".join(f"'{path}'" for path in paths)
     return f"[{joined}]"
-
-
-def _identity_columns(loc_id: str | None = None) -> str:
-    """Select the stable identity surface even when every partition omits a field."""
-    roots = graph_roots_for_loc_id(loc_id) if loc_id else [
-        *reference_graph_roots().values(),
-        *([global_reference_graph_root()] if global_reference_graph_root() else []),
-    ]
-    return _identity_columns_for_roots(roots)
 
 
 def _identity_columns_for_roots(

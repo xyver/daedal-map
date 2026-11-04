@@ -1,17 +1,19 @@
 """Volcano and eruption disaster endpoints."""
 
 from fastapi import APIRouter
-from fastapi.responses import JSONResponse
 import pandas as pd
 
 from mapmover.disaster_filters import apply_location_filters
 from mapmover.data_loading import get_source_path
 from mapmover.duckdb_helpers import (
-    duckdb_available, make_cache_key, parquet_available,
-    is_default_preload_range, make_preload_cache_key,
-    select_filtered_event_rows, select_filtered_event_rows_cached, select_rows,
+    duckdb_available,
+    make_cache_key,
+    parquet_available,
+    is_default_preload_range,
+    make_preload_cache_key,
+    select_filtered_event_rows,
+    select_filtered_event_rows_cached,
 )
-from mapmover.live_volcano_smithsonian import fetch_live_volcanoes
 from mapmover.logging_analytics import logger
 from mapmover.paths import GLOBAL_DIR
 
@@ -61,18 +63,6 @@ def get_eruption_property_builders():
         "loc_id": lambda r: r.get("loc_id", ""),
         "latitude": lambda r: safe_float(r, "latitude"),
         "longitude": lambda r: safe_float(r, "longitude"),
-    }
-
-
-def get_volcano_catalog_property_builders():
-    """Return property builders dict for volcano catalog (not eruption events)."""
-    return {
-        "volcano_id": lambda r: r.get("volcano_id", ""),
-        "volcano_name": lambda r: r.get("volcano_name", ""),
-        "VEI": lambda r: safe_int(r, "last_known_VEI"),
-        "eruption_count": lambda r: safe_int(r, "eruption_count", 0),
-        "last_eruption_year": lambda r: safe_int(r, "last_eruption_year"),
-        "loc_id": lambda r: r.get("loc_id", ""),
     }
 
 

@@ -23,17 +23,7 @@ from access_policy_shared import free_facade_data_row_limit, resolve_effective_a
 from mcp_surface_shared import MARINE_POINT_FAMILIES, build_mcp_instructions, build_tool_definitions
 from mcp_data_contract_shared import normalize_data_tool_error
 from mcp_tool_help_shared import topic_help_payload, tool_help_payload
-from mcp_discovery_shared import (
-    APP_ORIGIN,
-    CATALOG_DOWNLOADS,
-    catalog_download_payload,
-    compact_catalog_payload,
-    compact_pack_detail,
-    filter_data_catalog_payload,
-    full_catalog_payload,
-    mcp_full_pack_detail,
-    pack_download_payload,
-)
+from mcp_discovery_shared import CATALOG_DOWNLOADS, mcp_full_pack_detail
 from mcp_runtime_shared import jsonrpc_error_envelope, jsonrpc_result_envelope, mcp_tool_error_payload
 from pack_registry_shared import (
     pack_mcp_server_profile,
@@ -41,7 +31,6 @@ from pack_registry_shared import (
     pack_tool_allowlists,
     published_pack_ids,
     tool_family_alias_ids,
-    tool_family_catalog_entry,
     tool_family_ids,
 )
 from mapmover.data_loading import load_api_catalog, load_api_pack_detail
@@ -81,11 +70,7 @@ from tool_access_shared import (
     tool_effective_rate_limit,
     tool_family as _tool_family,
     tool_profile,
-    tool_inline_item_limit,
-    tool_free_item_limit,
     tool_is_paid_bulk,
-    tool_legacy_limit_env,
-    tool_paid_item_limit,
     tool_payment_required_payload,
     tool_quote,
     tool_sub_limit,
@@ -722,33 +707,6 @@ def _filter_catalog_payload_for_facade(payload: Any, pack_id: str | None) -> Any
                 if isinstance(item, dict) and str(item.get("pack_id") or item.get("id") or "").strip().lower() == normalized
             ]
     return filtered
-
-
-def _augment_catalog_with_tool_families(payload: Any, pack_id: str | None) -> Any:
-    if not isinstance(payload, dict):
-        return payload
-    family_ids = set(tool_family_ids())
-    normalized = _normalize_pack_id(pack_id)
-    if normalized and normalized not in PRODUCT_FACADE_PROFILES:
-        # On a facade, surface that facade's own entry (family or alias); the
-        # umbrella catalog still lists only the canonical tool families.
-        if normalized in family_ids or normalized in set(tool_family_alias_ids()):
-            entries = [tool_family_catalog_entry(normalized)]
-        else:
-            entries = []
-    else:
-        entries = [] if normalized == "data" else [tool_family_catalog_entry(fid) for fid in tool_family_ids()]
-    augmented = dict(payload)
-    augmented["tool_families"] = entries
-    augmented["tool_family_count"] = len(entries)
-    augmented["public_catalogs"] = {
-        "data": dict(CATALOG_DOWNLOADS["data"]),
-        "geometry": {
-            **CATALOG_DOWNLOADS["geometry"],
-            "catalog_path": "geometry/geometry_catalog.json",
-        },
-    }
-    return augmented
 
 
 def _get_data_targets_facade(arguments: dict[str, Any], pack_id: str | None) -> bool:
@@ -3600,15 +3558,6 @@ async def _execute_point_lookup_tool(
         },
     )
     return _jsonrpc_response(_tool_result(result), rpc_request_id)
-
-
-def _parse_children_by_level(value: Any) -> Any:
-    if isinstance(value, str):
-        try:
-            return json.loads(value)
-        except Exception:
-            return value
-    return value
 
 
 @_guard_mcp_execution("get_loc_id_info")

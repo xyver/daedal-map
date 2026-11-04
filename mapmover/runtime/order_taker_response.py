@@ -13,7 +13,6 @@ from mapmover.runtime.order_semantics import (
 from mapmover.runtime.population_resolution import get_source_admin_levels
 from mapmover.runtime.query_intent_primitives import query_prefers_event_source
 from mapmover.runtime.source_hints import (
-    get_hint_alias_terms,
     get_metric_alias_matches,
     get_query_alias_matches,
     get_routing_hints,

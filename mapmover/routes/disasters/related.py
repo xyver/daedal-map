@@ -249,11 +249,6 @@ def _classify_exact_event_identifier(identifier_value: str) -> tuple[list[str], 
     return ["wildfires"], False
 
 
-def _infer_exact_event_pack_hints(identifier_value: str) -> list[str]:
-    hints, _strict = _classify_exact_event_identifier(identifier_value)
-    return hints
-
-
 def _catalog_event_sources_for_pack(pack_id: str) -> list[dict]:
     normalized_pack_id = str(pack_id or "").strip().lower()
     if not normalized_pack_id:

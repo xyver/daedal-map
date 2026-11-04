@@ -24,14 +24,15 @@ from mapmover.duckdb_helpers import (
     select_linked_loc_ids,
     select_linked_values,
 )
-from mapmover.live_earthquake_usgs import fetch_live_earthquakes
 from mapmover.logging_analytics import logger
 from mapmover.paths import GLOBAL_DIR
 
 from .helpers import (
     build_geojson_features,
     ensure_year_column,
+    filter_by_proximity,
     filter_by_time_range,
+    filter_by_time_window,
     msgpack_error,
     msgpack_response,
     safe_float,

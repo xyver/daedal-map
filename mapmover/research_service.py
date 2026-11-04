@@ -96,11 +96,6 @@ def load_url_corpus(
     )
 
 
-def reset_session(session_id: str) -> dict:
-    corpus_registry.clear_session(session_id)
-    return get_manifest(session_id)
-
-
 async def run_turn(
     *,
     session_id: str,

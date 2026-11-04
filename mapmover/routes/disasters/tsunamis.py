@@ -22,10 +22,7 @@ from mapmover.paths import GLOBAL_DIR
 
 from .helpers import (
     build_geojson_features,
-    ensure_year_column,
-    filter_by_proximity,
     filter_by_time_range,
-    filter_by_time_window,
     msgpack_error,
     msgpack_response,
     safe_float,

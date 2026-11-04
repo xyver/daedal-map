@@ -39,10 +39,6 @@ def source_has_metrics(catalog_source: dict | None) -> bool:
     return False
 
 
-def source_geojson_shape(catalog_source: dict | None) -> str:
-    return str((catalog_source or {}).get("geojson_shape") or "").strip().lower()
-
-
 def source_is_location_shape(catalog_source: dict | None) -> bool:
     return source_geometry_kind(catalog_source) == "entity" and source_geometry_subkind(catalog_source) == "point"
 

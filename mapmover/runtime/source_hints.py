@@ -618,11 +618,6 @@ def infer_requested_geo_level_from_query(query: str | None, metadata: dict | Non
     return best_match[1] if best_match else None
 
 
-def normalize_requested_geo_level_for_source(requested_geo_level: str | None, metadata: dict | None) -> str | None:
-    contract = resolve_geo_contract(requested_geo_level, metadata)
-    return contract.source_level_value or contract.runtime_level
-
-
 def get_metric_alias_matches(metadata: dict | None, query: str | None) -> list[tuple[str, str]]:
     routing_hints = get_routing_hints(metadata)
     metric_aliases = routing_hints.get("metric_aliases") or {}
@@ -1165,13 +1160,6 @@ def _query_looks_like_exact_event_reference(query: str) -> bool:
 def _shared_disaster_relationship_reference() -> dict:
     data = load_reference_json("disaster_links.json")
     return data if isinstance(data, dict) else {}
-
-
-def _shared_relationship_language_relationships() -> list[dict]:
-    reference = _shared_disaster_relationship_reference()
-    language_hints = reference.get("relationship_language_hints") or {}
-    relationships = language_hints.get("relationships") or []
-    return relationships if isinstance(relationships, list) else []
 
 
 def _relationship_involves_pack(relationship: dict, pack_id: str) -> bool:

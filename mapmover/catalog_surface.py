@@ -31,10 +31,6 @@ def normalize_catalog_surface(value) -> str:
     return "published"
 
 
-def catalog_file_surface(value) -> str:
-    return "wip" if normalize_catalog_surface(value) == "wip" else "published"
-
-
 def catalog_product_surface(value) -> str | None:
     normalized = normalize_catalog_surface(value)
     if normalized == "wip":

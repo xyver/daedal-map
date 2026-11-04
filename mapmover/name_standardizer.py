@@ -798,19 +798,6 @@ class NameStandardizer:
 
 
 # Convenience function for quick use
-def standardize_country_names(df: pd.DataFrame, column: str) -> pd.DataFrame:
-    """
-    Convenience function to standardize country names in a DataFrame.
-
-    Args:
-        df: DataFrame with country names
-        column: Column name to standardize
-
-    Returns:
-        DataFrame with standardized names
-    """
-    standardizer = NameStandardizer()
-    return standardizer.standardize_country_column(df, column)
 
 
 if __name__ == "__main__":

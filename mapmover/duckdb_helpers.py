@@ -14,9 +14,9 @@ import os
 import threading
 import queue
 import time
-from datetime import datetime, timedelta, timezone
+from datetime import datetime, timezone
 from pathlib import Path
-from typing import Iterable, Optional
+from typing import Iterable
 
 import pandas as pd
 
@@ -498,13 +498,6 @@ def reset_thread_connection_pool() -> int:
     return generation
 
 
-def _make_connection():
-    """Backward-compatible close-safe accessor used by debug endpoints."""
-    if duckdb is None:
-        return None
-    return lease_query_connection()
-
-
 # ---------------------------------------------------------------------------
 # Core query runners
 # ---------------------------------------------------------------------------
@@ -705,46 +698,6 @@ def quote_ident(name: str) -> str:
 # ---------------------------------------------------------------------------
 # Path resolution
 # ---------------------------------------------------------------------------
-
-def resolve_event_parquet_path(source_dir: Path, event_file_key: str = "events") -> tuple[Path, dict]:
-    meta_path = source_dir / "metadata.json"
-    with open(meta_path, encoding="utf-8") as f:
-        metadata = json.load(f)
-
-    files_section = metadata.get("files")
-    files_info = files_section if isinstance(files_section, dict) else {}
-    file_info = files_info.get(event_file_key)
-    if not isinstance(file_info, dict):
-        file_info = None
-
-    if not file_info:
-        fallback_names = [
-            f"{event_file_key}.parquet",
-            "events.parquet",
-            "fires.parquet",
-            "positions.parquet",
-            "storms.parquet",
-        ]
-        for name in fallback_names:
-            candidate = source_dir / name
-            if is_cloud_mode() or candidate.exists():
-                return candidate, metadata
-        if not is_cloud_mode():
-            parquet_candidates = sorted(source_dir.glob("*.parquet"))
-            for candidate in parquet_candidates:
-                if candidate.name in ("all_countries.parquet", "all_regions.parquet"):
-                    continue
-                return candidate, metadata
-        raise ValueError(f"No event file '{event_file_key}' found in {source_dir}")
-
-    filename = file_info.get("name") or file_info.get("filename")
-    if not filename:
-        raise ValueError(f"No filename specified for '{event_file_key}' in {source_dir}")
-
-    parquet_path = source_dir / filename
-    if not is_cloud_mode() and not parquet_path.exists():
-        raise ValueError(f"Event file not found: {parquet_path}")
-    return parquet_path, metadata
 
 
 # ---------------------------------------------------------------------------
@@ -1483,28 +1436,6 @@ def select_filtered_event_rows_cached(
 # http metadata cache and our in-memory DataFrame cache are both populated
 # before the first user request arrives.
 # ---------------------------------------------------------------------------
-
-def _prewarm_source(source_id: str, parquet_path: Path, min_year_filter: dict | None) -> None:
-    """Run the default query for one source and populate the cache."""
-    import logging
-    log = logging.getLogger(__name__)
-    if not parquet_available(parquet_path):
-        return
-    cache_key = f"{source_id}:default:{min_year_filter}"
-    if cache_get(cache_key) is not None:
-        return  # already warm
-    try:
-        t0 = time.monotonic()
-        df = select_filtered_event_rows(
-            parquet_path,
-            min_value_filters=min_year_filter,
-        )
-        elapsed = time.monotonic() - t0
-        if not df.empty:
-            cache_set(cache_key, df)
-        log.info("prewarm %s: %d rows in %.1fs", source_id, len(df), elapsed)
-    except Exception as exc:
-        log.warning("prewarm %s failed: %s", source_id, exc)
 
 
 def prewarm_disaster_sources(global_dir: Path) -> None:

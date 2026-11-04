@@ -192,22 +192,6 @@ def semantic_query_text(query: str) -> str:
     return text.strip().lower()
 
 
-def query_requests_recent_events(query: str) -> bool:
-    query_lower = semantic_query_text(query)
-    if not query_lower:
-        return False
-    return any(pattern in query_lower for pattern in RECENT_EVENT_PATTERNS)
-
-
-def query_requests_single_latest_event(query: str) -> bool:
-    query_lower = semantic_query_text(query)
-    if not query_lower:
-        return False
-    if not any(pattern in query_lower for pattern in ("most recent", "latest", "newest")):
-        return False
-    return not any(pattern in query_lower for pattern in ("top ", "show me 10", "show 10", "ten most recent"))
-
-
 def query_has_time_window(query: str) -> bool:
     query_lower = semantic_query_text(query)
     if not query_lower:
@@ -267,18 +251,6 @@ def query_prefers_event_source(query: str) -> bool:
     if has_historical_year and has_historical_impact and not has_aggregate_only:
         return True
     return has_event_adjective and not has_aggregate_only
-
-
-def query_signals_event_vs_aggregate(query: str) -> tuple[bool, bool]:
-    query_lower = semantic_query_text(query)
-    if not query_lower:
-        return False, False
-    wants_events = any(pattern in query_lower for pattern in EVENT_DISPLAY_PATTERNS)
-    wants_aggregate = any(pattern in query_lower for pattern in AGGREGATE_PATTERNS)
-    if query_requests_event_window(query_lower):
-        wants_events = True
-        wants_aggregate = False
-    return wants_events, wants_aggregate
 
 
 def query_prefers_event_retry(query: str) -> bool:

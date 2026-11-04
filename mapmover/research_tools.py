@@ -787,13 +787,6 @@ def _feature_lookup_from_result(result: dict) -> dict[str, dict]:
     return lookup
 
 
-def _normalize_limit(value) -> int:
-    try:
-        return max(1, min(int(value), 1000))
-    except Exception:
-        return 25
-
-
 def _normalize_optional_limit(value, *, maximum: int | None = None) -> int | None:
     if value is None or value == "":
         return None

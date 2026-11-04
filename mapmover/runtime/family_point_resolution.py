@@ -122,13 +122,6 @@ def family_artifacts(country: str) -> dict[str, dict[str, Any]]:
     return grouped
 
 
-def shape_backed_family_ids(country: str) -> set[str]:
-    return {
-        family for family, card in family_artifacts(country).items()
-        if card.get("predicate_paths") and card.get("exact_paths")
-    }
-
-
 def _public_match(row: dict[str, Any]) -> dict[str, Any]:
     return {
         key: row.get(key)

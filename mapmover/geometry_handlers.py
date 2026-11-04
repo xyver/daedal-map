@@ -32,7 +32,7 @@ except ImportError:
     def fast_json_loads(s):
         return json.loads(s)
 
-from .paths import COUNTRY_GEOMETRY_DIR, GEOMETRY_DIR, DATA_ROOT, COUNTRIES_DIR
+from .paths import COUNTRY_GEOMETRY_DIR, GEOMETRY_DIR, DATA_ROOT
 from .duckdb_helpers import is_cloud_mode, parquet_columns, select_rows
 from .foundation_helpers import (
     load_country_crosswalk,
@@ -46,7 +46,6 @@ from .runtime.geography_reference import (
     canonicalize_loc_id,
     classify_loc_id_family,
     translate_geometry_id_to_local_id,
-    translate_loc_id_to_geometry_id,
 )
 from .runtime.country_geography import (
     get_country_level_config,
@@ -78,7 +77,7 @@ from .runtime.global_admin0_query import (
 )
 from .runtime.marine_geometry import load_marine_geometry
 from .runtime.reference_geometry_bank import load_reference_graph_geometry
-from .runtime.read_posture import geometry_read_mode, prefer_local_geometry_reads
+from .runtime.read_posture import prefer_local_geometry_reads
 
 logger = logging.getLogger("mapmover")
 
@@ -213,10 +212,6 @@ def _cached_country_admin_frame(iso3: str, admin_level: int):
                 _country_parquet_cache.move_to_end(key)
                 return cached
     return None
-
-
-def _geometry_read_mode() -> str:
-    return geometry_read_mode()
 
 
 def _prefer_local_geometry_reads() -> bool:
@@ -3018,26 +3013,11 @@ def _get_dataset_counts_by_level(loc_id: str) -> dict:
         return {}
 
 
-def _get_dataset_count(loc_id: str) -> int:
-    """
-    Count how many datasets in the catalog cover this location.
-    Uses geographic_coverage.country_codes_all field from catalog.json.
-    """
-    counts = _get_dataset_counts_by_level(loc_id)
-    return sum(counts.values())
-
-
 def _bbox_from_feature_props(props: dict) -> list[float] | None:
     keys = ("bbox_min_lon", "bbox_min_lat", "bbox_max_lon", "bbox_max_lat")
     if all(props.get(key) is not None for key in keys):
         return [props[keys[0]], props[keys[1]], props[keys[2]], props[keys[3]]]
     return None
-
-
-def _get_selection_feature_for_loc_id(loc_id: str) -> dict | None:
-    payload = get_selection_geometries([loc_id])
-    features = (payload or {}).get("features") or []
-    return features[0] if features else None
 
 
 def _get_selection_metadata_for_loc_id(loc_id: str) -> dict | None:
@@ -3185,66 +3165,6 @@ def get_location_infos(
         except Exception as exc:
             info_by_loc_id[loc_id] = {"loc_id": loc_id, "error": str(exc)}
     return [info_by_loc_id[loc_id] for loc_id in requested]
-
-
-def _build_feature_based_location_info(loc_id: str, feature: dict) -> dict:
-    props = feature.get("properties") or {}
-    family = _geometry_family_for_loc_id(loc_id)
-    # Deep local rows live in state-partitioned files, so the normal
-    # country-parquet parent lookup cannot see them.  Resolve this compact
-    # exact-ID ancestor chain for the same human-readable "Part of" context
-    # used by Admin 0–2 popups.
-    ancestor_ids = []
-    current_id = str(props.get("parent_id") or "").strip()
-    while current_id:
-        ancestor_ids.append(current_id)
-        if "-" not in current_id:
-            break
-        current_id = current_id.rsplit("-", 1)[0]
-    ancestor_features = get_selection_geometries(ancestor_ids).get("features", []) if ancestor_ids else []
-    ancestor_names = {
-        str(item.get("properties", {}).get("loc_id") or ""): item.get("properties", {}).get("name")
-        for item in ancestor_features
-    }
-    for parent_id in ancestor_ids:
-        if ancestor_names.get(parent_id):
-            continue
-        # The legacy Admin 1 bridge can translate a local USA state ID to a
-        # GeoBoundaries row, while selection intentionally avoids loading a
-        # full state frame.  Its normal location-info lookup is exact and
-        # gives the same human label without exposing the raw local ID.
-        parent_info = get_location_info(parent_id)
-        if parent_info.get("name"):
-            ancestor_names[parent_id] = parent_info["name"]
-    memberships = [
-        f"Part of: {', '.join(str(ancestor_names.get(parent_id) or parent_id) for parent_id in ancestor_ids)}"
-    ] if ancestor_ids else []
-    result = {
-        "loc_id": props.get("local_loc_id") or loc_id,
-        "name": props.get("name"),
-        "admin_level": props.get("admin_level"),
-        "parent_id": props.get("parent_id"),
-        "family": family,
-        "subtype": props.get("subtype") or props.get("source_native_subtype"),
-        "children_count": props.get("children_count") or 0,
-        "children_by_level": props.get("children_by_level", "{}"),
-        "descendants_count": props.get("descendants_count") or 0,
-        "descendants_by_level": props.get("descendants_by_level", "{}"),
-        "has_children": bool(props.get("children_count")),
-        "memberships": memberships,
-        "dataset_count": 0,
-        "dataset_counts": {},
-        "centroid": {"lon": props.get("centroid_lon"), "lat": props.get("centroid_lat")},
-        "bbox": _bbox_from_feature_props(props),
-        # A successfully materialized selection feature is authoritative even
-        # when its legacy metadata row omitted ``has_polygon``.
-        "has_polygon": bool(feature.get("geometry")) or bool(props.get("has_polygon")),
-        "iso3": props.get("iso_a3"),
-        "land_area": props.get("land_area"),
-        "water_area": props.get("water_area"),
-        "geometry_source": props.get("geometry_source"),
-    }
-    return _append_location_version_metadata(result, props)
 
 
 # Default level names (fallback if conversions.json unavailable)
@@ -3491,36 +3411,6 @@ def load_subcounty_geometry(
             return None
 
 
-def get_states_in_bbox(min_lon: float, min_lat: float, max_lon: float, max_lat: float):
-    """
-    Return state abbreviations whose bounds intersect the query bbox.
-    Uses the USA Display release to find states (admin_level=1).
-    """
-    df = load_country_display_rows("USA", admin_level=1)
-    if df is None or len(df) == 0:
-        return []
-
-    result = []
-    for _, row in df.iterrows():
-        # Check bbox intersection
-        if 'bbox_min_lon' in df.columns:
-            c_min_lon = row.get('bbox_min_lon')
-            c_min_lat = row.get('bbox_min_lat')
-            c_max_lon = row.get('bbox_max_lon')
-            c_max_lat = row.get('bbox_max_lat')
-
-            if pd.notna(c_min_lon) and pd.notna(c_max_lon):
-                if (c_max_lon >= min_lon and c_min_lon <= max_lon and
-                    c_max_lat >= min_lat and c_min_lat <= max_lat):
-                    # Extract state abbrev from loc_id (e.g., "USA-CA" -> "CA")
-                    loc_id = row.get('loc_id', '')
-                    if '-' in loc_id:
-                        state_abbrev = loc_id.split('-')[1]
-                        result.append(state_abbrev)
-
-    return result
-
-
 def _extract_display_name(value):
     """Extract display name from level name value (handles both string and array formats)."""
     if isinstance(value, list) and len(value) > 0:
@@ -3606,89 +3496,6 @@ def _get_parent_hierarchy(df, parent_id: str, iso3: str) -> list:
         current_id = parent_row.iloc[0].get("parent_id")
 
     return names
-
-
-def _load_subcounty_for_viewport(iso3: str, admin_level: int, buffered_bbox: tuple, debug: bool = False):
-    """
-    Load sub-county geometry (levels 3+) from tiered files for a specific country.
-
-    Args:
-        iso3: Country code
-        admin_level: Target admin level (3+)
-        buffered_bbox: (min_lon, min_lat, max_lon, max_lat) with buffer
-        debug: If True, add debug properties
-
-    Returns:
-        List of GeoJSON features
-    """
-    all_features = []
-    logger.info(f"Loading subcounty geometry for {iso3} level {admin_level}, bbox={buffered_bbox}")
-
-    # Check if this country has sub-county geometry at this level
-    # First try non-partitioned (national file)
-    df = load_subcounty_geometry(iso3, admin_level=admin_level)
-
-    if df is not None and len(df) > 0:
-        # National file exists - filter by bbox
-        logger.info(f"Found national file with {len(df)} features for {iso3} level {admin_level}")
-        df_filtered = _filter_df_by_bbox(df, buffered_bbox)
-        logger.info(f"After bbox filter: {len(df_filtered)} features")
-        geojson = df_to_geojson(df_filtered, polygon_only=True)
-        if debug:
-            for feature in geojson.get("features", []):
-                feature["properties"]["current_admin_level"] = admin_level
-        all_features.extend(geojson.get("features", []))
-
-    else:
-        # Try partitioned files (by state/region)
-        # Get regions that intersect the bbox
-        logger.info(f"No national file for {iso3} level {admin_level}, trying partitioned files")
-        regions = get_regions_in_bbox(iso3, *buffered_bbox)
-        logger.info(f"Regions in bbox: {regions}")
-
-        if regions:
-            for region_code in regions:
-                df = load_subcounty_geometry(
-                    iso3, admin_level=admin_level, state_abbrev=region_code,
-                    bbox=buffered_bbox,
-                )
-                if df is None or len(df) == 0:
-                    logger.debug(f"No data for {iso3}-{region_code} level {admin_level}")
-                    continue
-
-                logger.info(f"Loaded {len(df)} features for {iso3}-{region_code} level {admin_level}")
-                logger.info(f"Viewport query returned {len(df)} features")
-                geojson = df_to_geojson(df, polygon_only=True)
-                if debug:
-                    for feature in geojson.get("features", []):
-                        feature["properties"]["current_admin_level"] = admin_level
-                all_features.extend(geojson.get("features", []))
-        else:
-            logger.warning(f"No regions found in bbox for {iso3}")
-
-    logger.info(f"Total subcounty features for {iso3} level {admin_level}: {len(all_features)}")
-    return all_features
-
-
-def _filter_df_by_bbox(df, buffered_bbox):
-    """Filter DataFrame by bounding box using bbox or centroid columns."""
-    if 'bbox_min_lon' in df.columns:
-        mask = (
-            (df['bbox_max_lon'] >= buffered_bbox[0]) &
-            (df['bbox_min_lon'] <= buffered_bbox[2]) &
-            (df['bbox_max_lat'] >= buffered_bbox[1]) &
-            (df['bbox_min_lat'] <= buffered_bbox[3])
-        )
-        return df[mask]
-    elif 'centroid_lon' in df.columns:
-        mask = (
-            (df['centroid_lon'] >= buffered_bbox[0]) &
-            (df['centroid_lon'] <= buffered_bbox[2]) &
-            (df['centroid_lat'] >= buffered_bbox[1]) &
-            (df['centroid_lat'] <= buffered_bbox[3])
-        )
-        return df[mask]
-    return df
 
 
 _crosswalk_reverse_cache: dict = {}

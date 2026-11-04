@@ -36,13 +36,6 @@ def _coerce_year_token(value: Any) -> int | None:
     return None
 
 
-def metadata_source_year_range(metadata: dict | None) -> tuple[int | None, int | None]:
-    temporal = metadata.get("temporal_coverage") if isinstance(metadata, dict) else {}
-    if not isinstance(temporal, dict):
-        return None, None
-    return _coerce_year_token(temporal.get("start")), _coerce_year_token(temporal.get("end"))
-
-
 def metadata_metric_year_range(metadata: dict | None, metric_id: str | None) -> tuple[int | None, int | None]:
     if not isinstance(metadata, dict) or not metric_id:
         return None, None

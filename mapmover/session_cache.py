@@ -35,9 +35,9 @@ Usage:
 
 import logging
 from datetime import datetime, timedelta
-from typing import Any, Dict, List, Optional, Set
+from typing import Dict, List, Optional
 
-from .cache_signature import CacheSignature, CacheInventory, DataPackage
+from .cache_signature import CacheSignature, CacheInventory
 
 logger = logging.getLogger(__name__)
 

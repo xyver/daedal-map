@@ -163,13 +163,6 @@ def spine_name_table(country: str) -> tuple[pa.Table, int, frozenset[int]] | Non
     return loaded
 
 
-def clear_name_lookup_cache() -> None:
-    with _SPINE_LOCK:
-        _SPINE_CACHE.clear()
-    _place_alias_partitions.cache_clear()
-    name_keys.cache_clear()
-
-
 def _in_scope(loc_id: Any, parent: str | None, anchor: Any = None) -> bool:
     if not parent:
         return True

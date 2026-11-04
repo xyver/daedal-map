@@ -237,12 +237,6 @@ def _collect_items(feeds: "tuple[str, ...]", snapshot_getter: "Callable[[str], d
     return _order_items(items)
 
 
-def build_ticker_items(feeds: "tuple[str, ...] | None" = None) -> "list[dict]":
-    """Aggregate, order, and cap ticker items across the given feeds."""
-    feeds = feeds or ticker_feeds()
-    return _collect_items(feeds, get_cached_live_snapshot)
-
-
 def build_cached_ticker_payload(feeds: "tuple[str, ...] | None" = None) -> dict:
     """Response-cached ticker payload (keyed on the feed snapshots' identity)."""
     feeds = feeds or ticker_feeds()

@@ -422,25 +422,6 @@ def compact_pack_detail(payload: Any, *, catalog: str = "data") -> Any:
     return result
 
 
-def annotate_full_pack_detail(payload: Any, *, catalog: str) -> Any:
-    """Give full data and geometry records the same small response envelope."""
-    if not isinstance(payload, dict):
-        return payload
-    selected_catalog = str(catalog or "data").strip().lower()
-    if selected_catalog not in {"data", "geometry"}:
-        raise ValueError("catalog must be 'data' or 'geometry'")
-    result = dict(payload)
-    pack_id = str(result.get("pack_id") or result.get("id") or "").strip()
-    result.update({
-        "catalog": selected_catalog,
-        "kind": "tool_family" if selected_catalog == "geometry" else "data_pack",
-        "detail": "full",
-        "download_url": f"{APP_ORIGIN}/api/v1/packs/{pack_id}/download" if pack_id else None,
-        "next_step": _data_query_call(payload),
-    })
-    return result
-
-
 def mcp_full_pack_detail(payload: Any, *, catalog: str) -> Any:
     """Return bounded, executable pack metadata without expanding source records."""
     if not isinstance(payload, dict):

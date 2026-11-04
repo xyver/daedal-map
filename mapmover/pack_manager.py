@@ -23,7 +23,6 @@ from .pack_state import (
     materialize_active_data_root,
     save_pack_state,
 )
-from .pack_downloader import stage_pack_artifact
 from .paths import DATA_ROOT, PACKS_ROOT, ensure_dir
 
 
@@ -341,43 +340,3 @@ def install_pack_from_manifest(
     }
 
 
-def install_pack_from_manifest_ref(
-    manifest_ref: str,
-    *,
-    artifact_base_ref: str | None = None,
-    activate: bool = False,
-    replace_existing: bool = True,
-) -> dict:
-    staged = stage_pack_artifact(manifest_ref, artifact_base_ref=artifact_base_ref)
-    installed = install_pack_from_manifest(
-        staged["manifest_path"],
-        activate=activate,
-        replace_existing=replace_existing,
-    )
-    installed["staging"] = staged
-    return installed
-
-
-def uninstall_pack(pack_id: str, full_catalog: dict) -> dict:
-    install_root = PACKS_ROOT / pack_id
-    if install_root.exists():
-        shutil.rmtree(install_root)
-
-    state = load_pack_state()
-    installed_packs = [entry for entry in state.get("installed_packs", []) if entry.get("pack_id") != pack_id]
-    active_pack_ids = [pid for pid in state.get("active_pack_ids", []) if pid != pack_id]
-    state["installed_packs"] = installed_packs
-    state["active_pack_ids"] = active_pack_ids
-    saved_state = save_pack_state(state)
-
-    materialization = None
-    if saved_state.get("catalog_mode") == "managed_packs":
-        materialization = materialize_active_data_root(full_catalog, saved_state)
-
-    return {
-        "pack_id": pack_id,
-        "removed": True,
-        "install_root": str(install_root),
-        "state": saved_state,
-        "materialization": materialization,
-    }

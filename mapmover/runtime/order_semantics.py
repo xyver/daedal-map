@@ -6,7 +6,7 @@ import re
 from mapmover.data_loading import load_catalog
 from mapmover.foundation_helpers import load_reference_json
 from mapmover.paths import DATA_ROOT
-from mapmover.runtime.source_hints import source_geometry_kind, source_geometry_subkind
+from mapmover.runtime.source_hints import source_geometry_kind
 
 EVENT_DISPLAY_PATTERNS = [
     "show me", "show the", "display", "map of", "map the",
@@ -151,10 +151,6 @@ def _source_supports_events(source: dict | None) -> bool:
 
 def _source_geojson_shape(catalog_source: dict | None) -> str:
     return str((catalog_source or {}).get("geojson_shape") or "").strip().lower()
-
-
-def _source_is_location_shape(catalog_source: dict | None) -> bool:
-    return source_geometry_kind(catalog_source) == "entity" and source_geometry_subkind(catalog_source) == "point"
 
 
 def _resolve_aggregate_admin2_dir(source_path: str) -> Path:

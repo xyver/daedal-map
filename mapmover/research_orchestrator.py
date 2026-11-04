@@ -5,7 +5,7 @@ from __future__ import annotations
 import asyncio
 
 from mapmover.orchestrator_specs import OrchestratorSpec, RESEARCH_ORCHESTRATOR_SPEC
-from mapmover.progress_bus import ProgressBus, ProgressEvent
+from mapmover.progress_bus import ProgressBus
 from mapmover.research_lane_runtime import run_research_chat
 from mapmover.research_orchestrator_runtime import (
     apply_research_runtime_result_cap,

@@ -390,10 +390,6 @@ TOOL_ACCESS_REGISTRY: dict[str, dict] = {
 }
 
 
-def tool_ids() -> tuple[str, ...]:
-    return tuple(TOOL_ACCESS_REGISTRY)
-
-
 def tool_profile(tool_name: str) -> dict:
     return TOOL_ACCESS_REGISTRY.get(str(tool_name or "").strip(), {})
 
@@ -797,16 +793,6 @@ def tool_payment_required_payload(
     }
 
 
-def tool_charge_unit(tool_name: str) -> str:
-    """Name of the response field this tool bills on, if it is unit-metered.
-
-    Export and conversion tools bill per charge unit (one per 10 polygons, or
-    per 100 rows) rather than per requested item, because their cost tracks
-    payload produced rather than arguments supplied.
-    """
-    return str(tool_profile(tool_name).get("charge_unit") or "").strip()
-
-
 def tool_inline_item_limit(tool_name: str) -> int | None:
     value = tool_profile(tool_name).get("inline_item_limit")
     return int(value) if isinstance(value, int) else None
@@ -823,10 +809,6 @@ def tool_sub_limit(tool_name: str, sub_key: str) -> dict:
         return {}
     entry = subs.get(str(sub_key or "").strip())
     return entry if isinstance(entry, dict) else {}
-
-
-def free_tool_ids() -> tuple[str, ...]:
-    return tuple(name for name in TOOL_ACCESS_REGISTRY if not tool_is_paid_bulk(name))
 
 
 def paid_bulk_tool_ids() -> tuple[str, ...]:

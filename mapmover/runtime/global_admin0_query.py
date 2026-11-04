@@ -3,7 +3,6 @@ from __future__ import annotations
 
 import logging
 import threading
-from pathlib import Path
 from typing import Any, Iterable
 
 import pandas as pd
