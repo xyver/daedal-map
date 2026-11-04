@@ -3,7 +3,6 @@
  */
 
 import { postMsgpack } from '../utils/fetch.js';
-import { getApiUrl } from '../chat/api.js';
 
 export class ResearchModeToggle {
   static SHOW_CATALOG_SURFACE_CONTROLS = false;
@@ -236,7 +235,7 @@ export class ResearchModeToggle {
   }
 
   async snapshotCorpus() {
-    return await postMsgpack(getApiUrl('/api/research/corpus'), {
+    return await postMsgpack('/api/research/corpus', {
       sessionId: this.getSessionId?.()
     });
   }

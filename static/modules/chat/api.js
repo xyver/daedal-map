@@ -9,24 +9,12 @@ import { postMsgpack } from '../utils/fetch.js';
 import { getAccessToken } from '../auth.js';
 
 /**
- * Get the appropriate API URL, respecting API_BASE_URL if set.
- * @param {string} path - API path (e.g., '/chat', '/chat/stream')
- * @returns {string} Full API URL
- */
-export function getApiUrl(path) {
-  if (typeof API_BASE_URL !== 'undefined' && API_BASE_URL) {
-    return `${API_BASE_URL}${path}`;
-  }
-  return path;
-}
-
-/**
  * Send a chat request via msgpack.
  * @param {Object} payload - Full request payload (query, viewport, history, etc.)
  * @returns {Promise<Object>} Parsed response
  */
 export async function sendChatRequest(payload, path = '/chat') {
-  const url = getApiUrl(path);
+  const url = path;
   return await postMsgpack(url, payload);
 }
 
@@ -38,7 +26,7 @@ export async function sendChatRequest(payload, path = '/chat') {
  * @returns {Promise<Object|null>} Final result object, or null if no result
  */
 export async function sendStreamingRequest(payload, onProgress, path = '/chat/stream') {
-  const url = getApiUrl(path);
+  const url = path;
   const token = getAccessToken();
 
   const response = await fetch(url, {
@@ -143,7 +131,7 @@ export async function sendStreamingRequest(payload, onProgress, path = '/chat/st
  * @returns {Promise<Object>} { queue_id, position }
  */
 export async function queueOrder(items, hints, sessionId) {
-  const url = getApiUrl('/api/orders/queue');
+  const url = '/api/orders/queue';
   return await postMsgpack(url, {
     items,
     hints,
@@ -157,7 +145,7 @@ export async function queueOrder(items, hints, sessionId) {
  * @returns {Promise<Object>} Map of queue_id -> status
  */
 export async function checkOrderStatus(queueIds, sessionId) {
-  const url = getApiUrl('/api/orders/status');
+  const url = '/api/orders/status';
   return await postMsgpack(url, {
     queue_ids: queueIds,
     session_id: sessionId
@@ -170,7 +158,7 @@ export async function checkOrderStatus(queueIds, sessionId) {
  * @returns {Promise<Object>} Response
  */
 export async function cancelOrder(queueId, sessionId) {
-  const url = getApiUrl('/api/orders/cancel');
+  const url = '/api/orders/cancel';
   return await postMsgpack(url, {
     queue_id: queueId,
     session_id: sessionId

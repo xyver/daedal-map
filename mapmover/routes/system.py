@@ -2613,10 +2613,8 @@ def _render_app_shell() -> str:
         ('href="/static/styles/map.css"', "styles/map.css"),
         ('href="/static/styles/chat.css"', "styles/chat.css"),
         ('href="/static/vendor/maplibre-gl/maplibre-gl.css"', "vendor/maplibre-gl/maplibre-gl.css"),
-        ("'/static/vendor/maplibre-gl/maplibre-gl.css'", "vendor/maplibre-gl/maplibre-gl.css"),
         ("'/static/vendor/maplibre-gl/maplibre-gl.js'", "vendor/maplibre-gl/maplibre-gl.js"),
         ("'/static/vendor/msgpack/msgpack.min.js'", "vendor/msgpack/msgpack.min.js"),
-        ("'/static/vendor/supabase/supabase.min.js'", "vendor/supabase/supabase.min.js"),
         ("'/static/modules/app.js'", "modules/app.js"),
         ("'/static/modules/feedback-bubble.js'", "modules/feedback-bubble.js"),
     )

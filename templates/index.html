@@ -67,33 +67,10 @@
   <script src="/static/js/dm-visitor.js"></script>
   <script>
     window.DAEDALMAP_VENDOR = {
-      maplibreCss: '/static/vendor/maplibre-gl/maplibre-gl.css',
       maplibreJs: '/static/vendor/maplibre-gl/maplibre-gl.js',
-      msgpackJs: '/static/vendor/msgpack/msgpack.min.js',
-      supabaseJs: '/static/vendor/supabase/supabase.min.js'
+      msgpackJs: '/static/vendor/msgpack/msgpack.min.js'
     };
 
-    function loadStylesheetWithFallback(primaryHref, fallbackHref) {
-      return new Promise((resolve) => {
-        const link = document.createElement('link');
-        link.rel = 'stylesheet';
-        link.href = primaryHref;
-        link.onload = () => resolve(primaryHref);
-        link.onerror = () => {
-          if (!fallbackHref) {
-            resolve(null);
-            return;
-          }
-          const fallback = document.createElement('link');
-          fallback.rel = 'stylesheet';
-          fallback.href = fallbackHref;
-          fallback.onload = () => resolve(fallbackHref);
-          fallback.onerror = () => resolve(null);
-          document.head.appendChild(fallback);
-        };
-        document.head.appendChild(link);
-      });
-    }
 
     function loadScriptWithFallback(primarySrc, fallbackSrc) {
       return new Promise((resolve) => {
@@ -170,7 +147,7 @@
           ),
           loadScriptWithFallback(
             'https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2',
-            window.DAEDALMAP_VENDOR.supabaseJs
+            null
           )
         ]);
       }

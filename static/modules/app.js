@@ -690,9 +690,7 @@ export const App = {
       geo_level: geoLevel
     }));
 
-    const apiUrl = (typeof API_BASE_URL !== 'undefined' && API_BASE_URL)
-      ? `${API_BASE_URL}/chat`
-      : '/chat';
+    const apiUrl = '/chat';
 
     context.loadingLevels.add(level);
     // In-flight guard: context.loadingLevels/loadingPromises above (pre-

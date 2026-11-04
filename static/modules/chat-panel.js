@@ -2963,9 +2963,7 @@ export const ChatManager = {
      */
   async executeOrder(order, options = {}) {
     const requestMode = options.mode || this.mode || 'explore';
-    const apiUrl = (typeof API_BASE_URL !== 'undefined' && API_BASE_URL)
-      ? `${API_BASE_URL}/chat`
-      : '/chat';
+    const apiUrl = '/chat';
 
     // Check for mixed geometry orders (different source_ids with overlay_type)
     // Split them into separate calls so backend processes each geometry type correctly
@@ -3125,9 +3123,7 @@ export const ChatManager = {
    * @param {Object} order - The order to queue
    */
   async queueOrder(order) {
-    const apiUrl = (typeof API_BASE_URL !== 'undefined' && API_BASE_URL)
-      ? `${API_BASE_URL}/api/orders/queue`
-      : '/api/orders/queue';
+    const apiUrl = '/api/orders/queue';
 
     const data = await postMsgpack(apiUrl, {
       items: order.items,
