@@ -6,10 +6,8 @@ portable, deliberately supplied inputs rather than arbitrary host paths.
 from __future__ import annotations
 
 import json
-import os
 import subprocess
 import sys
-from datetime import datetime, timezone
 from pathlib import Path
 from typing import Literal
 

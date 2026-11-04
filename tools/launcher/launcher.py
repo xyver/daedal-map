@@ -34,7 +34,28 @@ import zipfile
 from dataclasses import dataclass
 from pathlib import Path
 from socket import create_connection
-from tkinter import BOTH, DISABLED, END, LEFT, NORMAL, RIGHT, SINGLE, Y, Button, Canvas, Entry, Frame, Label, Listbox, PhotoImage, Scrollbar, StringVar, Text, Tk, TclError, Toplevel, filedialog
+from tkinter import (
+    BOTH,
+    DISABLED,
+    END,
+    LEFT,
+    NORMAL,
+    RIGHT,
+    Y,
+    Button,
+    Canvas,
+    Entry,
+    Frame,
+    Label,
+    PhotoImage,
+    Scrollbar,
+    StringVar,
+    Text,
+    Tk,
+    TclError,
+    Toplevel,
+    filedialog,
+)
 
 try:
     from tkinterdnd2 import DND_FILES, TkinterDnD
@@ -137,13 +158,6 @@ REMOTE_STATUS_MIN_INTERVAL_SECONDS = 60.0
 MAPPING_RUNTIME_START_TIMEOUT_SECONDS = 60.0
 DOWNLOAD_PROGRESS_STEP_BYTES = 25 * 1024 * 1024
 WINDOWS_STILL_ACTIVE_EXIT_CODE = 259
-
-
-def _local_appdata() -> Path:
-    root = os.environ.get("LOCALAPPDATA", "").strip()
-    if root:
-        return Path(root)
-    return Path.home() / "AppData" / "Local"
 
 
 def _configure_local_source_cli() -> None:
@@ -535,14 +549,6 @@ def _dir_size_bytes(path: Path) -> int:
             except OSError:
                 continue
     return total
-
-
-def _format_micro_usd_balance(value: int | float | None) -> str:
-    try:
-        micro = int(value or 0)
-    except (TypeError, ValueError):
-        return "unknown"
-    return f"${micro / 1_000_000:.2f}"
 
 
 def engine_install_path(state: EngineState) -> Path:
@@ -1120,10 +1126,6 @@ def engine_current_url() -> str:
     return f"{public_base_url()}/downloadable/engine/{DEFAULT_PRODUCT}/stable/current.json"
 
 
-def packs_index_url() -> str:
-    return f"{public_base_url()}/downloadable/packs/index.json"
-
-
 def storefront_catalog_url() -> str:
     return os.environ.get("DAEDALMAP_STOREFRONT_CATALOG_URL", "").strip() or DEFAULT_STOREFRONT_CATALOG_URL
 
@@ -1157,10 +1159,6 @@ def cached_storefront_catalog() -> dict | None:
     except (OSError, ValueError):
         return None
     return catalog if isinstance(catalog, dict) else None
-
-
-def fetch_available_programs(log, *, attempts: int = HTTP_RETRY_ATTEMPTS) -> list[AvailableProgram]:
-    return _programs_from_catalog(fetch_storefront_catalog(log, attempts=attempts), log)
 
 
 def _programs_from_catalog(catalog: dict, log) -> list[AvailableProgram]:
@@ -1524,31 +1522,6 @@ def install_published_program(program: AvailableProgram, log, prepare_runtime) -
     return installed
 
 
-def fetch_pack_info(pack_id: str, package_id: str = "") -> AvailablePack:
-    current_url = stable_pack_current_url(pack_id, package_id=package_id)
-    current = read_json_url(current_url)
-    version_url = str(current.get("version_manifest_url") or "").strip()
-    if not version_url:
-        raise LauncherError(f"Pack current manifest missing version_manifest_url for {pack_id}")
-    version = read_json_url(version_url)
-    return AvailablePack(
-        pack_id=pack_id,
-        version=str(version.get("version") or current.get("current_version") or "").strip(),
-        package_id=str(current.get("package_id") or package_id or f"{pack_id}-lite").strip(),
-        package_tier=str(current.get("package_tier") or "lite").strip(),
-        current_manifest_url=current_url,
-        source_name=str(version.get("source_name") or current.get("source_name") or pack_id).strip(),
-        description=str(version.get("description") or current.get("description") or "").strip(),
-        notes=list(version.get("notes") or current.get("notes") or []),
-        size_bytes=int((version.get("artifact") or {}).get("size_bytes") or 0),
-        sha256=str((version.get("artifact") or {}).get("sha256") or "").lower(),
-    )
-
-
-def fetch_available_packs(log) -> list[AvailablePack]:
-    return _packs_from_catalog(fetch_storefront_catalog(log), log)
-
-
 def _packs_from_catalog(catalog: dict, log) -> list[AvailablePack]:
     categories = catalog.get("categories") if isinstance(catalog, dict) else None
     entries = categories.get("data") if isinstance(categories, dict) else None
@@ -1586,19 +1559,6 @@ def _packs_from_catalog(catalog: dict, log) -> list[AvailablePack]:
             sha256=str(entry.get("sha256") or "").lower(),
         ))
     return packs
-
-
-def _apply_storefront_pack_copy(packs: list[AvailablePack], catalog: dict) -> None:
-    """Display the same title and description as the website Downloads cards."""
-    categories = catalog.get("categories", {}) if isinstance(catalog, dict) else {}
-    entries = categories.get("data", []) if isinstance(categories, dict) else []
-    by_package = {str(item.get("packageId")): item for item in entries if isinstance(item, dict)}
-    for pack in packs:
-        item = by_package.get(pack.package_id)
-        if not item or str(item.get("version")) != pack.version:
-            continue
-        pack.source_name = str(item.get("title") or pack.source_name).strip()
-        pack.description = str(item.get("description") or pack.description).strip()
 
 
 def stable_pack_current_url(

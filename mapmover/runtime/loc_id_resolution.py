@@ -430,88 +430,6 @@ def _coerce_float(value: Any) -> float | None:
         return None
 
 
-def _extract_bbox(payload: dict[str, Any]) -> dict[str, float] | None:
-    bounds = payload.get("bbox") or payload.get("bounds")
-    if not isinstance(bounds, dict):
-        return None
-    west = _coerce_float(bounds.get("west") or bounds.get("min_lon") or bounds.get("xmin"))
-    south = _coerce_float(bounds.get("south") or bounds.get("min_lat") or bounds.get("ymin"))
-    east = _coerce_float(bounds.get("east") or bounds.get("max_lon") or bounds.get("xmax"))
-    north = _coerce_float(bounds.get("north") or bounds.get("max_lat") or bounds.get("ymax"))
-    if None in {west, south, east, north}:
-        return None
-    return {"west": west, "south": south, "east": east, "north": north}
-
-
-def _normalize_place_components(payload: dict[str, Any]) -> dict[str, Any]:
-    components = payload.get("components")
-    if not isinstance(components, dict):
-        components = {}
-    out = {
-        "street_number": components.get("street_number") or payload.get("street_number"),
-        "route": components.get("route") or payload.get("route"),
-        "locality": components.get("locality") or payload.get("locality") or payload.get("city"),
-        "admin_2_name": components.get("admin_2_name") or components.get("county") or payload.get("county"),
-        "admin_1_name": components.get("admin_1_name") or components.get("admin_area") or payload.get("state") or payload.get("province"),
-        "postal_code": components.get("postal_code") or payload.get("postal_code") or payload.get("zip"),
-        "country_name": components.get("country_name") or components.get("country") or payload.get("country"),
-        "country_code": (
-            components.get("country_code")
-            or payload.get("country_code")
-            or payload.get("country_iso2")
-            or payload.get("country_iso3")
-        ),
-    }
-    return {key: value for key, value in out.items() if isinstance(value, str) and value.strip()}
-
-
-def _normalize_resolved_place(
-    resolved_place: dict[str, Any] | None,
-    *,
-    query: str,
-    provider: str,
-) -> dict[str, Any] | None:
-    payload = resolved_place if isinstance(resolved_place, dict) else {}
-    lat = _coerce_float(payload.get("lat"))
-    lng = _coerce_float(payload.get("lng") or payload.get("lon"))
-
-    geometry = payload.get("geometry")
-    if isinstance(geometry, dict):
-        location = geometry.get("location")
-        if isinstance(location, dict):
-            lat = lat if lat is not None else _coerce_float(location.get("lat"))
-            lng = lng if lng is not None else _coerce_float(location.get("lng") or location.get("lon"))
-
-    label = (
-        payload.get("formatted_address")
-        or payload.get("label")
-        or payload.get("address")
-        or payload.get("query")
-        or query
-    )
-    place_type = (
-        payload.get("place_type")
-        or payload.get("type")
-        or ("street_address" if payload.get("place_id") else "place")
-    )
-    normalized = {
-        "query": str(query or "").strip(),
-        "provider": str(provider or payload.get("provider") or "").strip() or "unknown",
-        "resolved_place": {
-            "label": str(label or "").strip(),
-            "place_id": str(payload.get("place_id") or "").strip() or None,
-            "place_type": str(place_type or "").strip() or None,
-            "lat": lat,
-            "lng": lng,
-            "bbox": _extract_bbox(payload),
-            "components": _normalize_place_components(payload),
-        },
-    }
-    if normalized["resolved_place"]["lat"] is None or normalized["resolved_place"]["lng"] is None:
-        return normalized
-    return normalized
-
-
 def _looks_like_us_zip(query: str, country_hint: str | None = None) -> bool:
     value = str(query or "").strip()
     if not _USA_ZIP_RE.fullmatch(value):
@@ -887,35 +805,6 @@ def resolve_admin_text_to_loc_id(
     return result
 
 
-def resolve_place_to_point(
-    query: str,
-    *,
-    resolved_place: dict[str, Any] | None = None,
-    provider: str = "google",
-    country_hint: str | None = None,
-) -> dict[str, Any]:
-    value = str(query or "").strip()
-    direct_match = resolve_admin_text_to_loc_id(value, country_hint=country_hint)
-    if direct_match.get("deepest_resolved_loc_id") and not direct_match.get("error"):
-        return {
-            "query": value,
-            "provider": "direct_admin_text",
-            "resolved_place": None,
-            "direct_admin_match": direct_match,
-        }
-
-    normalized = _normalize_resolved_place(resolved_place, query=value, provider=provider)
-    if normalized is None:
-        return {
-            "query": value,
-            "provider": provider,
-            "error": "resolved_place payload is required when no direct admin-text match exists",
-        }
-    if normalized["resolved_place"].get("lat") is None or normalized["resolved_place"].get("lng") is None:
-        normalized["error"] = "resolved_place payload does not include a usable point"
-    return normalized
-
-
 def resolve_point_to_loc_id_stack(
     lon: float,
     lat: float,
@@ -1038,51 +927,3 @@ def resolve_point_to_loc_id_stack(
     return _attach_requested_point(result, lon=requested_lon, lat=requested_lat, normalized_lon=normalized_lon)
 
 
-def resolve_place_to_loc_id_stack(
-    query: str,
-    *,
-    resolved_place: dict[str, Any] | None = None,
-    provider: str = "google",
-    country_hint: str | None = None,
-    admin_level_hint: int | None = None,
-    include_geometry: bool = False,
-) -> dict[str, Any]:
-    value = str(query or "").strip()
-
-    # A maintained administrative name/code is authoritative and must win
-    # before a same-named city or gazetteer point. For example, "Virginia"
-    # resolves to the USA Admin1; a city lookup remains available when the
-    # administrative resolver has no unique match.
-    direct_match = resolve_admin_text_to_loc_id(
-        value,
-        country_hint=country_hint,
-        admin_level_hint=admin_level_hint,
-    )
-    if direct_match.get("deepest_resolved_loc_id") and not direct_match.get("error"):
-        direct_match["resolution_mode"] = "direct_admin_text"
-        return direct_match
-
-    point_payload = resolve_place_to_point(
-        value,
-        resolved_place=resolved_place,
-        provider=provider,
-        country_hint=country_hint,
-    )
-    if point_payload.get("error"):
-        point_payload["resolution_mode"] = "place_payload"
-        return point_payload
-
-    place = point_payload.get("resolved_place") or {}
-    lat = place.get("lat")
-    lng = place.get("lng")
-    if lat is None or lng is None:
-        point_payload["resolution_mode"] = "place_payload"
-        point_payload["error"] = point_payload.get("error") or "resolved place does not include a usable point"
-        return point_payload
-
-    stack_payload = resolve_point_to_loc_id_stack(lng, lat, include_geometry=include_geometry)
-    stack_payload["query"] = value
-    stack_payload["provider"] = point_payload.get("provider")
-    stack_payload["resolved_place"] = place
-    stack_payload["resolution_mode"] = "place_payload"
-    return stack_payload

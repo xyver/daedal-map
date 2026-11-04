@@ -7,7 +7,7 @@ from pathlib import Path
 
 import pandas as pd
 
-from scenario_analysis import DEFAULT_DATA_DIR, NodeSnapper, normalize_candidates, read_json, snap_summary
+from scenario_analysis import DEFAULT_DATA_DIR, normalize_candidates, read_json, snap_summary
 
 
 def read_table(path: Path) -> pd.DataFrame:

@@ -28,39 +28,6 @@ def digest(path: Path) -> str:
     return value.hexdigest()
 
 
-def write_pack(directory: Path, *, pack_id: str, version: str, network_type: str,
-               bbox: list[float], capabilities: list[str], source: dict[str, Any],
-               nodes: dict[str, list[float]], links: list[dict[str, Any]],
-               features: list[dict[str, Any]]) -> dict[str, Any]:
-    """Write a deterministic candidate pack after validating its graph."""
-    if network_type not in {"road", "rail", "power", "river"}:
-        raise ValueError(f"Unsupported network type: {network_type}")
-    if directory.exists() and any(directory.iterdir()):
-        raise ValueError(f"Candidate output is not empty: {directory}")
-    directory.mkdir(parents=True, exist_ok=True)
-    payloads = {
-        "nodes.json": nodes,
-        "links.json": links,
-        "features.geojson": {"type": "FeatureCollection", "features": features},
-    }
-    for name, payload in payloads.items():
-        (directory / name).write_text(json.dumps(payload, separators=(",", ":")), encoding="utf-8")
-    manifest = {
-        "schema_version": SCHEMA_VERSION,
-        "pack_id": pack_id,
-        "version": version,
-        "network_type": network_type,
-        "bbox": bbox,
-        "capabilities": sorted(set(capabilities)),
-        "source": source,
-        "files": {name: {"sha256": digest(directory / name), "bytes": (directory / name).stat().st_size}
-                  for name in REQUIRED_FILES},
-    }
-    (directory / "manifest.json").write_text(json.dumps(manifest, indent=2) + "\n", encoding="utf-8")
-    Pack.open(directory)
-    return manifest
-
-
 @dataclass
 class Pack:
     directory: Path
