@@ -1,0 +1,6 @@
+# Tools for running the tests; not installed in the deployed image.
+-r requirements.txt
+
+pytest==9.1.1
+# FastAPI's TestClient sends requests through httpx.
+httpx==0.28.1

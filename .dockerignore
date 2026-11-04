@@ -8,6 +8,9 @@ docs
 examples
 converters
 scripts
+tests
+requirements-dev.txt
+pytest.ini
 
 __pycache__
 **/__pycache__
