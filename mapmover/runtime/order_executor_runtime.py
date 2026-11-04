@@ -10,6 +10,7 @@ import pandas as pd
 import time
 from pathlib import Path
 from typing import Optional
+from import_kit.time import year_of
 
 logger = logging.getLogger("mapmover")
 
@@ -139,12 +140,7 @@ from .order_validation import (
     execution_requires_metric as execution_requires_metric_impl,
     validate_execution_items as validate_execution_items_impl,
 )
-from .execution_normalization import (
-    coerce_year as coerce_year_impl,
-    extract_date_window as extract_date_window_impl,
-    normalize_geo_level as normalize_geo_level_impl,
-    normalize_year_filters as normalize_year_filters_impl,
-)
+from .execution_normalization import extract_date_window as extract_date_window_impl, normalize_geo_level as normalize_geo_level_impl, normalize_year_filters as normalize_year_filters_impl
 from .source_capabilities import (
     get_source_data_type as get_source_data_type_impl,
 )
@@ -366,7 +362,7 @@ def _execute_removal_order(order: dict, items: list, source_id: str) -> dict:
             logger=logging.getLogger(__name__),
         ),
         session_manager=session_manager,
-        coerce_year_func=coerce_year_impl,
+        coerce_year_func=year_of,
     )
 
 

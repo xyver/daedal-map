@@ -1,19 +1,7 @@
 """Shared derived-result calculation helpers."""
 
 from __future__ import annotations
-
-
-def _coerce_year_key(value) -> int | None:
-    if value is None or isinstance(value, bool):
-        return None
-    if isinstance(value, int):
-        return value
-    if isinstance(value, float):
-        return int(value)
-    text = str(value).strip()
-    if len(text) >= 4 and text[:4].isdigit():
-        return int(text[:4])
-    return None
+from import_kit.time import year_of
 
 
 def apply_derived_fields(boxes: dict, derived_specs: list, year: int = None, year_data: dict | None = None) -> dict:
@@ -43,7 +31,7 @@ def apply_derived_fields(boxes: dict, derived_specs: list, year: int = None, yea
             return None, None
         matches = []
         for raw_key, loc_map in year_data.items():
-            year_key = _coerce_year_key(raw_key)
+            year_key = year_of(raw_key)
             if year_key is None or not isinstance(loc_map, dict):
                 continue
             metrics = loc_map.get(loc_id)
@@ -74,8 +62,8 @@ def apply_derived_fields(boxes: dict, derived_specs: list, year: int = None, yea
             metric_name = spec.get("metric")
             metric_candidates = spec.get("metric_candidates") or [metric_name]
             label = spec.get("label", f"Change in {metric_name}")
-            start_year = _coerce_year_key(spec.get("start_year"))
-            end_year = _coerce_year_key(spec.get("end_year")) or year
+            start_year = year_of(spec.get("start_year"))
+            end_year = year_of(spec.get("end_year")) or year
             better_direction = str(spec.get("better_direction") or "").strip().lower()
             intent = str(spec.get("intent") or "change").strip().lower()
 

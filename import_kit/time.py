@@ -165,6 +165,35 @@ def _check_month(month: int, value) -> None:
         raise ValueError(f"month {month} does not exist: {value!r}")
 
 
+_PLAIN_YEAR = re.compile(r"^\s*([+-]?\d{1,5})(?:\.0+)?\s*$")
+_LEADING_DATE_YEAR = re.compile(r"^\s*([+-]?\d{1,5})-(?:W?\d)")
+
+
+def year_of(value) -> int | None:
+    """The historical year a loose value names, or None.
+
+    For request fields and filters, where a year may arrive as an int, a
+    whole float, a numeric string, a date, or an ISO date string. The whole
+    signed year is kept (``-5000`` is 5000 BCE, never ``-500``); year 0, a
+    fractional number, or anything else returns None rather than a guess.
+    """
+    import datetime as _dt
+
+    if value is None or isinstance(value, bool):
+        return None
+    if isinstance(value, (_dt.date, _dt.datetime)):
+        return value.year
+    if isinstance(value, int):
+        return value or None
+    if isinstance(value, float):
+        return int(value) or None if value.is_integer() else None
+    text = str(value)
+    match = _PLAIN_YEAR.match(text) or _LEADING_DATE_YEAR.match(text)
+    if not match:
+        return None
+    return int(match[1]) or None
+
+
 # Stored form -------------------------------------------------------------------
 
 def epoch_us(epoch_ms: int) -> int:

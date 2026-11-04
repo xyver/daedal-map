@@ -49,6 +49,25 @@ def test_period_start_floors_instants():
     assert kit_time.format(week_start, "day") == "Apr 13, 2020"  # the Monday
 
 
+@pytest.mark.parametrize("value, year", [
+    (2020, 2020), (2020.0, 2020), ("2020", 2020), (" 2020 ", 2020), ("2020.0", 2020),
+    ("-5000", -5000), ("-500", -500), ("12345", 12345), ("50", 50),
+    ("2020-04", 2020), ("2020-04-15", 2020), ("2020-04-15T13:45:30Z", 2020), ("2020-W14", 2020),
+    ("-499-01-01", -499),
+    (0, None), ("0", None), (2020.5, None), (None, None), (True, None), ("", None),
+    ("April 2020", None), ("20200415", None), ("202004", None),
+])
+def test_year_of(value, year):
+    assert kit_time.year_of(value) == year
+
+
+def test_year_of_dates():
+    import datetime as dt
+
+    assert kit_time.year_of(dt.date(1999, 12, 31)) == 1999
+    assert kit_time.year_of(dt.datetime(2001, 1, 1, tzinfo=dt.timezone.utc)) == 2001
+
+
 def test_label_never_finer_than_precision():
     ms, _ = kit_time.parse("2020-04", "month")
     assert kit_time.format(ms, "month") == "Apr 2020"

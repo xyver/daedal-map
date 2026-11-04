@@ -15,6 +15,7 @@ from .catalog_surface import catalog_surface_scope, has_catalog_product_surface,
 from .duckdb_helpers import parquet_available, parquet_columns, path_to_uri, quote_ident, run_df
 from .paths import DATA_ROOT
 from .runtime.aggregate_primitives import resolve_aggregate_admin2_dir
+from import_kit.time import year_of
 
 
 DEFAULT_LIMIT = 100
@@ -655,29 +656,6 @@ def _normalize_family_admin_crosswalks(value: Any) -> tuple[dict[str, Any], ...]
     return tuple(normalized)
 
 
-def _coerce_year_token(value: Any) -> int | None:
-    if value is None or isinstance(value, bool):
-        return None
-    if isinstance(value, int):
-        return value
-    if isinstance(value, float):
-        return int(value) if value == int(value) else None
-    text = str(value).strip()
-    if not text:
-        return None
-    if PLAIN_YEAR_RE.match(text):
-        try:
-            return int(text)
-        except ValueError:
-            return None
-    if len(text) >= 4 and text[:4].lstrip("-").isdigit():
-        try:
-            return int(text[:4])
-        except ValueError:
-            return None
-    return None
-
-
 def _extract_requested_year_bounds(time_filter: dict[str, Any] | None) -> tuple[int | None, int | None]:
     if not isinstance(time_filter, dict):
         return None, None
@@ -691,9 +669,9 @@ def _extract_requested_year_bounds(time_filter: dict[str, Any] | None) -> tuple[
     if end_value is None and "year_end" in time_filter:
         end_value = time_filter.get("year_end")
     if exact_value is not None:
-        exact_year = _coerce_year_token(exact_value)
+        exact_year = year_of(exact_value)
         return exact_year, exact_year
-    return _coerce_year_token(start_value), _coerce_year_token(end_value)
+    return year_of(start_value), year_of(end_value)
 
 
 def _compute_contiguous_timestamp_suffix_start(parquet_path: Path) -> int | None:
@@ -1163,7 +1141,7 @@ def get_mixed_temporal_transition_year(spec: ApiSourceSpec) -> int | None:
                 metadata = {}
     temporal_precision = metadata.get("temporal_precision") if isinstance(metadata.get("temporal_precision"), dict) else {}
     timestamp_coverage = temporal_precision.get("timestamp_coverage") if isinstance(temporal_precision, dict) else {}
-    metadata_transition_year = _coerce_year_token(
+    metadata_transition_year = year_of(
         timestamp_coverage.get("complete_from_year") if isinstance(timestamp_coverage, dict) else None
     )
     if metadata_transition_year is not None:

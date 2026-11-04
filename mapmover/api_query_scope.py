@@ -14,6 +14,7 @@ from mapmover.runtime.api_contract_normalization import (
     normalize_machine_metrics,
     normalize_machine_region_ids,
 )
+from import_kit.time import year_of
 
 
 PLAIN_YEAR_RE = re.compile(r"^-?\d{1,6}$")
@@ -93,24 +94,6 @@ def env_int(name: str, default: int, *, minimum: int = 0) -> int:
         return default
 
 
-def coerce_scope_year(value: Any) -> int | None:
-    if value is None:
-        return None
-    if isinstance(value, datetime):
-        return value.year
-    if isinstance(value, date):
-        return value.year
-    if isinstance(value, int):
-        return value
-    text = str(value).strip()
-    if not text:
-        return None
-    try:
-        return int(text[:4])
-    except ValueError:
-        return None
-
-
 def scope_time_span_years(
     normalized_time: dict[str, Any],
     *,
@@ -131,8 +114,8 @@ def scope_time_span_years(
         end = available_end
         estimated = True
 
-    start_year = coerce_scope_year(start)
-    end_year = coerce_scope_year(end)
+    start_year = year_of(start)
+    end_year = year_of(end)
     if start_year is None or end_year is None:
         return None, start, end, estimated
     return max(1, end_year - start_year + 1), start, end, estimated
@@ -361,13 +344,13 @@ def parse_time_filter(
     # date strings (2000-01-01) when an agent reuses one query shape across packs;
     # coerce both to a year rather than raw int() (which raised an uncaught
     # ValueError -> 500 on date strings for mixed year/timestamp sources).
-    def _coerce_year(raw: Any) -> int | None:
+    def year_of(raw: Any) -> int | None:
         if is_plain_year_token(raw):
             return int(str(raw).strip())
-        return coerce_scope_year(raw)
+        return year_of(raw)
 
     if exact_value is not None:
-        coerced_value = _coerce_year(exact_value)
+        coerced_value = year_of(exact_value)
         if coerced_value is None:
             raise ValueError("invalid_time_value")
         exact_filters[spec.time_field] = coerced_value
@@ -377,13 +360,13 @@ def parse_time_filter(
     coerced_start = None
     coerced_end = None
     if start_value is not None:
-        coerced_start = _coerce_year(start_value)
+        coerced_start = year_of(start_value)
         if coerced_start is None:
             raise ValueError("invalid_time_value")
         normalized_time["start"] = coerced_start
         compare_filters.append((spec.time_field, ">=", coerced_start))
     if end_value is not None:
-        coerced_end = _coerce_year(end_value)
+        coerced_end = year_of(end_value)
         if coerced_end is None:
             raise ValueError("invalid_time_value")
         normalized_time["end"] = coerced_end

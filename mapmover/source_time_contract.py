@@ -9,31 +9,7 @@ from __future__ import annotations
 
 from typing import Any
 import pandas as pd
-
-
-def _coerce_year_token(value: Any) -> int | None:
-    if value is None:
-        return None
-    if isinstance(value, bool):
-        return None
-    if isinstance(value, int):
-        return value
-    if isinstance(value, float):
-        return int(value) if value == int(value) else None
-    text = str(value).strip()
-    if not text:
-        return None
-    if len(text) >= 4 and text[:4].lstrip("-").isdigit():
-        try:
-            return int(text[:4])
-        except ValueError:
-            return None
-    if text.lstrip("-").isdigit():
-        try:
-            return int(text)
-        except ValueError:
-            return None
-    return None
+from import_kit.time import year_of
 
 
 def metadata_metric_year_range(metadata: dict | None, metric_id: str | None) -> tuple[int | None, int | None]:
@@ -48,7 +24,7 @@ def metadata_metric_year_range(metadata: dict | None, metric_id: str | None) -> 
     years = metric_info.get("years")
     if not isinstance(years, list) or len(years) != 2:
         return None, None
-    return _coerce_year_token(years[0]), _coerce_year_token(years[1])
+    return year_of(years[0]), year_of(years[1])
 
 
 def available_years_for_range(min_year: int | None, max_year: int | None, *, max_span: int = 200) -> list[int]:
@@ -161,7 +137,7 @@ def resolve_temporal_axis(metadata: dict | None, available_columns: list[str] | 
 def coerce_temporal_key(value: Any, granularity: str | None) -> int | None:
     normalized = normalize_time_granularity(granularity) or "yearly"
     if normalized == "yearly":
-        return _coerce_year_token(value)
+        return year_of(value)
 
     if isinstance(value, bool):
         return None
@@ -175,7 +151,7 @@ def coerce_temporal_key(value: Any, granularity: str | None) -> int | None:
 
     parsed = pd.to_datetime(value, errors="coerce", utc=True)
     if pd.isna(parsed):
-        return _coerce_year_token(value)
+        return year_of(value)
     if parsed.year < 1970:
         return parsed.year
     return int(parsed.timestamp() * 1000)

@@ -15,7 +15,7 @@ from .source_hints import (
     source_geometry_subkind,
 )
 from mapmover.runtime.order_routing import _currency_granularity_source_id
-from mapmover.runtime.derived_results import _coerce_year_key
+from import_kit.time import year_of
 
 
 def _should_enforce_event_count_intent(
@@ -453,11 +453,11 @@ def validate_item(
         only_defaulted_time = bool(item.get("_defaulted_time_range")) and not item.get("_time_hint_applied")
         if (not has_explicit_time) or only_defaulted_time:
             default_window = comparison_hints.get("default_window") or {}
-            start_year = _coerce_year_key(comparison_intent.get("start_year")) or _coerce_year_key(default_window.get("start_year"))
-            end_year = _coerce_year_key(comparison_intent.get("end_year"))
+            start_year = year_of(comparison_intent.get("start_year")) or year_of(default_window.get("start_year"))
+            end_year = year_of(comparison_intent.get("end_year"))
             if end_year is None:
                 temporal = metadata.get("temporal_coverage") or {}
-                end_year = _coerce_year_key(temporal.get("end"))
+                end_year = year_of(temporal.get("end"))
             if start_year is not None and end_year is not None and start_year <= end_year:
                 item["year_start"] = start_year
                 item["year_end"] = end_year

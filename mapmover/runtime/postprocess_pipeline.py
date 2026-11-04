@@ -4,6 +4,7 @@ import re
 
 from .loc_id_resolution import resolve_admin_text_to_loc_id
 from .query_constraint_primitives import extract_query_constraints
+from import_kit.time import year_of
 
 
 EVENT_QUALIFIER_SINGLE_TARGET_PATTERNS = (
@@ -50,25 +51,6 @@ def promote_filter_time_granularity(items: list) -> None:
             item["filters"] = next_filters
         else:
             item.pop("filters", None)
-
-
-def _coerce_coverage_year(value):
-    if value is None or isinstance(value, bool):
-        return None
-    if isinstance(value, int):
-        return value
-    if isinstance(value, float):
-        return int(value)
-
-    text = str(value).strip()
-    if not text:
-        return None
-    if len(text) >= 4 and text[:4].isdigit():
-        return int(text[:4])
-    try:
-        return int(float(text))
-    except (TypeError, ValueError):
-        return None
 
 
 def inject_original_query_hints(items: list, original_query: str) -> None:
@@ -158,8 +140,8 @@ def apply_default_time_windows(
 
         metadata = load_source_metadata(source_id) or {}
         temporal = metadata.get("temporal_coverage", {}) if isinstance(metadata, dict) else {}
-        available_start = _coerce_coverage_year(temporal.get("start"))
-        available_end = _coerce_coverage_year(temporal.get("end"))
+        available_start = year_of(temporal.get("start"))
+        available_end = year_of(temporal.get("end"))
 
         if available_end is None:
             continue

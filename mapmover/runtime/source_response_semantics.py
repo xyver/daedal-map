@@ -2,24 +2,7 @@
 
 from __future__ import annotations
 
-import re
-
-
-def _coerce_year(value) -> int | None:
-    if value is None or isinstance(value, bool):
-        return None
-    if isinstance(value, int):
-        return value
-    text = str(value).strip()
-    if not text:
-        return None
-    match = re.match(r"^-?\d{1,6}", text)
-    if not match:
-        return None
-    try:
-        return int(match.group(0))
-    except ValueError:
-        return None
+from import_kit.time import year_of
 
 
 def collect_metric_caveats(items: list[dict], *, load_source_metadata_func) -> list[str]:
@@ -166,9 +149,9 @@ def collect_metric_availability_warnings(
     if not metric_availability or not isinstance(normalized_time, dict):
         return []
 
-    requested_start = _coerce_year(normalized_time.get("start"))
-    requested_end = _coerce_year(normalized_time.get("end"))
-    requested_value = _coerce_year(normalized_time.get("value"))
+    requested_start = year_of(normalized_time.get("start"))
+    requested_end = year_of(normalized_time.get("end"))
+    requested_value = year_of(normalized_time.get("value"))
     if requested_value is not None:
         requested_start = requested_value
         requested_end = requested_value
@@ -183,8 +166,8 @@ def collect_metric_availability_warnings(
 
     outside: list[dict] = []
     for metric_id, availability in metric_availability.items():
-        available_start = _coerce_year(availability.get("start"))
-        available_end = _coerce_year(availability.get("end"))
+        available_start = year_of(availability.get("start"))
+        available_end = year_of(availability.get("end"))
         if available_start is None or available_end is None:
             continue
         if requested_end < available_start or requested_start > available_end:

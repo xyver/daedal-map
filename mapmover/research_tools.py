@@ -41,6 +41,7 @@ from mapmover.runtime.warning_primitives import (
     interrupt_display_payload_if_needed,
 )
 from mapmover.session_cache import session_manager
+from import_kit.time import year_of
 
 try:
     import duckdb
@@ -1330,29 +1331,6 @@ _NON_METRIC_ROW_KEYS = {"loc_id", "name", "geography_kind", "admin_level_num"}
 _NON_VALUE_FIELD_KEYS = _NON_METRIC_ROW_KEYS | {"year", "timestamp", "time", "data_time"}
 
 
-def _coerce_year_token(value) -> int | None:
-    if value is None or isinstance(value, bool):
-        return None
-    if isinstance(value, int):
-        return value
-    if isinstance(value, float):
-        return int(value) if value == int(value) else None
-    text = str(value).strip()
-    if not text:
-        return None
-    if len(text) >= 4 and text[:4].lstrip("-").isdigit():
-        try:
-            return int(text[:4])
-        except ValueError:
-            return None
-    if text.lstrip("-").isdigit():
-        try:
-            return int(text)
-        except ValueError:
-            return None
-    return None
-
-
 def _should_use_yearly_time_keys(rows: list[dict], time_field: str, temporal_granularity: str) -> bool:
     if temporal_granularity in {"yearly", "annual"}:
         return True
@@ -1368,7 +1346,7 @@ def _should_use_yearly_time_keys(rows: list[dict], time_field: str, temporal_gra
         if value is None or value == "":
             continue
         raw_values.append(value)
-        year_value = _coerce_year_token(value)
+        year_value = year_of(value)
         if year_value is None:
             return False
         coerced_years.append(year_value)
@@ -1553,9 +1531,9 @@ def _build_research_map_payload(
             has_time_axis = True
             normalized_time_value = time_value
             if use_yearly_keys:
-                normalized_time_value = _coerce_year_token(time_value)
+                normalized_time_value = year_of(time_value)
                 if normalized_time_value is None:
-                    normalized_time_value = _coerce_year_token(row.get("year"))
+                    normalized_time_value = year_of(row.get("year"))
                 if normalized_time_value is None:
                     continue
             time_key = str(normalized_time_value)

@@ -23,6 +23,7 @@ from mapmover.runtime.source_hints import (
     select_pack_family_source_for_query as select_pack_family_source_for_query_impl,
     select_query_guided_metric,
 )
+from import_kit.time import year_of
 
 
 def _runtime_level_number(runtime_level: str | None) -> int | None:
@@ -122,8 +123,8 @@ def validate_order_item(item: dict) -> dict:
             return item
 
     temp = metadata.get("temporal_coverage", {})
-    start_year = _coerce_year(temp.get("start"))
-    end_year = _coerce_year(temp.get("end"))
+    start_year = year_of(temp.get("start"))
+    end_year = year_of(temp.get("end"))
     if year and start_year and end_year:
         if year < start_year or year > end_year:
             item["_valid"] = False
@@ -335,43 +336,12 @@ def validate_order(order: dict) -> dict:
     return order
 
 
-def _coerce_year(value):
-    if value is None or isinstance(value, bool):
-        return None
-    if isinstance(value, int):
-        return value
-    if isinstance(value, float):
-        return int(value)
-    text = str(value).strip()
-    if not text:
-        return None
-    try:
-        return int(float(text))
-    except (TypeError, ValueError):
-        if len(text) >= 4 and text[:4].isdigit():
-            return int(text[:4])
-        return None
-
-
-def _coerce_date_year(value) -> int | None:
-    if value is None or isinstance(value, bool):
-        return None
-    if isinstance(value, (int, float)):
-        return _coerce_year(value)
-    text = str(value).strip()
-    if not text:
-        return None
-    if len(text) >= 4 and text[:4].isdigit():
-        return int(text[:4])
-    return None
-
-
 def _normalize_item_year_fields(item: dict) -> None:
-    year = _coerce_year(item.get("year"))
-    year_start = _coerce_year(item.get("year_start"))
-    year_end = _coerce_year(item.get("year_end"))
-    date_start_year = _coerce_date_year(item.get("date_start"))
-    date_end_year = _coerce_date_year(item.get("date_end"))
+    year = year_of(item.get("year"))
+    year_start = year_of(item.get("year_start"))
+    year_end = year_of(item.get("year_end"))
+    date_start_year = year_of(item.get("date_start"))
+    date_end_year = year_of(item.get("date_end"))
     if year_start is None and date_start_year is not None:
         year_start = date_start_year
     if year_end is None and date_end_year is not None:
