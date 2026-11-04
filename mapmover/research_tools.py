@@ -41,7 +41,8 @@ from mapmover.runtime.warning_primitives import (
     interrupt_display_payload_if_needed,
 )
 from mapmover.session_cache import session_manager
-from import_kit.time import year_of
+from import_kit.time import epoch_ms_of, year_of
+from mapmover.source_time_contract import normalize_time_granularity
 
 try:
     import duckdb
@@ -1534,8 +1535,10 @@ def _build_research_map_payload(
                 normalized_time_value = year_of(time_value)
                 if normalized_time_value is None:
                     normalized_time_value = year_of(row.get("year"))
-                if normalized_time_value is None:
-                    continue
+            else:
+                normalized_time_value = epoch_ms_of(time_value)
+            if normalized_time_value is None:
+                continue
             time_key = str(normalized_time_value)
             bucket = time_data.setdefault(time_key, {})
             metrics_dict = {
@@ -1546,7 +1549,9 @@ def _build_research_map_payload(
             if time_key not in years_seen:
                 years_seen.append(time_key)
 
-    years_sorted = sorted(years_seen, key=lambda y: (len(y), y))
+    # Keys are yearly years or epoch ms, both integers.
+    years_sorted = sorted(years_seen, key=int)
+    time_granularity = "yearly" if use_yearly_keys else (normalize_time_granularity(temporal_granularity) or "timestamp")
 
     # Build one feature per loc_id. Attach the most recent row's values as
     # feature.properties so the static (non-animated) view has reasonable defaults
@@ -1640,16 +1645,16 @@ def _build_research_map_payload(
                 "min": numeric_years[0],
                 "max": numeric_years[-1],
                 "available": numeric_years,
-                "granularity": "yearly" if use_yearly_keys else None,
-                "useTimestamps": False if use_yearly_keys else None,
+                "granularity": time_granularity,
+                "useTimestamps": not use_yearly_keys,
             }
         else:
             canonical_time_range = {
                 "min": years_sorted[0],
                 "max": years_sorted[-1],
                 "available": years_sorted,
-                "granularity": "yearly" if use_yearly_keys else None,
-                "useTimestamps": False if use_yearly_keys else None,
+                "granularity": time_granularity,
+                "useTimestamps": not use_yearly_keys,
             }
 
         payload["time_data"] = time_data
@@ -1664,16 +1669,16 @@ def _build_research_map_payload(
                 "min": numeric_years[0],
                 "max": numeric_years[-1],
                 "available_years": numeric_years,
-                "granularity": "yearly" if use_yearly_keys else None,
-                "useTimestamps": False if use_yearly_keys else None,
+                "granularity": time_granularity,
+                "useTimestamps": not use_yearly_keys,
             }
         else:
             payload["year_range"] = {
                 "min": years_sorted[0],
                 "max": years_sorted[-1],
                 "available_years": years_sorted,
-                "granularity": "yearly" if use_yearly_keys else None,
-                "useTimestamps": False if use_yearly_keys else None,
+                "granularity": time_granularity,
+                "useTimestamps": not use_yearly_keys,
             }
         payload["metric"] = primary_metric
         payload["metric_key"] = primary_metric

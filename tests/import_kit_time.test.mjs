@@ -29,3 +29,11 @@ test('no year zero', () => {
   assert.equal(kitTime.toHistorical(0), -1);
   assert.throws(() => kitTime.toAstronomical(0));
 });
+
+test('year ranges', () => {
+  const { start, end } = kitTime.yearRangeMs(2020);
+  assert.equal(start, kitTime.parse(2020, 'year')[0]);
+  assert.equal(end + 1, kitTime.parse(2021, 'year')[0]);
+  assert.equal(kitTime.yearRangeMs(-1).end + 1, kitTime.parse(1, 'year')[0]);
+  assert.equal(kitTime.yearRangeMs(50).start, kitTime.parse(50, 'year')[0]);
+});

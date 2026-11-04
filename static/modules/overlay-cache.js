@@ -473,21 +473,6 @@ export function calculateCacheSize() {
 }
 
 /**
- * UTC year boundaries in milliseconds. Exported utility for callers that
- * need to agree on what "year N" spans; the ledger (coverage-ledger.js)
- * has its own equivalent internal yearBounds() as of Task L2, since it must
- * stay a zero-import pure module.
- * @param {number} year
- * @returns {{start: number, end: number}}
- */
-export function getUtcYearRangeMs(year) {
-  return {
-    start: Date.UTC(year, 0, 1, 0, 0, 0, 0),
-    end: Date.UTC(year, 11, 31, 23, 59, 59, 999)
-  };
-}
-
-/**
  * Single writer for yearRangeCache: widen an overlay's cached min/max/available
  * years to cover [startMs, endMs]. Called from loadRangeData, seedEventData,
  * and ingestOrderResult -- the three places that learn about a newly-covered

@@ -238,6 +238,12 @@ def epoch_us(epoch_ms: int) -> int:
     return int(epoch_ms) * 1000
 
 
+def year_range_ms(year: int) -> tuple[int, int]:
+    """First and last epoch ms of a historical year."""
+    start = parse(int(year), "year")[0]
+    return start, parse(1 if year == -1 else int(year) + 1, "year")[0] - 1
+
+
 def period_start(epoch_ms: int, precision: str) -> int:
     """Floor an instant to the start of its period."""
     days = int(epoch_ms) // MS_PER_DAY

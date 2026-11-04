@@ -13,6 +13,7 @@ import { TrackAnimator, MultiTrackAnimator, setDependencies as setTrackAnimatorD
 import EventAnimator, { AnimationMode, setDependencies as setEventAnimatorDeps } from './event-animator.js';
 import { getSourceDefaultOverride, resolveOverlayIdFromPackId, resolveOverlayIdFromSourceId } from './overlay-selector.js';
 import { TIME_SYSTEM } from './time-slider.js';
+import { parse as parseTime, periodYear, yearRangeMs } from './shared/time.mjs';
 import { OpsTimeline } from './ops-timeline.js';
 import { GeometryPopup } from './geometry-popup.js';
 import {
@@ -1116,13 +1117,6 @@ function easeOutQuad(t) {
 
 function getCurrentUtcYear() {
   return new Date().getUTCFullYear();
-}
-
-function getUtcYearRangeMs(year) {
-  return {
-    start: Date.UTC(year, 0, 1, 0, 0, 0, 0),
-    end: Date.UTC(year, 11, 31, 23, 59, 59, 999)
-  };
 }
 
 function collectOverlayEventTimestamps(overlayId) {
@@ -2999,11 +2993,10 @@ export const OverlayController = {
     // expensive, especially while a daily event scale is playing.
     if (this._focusedOverlaySnapshot) return;
 
-    // Determine if this is a timestamp (for lifecycle filtering)
-    const isTimestamp = Math.abs(time) >= 50000;
+    // The slider always reports its internal epoch ms.
     const forceRerender = source === 'bounds';
 
-    if (useLifecycleFiltering && isTimestamp) {
+    if (useLifecycleFiltering) {
       // Raster frame swaps are local canvas updates and dedupe by frame index
       // inside OceanRasterModel. Do not hold them behind the broad six-hour
       // event lifecycle throttle below: a user can land directly on a new
@@ -3033,10 +3026,7 @@ export const OverlayController = {
         this.onTimeChangeTimestamp(time, source);
       }
     } else {
-      // Year lane (deliberate, not legacy): |time| < 50000 means a bare year
-      // integer, the format year-granularity and very old history datasets
-      // (pre-epoch events) still flow through. Keep this lane; ms timestamps
-      // cannot represent that data cleanly.
+      // Year lane: overlays keyed by year get the historical year of the playhead.
       const year = this.getYearFromTime(time);
       if (forceRerender || year !== this.lastTimeSliderYear) {
         this.lastTimeSliderYear = year;
@@ -3045,21 +3035,10 @@ export const OverlayController = {
     }
   },
 
-  /**
-   * Convert time to year (handles both year int and timestamp ms).
-   * Uses same detection as TimeSlider: |value| < 50000 = year, else timestamp.
-   * @param {number} time - Time value
-   * @returns {number} Year
-   */
+  /** The historical year of an epoch-ms time (no year 0). */
   getYearFromTime(time) {
-    if (!time && time !== 0) return null;
-    // If absolute value is small, it's a year (-50000 to 50000)
-    // Otherwise it's a timestamp (handles both positive and negative)
-    if (Math.abs(time) < 50000) {
-      return time;
-    }
-    // It's a timestamp - convert to year
-    return new Date(time).getUTCFullYear();
+    if (time == null || Number.isNaN(time)) return null;
+    return periodYear(time, 'year');
   },
 
   /**
@@ -3072,10 +3051,7 @@ export const OverlayController = {
 
     // currentTime is always a timestamp since Phase 8 unification
     // Use TimeSlider's helper if available, otherwise convert directly
-    if (TimeSlider.timestampToYear) {
-      return TimeSlider.timestampToYear(TimeSlider.currentTime);
-    }
-    return new Date(TimeSlider.currentTime).getUTCFullYear();
+    return periodYear(TimeSlider.currentTime, 'year');
   },
 
   /**
@@ -3294,7 +3270,7 @@ export const OverlayController = {
 
     if (!yearAlreadyLoaded) {
       console.log(`OverlayController: AUTO-FETCHING ${overlayId} for year ${year} (legacy handler)`);
-      const { start: yearStart, end: yearEnd } = getUtcYearRangeMs(year);
+      const { start: yearStart, end: yearEnd } = yearRangeMs(year);
       await loadRangeData(overlayId, yearStart, yearEnd, OVERLAY_ENDPOINTS[overlayId]);
     }
 
@@ -3323,7 +3299,7 @@ export const OverlayController = {
       console.log(`OverlayController: Using cached weather ${overlayId} for year ${year}`);
     } else {
       // Load via the cache system (year boundaries for weather grid)
-      const { start: yearStart, end: yearEnd } = getUtcYearRangeMs(year);
+      const { start: yearStart, end: yearEnd } = yearRangeMs(year);
       await loadRangeData(overlayId, yearStart, yearEnd, OVERLAY_ENDPOINTS[overlayId]);
     }
 
@@ -3466,7 +3442,7 @@ export const OverlayController = {
     console.log(`OverlayController: Auto-fetching ${overlayId} for year ${year}`);
 
     // Load the year data (year boundaries)
-    const { start: yearStart, end: yearEnd } = getUtcYearRangeMs(year);
+    const { start: yearStart, end: yearEnd } = yearRangeMs(year);
     const loaded = await loadRangeData(overlayId, yearStart, yearEnd, OVERLAY_ENDPOINTS[overlayId]);
 
     // Check if overlay is still active
@@ -3628,9 +3604,9 @@ export const OverlayController = {
       // ranges instead begin at their actual lower bound, so the timeline and
       // loaded event history make the same time claim.
       const start = hasExplicitRange
-        ? Date.UTC(startYear, 0, 1, 0, 0, 0, 0)
-        : Date.UTC(startYear, 3, 1, 12);
-      const end = Date.UTC(endYear, 11, 31, 23, 0, 0);
+        ? yearRangeMs(startYear).start
+        : parseTime(`${startYear}-04-01T12:00Z`, 'instant')[0];
+      const end = yearRangeMs(endYear).end + 1 - 3600000;
       const history = await NwsAlertsOverlay.setHistoricalEnabled(
         isActive,
         isActive ? start : (TimeSlider?.currentTime || start),
@@ -3643,8 +3619,8 @@ export const OverlayController = {
         // unclaimed even though the slider shows their outer bounds.
         recordFullyLoadedRangeClaim(
           overlayId,
-          Date.UTC(startYear, 0, 1),
-          Date.UTC(endYear, 11, 31, 23, 59, 59, 999),
+          yearRangeMs(startYear).start,
+          yearRangeMs(endYear).end,
           'nws_historical_archive',
           resolveSourceVersion(overlayId)
         );
@@ -3658,7 +3634,7 @@ export const OverlayController = {
         const timelineStart = Number(history?.start);
         const timelineEnd = Number(history?.end);
         TimeSlider?.setTimeRange?.({
-          min: Number.isFinite(timelineStart) ? timelineStart : Date.UTC(startYear, 0, 1),
+          min: Number.isFinite(timelineStart) ? timelineStart : yearRangeMs(startYear).start,
           max: Number.isFinite(timelineEnd) ? timelineEnd : end,
           granularity: 'timestamp',
           available: [],
@@ -3968,7 +3944,7 @@ export const OverlayController = {
     console.log(`OverlayController: Loading weather grid ${overlayId} for year ${year}`);
 
     // Load data via cache system (year boundaries for weather grid)
-    const { start: yearStart, end: yearEnd } = getUtcYearRangeMs(year);
+    const { start: yearStart, end: yearEnd } = yearRangeMs(year);
     await loadRangeData(overlayId, yearStart, yearEnd, OVERLAY_ENDPOINTS[overlayId]);
 
     // Get cached data and display (instances are created automatically)
@@ -4624,7 +4600,7 @@ export const OverlayController = {
     // Mixed or timestamp coverage: fold year coverage in as Jan 1 timestamps
     // so one continuous timeline spans every active overlay.
     for (const year of years) {
-      timestamps.push(Date.UTC(year, 0, 1));
+      timestamps.push(yearRangeMs(year).start);
     }
 
     const sortedTimestamps = [...new Set(timestamps)]

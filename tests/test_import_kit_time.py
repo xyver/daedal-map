@@ -85,6 +85,13 @@ def test_epoch_ms_of():
     assert kit_time.epoch_ms_of("April") is None
 
 
+def test_year_range_ms():
+    start, end = kit_time.year_range_ms(2020)
+    assert (start, end + 1) == (kit_time.parse(2020, "year")[0], kit_time.parse(2021, "year")[0])
+    start, end = kit_time.year_range_ms(-1)
+    assert end + 1 == kit_time.parse(1, "year")[0]  # 1 BCE is followed by 1 CE
+
+
 def test_label_never_finer_than_precision():
     ms, _ = kit_time.parse("2020-04", "month")
     assert kit_time.format(ms, "month") == "Apr 2020"

@@ -1,3 +1,4 @@
+import { yearRangeMs } from './shared/time.mjs';
 /**
  * Coverage ledger: one claim shape ("what data do I hold") shared across
  * events, metrics, rasters, and pipeline tiers. This module is the pure-logic
@@ -259,13 +260,6 @@ function locIdMatchesRegion(locId, regionValue) {
   return locId === regionValue || locId.startsWith(`${regionValue}-`);
 }
 
-function yearBounds(year) {
-  return {
-    start: Date.UTC(year, 0, 1, 0, 0, 0, 0),
-    end: Date.UTC(year, 11, 31, 23, 59, 59, 999)
-  };
-}
-
 /**
  * Does a 'range' time claim cover a single year? Default rule requires the
  * full Jan 1 - Dec 31 span inside the range. The 'six-month' policy (an
@@ -274,7 +268,7 @@ function yearBounds(year) {
  * semantic for year-coverage queries specifically.
  */
 function rangeCoversYear(range, year, opts) {
-  const { start, end } = yearBounds(year);
+  const { start, end } = yearRangeMs(year);
   const fullSpan = range.min <= start && range.max >= end;
   if (!opts || opts.yearCoverageRule !== 'six-month') {
     return fullSpan;
@@ -618,7 +612,7 @@ class CoverageLedger {
           max = max === null ? claim.time.max : Math.max(max, claim.time.max);
         } else if (claim.time.kind === 'years') {
           for (const y of claim.time.years) {
-            const { start, end } = yearBounds(y);
+            const { start, end } = yearRangeMs(y);
             min = min === null ? start : Math.min(min, start);
             max = max === null ? end : Math.max(max, end);
           }
@@ -639,7 +633,7 @@ class CoverageLedger {
     for (const source of list) {
       for (const claim of this._held.get(source) || []) {
         if (claim.time.kind === 'years') {
-          for (const y of claim.time.years) stamps.add(Date.UTC(y, 0, 1));
+          for (const y of claim.time.years) stamps.add(yearRangeMs(y).start);
         } else if (claim.time.kind === 'stamps') {
           for (const s of claim.time.stamps) stamps.add(s);
         }

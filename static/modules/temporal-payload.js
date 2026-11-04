@@ -1,33 +1,4 @@
-const TIMESTAMP_GRANULARITIES = new Set([
-  'timestamp',
-  'seconds',
-  '12m',
-  '1h',
-  '2h',
-  '6h',
-  '12h',
-  'daily',
-  '2d',
-  'weekly',
-  'monthly'
-]);
-
-function isNumericYearValue(value) {
-  if (typeof value === 'number') {
-    return Number.isFinite(value) && Math.abs(value) < 100000;
-  }
-  if (typeof value !== 'string') return false;
-  const trimmed = value.trim();
-  if (!trimmed) return false;
-  if (!/^-?\d+$/.test(trimmed)) return false;
-  const parsed = Number(trimmed);
-  return Number.isFinite(parsed) && Math.abs(parsed) < 100000;
-}
-
-function isEpochLikeTimestamp(value) {
-  const parsed = Number(value);
-  return Number.isFinite(parsed) && Math.abs(parsed) >= 1000000000;
-}
+import { TIMESTAMP_GRANULARITIES } from './time-slider.js';
 
 function coerceAvailableTimes(rawRange, timeData) {
   if (Array.isArray(rawRange?.available)) {
@@ -70,21 +41,9 @@ function coerceMinMax(rawRange, availableTimes) {
   return { min: null, max: null };
 }
 
-function inferGranularity(rawRange, availableTimes, data) {
-  const explicit =
-    rawRange?.granularity ||
-    data?.time_granularity ||
-    data?.granularity ||
-    null;
-  if (explicit) return explicit;
-
-  if (availableTimes.some(isEpochLikeTimestamp)) {
-    return 'daily';
-  }
-  if (availableTimes.every(isNumericYearValue)) {
-    return 'yearly';
-  }
-  return 'yearly';
+// The server declares the granularity; a payload that does not is yearly.
+function declaredGranularity(rawRange, data) {
+  return rawRange?.granularity || data?.time_granularity || data?.granularity || 'yearly';
 }
 
 function sortTemporalValues(values) {
@@ -98,11 +57,8 @@ export function getTemporalMetricPayload(data) {
 
   const available = coerceAvailableTimes(rawRange, timeData);
   const { min, max } = coerceMinMax(rawRange, available);
-  const granularity = inferGranularity(rawRange, available, data);
-  const useTimestamps =
-    Boolean(rawRange?.useTimestamps) ||
-    TIMESTAMP_GRANULARITIES.has(granularity) ||
-    available.some(isEpochLikeTimestamp);
+  const granularity = declaredGranularity(rawRange, data);
+  const useTimestamps = Boolean(rawRange?.useTimestamps) || TIMESTAMP_GRANULARITIES.has(granularity);
 
   return {
     timeData,

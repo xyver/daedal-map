@@ -1,3 +1,4 @@
+import { yearRangeMs } from './shared/time.mjs';
 import {
   getOpsFeedIdForOverlay,
   getOpsOverlayIdsForFeeds,
@@ -132,8 +133,8 @@ function buildOverlayRangeLoadAction(defaultLoad, sourceEntry) {
   return {
     type: 'overlay_range_load',
     overlayId,
-    startMs: Date.UTC(years.startYear, 0, 1, 0, 0, 0, 0),
-    endMs: Date.UTC(years.endYear, 11, 31, 23, 59, 59, 999),
+    startMs: yearRangeMs(years.startYear).start,
+    endMs: yearRangeMs(years.endYear).end,
     params: defaultLoad.params && typeof defaultLoad.params === 'object'
       ? cloneJsonSafe(defaultLoad.params)
       : null,
@@ -293,8 +294,8 @@ function buildExploreDisasterRangeAction(relativeYears = 10) {
   const yearsBack = Math.max(1, Math.trunc(Number(relativeYears) || 10));
   const endYear = getCurrentUtcYear();
   const startYear = Math.max(1900, endYear - yearsBack + 1);
-  const startMs = Date.UTC(startYear, 0, 1, 0, 0, 0, 0);
-  const endMs = Date.UTC(endYear, 11, 31, 23, 59, 59, 999);
+  const startMs = yearRangeMs(startYear).start;
+  const endMs = yearRangeMs(endYear).end;
   const overlayIds = [
     'earthquakes',
     'hurricanes',

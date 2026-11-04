@@ -3,6 +3,7 @@
  * Handles color interpolation and legend display.
  */
 
+import { periodYear } from './shared/time.mjs';
 import { CONFIG } from './config.js';
 
 // Dependencies set via setDependencies to avoid circular imports
@@ -34,8 +35,7 @@ export const ChoroplethManager = {
    * Convert timestamp to year when the temporal payload is keyed by coarse years.
    */
   timestampToYear(ts) {
-    if (Math.abs(ts) < 50000) return ts;  // Already a year
-    return new Date(ts).getUTCFullYear();
+    return periodYear(ts, 'year');
   },
 
   /**
@@ -205,17 +205,11 @@ export const ChoroplethManager = {
     this.legendMin = document.getElementById('legendMin');
     this.legendMax = document.getElementById('legendMax');
 
-    // Detect if timeData keys are coarse years or timestamps.
-    // Check first key to determine format
-    const dataKeys = Object.keys(timeData);
-    const firstKey = dataKeys.length > 0 ? dataKeys[0] : null;
-    const dataUsesYears = firstKey && Math.abs(Number(firstKey)) < 50000;
-
     // Calculate global min/max across all available times for consistent scaling.
     let allValues = [];
     for (const time of availableTimes) {
-      // Convert timestamp to year only when the payload is actually keyed by year.
-      const key = dataUsesYears ? this.timestampToYear(time) : time;
+      // Yearly payloads are keyed by year, finer ones by the timestamp itself.
+      const key = Object.prototype.hasOwnProperty.call(timeData, time) ? time : this.timestampToYear(time);
       const timeValues = timeData[key] || {};
       for (const locId in timeValues) {
         const val = timeValues[locId][metric];

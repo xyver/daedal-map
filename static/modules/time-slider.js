@@ -13,6 +13,7 @@
  */
 
 import { ChoroplethModel, setDependencies as setChoroplethModelDeps } from './models/model-choropleth.js';
+import { PRECISIONS, format as formatTime, parse as parseTime, periodYear } from './shared/time.mjs';
 
 // Dependencies (MapAdapter, ChoroplethManager) are forwarded straight to
 // ChoroplethModel -- TimeSlider itself no longer touches either directly
@@ -21,7 +22,7 @@ export function setDependencies(deps) {
   setChoroplethModelDeps(deps);
 }
 
-const TIMESTAMP_GRANULARITIES = new Set([
+export const TIMESTAMP_GRANULARITIES = new Set([
   'timestamp',
   'seconds',
   '12m',
@@ -34,6 +35,13 @@ const TIMESTAMP_GRANULARITIES = new Set([
   'weekly',
   'monthly'
 ]);
+
+// The time module's precision for each slider granularity.
+const GRANULARITY_PRECISION = {
+  yearly: 'year', monthly: 'month', weekly: 'week', daily: 'day', '2d': 'day',
+};
+const precisionOf = (granularity) => GRANULARITY_PRECISION[granularity] || (TIMESTAMP_GRANULARITIES.has(granularity) ? 'instant' : 'year');
+const coarser = (a, b) => (PRECISIONS.indexOf(a) <= PRECISIONS.indexOf(b) ? a : b);
 
 // ============================================================================
 // UNIFIED TIME SYSTEM - Continuous speed control (Phase 7)
@@ -349,10 +357,10 @@ export const TimeSlider = {
     this.useTimestamps = TIMESTAMP_GRANULARITIES.has(this.granularity);
 
     // Set default range - normalize to timestamps
-    const defaultMinYear = options.minTime || 2000;
-    const defaultMaxYear = options.maxTime || new Date().getUTCFullYear();
-    this.minTime = this.normalizeToTimestamp(defaultMinYear);
-    this.maxTime = this.normalizeToTimestamp(defaultMaxYear);
+    this.minTime = options.minTime != null ? this.normalizeToTimestamp(options.minTime) : this.yearToTimestamp(2000);
+    this.maxTime = options.maxTime != null
+      ? this.normalizeToTimestamp(options.maxTime)
+      : this.yearToTimestamp(new Date().getUTCFullYear());
     this.currentTime = this.maxTime;
 
     // Configure slider with defaults (using timestamps internally)
@@ -506,43 +514,23 @@ export const TimeSlider = {
   // TIMESTAMP CONVERSION - Unified internal time representation
   // ============================================================================
 
-  /**
-   * Convert a year (integer) to timestamp (ms since epoch).
-   * Uses January 1, 00:00:00 UTC of the given year.
-   * @param {number} year - Year as integer (e.g., 2024)
-   * @returns {number} Timestamp in milliseconds
-   */
+  /** Epoch ms of January 1 of a historical year (no year 0). */
   yearToTimestamp(year) {
-    return Date.UTC(year, 0, 1, 0, 0, 0, 0);
+    return parseTime(year, 'year')[0];
   },
 
-  /**
-   * Convert a timestamp (ms) to year (integer).
-   * Returns the year portion of the date.
-   * @param {number} timestamp - Timestamp in milliseconds
-   * @returns {number} Year as integer
-   */
+  /** The historical year a timestamp falls in. */
   timestampToYear(timestamp) {
-    return new Date(timestamp).getUTCFullYear();
+    return periodYear(timestamp, 'year');
   },
 
   /**
-   * Normalize time value to timestamp.
-   * Handles both year integers and existing timestamps.
-   * Detection logic: if |value| < 50000, treat as year; otherwise, timestamp.
-   * This safely handles years from 50000 BCE to 50000 CE.
-   * @param {number} time - Year integer or timestamp (ms)
-   * @returns {number} Timestamp in milliseconds
+   * Internal time for a value the server sent: yearly timelines send historical
+   * years, every other granularity sends epoch ms. The granularity decides, never
+   * the size of the number.
    */
   normalizeToTimestamp(time) {
-    // If absolute value is small, it's definitely a year
-    // Years: -50000 to 50000 (covers all human history and beyond)
-    // Timestamps: typically 1e12+ for modern dates, or negative 1e13+ for ancient dates
-    if (Math.abs(time) < 50000) {
-      return this.yearToTimestamp(time);
-    }
-    // Already a timestamp
-    return time;
+    return this.useTimestamps ? time : this.yearToTimestamp(time);
   },
 
   /**
@@ -692,85 +680,26 @@ export const TimeSlider = {
   },
 
   /**
-   * Format time label based on current speed setting.
-   * Shows appropriate granularity matching the speed:
-   * - At 1yr/sec: show just year (2024)
-   * - At 1mo/sec: show month + year (Jan 2024)
-   * - At 1w/sec: show week number (Week 12, 2024)
-   * - At 1d/sec: show day + month + year (Jan 15, 2024)
-   * - At hour/min: show full date + time
+   * Label a time at the data's precision. Playback speed may coarsen the label
+   * (a fast daily playback shows months), never refine it past the data's
+   * precision. A short indexed window of daily or finer frames keeps the day,
+   * so adjacent frames stay distinguishable.
    */
   formatTimeLabel(time) {
-    const date = new Date(time);
-    const year = date.getUTCFullYear();
-
-    // Handle negative years (BCE)
-    if (year < 0) {
-      return `${Math.abs(year)} BCE`;
-    }
-
-    if (!this.useTimestamps) {
-      return year.toString();
-    }
-
-    // Indexed live/raster timelines often contain just a few adjacent daily
-    // frames. The normal playback-speed formatter would call every one of
-    // those points "Jul 2026", leaving no visual evidence that the map moved
-    // to a different authoritative frame. Preserve the exact UTC day whenever
-    // the selected indexed window is short enough to represent daily data.
+    const dataPrecision = this.useTimestamps ? precisionOf(this.granularity) : 'year';
+    if (dataPrecision === 'year') return formatTime(time, 'year');
     const indexedSpanMs = this.useIndexedScale && this.sortedTimes.length > 1
       ? this.sortedTimes[this.sortedTimes.length - 1] - this.sortedTimes[0]
       : null;
     if (Number.isFinite(indexedSpanMs) && indexedSpanMs <= 45 * 24 * 60 * 60 * 1000) {
-      return date.toLocaleDateString('en-US', {
-        month: 'short', day: 'numeric', year: 'numeric', timeZone: 'UTC'
-      });
+      return formatTime(time, coarser(dataPrecision, 'day'));
     }
-
-    // Get current speed to determine display granularity
     const hoursPerSecond = this.stepsPerFrame * 6 * TIME_SYSTEM.MAX_FPS;
-
-    // At yearly+ speeds, just show year
-    if (hoursPerSecond >= 8760) {
-      return year.toString();
-    }
-
-    // At monthly speeds, show month + year
-    if (hoursPerSecond >= 720) {
-      return date.toLocaleDateString('en-US', {
-        month: 'short', year: 'numeric', timeZone: 'UTC'
-      });
-    }
-
-    // At weekly speeds, show week number + year
-    if (hoursPerSecond >= 168) {
-      // Calculate week number (1-52)
-      const startOfYear = new Date(Date.UTC(year, 0, 1));
-      const dayOfYear = Math.floor((date - startOfYear) / (24 * 60 * 60 * 1000));
-      const weekNum = Math.ceil((dayOfYear + 1) / 7);
-      return `Week ${weekNum}, ${year}`;
-    }
-
-    // At daily speeds, show day + month + year
-    if (hoursPerSecond >= 24) {
-      return date.toLocaleDateString('en-US', {
-        month: 'short', day: 'numeric', year: 'numeric', timeZone: 'UTC'
-      });
-    }
-
-    // At hourly speeds, show date + time (no seconds)
-    if (hoursPerSecond >= 1) {
-      return date.toLocaleString('en-US', {
-        month: 'short', day: 'numeric', year: 'numeric',
-        hour: 'numeric', timeZone: 'UTC'
-      });
-    }
-
-    // At minute speeds, show full date + time with minutes
-    return date.toLocaleString('en-US', {
-      month: 'short', day: 'numeric', year: 'numeric',
-      hour: 'numeric', minute: '2-digit', timeZone: 'UTC'
-    });
+    const speedPrecision = hoursPerSecond >= 8760 ? 'year'
+      : hoursPerSecond >= 720 ? 'month'
+        : hoursPerSecond >= 168 ? 'week'
+          : hoursPerSecond >= 24 ? 'day' : 'instant';
+    return formatTime(time, coarser(dataPrecision, speedPrecision));
   },
 
   // ============================================================================

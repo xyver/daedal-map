@@ -3,6 +3,7 @@
  * Orchestrates all modules and handles initialization.
  */
 
+import { periodYear, yearRangeMs } from './shared/time.mjs';
 import { CONFIG } from './config.js';
 import './local-catalog-notice.js';
 import { GeometryCache, LocationInfoCache } from './cache.js';
@@ -1672,10 +1673,7 @@ export const App = {
         let resolvedEndMs = Number.isFinite(endMs) ? endMs : null;
 
         if (!Number.isFinite(resolvedStartMs) && !Number.isFinite(resolvedEndMs) && Number.isFinite(atMs)) {
-          const atDate = new Date(atMs);
-          const year = atDate.getUTCFullYear();
-          resolvedStartMs = Date.UTC(year, 0, 1, 0, 0, 0, 0);
-          resolvedEndMs = Date.UTC(year, 11, 31, 23, 59, 59, 999);
+          ({ start: resolvedStartMs, end: resolvedEndMs } = yearRangeMs(periodYear(atMs, 'year')));
         } else {
           if (!Number.isFinite(resolvedStartMs) && Number.isFinite(resolvedEndMs)) {
             resolvedStartMs = resolvedEndMs;

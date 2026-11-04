@@ -126,6 +126,12 @@ export function parse(value, precision) {
   return [ms, precision];
 }
 
+/** First and last epoch ms of a historical year: { start, end }. */
+export function yearRangeMs(year) {
+  const start = parse(year, 'year')[0];
+  return { start, end: parse(year === -1 ? 1 : year + 1, 'year')[0] - 1 };
+}
+
 export function periodStart(epochMs, precision) {
   const days = floorDiv(epochMs, MS_PER_DAY);
   if (precision === 'instant') return epochMs;
