@@ -1,0 +1,91 @@
+# Making a program for the DaedalMap Launcher
+
+The Launcher installs and runs any program that follows two rules: the
+program's ZIP carries a `program.json` describing it, and the ZIP is released
+in the DaedalMap release format. The `release_kit` package in this repository
+does both checks the same way the Launcher does, so a release that passes
+`release_kit.verify` installs.
+
+The kit needs only the Python standard library (3.10 or newer).
+
+Status: the format and the contract are final for 1.0.0. The Launcher that
+reads them, and acts on `program.json` instead of knowing programs by name,
+ships with the next DaedalMap program release; earlier Launchers install
+only DaedalMap's own programs.
+
+## 1. Describe the program
+
+Put `program.json` in the folder that becomes your ZIP's root:
+
+```json
+{
+  "schema_version": "1.0.0",
+  "product": "example-geometry-mcp",
+  "title": "Example Geometry MCP",
+  "version": "1.0.0",
+  "kind": "mcp_service",
+  "start": {
+    "command": ["{python}", "server.py", "--data-root", "{data_root}", "--host", "{host}", "--port", "{port}"],
+    "port": 8123
+  },
+  "runtime": {"type": "shared_python", "requirements": "requirements.txt"},
+  "uses": {"geometry": true}
+}
+```
+
+| Field | Meaning |
+|---|---|
+| `product` | Your program's ID: letters, digits, `.`, `_`, `-`. Pick one that will not clash, such as your own prefix |
+| `version` | Must equal the release version. The Launcher offers an update when it goes up |
+| `kind` | `mcp_service` (the Launcher starts and stops it), `map_app` (started and opened in the browser), `map_extension` (adds to a map app; `extends` names the app and the interface version it uses), `cli_tool` (the Launcher opens its folder) |
+| `start.command` | What the Launcher runs, from your install folder. Placeholders: `{python}`, `{install_dir}`, `{data_root}`, `{host}`, `{port}` |
+| `start.port` | Required when the command uses `{port}` |
+| `runtime` | `shared_python` with a `requirements` file installed into the Launcher's shared Python, or `none` |
+| `uses` | Set `data_packs` or `geometry` to `true` if the program reads them |
+| `launcher.min_version` | Optional: the oldest Launcher it works with |
+
+Check it:
+
+```
+python -c "import json; from release_kit.program import program_issues; print(program_issues(json.load(open('program.json'))))"
+```
+
+An empty list means it meets the contract.
+
+## 2. Build the release
+
+```
+python -m release_kit.build path/to/your/folder releases/example-geometry-mcp \
+    --package-id example-geometry-mcp --profile program --version 1.0.0
+```
+
+This writes:
+
+```
+releases/example-geometry-mcp/stable/current.json
+releases/example-geometry-mcp/stable/1.0.0/manifest.json
+releases/example-geometry-mcp/stable/1.0.0/example-geometry-mcp-1.0.0.zip
+```
+
+The ZIP is deterministic, so the same folder always gives the same bytes. A
+released version cannot be rebuilt with different content; release a new
+version instead.
+
+## 3. Check it
+
+```
+python -m release_kit.verify releases/example-geometry-mcp
+```
+
+It checks the pointer against the manifest's hash, the manifest against the
+ZIP's size and hash, every file in the ZIP against the manifest's inventory,
+and `program.json` against the contract.
+
+## 4. Share it
+
+Serve the `releases/<product>/` folder from any static host, or give people
+the ZIP: the Launcher's import option installs a ZIP through the same
+checks.
+
+Data packs use the same format with `--profile data`; see the data
+preparation guide for what goes inside a pack.
