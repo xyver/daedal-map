@@ -6,10 +6,7 @@ from pathlib import Path
 from types import ModuleType
 
 
-DEFAULT_PRIVATE_MCP_BUNDLE_ROOTS = (
-    Path("/app/private_mcp_tools"),
-    Path("/app/county-map-private/tools"),
-)
+DEFAULT_PRIVATE_MCP_BUNDLE_ROOTS = (Path("/app/hosted_mcp"),)
 
 _PROVIDER_CACHE: dict[str, ModuleType] = {}
 _SCAN_COMPLETE = False
