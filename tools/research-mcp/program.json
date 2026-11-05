@@ -1,0 +1,13 @@
+{
+  "schema_version": "1.0.0",
+  "product": "daedalmap-research-mcp",
+  "title": "DaedalMap Research MCP",
+  "version": "1.0.4",
+  "kind": "mcp_service",
+  "start": {
+    "command": ["{python}", "server.py", "--data-root", "{data_root}", "--host", "{host}", "--port", "{port}"],
+    "port": 7011
+  },
+  "runtime": {"type": "shared_python", "requirements": "requirements.txt"},
+  "uses": {"data_packs": true}
+}

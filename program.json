@@ -1,0 +1,13 @@
+{
+  "schema_version": "1.0.0",
+  "product": "daedalmap-mapping",
+  "title": "DaedalMap Mapping",
+  "version": "0.1.1",
+  "kind": "map_app",
+  "start": {
+    "command": ["{python}", "-m", "uvicorn", "app:app", "--host", "{host}", "--port", "{port}"],
+    "port": 7000
+  },
+  "runtime": {"type": "shared_python", "requirements": "requirements.txt"},
+  "uses": {"data_packs": true, "geometry": true}
+}

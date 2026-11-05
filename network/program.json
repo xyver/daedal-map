@@ -1,0 +1,13 @@
+{
+  "schema_version": "1.0.0",
+  "product": "daedalmap-network",
+  "title": "DaedalMap Network",
+  "version": "0.1.0",
+  "kind": "map_extension",
+  "extends": {"product": "daedalmap-mapping", "interface": 1},
+  "start": {
+    "command": ["{python}", "-m", "uvicorn", "network.spreadsheet_editor:app", "--host", "{host}", "--port", "{port}"],
+    "port": 8124
+  },
+  "runtime": {"type": "shared_python", "requirements": "requirements.txt"}
+}
