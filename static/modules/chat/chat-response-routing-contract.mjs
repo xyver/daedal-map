@@ -25,7 +25,8 @@ export function routeMapPayloadContract(ctx, response, options = {}, deps = {}) 
       restoringViewState: options.restoringViewState,
       skipAdminLevelFilter: options.skipAdminLevelFilter,
       skipOrderModeLevelHold: options.skipOrderModeLevelHold,
-      preserveExistingRuntimeLayers: options.preserveExistingRuntimeLayers
+      preserveExistingRuntimeLayers: options.preserveExistingRuntimeLayers,
+      suppressAutoRasterPanel: options.suppressAutoRasterPanel
     });
     return true;
   }
@@ -37,46 +38,15 @@ export function routeMapPayloadContract(ctx, response, options = {}, deps = {}) 
     return false;
   }
 
-  if (origin === 'research' && Array.isArray(response.layers) && response.layers.length) {
-    const validLayers = response.layers.filter(layer => layer?.geojson?.features?.length);
-    if (validLayers.length) {
-      const keepLayers = validLayers.filter(layer => String(layer.context_visibility || '').trim().toLowerCase() === 'keep');
-      const replaceLayers = validLayers.filter(layer => String(layer.context_visibility || '').trim().toLowerCase() !== 'keep');
-      if (replaceLayers.length) {
-        ctx.setResearchDisplayLayersForMode('research', replaceLayers);
-        for (const layer of keepLayers) {
-          ctx.appendResearchDisplayForMode('research', layer);
-        }
-      } else {
-        ctx.setResearchDisplayLayersForMode('research', validLayers);
-      }
-      App.displayMapPayload?.(response, {
-        origin,
-        order: options.order,
-        restoringViewState: options.restoringViewState,
-        skipAdminLevelFilter: options.skipAdminLevelFilter,
-        skipOrderModeLevelHold: options.skipOrderModeLevelHold,
-        preserveExistingRuntimeLayers: options.preserveExistingRuntimeLayers
-      });
-      return true;
-    }
-  }
-
   if (hasNonEmptyFeatures(response)) {
-    if (origin === 'research') {
-      if (String(response.context_visibility || '').trim().toLowerCase() === 'keep') {
-        ctx.appendResearchDisplayForMode('research', response);
-      } else {
-        ctx.setResearchDisplayForMode('research', response);
-      }
-    }
     App.displayMapPayload?.(response, {
       origin,
       order: options.order,
       restoringViewState: options.restoringViewState,
       skipAdminLevelFilter: options.skipAdminLevelFilter,
       skipOrderModeLevelHold: options.skipOrderModeLevelHold,
-      preserveExistingRuntimeLayers: options.preserveExistingRuntimeLayers
+      preserveExistingRuntimeLayers: options.preserveExistingRuntimeLayers,
+      suppressAutoRasterPanel: options.suppressAutoRasterPanel
     });
     return true;
   }

@@ -12,12 +12,6 @@ export const CONFIG = {
   // How many messages to send to backend.
   // 10 = about 5 turns of recent context without letting stale lane chatter dominate.
   chatHistorySendLimit: 10,
-  research: {
-    recentHistorySendLimit: 10,
-    compactionTriggerMessages: 16,
-    maxSummaryChars: 3200,
-    maxSummaryBullets: 6
-  },
 
   // Map settings
   defaultCenter: [-78.64, 35.78],  // Centered on Raleigh, NC

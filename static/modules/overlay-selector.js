@@ -10,7 +10,6 @@ import { CONFIG } from './config.js';
 import { fetchMsgpack } from './utils/fetch.js';
 import { getCurrentProfile } from './auth.js';
 import { getExploreDefaultOverlayIds } from './explore/default-overlays.js';
-import { getResearchDefaultOverlayIds } from './research/default-overlays.js';
 import { getOpsDefaultOverlayIds, getOpsPublicDefaultOverlayIds } from './ops/default-overlays.js';
 import { setSourceVersion } from './overlay-cache.js';
 
@@ -422,7 +421,6 @@ export function getSourceDefaultOverride(sourceId) {
 
 function getDefaultOverlayIdsForMode(mode) {
   if (mode === 'explore') return [...getExploreDefaultOverlayIds()];
-  if (mode === 'research') return [...getResearchDefaultOverlayIds()];
   if (mode === 'ops') return [...getOpsDefaultOverlayIds()];
   return [];
 }
@@ -780,26 +778,22 @@ function buildCategoriesFromTree(overlayTree) {
       rasterBasins: ['OCEAN_WEEKLY_1DEG_20250701'],
       rasterBasinsByLane: {
         explore: ['OCEAN_WEEKLY_1DEG_20250701'],
-        research: ['OCEAN_WEEKLY_1DEG_20250701'],
         ops: ['OCEAN_LATEST']
       },
       rasterCadence: 'weekly',
       rasterCadenceByLane: {
         explore: 'weekly',
-        research: 'weekly',
         ops: 'daily'
       },
       rasterHistoryBasins: ['OCEAN'],
       rasterHistoryBasinsByLane: {
-        explore: ['OCEAN'],
-        research: ['OCEAN']
+        explore: ['OCEAN']
       },
       rasterHistoryCadence: 'monthly',
       rasterHistoryCadenceByLane: {
-        explore: 'monthly',
-        research: 'monthly'
+        explore: 'monthly'
       },
-      // Explore and Research are historical-analysis surfaces. Load the
+      // Explore is a historical-analysis surface. Load the
       // monthly archive alongside the recent weekly scene so playback starts
       // with the complete 1982-present timeline rather than requiring a
       // preliminary manual scrub into the archive.
@@ -820,23 +814,21 @@ function buildCategoriesFromTree(overlayTree) {
       rasterBasins: ['LAND_TEMPERATURE'],
       rasterBasinsByLane: {
         explore: ['LAND_TEMPERATURE'],
-        research: ['LAND_TEMPERATURE'],
         ops: ['LAND_TEMPERATURE_LATEST']
       },
       rasterCadence: 'monthly',
-      rasterCadenceByLane: { explore: 'monthly', research: 'monthly', ops: 'monthly' },
+      rasterCadenceByLane: { explore: 'monthly', ops: 'monthly' },
       rasterHistoryBasins: ['LAND_TEMPERATURE'],
       rasterHistoryBasinsByLane: {
         explore: ['LAND_TEMPERATURE'],
-        research: ['LAND_TEMPERATURE'],
         ops: ['LAND_TEMPERATURE_LATEST']
       },
       rasterHistoryCadence: 'monthly',
       rasterVariable: 'air_temperature_2m_c',
       // ERA5 2 m air temperature is a global atmospheric field. The panel
       // can optionally apply the shared physical land mask for land-only
-      // analysis. Ops defaults to that land-only view; Explore and Research
-      // retain the complete atmospheric field for comparison with SST.
+      // analysis. Ops defaults to that land-only view; Explore
+      // retains the complete atmospheric field for comparison with SST.
       rasterMaskMode: 'none',
       rasterMaskModeByLane: { ops: 'land' }
     }
@@ -1002,7 +994,6 @@ function getAllOverlaysFromCategories(categories) {
 
 function getCurrentOverlayLaneMode() {
   if (document.body.classList.contains('chat-mode-ops')) return 'ops';
-  if (document.body.classList.contains('chat-mode-research')) return 'research';
   return 'explore';
 }
 
@@ -1069,7 +1060,7 @@ export function applyOverlayCatalogResponse(response = {}) {
     ]);
     // These are either shared Explore rendering controls rather than data
     // products, or are static/reference products with no current-state Ops
-    // contract.  Keep them testable in Explore/Research WIP, but never let a
+    // contract.  Keep them testable in Explore WIP, but never let a
     // broad WIP source response turn them into apparent live Ops feeds.
     const OPS_EXPLORE_ONLY_WIP_OVERLAYS = new Set([
       'admin_layers',
@@ -1108,8 +1099,8 @@ export function applyOverlayCatalogResponse(response = {}) {
           live: false, rasterSource: 'cams_air_quality', rasterBasins: ['CAMS_EAC4_MONTHLY_WIP', 'CAMS_PM25_WIP'],
           // Explore retains its historical stack. Ops reads the compact rolling
           // bundle of real daily lead-zero analysis frames only.
-          rasterBasinsByLane: { explore: ['CAMS_EAC4_MONTHLY_WIP', 'CAMS_PM25_WIP'], research: ['CAMS_EAC4_MONTHLY_WIP', 'CAMS_PM25_WIP'], ops: ['CAMS_PM25_ANALYSIS_LATEST'] },
-          rasterCadence: 'daily', rasterCadenceByLane: { explore: 'daily', research: 'daily', ops: 'twice_daily' },
+          rasterBasinsByLane: { explore: ['CAMS_EAC4_MONTHLY_WIP', 'CAMS_PM25_WIP'], ops: ['CAMS_PM25_ANALYSIS_LATEST'] },
+          rasterCadence: 'daily', rasterCadenceByLane: { explore: 'daily', ops: 'twice_daily' },
           rasterVariable: 'pm25_ug_m3', rasterMaskMode: 'none', alwaysVisible: true
         });
       }
@@ -1149,7 +1140,7 @@ export function applyOverlayCatalogResponse(response = {}) {
   }
   // CAMS is an Ops-only public feed, not a normal data-catalog surface. Add
   // its tray definition directly in Ops so published catalog filtering can
-  // never leak the source into Explore or Research.
+  // never leak the source into Explore.
   if (getCurrentOverlayLaneMode() === 'ops') {
     const climate = ALL_CATEGORIES.find((category) => category.id === 'climate' && category.isCategory);
     if (climate?.overlays && !climate.overlays.some((overlay) => overlay.id === 'cams-air-quality-grid')) {
@@ -1462,9 +1453,7 @@ export const OverlaySelector = {
     this.header.className = 'overlay-header';
     const modeLabel = this.currentLaneMode === 'ops'
       ? 'Ops Overlays'
-      : this.currentLaneMode === 'research'
-        ? 'Research Overlays'
-        : 'Explore Overlays';
+      : 'Explore Overlays';
     this.header.innerHTML = `
       <span class="overlay-title">${modeLabel}</span>
       <span class="overlay-toggle">${this.expanded ? '-' : '+'}</span>

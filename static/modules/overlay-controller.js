@@ -2263,15 +2263,12 @@ export const OverlayController = {
    * Initialize the overlay controller.
    * Registers as listener to OverlaySelector and TimeSlider.
    */
-  init(options = {}) {
+  init() {
     if (!OverlaySelector) {
       console.warn('OverlayController: OverlaySelector not available');
       return;
     }
     if (this.initialized) {
-      if (options.enableExploreRuntime) {
-        this.enableExploreRuntime();
-      }
       return;
     }
 
@@ -2327,9 +2324,7 @@ export const OverlayController = {
       console.log('OverlayController: Registered TimeSlider listener');
     }
 
-    if (options.enableExploreRuntime !== false) {
-      this.enableExploreRuntime();
-    }
+    this.enableExploreRuntime();
     this.initialized = true;
     console.log('OverlayController initialized');
   },
@@ -4103,10 +4098,10 @@ export const OverlayController = {
     }
     OceanRasterPanel.show(overlayId);
     // The ocean source has a compact recent weekly scene plus a separate
-    // monthly history archive. Explore/Research are explicitly historical
-    // tools, so merge the archive on enable. Ops deliberately remains a
+    // monthly history archive. Explore is an explicitly historical
+    // tool, so merge the archive on enable. Ops deliberately remains a
     // current-snapshot surface and does not incur this download.
-    if (tier === 'recent' && config?.rasterPreloadHistory && ['explore', 'research'].includes(laneMode)) {
+    if (tier === 'recent' && config?.rasterPreloadHistory && laneMode === 'explore') {
       await this.loadOceanRasterOverlay(overlayId, config, { tier: 'history', resetTimeRange: false });
     }
     console.log(`OverlayController: Ocean raster ${overlayId} loaded tier=${tier} (${timestamps.length} frames)`);

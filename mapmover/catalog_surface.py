@@ -19,7 +19,7 @@ CATALOG_FILE_SURFACES = {"published", "wip"}
 CATALOG_PRODUCT_SURFACE_ORDER = ("api", "research", "explore", "mcp", "downloadable")
 CATALOG_PRODUCT_SURFACES = set(CATALOG_PRODUCT_SURFACE_ORDER)
 DEFAULT_RELEASED_CATALOG_SURFACES = ("explore", "research")
-LOCAL_RUNTIME_LANES = {"explore", "ops", "research"}
+LOCAL_RUNTIME_LANES = {"explore", "ops"}
 
 
 def normalize_catalog_surface(value) -> str:

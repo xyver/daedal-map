@@ -82,7 +82,7 @@ def finalize_explore_order_result(
             f"This request currently resolves to {complexity_handoff['distinct_source_count']} sources."
         )
         return (
-            "clarify_research_handoff",
+            "clarify_complexity_handoff",
             build_clarify_response_func(
                 handoff_message,
                 summary=result_summary,

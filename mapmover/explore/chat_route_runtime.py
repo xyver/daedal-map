@@ -13,7 +13,6 @@ from mapmover.logging_analytics import logger
 
 from mapmover.session_cache import session_manager
 from mapmover.catalog_surface import catalog_surface_scope
-from mapmover.corpus_registry import corpus_registry
 from mapmover.data_loading import load_source_metadata
 from mapmover.explore.confirmed_order_delta_runtime import (
     shape_confirmed_order_delta_response,
@@ -227,12 +226,6 @@ def execute_confirmed_order_http(
         response_payload = shape_confirmed_order_delta_response(result, route_context.cache)
         if response_payload is None:
             response_payload = result
-        corpus_registry.register_order_result(
-            session_id=route_context.session_id,
-            request_key=request_key,
-            order=confirmed_order,
-            response=response_payload,
-        )
         route_context.cache.touch()
         _chat_log_timing(
             route_context.trace_id,
@@ -313,12 +306,6 @@ def execute_confirmed_order_stream(
         year_data=result.get("year_data"),
     )
 
-    corpus_registry.register_order_result(
-        session_id=route_context.session_id,
-        request_key=request_key,
-        order=body["confirmed_order"],
-        response=response,
-    )
     log_conversation(
         route_context.frontend_session_id,
         body["confirmed_order"].get("summary", "confirmed_order"),

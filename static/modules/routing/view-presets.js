@@ -20,12 +20,6 @@ const VIEW_PRESETS = Object.freeze({
       feed_ids: Object.freeze(['earthquakes', 'volcanoes', 'tsunamis']),
       focus: Object.freeze({ type: 'point', lat: 10, lon: -160 })
     })
-  }),
-  research: Object.freeze({
-    ring_of_fire: Object.freeze({
-      label: 'Ring of Fire research corpus',
-      pack_ids: Object.freeze(['earthquakes', 'volcanoes', 'tsunamis'])
-    })
   })
 });
 

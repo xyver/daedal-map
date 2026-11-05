@@ -34,42 +34,6 @@ def available_years_for_range(min_year: int | None, max_year: int | None, *, max
     return list(range(min_year, max_year + 1))
 
 
-def build_metric_year_ranges(
-    metadata: dict | None,
-    metric_ids: list[str] | None = None,
-    *,
-    fallback_min: int | None = None,
-    fallback_max: int | None = None,
-    fallback_available_years: list[int] | None = None,
-) -> dict[str, dict]:
-    if not isinstance(metadata, dict):
-        return {}
-
-    metrics = metadata.get("metrics")
-    if not isinstance(metrics, dict):
-        return {}
-
-    ids = [str(metric_id).strip() for metric_id in (metric_ids or metrics.keys()) if str(metric_id).strip()]
-    result: dict[str, dict] = {}
-    for metric_id in ids:
-        min_year, max_year = metadata_metric_year_range(metadata, metric_id)
-        if min_year is None and max_year is None:
-            if fallback_min is None and fallback_max is None and not fallback_available_years:
-                continue
-            result[metric_id] = {
-                "min": fallback_min,
-                "max": fallback_max,
-                "available_years": list(fallback_available_years or []),
-            }
-            continue
-        result[metric_id] = {
-            "min": min_year,
-            "max": max_year,
-            "available_years": available_years_for_range(min_year, max_year),
-        }
-    return result
-
-
 GRANULARITY_ALIASES = {
     "annual": "yearly", "year": "yearly", "yearly": "yearly",
     "month": "monthly", "monthly": "monthly",

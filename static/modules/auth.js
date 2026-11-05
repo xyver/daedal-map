@@ -35,7 +35,6 @@ function isLocalLikeHost(hostname) {
 
 function currentCatalogLane() {
   if (document.body.classList.contains('chat-mode-ops')) return 'ops';
-  if (document.body.classList.contains('chat-mode-research')) return 'research';
   return 'explore';
 }
 

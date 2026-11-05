@@ -30,7 +30,7 @@ import {
 } from './chat/chat-payload-builder.js';
 import {
   applyModeUiState as applyModeUiStateImpl,
-  enforceResearchUiBoundaries as enforceResearchUiBoundariesImpl,
+  enforceLaneUiBoundaries as enforceLaneUiBoundariesImpl,
   seedEmptyConversation as seedEmptyConversationImpl,
   switchChatMode as switchChatModeImpl,
   syncSidebarToggleVisibility as syncSidebarToggleVisibilityImpl,
@@ -45,16 +45,15 @@ import {
 } from './chat/chat-response-router.js';
 import { focusSingleEventContract } from './chat/chat-event-focus-contract.mjs';
 import {
-  isResearchDisplayConfirmation as isResearchDisplayConfirmationImpl,
   resendWithForce as resendWithForceImpl,
-  resendWithResearchDisplayForce as resendWithResearchDisplayForceImpl
+  resendWithDisplayForce as resendWithDisplayForceImpl
 } from './chat/chat-warning-actions.js';
 import { OrderPanel } from './order/manager.js';
 import { OrderTracker as OrderTrackerClass } from './order/tracker.js';
 import * as SavedOrders from './order/saved.js';
-import { ensureRuntimeAccessToken, getAccessToken, getCurrentProfile, getCurrentUser, getSupabaseClient, isAuthBootPending, isAuthenticated, onAuthChanged, refreshRuntimeSession, waitForAuthBoot } from './auth.js';
+import { getCurrentProfile, isAuthBootPending, isAuthenticated, onAuthChanged, refreshRuntimeSession } from './auth.js';
 import { TutorialMode, parseTutorialCommand } from './tutorial-mode.js';
-import { ResearchModeToggle } from './research/mode.js';
+import { LaneModeToggle } from './chat/chat-lane-toggle.js';
 import {
   focusActiveOpsOverlays,
   getOpsFeedIdForOverlay,
@@ -66,37 +65,19 @@ import { getOpsPublicDefaultOverlayIds } from './ops/default-overlays.js';
 import { OpsTimeline } from './ops-timeline.js';
 import { ModelRegistry } from './models/model-registry.js';
 import {
-  isMixedResearchRasterRequest as isMixedResearchRasterRequestImpl,
-  shouldAutoShowResearchRaster as shouldAutoShowResearchRasterImpl,
-  decorateResearchResponse as decorateResearchResponseImpl,
-  decorateResearchDisplay as decorateResearchDisplayImpl,
-  getResearchRasterSourceHint as getResearchRasterSourceHintImpl,
-  parseResearchRasterCommand as parseResearchRasterCommandImpl,
-  getResearchDisplayFallbackMessage as getResearchDisplayFallbackMessageImpl
-} from './research/research-chat-commands.js';
-import {
+  getDisplayFallbackMessage,
   getNamedColors,
-  parseDisplayLegendCommand as parseDisplayLegendCommandImpl,
   parseDisplayLifecycleCommand as parseDisplayLifecycleCommandImpl,
   parseDisplayStyleCommand as parseDisplayStyleCommandImpl
 } from './chat/chat-display-commands.js';
 import { MetricDisplayRegistry } from './metric-display-registry.js';
 import { buildExploreWelcomeMessage, buildExploreWelcomeStatusMessage } from './explore/welcome.js';
-import { buildResearchFriendlyWelcomeMessage, buildResearchWelcomeMessage } from './research/welcome.js';
 import { buildOpsFriendlyWelcomeMessage, buildOpsWelcomeMessage } from './ops/welcome.js';
 import {
   resolveDefaultLoadAction,
   resolveOverlayIdForEntityParams,
   resolveOverlayIdForOrderResult
 } from './overlay-default-loads.js';
-import {
-  getBrowserCorpusStorageSummary,
-  listBrowserCorpusSummaries,
-  removeBrowserCorpusSnapshot,
-  saveBrowserCorpusInstallManifest,
-  saveBrowserCorpusInstallSummary,
-  saveBrowserSourceArtifact,
-} from './research/browser-corpus-store.js';
 
 // Dependencies set via setDependencies to avoid circular imports
 let MapAdapter = null;
@@ -114,7 +95,7 @@ export function setDependencies(deps) {
 }
 
 // Map event_type from API responses to overlay IDs
-const CHAT_MODES = ['explore', 'research', 'ops'];
+const CHAT_MODES = ['explore', 'ops'];
 // Shared color vocabulary - reuse the same named-color table used by the
 // deterministic recolor commands in chat-display-commands.js instead of
 // keeping a second copy in sync.
@@ -185,26 +166,6 @@ COMMON REQUESTS
 START HERE
 Ask about earthquakes, alerts, storms, volcanoes, wildfires, tsunamis, or aurora.
 Or open account settings to change which feeds Ops watches.`;
-  }
-
-  if (normalizedMode === 'research') {
-    return `I'm Research mode, your corpus-based analysis assistant.
-
-Here's what I can do:
-
-RESEARCH WORKSPACE
-Load saved corpora and work across multiple curated packs
-Compare sources, metrics, and regions with more context than Explore
-Keep longer-form research state while you inspect the map
-
-COMMON REQUESTS
-"Load my saved corpus"
-"Compare these sources"
-"Show this as a research layer"
-"What does this corpus contain?"
-
-START HERE
-Select a saved corpus, load it into Research, then ask broader comparison or synthesis questions.`;
   }
 
   return `I'm County Map Explore, your discovery and map-routing assistant. I help you find and visualize data on interactive maps.
@@ -810,7 +771,7 @@ function renderGeometryOrder(response) {
 // Module-level instances (created during init)
 let orderPanel = null;
 let orderTracker = null;
-let researchModeToggle = null;
+let laneModeToggle = null;
 
 // ============================================================================
 // CHAT MANAGER - Sidebar chat functionality (map-specific orchestrator)
@@ -822,25 +783,17 @@ export const ChatManager = {
   exploreOrderTakerEnabled: false,
   catalogSurface: 'published',
   canUseWipCatalog: false,
-  modeHistories: { explore: [], research: [], ops: [] },
-  modeMessagesHtml: { explore: '', research: '', ops: '' },
-  modeRequestInFlight: { explore: false, research: false, ops: false },
-  pendingResearchRasterMode: null,
-  researchMemory: null,
-  selectedResearchCorpusId: '',
+  modeHistories: { explore: [], ops: [] },
+  modeMessagesHtml: { explore: '', ops: '' },
+  modeRequestInFlight: { explore: false, ops: false },
   opsWatchId: '',
   latestOpsReport: null,
   latestOpsPayload: null,
-  researchCorpusOptions: [],
-  latestResearchManifest: null,
-  researchDisplayLayersByMode: { explore: [], research: [], ops: [] },
-    browserCorpusSummaries: new Map(),
     pendingMetricOrder: null,
     pendingDisplayOrder: null,
-    pendingResearchDisplayWarning: null,
+    pendingDisplayWarning: null,
     pendingExactEventIntent: null,
   sessionId: null,
-  researchCorpusOptionsLoading: false,
   messagePanes: {},
   elements: {},
   lastDisambiguationOptions: null,
@@ -898,12 +851,6 @@ export const ChatManager = {
 
   async applyRouteIntent(routeIntent = {}, options = {}) {
     const lane = normalizeChatMode(options.mode || routeIntent?.lane || this.mode);
-    if (lane === 'research') {
-      const packIds = Array.isArray(routeIntent?.pack_ids) ? routeIntent.pack_ids : [];
-      if (!packIds.length) return false;
-      return Boolean(await this.loadResearchUrlCorpus?.(packIds));
-    }
-
     const eventId = String(routeIntent?.event_id || '').trim();
     const sourceId = String(routeIntent?.source_id || '').trim();
     const feedId = String(routeIntent?.feed_id || '').trim();
@@ -1367,10 +1314,7 @@ export const ChatManager = {
           setOverlaySelectorOpsEffectiveFeeds([]);
         }
         try {
-          await this.refreshResearchCorpusOptions();
-          if (this.mode === 'research') {
-            await this.refreshResearchManifest();
-          } else if (this.mode === 'ops') {
+          if (this.mode === 'ops') {
             await refreshRuntimeSession({ forceProfileRefresh: true });
             await this.refreshOpsReport();
           }
@@ -1380,10 +1324,6 @@ export const ChatManager = {
         } catch (error) {
           console.warn('Could not refresh chat state after auth change:', error);
         }
-
-        if (!authState && this.mode === 'research') {
-          this.updateResearchCorpusStatus();
-        }
       });
     });
   },
@@ -1392,41 +1332,14 @@ export const ChatManager = {
    * Initialize workflow mode toggle.
    */
   initModeToggle() {
-    researchModeToggle = new ResearchModeToggle({
+    laneModeToggle = new LaneModeToggle({
       container: document.getElementById('chatContainer'),
-      getSessionId: () => this.getSessionIdForMode('research'),
       onModeChange: async (mode) => {
         await this.switchChatMode(mode);
-      },
-      onLoadCorpus: async (corpusId) => {
-        await this.loadSelectedResearchCorpus(corpusId);
-      },
-      onSelectCorpus: async (corpusId) => {
-        this.selectedResearchCorpusId = corpusId || '';
-        this.updateResearchCorpusStatus();
-        this.saveState();
-      },
-      onSaveCorpus: async (corpusId) => {
-        await this.saveResearchCorpusToBrowser(corpusId);
-      },
-      onSyncCorpus: async (corpusId) => {
-        await this.syncResearchCorpusBrowserCopy(corpusId);
-      },
-      onRemoveBrowserCopy: async (corpusId) => {
-        await this.removeResearchCorpusBrowserCopy(corpusId);
-      },
-      onCatalogSurfaceChange: async (surface) => {
-        this.setCatalogSurface(surface);
       }
     });
-    researchModeToggle.mode = this.mode;
-    researchModeToggle.init();
-    researchModeToggle.setSelectedCorpusId(this.selectedResearchCorpusId);
-    researchModeToggle.setCorpusOptions(this.researchCorpusOptions, this.selectedResearchCorpusId);
-    researchModeToggle.setCatalogSurfaceAccess({
-      canUse: this.canUseWipCatalog,
-      currentSurface: this.catalogSurface
-    });
+    laneModeToggle.mode = this.mode;
+    laneModeToggle.init();
     this.applyModeUiState();
   },
 
@@ -1438,8 +1351,6 @@ export const ChatManager = {
     return seedEmptyConversationImpl(this, mode, {
       buildExploreWelcomeMessage,
       buildExploreWelcomeStatusMessage,
-      buildResearchFriendlyWelcomeMessage,
-      buildResearchWelcomeMessage,
       buildOpsFriendlyWelcomeMessage,
       buildOpsWelcomeMessage
     });
@@ -2080,70 +1991,6 @@ export const ChatManager = {
     }, {});
   },
 
-  ensureResearchDisplayLayersByMode() {
-    if (!this.researchDisplayLayersByMode || typeof this.researchDisplayLayersByMode !== 'object') {
-      this.researchDisplayLayersByMode = { explore: [], research: [], ops: [] };
-    }
-    for (const mode of CHAT_MODES) {
-      if (!Array.isArray(this.researchDisplayLayersByMode[mode])) {
-        const legacyDisplay = this.researchDisplayLayersByMode[mode];
-        this.researchDisplayLayersByMode[mode] = legacyDisplay ? [legacyDisplay] : [];
-      }
-    }
-  },
-
-  setResearchDisplayLayersForMode(mode = this.mode, displays = []) {
-    const normalizedMode = normalizeChatMode(mode);
-    this.ensureResearchDisplayLayersByMode();
-    this.researchDisplayLayersByMode[normalizedMode] = Array.isArray(displays)
-      ? displays.filter(display => display && typeof display === 'object')
-      : [];
-    const activeDisplayState = this.getResearchDisplayMemoryForMode(normalizedMode);
-    if (activeDisplayState) {
-      this.researchMemory = {
-        ...(this.researchMemory || {}),
-        activeDisplayState
-      };
-    } else if (this.researchMemory?.activeDisplayState) {
-      const nextResearchMemory = { ...(this.researchMemory || {}) };
-      delete nextResearchMemory.activeDisplayState;
-      this.researchMemory = Object.keys(nextResearchMemory).length ? nextResearchMemory : null;
-    }
-    return this.researchDisplayLayersByMode[normalizedMode];
-  },
-
-  setResearchDisplayForMode(mode = this.mode, display = null) {
-    return this.setResearchDisplayLayersForMode(mode, display ? [display] : []);
-  },
-
-  appendResearchDisplayForMode(mode = this.mode, display = null) {
-    if (!display || typeof display !== 'object') return this.getResearchDisplayLayersForMode(mode);
-    const normalizedMode = normalizeChatMode(mode);
-    const existing = this.getResearchDisplayLayersForMode(normalizedMode);
-    return this.setResearchDisplayLayersForMode(normalizedMode, [...existing, display]);
-  },
-
-  getResearchDisplayLayersForMode(mode = this.mode) {
-    const normalizedMode = normalizeChatMode(mode);
-    this.ensureResearchDisplayLayersByMode();
-    return this.researchDisplayLayersByMode[normalizedMode];
-  },
-
-  getResearchDisplayForMode(mode = this.mode) {
-    const displays = this.getResearchDisplayLayersForMode(mode);
-    return displays.length ? displays[displays.length - 1] : null;
-  },
-
-  getDisplayForMode(mode = this.mode) {
-    return this.getResearchDisplayForMode(mode);
-  },
-
-  getResearchDisplayMemoryForMode(mode = this.mode) {
-    const display = this.getResearchDisplayForMode(mode);
-    if (!display) return null;
-    return App?.buildResearchDisplayMemory?.(display) || null;
-  },
-
   routeMapResponse(response, options = {}) {
     return routeMapResponseImpl(this, response, options, {
       App,
@@ -2152,7 +1999,7 @@ export const ChatManager = {
   },
 
   applyModeUiState() {
-    return applyModeUiStateImpl(this, { researchModeToggle, OverlaySelector });
+    return applyModeUiStateImpl(this, { laneModeToggle, OverlaySelector });
   },
 
   updateComposerState() {
@@ -2167,113 +2014,8 @@ export const ChatManager = {
     return updateSidebarModeLayoutImpl(this);
   },
 
-  enforceResearchUiBoundaries() {
-    return enforceResearchUiBoundariesImpl(this);
-  },
-
-  async refreshResearchCorpusOptions() {
-    if (!researchModeToggle) return [];
-
-    this.researchCorpusOptionsLoading = true;
-    if (isAuthBootPending()) {
-      researchModeToggle.setCorpusOptionsLoading(true, 'Checking account...');
-      researchModeToggle.setCorpusStatus('Checking account session...');
-      await waitForAuthBoot(3000);
-    }
-
-    if (!isAuthenticated()) {
-      this.researchCorpusOptions = [];
-      this.researchCorpusOptionsLoading = false;
-      researchModeToggle.setCorpusOptionsLoading(false);
-      researchModeToggle.setCorpusOptions([], '');
-      researchModeToggle.setCorpusStatus('Sign in to use saved corpora in Research.');
-      return [];
-    }
-
-    const sb = getSupabaseClient();
-    const user = getCurrentUser();
-    if (!sb || !user?.id) {
-      this.researchCorpusOptions = [];
-      this.researchCorpusOptionsLoading = false;
-      researchModeToggle.setCorpusOptionsLoading(false);
-      researchModeToggle.setCorpusOptions([], '');
-      researchModeToggle.setCorpusStatus('Saved corpora are not available right now.');
-      return [];
-    }
-
-    try {
-      const email = String(user?.email || '').trim();
-      const loadingLabel = email ? `Loading saved corpora for ${email}...` : 'Loading saved corpora...';
-      researchModeToggle.setCorpusOptionsLoading(true, loadingLabel);
-      researchModeToggle.setCorpusStatus(email ? `Signed in as ${email}. Loading saved corpora for Research...` : 'Signed in. Loading saved corpora for Research...');
-      await this.refreshBrowserCorpusSummaries();
-      const { data, error } = await sb
-        .from('research_corpora')
-        .select('id, name, updated_at, research_corpus_items(item_type, item_id)')
-        .eq('user_id', user.id)
-        .order('updated_at', { ascending: false });
-
-      if (error) throw error;
-
-      this.researchCorpusOptions = (data || []).map(corpus => {
-        const items = Array.isArray(corpus.research_corpus_items) ? corpus.research_corpus_items : [];
-        const packIds = items
-          .filter(item => item.item_type === 'pack')
-          .map(item => String(item.item_id || '').trim())
-          .filter(Boolean);
-        const packCount = packIds.length;
-        const sourceCount = items.filter(item => item.item_type === 'source').length;
-        const browserSummary = this.getBrowserCorpusSummary(corpus.id);
-        const isStale = Boolean(browserSummary?.corpusUpdatedAt && corpus.updated_at && browserSummary.corpusUpdatedAt !== corpus.updated_at);
-        return {
-          id: corpus.id,
-          name: corpus.name || 'Untitled corpus',
-          label: `${corpus.name || 'Untitled corpus'}${packCount ? ` (${packCount} pack${packCount === 1 ? '' : 's'})` : ''}${sourceCount ? ` + ${sourceCount} source${sourceCount === 1 ? '' : 's'}` : ''}`,
-          packCount,
-          packIds,
-          sourceCount,
-          updatedAt: corpus.updated_at || null,
-          browserSummary,
-          browserStatus: browserSummary ? (isStale ? 'stale' : (browserSummary.status || 'complete')) : 'missing',
-          estimatedBrowserStorageMb: 0,
-          estimatedSourceRows: 0
-        };
-      });
-
-      if (!this.researchCorpusOptions.some(option => option.id === this.selectedResearchCorpusId)) {
-        this.selectedResearchCorpusId = '';
-      }
-
-      this.researchCorpusOptionsLoading = false;
-      researchModeToggle.setCorpusOptionsLoading(false);
-      researchModeToggle.setCorpusOptions(this.researchCorpusOptions, this.selectedResearchCorpusId);
-      this.updateResearchCorpusStatus();
-      this.saveState();
-      return this.researchCorpusOptions;
-    } catch (error) {
-      console.warn('Could not load saved corpora for Research:', error);
-      this.researchCorpusOptions = [];
-      this.researchCorpusOptionsLoading = false;
-      researchModeToggle.setCorpusOptionsLoading(false);
-      researchModeToggle.setCorpusOptions([], '');
-      researchModeToggle.setCorpusStatus('Could not load saved corpora right now.');
-      return [];
-    }
-  },
-
-  async refreshResearchManifest() {
-    if (!researchModeToggle) return null;
-    if (isAuthBootPending()) {
-      researchModeToggle.setCorpusStatus('Checking account session...');
-      await waitForAuthBoot(3000);
-    }
-    const manifest = await researchModeToggle.snapshotCorpus();
-    this.latestResearchManifest = manifest || null;
-    if (this.mode === 'research' && manifest?.focus_geojson?.features?.length && (manifest?.artifact_count || 0) > 0) {
-      App?.focusResearchGeojson?.(manifest.focus_geojson);
-    }
-    this.updateResearchCorpusStatus();
-    return manifest;
+  enforceLaneUiBoundaries() {
+    return enforceLaneUiBoundariesImpl(this);
   },
 
   isOpsRefreshCommand(query) {
@@ -2405,477 +2147,6 @@ export const ChatManager = {
     return `Ops mode is ready with ${opsFeeds.length} enabled feed${opsFeeds.length === 1 ? '' : 's'}.`;
   },
 
-  async refreshBrowserCorpusSummaries() {
-    try {
-      const summaries = await listBrowserCorpusSummaries();
-      this.browserCorpusSummaries = new Map((summaries || []).map(item => [item.corpusId, item]));
-    } catch (error) {
-      console.warn('Could not read browser corpus summaries:', error);
-      this.browserCorpusSummaries = new Map();
-    }
-    return this.browserCorpusSummaries;
-  },
-
-  getBrowserCorpusSummary(corpusId) {
-    return this.browserCorpusSummaries.get(corpusId) || null;
-  },
-
-  async buildResearchBrowserInstallManifest(corpusId) {
-    const token = getAccessToken();
-    return await postMsgpack('/api/research/browser-save/install-manifest', {
-      corpusId
-    }, {
-      headers: token ? { Authorization: `Bearer ${token}` } : {}
-    });
-  },
-
-  async downloadResearchBrowserSourceArtifact(downloadPath, directUrl = '') {
-    const token = getAccessToken();
-    let response = null;
-    if (directUrl) {
-      try {
-        response = await fetch(directUrl, { method: 'GET', credentials: 'omit' });
-      } catch (_) {}
-    }
-    if (!response?.ok) {
-      response = await fetch(downloadPath, {
-        method: 'GET', headers: token ? { Authorization: `Bearer ${token}` } : {}
-      });
-    }
-    if (!response.ok) {
-      let errorMessage = `HTTP ${response.status}`;
-      try {
-        const payload = await response.json();
-        errorMessage = payload?.error || errorMessage;
-      } catch (_) {
-        // Fall back to status text when the response body is not JSON.
-      }
-      const error = new Error(errorMessage);
-      error.status = response.status;
-      throw error;
-    }
-    return {
-      payload: await response.arrayBuffer(),
-      contentLength: Number(response.headers.get('content-length') || 0),
-      sha256: String(response.headers.get('x-daedalmap-sha256') || '').trim(),
-      artifactVersion: String(response.headers.get('x-daedalmap-artifact-version') || '').trim()
-    };
-  },
-
-  getSelectedResearchCorpusOption() {
-    return this.researchCorpusOptions.find(option => option.id === this.selectedResearchCorpusId) || null;
-  },
-
-  isResearchCorpusAlreadyLoaded(corpusId) {
-    const selectedId = corpusId || this.selectedResearchCorpusId;
-    const manifest = this.latestResearchManifest;
-    const saved = manifest?.saved_corpus || null;
-    const artifactCount = Number(manifest?.artifact_count || 0);
-    return Boolean(selectedId && saved?.id && saved.id === selectedId && artifactCount > 0 && !manifest?.stale_artifacts);
-  },
-
-  getResearchEmptyStateMessage() {
-    if (isAuthBootPending()) {
-      return 'Checking account session...';
-    }
-    if (this.researchCorpusOptionsLoading && isAuthenticated()) {
-      const email = String(getCurrentUser()?.email || '').trim();
-      return email
-        ? `Signed in as ${email}. Loading saved corpora for Research...`
-        : 'Signed in. Loading saved corpora for Research...';
-    }
-    if (isAuthenticated()) {
-      if (this.researchCorpusOptions.length > 0) {
-        return 'No Research corpus is loaded yet. Select a saved corpus above and click Load Data.';
-      }
-      return 'No Research corpus is loaded yet. Create a saved corpus from your account page, then return here and click Load Data.';
-    }
-    return 'No Research corpus is loaded yet. Sign in to use saved corpora in Research.';
-  },
-
-  updateResearchCorpusStatus() {
-    if (!researchModeToggle) return;
-    if (isAuthBootPending()) {
-      researchModeToggle.setActiveCorpusState({
-        loadedCorpusId: '',
-        hasActiveArtifacts: false,
-        hasStaleArtifacts: false
-      });
-      researchModeToggle.setCorpusStatus('Checking account session...');
-      return;
-    }
-    if (this.researchCorpusOptionsLoading && isAuthenticated()) {
-      const email = String(getCurrentUser()?.email || '').trim();
-      researchModeToggle.setActiveCorpusState({
-        loadedCorpusId: '',
-        hasActiveArtifacts: false,
-        hasStaleArtifacts: false
-      });
-      researchModeToggle.setCorpusStatus(email
-        ? `Signed in as ${email}. Loading saved corpora for Research...`
-        : 'Signed in. Loading saved corpora for Research...');
-      return;
-    }
-    const selected = this.getSelectedResearchCorpusOption();
-    const manifest = this.latestResearchManifest;
-    const saved = manifest?.saved_corpus || null;
-    const artifactCount = Number(manifest?.artifact_count || 0);
-    const browserArtifactTotals = saved?.browser_artifact_totals || null;
-    researchModeToggle.setActiveCorpusState({
-      loadedCorpusId: saved?.id || '',
-      hasActiveArtifacts: artifactCount > 0,
-      hasStaleArtifacts: Boolean(manifest?.stale_artifacts)
-    });
-    const browserStatus = selected?.browserStatus || 'missing';
-    const browserSummary = selected?.browserSummary || null;
-    const selectedEstimateMb = Number(selected?.estimatedBrowserStorageMb || 0);
-    const runtimeEstimateMb = Number(browserArtifactTotals?.stored_mb || browserArtifactTotals?.transfer_mb || 0);
-    const selectedEstimateText = runtimeEstimateMb > 0
-      ? ` Browser copy ${runtimeEstimateMb.toFixed(1)} MB.`
-      : (selectedEstimateMb > 0
-        ? ` Browser copy ${selectedEstimateMb.toFixed(1)} MB.`
-        : '')
-    ;
-    const runtimeRowCount = Number(saved?.estimated_row_count_total || 0);
-    const selectedRowCount = Number(selected?.estimatedSourceRows || 0);
-    const selectedRowText = runtimeRowCount > 0
-      ? ` Estimated rows ${runtimeRowCount.toLocaleString()}.`
-      : (selectedRowCount > 0
-        ? ` Estimated rows ${selectedRowCount.toLocaleString()}.`
-        : '')
-    ;
-    const sourceCountText = Number(saved?.resolved_source_count || saved?.source_count || 0) > 0
-      ? ` ${Number(saved?.resolved_source_count || saved?.source_count || 0)} source${Number(saved?.resolved_source_count || saved?.source_count || 0) === 1 ? '' : 's'} available.`
-      : '';
-    const browserSizeText = browserSummary?.sizeBytes
-      ? ` Browser copy ${this.formatBytes(browserSummary.sizeBytes)} on this device.`
-      : '';
-
-    if (!isAuthenticated()) {
-      if (artifactCount > 0) {
-        researchModeToggle.setCorpusStatus(`Research has ${artifactCount} loaded artifact${artifactCount === 1 ? '' : 's'} in this workspace. Sign in to use saved corpora.`);
-        return;
-      }
-      researchModeToggle.setCorpusStatus('Sign in to select saved corpora.');
-      return;
-    }
-    if (saved && selected && saved.id === selected.id) {
-      if (manifest?.stale_artifacts) {
-        researchModeToggle.setCorpusStatus(`"${saved.name}" is selected, but the current Research session is out of date. Click Load Data to refresh it.${selectedEstimateText}${selectedRowText}${sourceCountText}`);
-        return;
-      }
-      const browserText = browserStatus === 'stale'
-        ? ' Browser copy on this device is out of date. Refresh it from the account page if needed.'
-        : (browserStatus === 'complete' ? browserSizeText : '');
-      researchModeToggle.setCorpusStatus(`Loaded "${saved.name}" into this Research workspace.${selectedEstimateText}${selectedRowText}${sourceCountText}${browserText}`);
-      return;
-    }
-    if (selected) {
-      const browserText = browserStatus === 'complete'
-        ? ` Browser copy is ready on this device.${browserSizeText}`
-        : (browserStatus === 'stale'
-          ? ' Browser copy on this device is out of date. Refresh it from the account page if needed.'
-          : ' No browser copy on this device yet.');
-      researchModeToggle.setCorpusStatus(`Selected "${selected.name}". Click Load Data to load it into this Research workspace.${selectedEstimateText}${selectedRowText}${browserText}`);
-      return;
-    }
-    if (this.researchCorpusOptions.length > 0) {
-      researchModeToggle.setCorpusStatus('Select a saved corpus, then click Load Data.');
-      return;
-    }
-    if (artifactCount > 0) {
-      researchModeToggle.setCorpusStatus(`Research has ${artifactCount} loaded artifact${artifactCount === 1 ? '' : 's'} in this workspace.`);
-      return;
-    }
-    researchModeToggle.setCorpusStatus('No saved corpora found yet.');
-  },
-
-  formatBytes(bytes) {
-    const value = Number(bytes || 0);
-    if (!Number.isFinite(value) || value <= 0) return '0 B';
-    const units = ['B', 'KB', 'MB', 'GB'];
-    let unitIndex = 0;
-    let current = value;
-    while (current >= 1024 && unitIndex < units.length - 1) {
-      current /= 1024;
-      unitIndex += 1;
-    }
-    return `${current.toFixed(current >= 10 || unitIndex === 0 ? 0 : 1)} ${units[unitIndex]}`;
-  },
-
-  async loadSelectedResearchCorpus(corpusId) {
-    const selectedId = corpusId || this.selectedResearchCorpusId;
-    if (!selectedId) return;
-
-    this.selectedResearchCorpusId = selectedId;
-    this.updateResearchCorpusStatus();
-    this.saveState();
-
-    try {
-      const manifest = this.latestResearchManifest || await this.refreshResearchManifest();
-      const saved = manifest?.saved_corpus || null;
-      const artifactCount = Number(manifest?.artifact_count || 0);
-      if (saved?.id === selectedId && artifactCount > 0 && !manifest?.stale_artifacts) {
-        if (manifest?.focus_geojson?.features?.length) {
-          App?.focusResearchGeojson?.(manifest.focus_geojson);
-        }
-        const selected = this.getSelectedResearchCorpusOption();
-        this.addMessage(
-          `Research already has "${selected?.name || saved?.name || 'this corpus'}" loaded with ${artifactCount} artifact${artifactCount === 1 ? '' : 's'}.`,
-          'assistant',
-          { mode: 'research' }
-        );
-        this.updateResearchCorpusStatus();
-        return;
-      }
-    } catch (manifestError) {
-      console.warn('Could not verify active Research corpus before loading:', manifestError);
-    }
-
-    const indicator = this.showTypingIndicator(true);
-    indicator.updateStage?.('thinking', 'Loading saved corpus into Research...');
-    researchModeToggle?.setCorpusLoading(true);
-
-    try {
-      await ensureRuntimeAccessToken();
-      await this.refreshBrowserCorpusSummaries();
-      const selected = this.getSelectedResearchCorpusOption();
-      const selectedUpdatedAt = String(selected?.updatedAt || '').trim();
-      const browserSummary = this.getBrowserCorpusSummary(selectedId);
-      const browserReady = browserSummary?.status === 'complete'
-        && (!selectedUpdatedAt || !browserSummary?.corpusUpdatedAt || String(browserSummary.corpusUpdatedAt).trim() === selectedUpdatedAt);
-      const loadModeLabel = browserReady ? 'saved runtime snapshots' : 'runtime snapshots';
-      researchModeToggle?.setCorpusStatus(`Loading "${selected?.name || 'saved corpus'}" into this Research workspace from ${loadModeLabel}...`);
-      let response = null;
-      try {
-        indicator.updateStage?.('thinking', `Loading from ${loadModeLabel}: restoring Research workspace state...`);
-        researchModeToggle?.setCorpusStatus(`Loading from ${loadModeLabel}. Restoring "${selected?.name || 'Saved corpus'}" into this Research workspace...`);
-        response = await postMsgpack('/api/research/load-saved-corpus', {
-          sessionId: this.getSessionIdForMode('research'),
-          corpusId: selectedId
-        });
-      } catch (loadError) {
-        if (Number(loadError?.status || 0) === 401) {
-          await refreshRuntimeSession();
-          indicator.updateStage?.('thinking', 'Refreshing account session, then retrying Research load...');
-          researchModeToggle?.setCorpusStatus('Refreshing account session, then retrying the Research load...');
-          response = await postMsgpack('/api/research/load-saved-corpus', {
-            sessionId: this.getSessionIdForMode('research'),
-            corpusId: selectedId
-          });
-        } else {
-          throw loadError;
-        }
-      }
-      this.setResearchDisplayForMode('research', null);
-      if (this.mode === 'research') {
-        App?.enterResearchCanvasMode?.();
-      }
-      if (response?.focus_geojson?.features?.length) {
-        App?.focusResearchGeojson?.(response.focus_geojson);
-      }
-      this.latestResearchManifest = response?.corpus || null;
-      const saved = response?.corpus?.saved_corpus || null;
-      const packCount = Number(saved?.pack_count || 0);
-      const sourceCount = Number(saved?.source_count || 0);
-      const artifactCount = Number(response?.corpus?.artifact_count || 0);
-      const extraSourcesText = sourceCount ? ` and ${sourceCount} direct source${sourceCount === 1 ? '' : 's'}` : '';
-        const baseLoadMessage = saved
-          ? `Loaded "${saved.name}" into Research. This workspace includes ${packCount} pack${packCount === 1 ? '' : 's'}${extraSourcesText} and ${artifactCount} hydrated artifact${artifactCount === 1 ? '' : 's'}.`
-          : (response?.message || 'Loaded the saved corpus into Research.');
-        const loadWarning = String(response?.warning || '').trim();
-        this.addMessage(
-          loadWarning ? `${baseLoadMessage}\n\nNote: ${loadWarning}` : baseLoadMessage,
-          'assistant',
-          { mode: 'research' }
-        );
-      this.updateResearchCorpusStatus();
-    } catch (error) {
-      console.error('Saved corpus load error:', error);
-      const message = Number(error?.status || 0) === 401
-        ? 'Research could not verify your runtime session. Reload the app or sign in again, then retry Load Data.'
-        : (error.message || 'Could not load that saved corpus into Research.');
-      this.addMessage(message, 'assistant', { mode: 'research' });
-    } finally {
-      indicator.remove();
-      researchModeToggle?.setCorpusLoading(false);
-      this.updateResearchCorpusStatus();
-      this.saveState();
-    }
-  },
-
-  async loadResearchUrlCorpus(packIds) {
-    const normalizedPackIds = [];
-    const seenPackIds = new Set();
-    for (const rawPackId of Array.isArray(packIds) ? packIds : []) {
-      const packId = String(rawPackId || '').trim();
-      if (!packId || seenPackIds.has(packId)) continue;
-      seenPackIds.add(packId);
-      normalizedPackIds.push(packId);
-    }
-    if (!normalizedPackIds.length) return false;
-
-    try {
-      const manifest = this.latestResearchManifest || await this.refreshResearchManifest();
-      const saved = manifest?.saved_corpus || null;
-      const artifactCount = Number(manifest?.artifact_count || 0);
-      const currentPackIds = Array.isArray(saved?.pack_ids) ? saved.pack_ids.map((value) => String(value || '').trim()).filter(Boolean) : [];
-      const samePackIds = currentPackIds.length === normalizedPackIds.length
-        && currentPackIds.every((value, index) => value === normalizedPackIds[index]);
-      if (samePackIds && artifactCount > 0 && !manifest?.stale_artifacts) {
-        if (manifest?.focus_geojson?.features?.length) {
-          App?.focusResearchGeojson?.(manifest.focus_geojson);
-        }
-        this.addMessage(
-          `Research already has this URL corpus loaded with ${artifactCount} artifact${artifactCount === 1 ? '' : 's'}.`,
-          'assistant',
-          { mode: 'research' }
-        );
-        this.updateResearchCorpusStatus();
-        return true;
-      }
-    } catch (manifestError) {
-      console.warn('Could not verify active Research URL corpus before loading:', manifestError);
-    }
-
-    const indicator = this.showTypingIndicator(true);
-    indicator.updateStage?.('thinking', 'Loading Research URL corpus...');
-    researchModeToggle?.setCorpusLoading(true);
-
-    try {
-      const response = await postMsgpack('/api/research/load-url-corpus', {
-        sessionId: this.getSessionIdForMode('research'),
-        packIds: normalizedPackIds
-      });
-      this.setResearchDisplayForMode('research', null);
-      if (this.mode === 'research') {
-        App?.enterResearchCanvasMode?.();
-      }
-      if (response?.focus_geojson?.features?.length) {
-        App?.focusResearchGeojson?.(response.focus_geojson);
-      }
-      this.latestResearchManifest = response?.corpus || null;
-      const saved = response?.corpus?.saved_corpus || null;
-      const packCount = Number(saved?.pack_count || normalizedPackIds.length || 0);
-      const sourceCount = Number(saved?.resolved_source_count || saved?.source_count || 0);
-      const artifactCount = Number(response?.corpus?.artifact_count || 0);
-      const extraSourcesText = sourceCount ? ` and ${sourceCount} source${sourceCount === 1 ? '' : 's'}` : '';
-      const baseLoadMessage = saved
-        ? `Loaded "${saved.name}" into Research from the URL. This workspace includes ${packCount} pack${packCount === 1 ? '' : 's'}${extraSourcesText} and ${artifactCount} hydrated artifact${artifactCount === 1 ? '' : 's'}.`
-        : (response?.message || 'Loaded the Research URL corpus.');
-      const loadWarning = String(response?.warning || '').trim();
-      this.addMessage(
-        loadWarning ? `${baseLoadMessage}\n\nNote: ${loadWarning}` : baseLoadMessage,
-        'assistant',
-        { mode: 'research' }
-      );
-      this.updateResearchCorpusStatus();
-      return true;
-    } catch (error) {
-      console.error('Research URL corpus load error:', error);
-      this.addMessage(error.message || 'Could not load that Research URL corpus.', 'assistant', { mode: 'research' });
-      return false;
-    } finally {
-      indicator.remove();
-      researchModeToggle?.setCorpusLoading(false);
-      this.updateResearchCorpusStatus();
-      this.saveState();
-    }
-  },
-
-  async saveResearchCorpusToBrowser(corpusId) {
-    const selectedId = corpusId || this.selectedResearchCorpusId;
-    if (!selectedId) return;
-    const selected = this.researchCorpusOptions.find(option => option.id === selectedId) || null;
-    const indicator = this.showTypingIndicator(true);
-    indicator.updateStage?.('thinking', 'Saving corpus mount state into browser storage...');
-    researchModeToggle?.setCorpusLoading(true);
-    try {
-      const payload = await this.buildResearchBrowserInstallManifest(selectedId);
-      const installManifest = payload?.install_manifest || null;
-      if (!installManifest?.saved_corpus || !Array.isArray(installManifest?.sources) || !installManifest.sources.length) {
-        throw new Error('Browser install manifest is incomplete for this saved corpus.');
-      }
-      const installMode = String(installManifest?.install_mode || '').trim() || 'manifest_only';
-      this.latestResearchManifest = payload?.corpus || this.latestResearchManifest;
-      await saveBrowserCorpusInstallManifest({
-        corpusId: selectedId,
-        corpusName: selected?.name || installManifest?.saved_corpus?.name || 'Saved corpus',
-        corpusUpdatedAt: selected?.updatedAt || installManifest?.saved_corpus?.updated_at || null,
-        installManifest
-      });
-      let downloadedSources = 0;
-      if (installMode === 'source_artifacts') {
-        const downloadOne = async (sourceEntry) => {
-          const sourceId = String(sourceEntry?.source_id || '').trim();
-          const browserArtifact = sourceEntry?.browser_artifact || null;
-          const directUrl = String(sourceEntry?.download_url || '').trim();
-          const downloadPath = String(sourceEntry?.download_path || '').trim();
-          if (!sourceId || !browserArtifact || (!directUrl && !downloadPath)) {
-            throw new Error(`Install manifest entry is incomplete for ${sourceId || 'unknown source'}.`);
-          }
-          indicator.updateStage?.(
-            'thinking',
-            `Saving source artifacts into browser storage... ${downloadedSources + 1} / ${installManifest.sources.length}`
-          );
-          const artifactDownload = await this.downloadResearchBrowserSourceArtifact(downloadPath, directUrl);
-          await saveBrowserSourceArtifact({
-            sourceId,
-            artifactVersion: artifactDownload.artifactVersion || browserArtifact.artifact_version,
-            sha256: artifactDownload.sha256 || browserArtifact.sha256,
-            payload: artifactDownload.payload,
-            browserArtifact,
-            corpusId: selectedId
-          });
-          downloadedSources += 1;
-        };
-        const queue = [...installManifest.sources];
-        const workers = Array.from({ length: Math.min(3, queue.length) }, async () => {
-          while (queue.length) await downloadOne(queue.shift());
-        });
-        await Promise.all(workers);
-      } else {
-        indicator.updateStage?.('thinking', 'Saving corpus mount state for faster restore...');
-      }
-      await saveBrowserCorpusInstallSummary({
-        corpusId: selectedId,
-        corpusName: selected?.name || installManifest?.saved_corpus?.name || 'Saved corpus',
-        corpusUpdatedAt: selected?.updatedAt || installManifest?.saved_corpus?.updated_at || null,
-        installManifest
-      });
-      await this.refreshBrowserCorpusSummaries();
-      await this.refreshResearchCorpusOptions();
-      this.addMessage(
-        installMode === 'source_artifacts'
-          ? `Saved "${selected?.name || 'Saved corpus'}" in browser on this device.`
-          : `Saved a browser restore copy for "${selected?.name || 'Saved corpus'}" on this device.`,
-        'assistant',
-        { mode: 'research' }
-      );
-    } catch (error) {
-      console.error('Browser save error:', error);
-      this.addMessage(error.message || 'Could not save this corpus in browser storage.', 'assistant', { mode: 'research' });
-    } finally {
-      indicator.remove();
-      researchModeToggle?.setCorpusLoading(false);
-      this.updateResearchCorpusStatus();
-    }
-  },
-
-  async syncResearchCorpusBrowserCopy(corpusId) {
-    await this.saveResearchCorpusToBrowser(corpusId);
-  },
-
-  async removeResearchCorpusBrowserCopy(corpusId) {
-    const selectedId = corpusId || this.selectedResearchCorpusId;
-    if (!selectedId) return;
-    const selected = this.researchCorpusOptions.find(option => option.id === selectedId) || null;
-    await removeBrowserCorpusSnapshot(selectedId);
-    await this.refreshBrowserCorpusSummaries();
-    await this.refreshResearchCorpusOptions();
-    this.addMessage(`Removed the browser copy for "${selected?.name || 'Saved corpus'}" on this device.`, 'assistant', { mode: 'research' });
-  },
-
   /**
    * Initialize OrderPanel and OrderTracker with map-specific callbacks.
    */
@@ -2931,7 +2202,7 @@ export const ChatManager = {
     });
     orderPanel.init();
     this.updateSidebarModeLayout();
-    this.enforceResearchUiBoundaries();
+    this.enforceLaneUiBoundaries();
 
     orderTracker = new OrderTrackerClass({
       container: document.getElementById('orderItems'),
@@ -3154,11 +2425,8 @@ export const ChatManager = {
   restoreState() {
     this.mode = getInitialLane(null);
     this.catalogSurface = 'published';
-    this.modeHistories = { explore: [], research: [], ops: [] };
-    this.modeMessagesHtml = { explore: '', research: '', ops: '' };
-    this.researchDisplayLayersByMode = { explore: [], research: [], ops: [] };
-    this.researchMemory = null;
-    this.selectedResearchCorpusId = '';
+    this.modeHistories = { explore: [], ops: [] };
+    this.modeMessagesHtml = { explore: '', ops: '' };
     this.opsWatchId = '';
     this.latestOpsReport = null;
     this.history = [];
@@ -3218,28 +2486,14 @@ export const ChatManager = {
         ? this.normalizeCatalogSurface(this.catalogSurface)
         : (localWipPreference === '1' ? 'wip' : 'published');
     }
-    researchModeToggle?.setCatalogSurfaceAccess({
-      canUse: this.canUseWipCatalog,
-      currentSurface: this.catalogSurface
-    });
     this.saveState();
   },
 
   setCatalogSurface(surface) {
     const nextSurface = this.normalizeCatalogSurface(surface);
     const allowedSurface = (this.canUseWipCatalog || nextSurface !== 'wip') ? nextSurface : 'published';
-    if (allowedSurface === this.catalogSurface) {
-      researchModeToggle?.setCatalogSurfaceAccess({
-        canUse: this.canUseWipCatalog,
-        currentSurface: this.catalogSurface
-      });
-      return;
-    }
+    if (allowedSurface === this.catalogSurface) return;
     this.catalogSurface = allowedSurface;
-    researchModeToggle?.setCatalogSurfaceAccess({
-      canUse: this.canUseWipCatalog,
-      currentSurface: this.catalogSurface
-    });
     this.saveState();
   },
 
@@ -3249,24 +2503,16 @@ export const ChatManager = {
   async clearSession() {
     const oldSessionIds = CHAT_MODES.map(mode => this.getSessionIdForMode(mode));
     const preservedMode = normalizeChatMode(this.mode);
-    const preservedResearchCorpusId = preservedMode === 'research' ? this.selectedResearchCorpusId : '';
 
     // Clear state
     this.history = [];
     this.mode = preservedMode;
-    this.modeHistories = { explore: [], research: [], ops: [] };
-    this.modeMessagesHtml = { explore: '', research: '', ops: '' };
-    this.modeRequestInFlight = { explore: false, research: false, ops: false };
-    this.researchDisplayLayersByMode = { explore: [], research: [], ops: [] };
-    this.researchMemory = null;
-    this.selectedResearchCorpusId = preservedResearchCorpusId;
-    this.researchCorpusOptions = [];
-    this.latestResearchManifest = null;
-    if (researchModeToggle) {
-      researchModeToggle.mode = preservedMode;
-      researchModeToggle.setCorpusOptions([], preservedResearchCorpusId);
-      researchModeToggle.setCorpusStatus(preservedMode === 'research' ? 'Select a saved corpus to begin.' : '');
-      researchModeToggle.updateActive();
+    this.modeHistories = { explore: [], ops: [] };
+    this.modeMessagesHtml = { explore: '', ops: '' };
+    this.modeRequestInFlight = { explore: false, ops: false };
+    if (laneModeToggle) {
+      laneModeToggle.mode = preservedMode;
+      laneModeToggle.updateActive();
     }
     this.lastDisambiguationOptions = null;
     if (this.elements.messages) {
@@ -3363,8 +2609,7 @@ export const ChatManager = {
     if (this.modeRequestInFlight[requestMode]) return;
 
     // Tutorial commands are a UX action, not a data query. Handle them in every
-    // lane regardless of workspace state (e.g. an empty Research workspace must
-    // still let the user toggle tutorial mode).
+    // lane regardless of workspace state.
     const earlyTutorialCommand = parseTutorialCommand(query);
     if (earlyTutorialCommand) {
       this.addMessage(query, 'user', { mode: requestMode });
@@ -3407,18 +2652,6 @@ export const ChatManager = {
       return;
     }
 
-    if (requestMode === 'research') {
-      try {
-        const manifest = await this.refreshResearchManifest();
-        if ((manifest?.artifact_count || 0) === 0 && !manifest?.saved_corpus) {
-          this.addMessage(this.getResearchEmptyStateMessage(), 'assistant', { mode: requestMode });
-          return;
-        }
-      } catch (error) {
-        console.warn('Research manifest refresh failed before submit:', error);
-      }
-    }
-
     if (requestMode === 'ops' && this.isOpsRefreshCommand(query)) {
       input.value = '';
       input.style.height = 'auto';
@@ -3440,14 +2673,6 @@ export const ChatManager = {
       );
       this.pendingMetricOrder = null;
       this.saveState();
-      return;
-    }
-
-    if (requestMode === 'research' && this.isResearchDisplayConfirmation(query) && this.pendingResearchDisplayWarning) {
-      this.addMessage(query, 'user');
-      input.value = '';
-      input.style.height = 'auto';
-      await this.resendWithResearchDisplayForce();
       return;
     }
 
@@ -3501,13 +2726,10 @@ export const ChatManager = {
       return;
     }
 
-    const styleCommand = this.parseDisplayStyleCommand(query, requestMode);
+    const styleCommand = this.parseDisplayStyleCommand(query);
     if (styleCommand) {
       this.history.push({ role: 'user', content: query });
       this.modeHistories[requestMode] = this.history;
-      if (styleCommand.styleUpdates) {
-        App?.updateDisplayStyleForMode?.(requestMode, styleCommand.styleUpdates);
-      }
       if (styleCommand.choroplethStyleUpdates?.paletteBaseColor) {
         App?.applyMetricChoroplethStyle?.(styleCommand.choroplethStyleUpdates.paletteBaseColor);
       }
@@ -3516,33 +2738,6 @@ export const ChatManager = {
       this.addMessage(styleCommand.reply, 'assistant', { mode: requestMode });
       this.saveState();
       return;
-    }
-
-    const legendCommand = this.parseDisplayLegendCommand(query, requestMode);
-    if (legendCommand) {
-      this.history.push({ role: 'user', content: query });
-      this.modeHistories[requestMode] = this.history;
-      this.history.push({ role: 'assistant', content: legendCommand.reply });
-      this.modeHistories[requestMode] = this.history;
-      this.addMessage(legendCommand.reply, 'assistant', { mode: requestMode });
-      this.saveState();
-      return;
-    }
-
-    if (requestMode === 'research') {
-      const rasterCommand = this.parseResearchRasterCommand(query);
-      if (rasterCommand) {
-        this.history.push({ role: 'user', content: query });
-        this.modeHistories[requestMode] = this.history;
-        if (rasterCommand.raster) {
-          App?.applyResearchDisplay?.({ action: 'raster_visibility', raster: rasterCommand.raster });
-        }
-        this.history.push({ role: 'assistant', content: rasterCommand.reply });
-        this.modeHistories[requestMode] = this.history;
-        this.addMessage(rasterCommand.reply, 'assistant', { mode: requestMode });
-        this.saveState();
-        return;
-      }
     }
 
     const layeredMetricRequest = requestMode === 'explore'
@@ -3589,20 +2784,12 @@ export const ChatManager = {
       const payload = this.buildPayload(query, null, {}, requestMode);
 
       // Send via streaming API
-      const endpoint = requestMode === 'research'
-        ? '/chat/research/stream'
-        : requestMode === 'ops'
-          ? '/chat/ops/stream'
-          : '/chat/stream';
-      this.pendingResearchRasterMode = requestMode === 'research' && this.shouldAutoShowResearchRaster(query)
-        ? 'selection'
-        : null;
+      const endpoint = requestMode === 'ops'
+        ? '/chat/ops/stream'
+        : '/chat/stream';
       const response = await sendStreamingRequest(payload, (stage, message, deltaText, rawEvent) => {
         if (stage === 'display' && rawEvent?.map_payload) {
-          const mapPayload = this.decorateResearchDisplay(rawEvent.map_payload, {
-            rasterMode: this.pendingResearchRasterMode
-          });
-          this.applySupplementalChatActions(mapPayload);
+          this.applySupplementalChatActions(rawEvent.map_payload);
           return;
         }
         if (stage === 'answer_start') {
@@ -3645,7 +2832,7 @@ export const ChatManager = {
         this.renderOpsDisplayPayloads(response);
       }
 
-      const fallbackText = this.getResearchDisplayFallbackMessage(response);
+      const fallbackText = getDisplayFallbackMessage(response);
       if (response.type === 'chat' && !(response.message || response.summary) && fallbackText) {
         response.message = fallbackText;
       }
@@ -3670,19 +2857,14 @@ export const ChatManager = {
           streamedAssistantEl.remove();
           this.syncModeMessagesHtml(requestMode);
         }
-        const decoratedResponse = this.decorateResearchResponse(response, {
-          rasterMode: this.pendingResearchRasterMode
-        });
-        this.applySupplementalChatActions(decoratedResponse);
+        this.applySupplementalChatActions(response);
         this.saveState();
       } else {
         if (streamedAssistantEl) {
           streamedAssistantEl.remove();
           this.syncModeMessagesHtml(requestMode);
         }
-        this.handleResponse({ ...this.decorateResearchResponse(response, {
-          rasterMode: this.pendingResearchRasterMode
-        }), _requestMode: requestMode });
+        this.handleResponse({ ...response, _requestMode: requestMode });
       }
 
     } catch (error) {
@@ -3693,7 +2875,6 @@ export const ChatManager = {
         this.addMessage('Sorry, something went wrong. Please try again.', 'assistant', { mode: requestMode });
       }
     } finally {
-      this.pendingResearchRasterMode = null;
       if (!removedIndicatorForStream) {
         indicator.remove();
       }
@@ -3721,73 +2902,41 @@ export const ChatManager = {
   },
 
   applySupplementalChatActions(response) {
-    this.enforceResearchUiBoundaries();
+    this.enforceLaneUiBoundaries();
     // The streaming `stage=display` progress event and the final chat response
     // both carry the same display payload. Letting both reach routeMapResponse
-    // double-renders the research layers; the second render tears down the
+    // double-renders the display layers; the second render tears down the
     // first render's MapLibre listener bindings before the new ones are fully
     // wired, leaving the rendered polygon non-interactive. Dedupe by a stable
     // signature of the display content so the second pass is a no-op.
-    const sig = this._researchDisplaySignature(response);
-    if (sig && sig === this._lastResearchDisplaySig) {
+    const sig = this._displaySignature(response);
+    if (sig && sig === this._lastDisplaySig) {
       return;
     }
-    this._lastResearchDisplaySig = sig;
-    this.routeMapResponse(response, { origin: 'research' });
+    this._lastDisplaySig = sig;
+    this.routeMapResponse(response, { origin: this.mode, suppressAutoRasterPanel: true });
   },
 
-  _researchDisplaySignature(response) {
-    // After the Explore-unification refactor, Research responses carry data
-    // payloads at the top level (`response.geojson`, `response.data_type`, etc.)
-    // and the multi-layer set lives at `response.layers`. The streaming display
-    // event sends just a single map payload as the whole response.
-    const layers = Array.isArray(response?.layers) && response.layers.length
-      ? response.layers
-      : (response?.geojson ? [response] : []);
-    if (!layers.length) return '';
-    return layers.map(layer => {
-      if (!layer || typeof layer !== 'object') return '';
-      const features = layer.geojson?.features || [];
-      const locIds = (layer.loc_ids && layer.loc_ids.length)
-        ? [...layer.loc_ids].sort()
-        : features.map(f => f?.properties?.loc_id).filter(Boolean).sort();
-      return [
-        layer.data_type || '',
-        layer.source_id || '',
-        layer.artifact_id || '',
-        features.length,
-        (layer.years || []).length,
-        locIds.join(','),
-      ].join('|');
-    }).join(';');
+  _displaySignature(response) {
+    // Data payloads carry `response.geojson`, `response.data_type`, etc. at the
+    // top level. The streaming display event sends just a single map payload
+    // as the whole response.
+    if (!response?.geojson) return '';
+    const features = response.geojson.features || [];
+    const locIds = (response.loc_ids && response.loc_ids.length)
+      ? [...response.loc_ids].sort()
+      : features.map(f => f?.properties?.loc_id).filter(Boolean).sort();
+    return [
+      response.data_type || '',
+      response.source_id || '',
+      features.length,
+      (response.years || []).length,
+      locIds.join(','),
+    ].join('|');
   },
 
-  isMixedResearchRasterRequest(normalizedQuery) {
-    return isMixedResearchRasterRequestImpl(this, normalizedQuery);
-  },
-
-  shouldAutoShowResearchRaster(query) {
-    return shouldAutoShowResearchRasterImpl(this, query);
-  },
-
-  decorateResearchResponse(response, options = {}) {
-    return decorateResearchResponseImpl(this, response, options, { App });
-  },
-
-  decorateResearchDisplay(display, options = {}) {
-    return decorateResearchDisplayImpl(this, display, options, { App });
-  },
-
-  getResearchRasterSourceHint(mode = 'research') {
-    return getResearchRasterSourceHintImpl(this, mode);
-  },
-
-  parseDisplayLegendCommand(query, mode = this.mode) {
-    return parseDisplayLegendCommandImpl(this, query, { mode }, { App });
-  },
-
-  parseDisplayStyleCommand(query, mode = this.mode) {
-    return parseDisplayStyleCommandImpl(this, query, { mode, App });
+  parseDisplayStyleCommand(query) {
+    return parseDisplayStyleCommandImpl(query, { App });
   },
 
   parseDisplayLifecycleCommand(query, mode = this.mode) {
@@ -3876,22 +3025,6 @@ export const ChatManager = {
     this.modeHistories[requestMode] = this.history;
     this.addMessage(reply, 'assistant', { mode: requestMode });
     this.saveState();
-  },
-
-  parseResearchLegendCommand(query) {
-    return this.parseDisplayLegendCommand(query, 'research');
-  },
-
-  parseResearchStyleCommand(query) {
-    return this.parseDisplayStyleCommand(query, 'research');
-  },
-
-  parseResearchRasterCommand(query) {
-    return parseResearchRasterCommandImpl(this, query);
-  },
-
-  getResearchDisplayFallbackMessage(response) {
-    return getResearchDisplayFallbackMessageImpl(this, response);
   },
 
   isAllMetricsConfirmation(query) {
@@ -4245,12 +3378,8 @@ export const ChatManager = {
     return resendWithForceImpl(this, { sendStreamingRequest });
   },
 
-  isResearchDisplayConfirmation(query) {
-    return isResearchDisplayConfirmationImpl(query);
-  },
-
-  async resendWithResearchDisplayForce() {
-    return resendWithResearchDisplayForceImpl(this, { sendStreamingRequest });
+  async resendWithDisplayForce() {
+    return resendWithDisplayForceImpl(this, { sendStreamingRequest });
   },
 
   /**

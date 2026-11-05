@@ -4,7 +4,7 @@
 
 import { writeLane, setLaneTitle } from '../routing/app-route-state.js';
 
-function normalizeChatMode(mode, chatModes = ['explore', 'research', 'ops']) {
+function normalizeChatMode(mode, chatModes = ['explore', 'ops']) {
   return chatModes.includes(mode) ? mode : 'explore';
 }
 
@@ -46,7 +46,7 @@ function addAssistantMessageIfPresent(ctx, text, options = {}) {
 export async function switchChatMode(ctx, mode, deps = {}) {
   const App = deps.App || null;
   const OverlaySelector = deps.OverlaySelector || null;
-  const chatModes = deps.CHAT_MODES || ['explore', 'research', 'ops'];
+  const chatModes = deps.CHAT_MODES || ['explore', 'ops'];
   mode = normalizeChatMode(mode, chatModes);
   if (mode === ctx.mode) return;
 
@@ -60,9 +60,7 @@ export async function switchChatMode(ctx, mode, deps = {}) {
   applyModeUiState(ctx, deps);
   App?.activateLaneMapView?.(mode);
 
-  if (mode === 'research') {
-    await ctx.refreshResearchCorpusOptions();
-  } else if (mode === 'ops') {
+  if (mode === 'ops') {
     try {
       await ctx.refreshOpsReport({ loadWatch: true });
       OverlaySelector?.refreshVisibility?.();
@@ -86,8 +84,6 @@ export async function switchChatMode(ctx, mode, deps = {}) {
 export async function seedEmptyConversation(ctx, mode = ctx.mode, deps = {}) {
   const buildExploreWelcomeMessage = deps.buildExploreWelcomeMessage || (() => '');
   const buildExploreWelcomeStatusMessage = deps.buildExploreWelcomeStatusMessage || (() => '');
-  const buildResearchFriendlyWelcomeMessage = deps.buildResearchFriendlyWelcomeMessage || (() => '');
-  const buildResearchWelcomeMessage = deps.buildResearchWelcomeMessage || ((_manifest, fallback) => fallback || '');
   const buildOpsFriendlyWelcomeMessage = deps.buildOpsFriendlyWelcomeMessage || (() => '');
   const buildOpsWelcomeMessage = deps.buildOpsWelcomeMessage || ((payload, fallback) => payload?.warning || fallback || '');
   const pane = ctx.messagePanes?.[mode];
@@ -103,29 +99,6 @@ export async function seedEmptyConversation(ctx, mode = ctx.mode, deps = {}) {
     className: 'chat-message--welcome',
     dataset: { welcomeMessage: 'true', welcomeKind: 'intro', lane: mode }
   };
-
-  if (mode === 'research') {
-    try {
-      if (!Array.isArray(ctx.researchCorpusOptions) || ctx.researchCorpusOptions.length === 0) {
-        await ctx.refreshResearchCorpusOptions();
-      }
-      const manifest = ctx.latestResearchManifest || await ctx.refreshResearchManifest();
-      addAssistantMessageIfPresent(
-        ctx,
-        buildResearchFriendlyWelcomeMessage(),
-        { ...welcomeOptions, html: true }
-      );
-      addAssistantMessageIfPresent(
-        ctx,
-        buildResearchWelcomeMessage(manifest, ctx.getResearchEmptyStateMessage()),
-        { mode, className: 'chat-message--welcome', dataset: { welcomeStatus: 'true', welcomeKind: 'status', lane: mode }, html: true }
-      );
-    } catch (error) {
-      console.warn('Research corpus manifest check failed:', error);
-      ctx.addMessage('Research mode is available, but I could not read the active corpus yet.', 'assistant', welcomeOptions);
-    }
-    return;
-  }
 
   if (mode === 'ops') {
     try {
@@ -162,23 +135,21 @@ export async function seedEmptyConversation(ctx, mode = ctx.mode, deps = {}) {
 }
 
 export function applyModeUiState(ctx, deps = {}) {
-  const researchModeToggle = deps.researchModeToggle || null;
+  const laneModeToggle = deps.laneModeToggle || null;
   const OverlaySelector = deps.OverlaySelector || null;
   updateSidebarModeLayout(ctx);
-  if (researchModeToggle) {
-    researchModeToggle.mode = ctx.mode;
-    researchModeToggle.setSelectedCorpusId(ctx.selectedResearchCorpusId);
-    researchModeToggle.updateActive();
+  if (laneModeToggle) {
+    laneModeToggle.mode = ctx.mode;
+    laneModeToggle.updateActive();
   }
   ctx.setActiveMessagePane(ctx.mode);
-  ctx.updateResearchCorpusStatus();
   OverlaySelector?.syncToCurrentMode?.();
   if (ctx.mode === 'ops') {
     OverlaySelector?.expand?.();
   }
   // Ops mode is "what's happening now" - there is no historical time window, so
   // enabling an overlay should not pop the time slider / animation bar. Suppress
-  // (and hide) it in Ops; allow it again in Explore/Research.
+  // (and hide) it in Ops; allow it again in Explore.
   const overlayController = window.OverlayController || null;
   if (overlayController?.setTimelineAutoShowSuppressed) {
     const inOps = ctx.mode === 'ops';
@@ -206,15 +177,12 @@ export function syncSidebarToggleVisibility(ctx) {
 
 export function updateSidebarModeLayout(ctx) {
   const { orderPanel, resizeOrder, form } = ctx.elements;
-  const hideOrderTaker = ctx.mode === 'research'
-    || ctx.mode === 'ops'
+  const hideOrderTaker = ctx.mode === 'ops'
     || (ctx.mode === 'explore' && !ctx.isExploreOrderTakerEnabled?.());
   const container = document.getElementById('chatContainer');
-  document.body.classList.toggle('chat-mode-research', ctx.mode === 'research');
   document.body.classList.toggle('chat-mode-ops', ctx.mode === 'ops');
   document.body.classList.toggle('chat-mode-explore', ctx.mode === 'explore');
   if (container) {
-    container.classList.toggle('chat-container--research', ctx.mode === 'research');
     container.classList.toggle('chat-container--ops', ctx.mode === 'ops');
     container.classList.toggle('chat-container--explore', ctx.mode === 'explore');
   }
@@ -231,20 +199,17 @@ export function updateSidebarModeLayout(ctx) {
   if (form) {
     form.setAttribute('data-chat-mode', ctx.mode);
   }
-  enforceResearchUiBoundaries(ctx);
+  enforceLaneUiBoundaries(ctx);
 }
 
-export function enforceResearchUiBoundaries(ctx) {
-  const hideOrderTaker = ctx.mode === 'research'
-    || ctx.mode === 'ops'
+export function enforceLaneUiBoundaries(ctx) {
+  const hideOrderTaker = ctx.mode === 'ops'
     || (ctx.mode === 'explore' && !ctx.isExploreOrderTakerEnabled?.());
   const { orderPanel, resizeOrder } = ctx.elements;
   const container = document.getElementById('chatContainer');
-  document.body.classList.toggle('chat-mode-research', ctx.mode === 'research');
   document.body.classList.toggle('chat-mode-ops', ctx.mode === 'ops');
   document.body.classList.toggle('chat-mode-explore', ctx.mode === 'explore');
   if (container) {
-    container.classList.toggle('chat-container--research', ctx.mode === 'research');
     container.classList.toggle('chat-container--ops', ctx.mode === 'ops');
     container.classList.toggle('chat-container--explore', ctx.mode === 'explore');
   }

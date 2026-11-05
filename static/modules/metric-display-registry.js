@@ -6,7 +6,7 @@
  * Rendering still uses the legacy single-choropleth path for now.
  */
 
-const LANES = ['explore', 'research', 'ops'];
+const LANES = ['explore', 'ops'];
 const DEFAULT_DISPLAY_COLORS = ['#3b82f6', '#ef4444', '#10b981', '#f59e0b', '#8b5cf6', '#06b6d4'];
 
 function normalizeLane(lane) {
@@ -74,7 +74,6 @@ function defaultDisplayColor(payload) {
 export const MetricDisplayRegistry = {
   displaysByLane: {
     explore: [],
-    research: [],
     ops: []
   },
 
@@ -82,7 +81,6 @@ export const MetricDisplayRegistry = {
   // Default selection is the most recently added/styled visible display.
   selectedByLane: {
     explore: null,
-    research: null,
     ops: null
   },
 

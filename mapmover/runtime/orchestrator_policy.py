@@ -12,14 +12,6 @@ class HeartbeatPolicy:
 
 
 @dataclass(frozen=True)
-class ResearchRetryPolicy:
-    max_tool_iterations: int
-    guardrail_start_iteration: int
-    strong_guardrail_iteration: int
-    rescue_prompt: str
-
-
-@dataclass(frozen=True)
 class OpsRefreshRetryPolicy:
     max_refresh_attempts: int
     backoff_seconds: tuple[int, ...]
@@ -42,34 +34,12 @@ EXPLORE_HEARTBEAT_POLICY = HeartbeatPolicy(
 )
 
 
-RESEARCH_HEARTBEAT_POLICY = HeartbeatPolicy(
-    stage="thinking",
-    messages=(
-        "Reviewing the workspace...",
-        "Scanning the loaded artifacts...",
-        "Working through the analysis...",
-    ),
-)
-
-
 OPS_HEARTBEAT_POLICY = HeartbeatPolicy(
     stage="thinking",
     messages=(
         "Reviewing the watch scope...",
         "Checking live operational context...",
         "Building the status picture...",
-    ),
-)
-
-
-DEFAULT_RESEARCH_RETRY_POLICY = ResearchRetryPolicy(
-    max_tool_iterations=8,
-    guardrail_start_iteration=3,
-    strong_guardrail_iteration=5,
-    rescue_prompt=(
-        "Write the best grounded final answer now using only the evidence already gathered above. "
-        "Do not call tools. If the evidence is partial, answer the grounded part first and then "
-        "name the remaining limitation clearly."
     ),
 )
 
@@ -85,8 +55,7 @@ DEFAULT_EXPLORE_COMPLEXITY_POLICY = ExploreComplexityPolicy(
     max_distinct_sources=2,
     handoff_message=(
         "Try simplifying the question so Explore can stay focused on one source or a "
-        "straightforward two-source overlay. If you want the broader multi-source "
-        "version, switch to Research mode."
+        "straightforward two-source overlay."
     ),
 )
 

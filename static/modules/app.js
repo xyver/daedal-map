@@ -47,7 +47,7 @@ import { resolveOverlayIdForOrderResult } from './overlay-default-loads.js';
 import { MetricDisplayRegistry } from './metric-display-registry.js';
 import { OpsTimeline } from './ops-timeline.js';
 
-const CHAT_MAP_LANES = ['explore', 'research', 'ops'];
+const CHAT_MAP_LANES = ['explore', 'ops'];
 const FORCE_NETWORK_OPEN = new URLSearchParams(window.location.search).get('network') === '1';
 const DISPLAY_GEOMETRY_TYPES = new Set(['zcta', 'tribal', 'watershed', 'park']);
 const DISPLAY_SOURCE_EVENT_TYPE_HINTS = [
@@ -165,9 +165,9 @@ export const App = {
   activeMetricOrderContext: null,
   metricPrefetchHandle: null,
   pendingCanvasMode: null,
-  _researchDisplayClickHandler: null,
-  _researchDisplayHoverHandler: null,
-  _researchDisplayLeaveHandler: null,
+  _displayClickHandler: null,
+  _displayHoverHandler: null,
+  _displayLeaveHandler: null,
   _popupTimeChangeListener: null,
   publicPackCatalog: [],
   publicPackCatalogLoadedAt: 0,
@@ -178,7 +178,6 @@ export const App = {
   uiFullscreen: false,
   laneMapBindings: {
     explore: 'view-explore-primary',
-    research: 'view-research-workspace',
     ops: 'view-ops-watch'
   },
   activeMapViewId: null,
@@ -917,15 +916,13 @@ export const App = {
     normalizeBootUrl(startupMode);
     setLaneTitle(startupMode);
     const routeIntent = parseRouteIntent();
-    const researchStartup = startupMode === 'research';
     await OverlaySelector.init({
-      restoreState: !researchStartup,
       // Boot order is: public defaults -> explicit URL additions -> account
       // policy -> data loads. Auth/profile is already available here, so keep
       // it out of the first selector pass deliberately.
       accountOverlayPolicy: false
     });
-    OverlayController.init({ enableExploreRuntime: !researchStartup });
+    OverlayController.init();
 
     // Initialize map
     await MapAdapter.init();
@@ -1083,14 +1080,7 @@ export const App = {
       });
     }
 
-    if (startupMode === 'research') {
-      Promise.resolve(ChatManager.refreshResearchCorpusOptions?.()).catch((error) => {
-        console.warn('Could not refresh Research corpus options after map init:', error);
-      });
-      Promise.resolve(ChatManager.refreshResearchManifest?.()).catch((error) => {
-        console.warn('Could not refresh Research manifest after map init:', error);
-      });
-    } else if (startupMode === 'ops') {
+    if (startupMode === 'ops') {
       try {
         await ChatManager.refreshOpsReport?.({ loadWatch: true });
       } catch (error) {
@@ -1164,17 +1154,15 @@ export const App = {
 
     // Replay any overlays that are active after URL + account policy. This is
     // the first boot-time data touch for selector-driven overlays.
-    if (!researchStartup) {
-      for (const overlayId of OverlaySelector.activeOverlays) {
-        if (routePromotedOverlayIds.has(overlayId)) {
-          continue;
-        }
-        OverlayController.handleOverlayChange(overlayId, true, {
-          allowDefaultLoad: false,
-          suppressStatusMessage: true,
-          systemTransition: true,
-        });
+    for (const overlayId of OverlaySelector.activeOverlays) {
+      if (routePromotedOverlayIds.has(overlayId)) {
+        continue;
       }
+      OverlayController.handleOverlayChange(overlayId, true, {
+        allowDefaultLoad: false,
+        suppressStatusMessage: true,
+        systemTransition: true,
+      });
     }
 
     await applyRouteIntentLoad(startupMode, routeIntent);
@@ -1213,7 +1201,7 @@ export const App = {
     const startupAdminLayersActive = OverlaySelector.getActiveOverlays().some((id) => (
       id === 'admin_layers' || id === 'demographics'
     ));
-    if (!researchStartup && !hasExploreDeepLink && startupAdminLayersActive) {
+    if (!hasExploreDeepLink && startupAdminLayersActive) {
       ViewportLoader.load(ViewportLoader.currentAdminLevel);
     }
 
@@ -1258,7 +1246,6 @@ export const App = {
 
   initializeMapViews() {
     this.ensureMapView('view-explore-primary', { canvasMode: 'explore' });
-    this.ensureMapView('view-research-workspace', { canvasMode: 'research' });
     this.ensureMapView('view-ops-watch', { canvasMode: 'ops' });
   },
 
@@ -1278,7 +1265,7 @@ export const App = {
     const resolvedViewId = String(viewId || '').trim();
     if (!resolvedViewId) return null;
     this.ensureMapView(resolvedViewId, {
-      canvasMode: normalizedLane === 'research' ? 'research' : normalizedLane === 'ops' ? 'ops' : 'explore'
+      canvasMode: normalizedLane === 'ops' ? 'ops' : 'explore'
     });
     this.laneMapBindings[normalizedLane] = resolvedViewId;
     if (options.activate && ChatManager?.mode === normalizedLane) {
@@ -1822,11 +1809,6 @@ export const App = {
 
     const rasterState = RasterPanel.getState?.();
     if (rasterState?.source_id || rasterState?.visible) {
-      if (rasterState.clip_mode === 'selection') {
-        rasterState.loc_ids = Array.isArray(this.currentResearchDisplay?.loc_ids)
-          ? [...this.currentResearchDisplay.loc_ids]
-          : [];
-      }
       surfaceState.raster = rasterState;
     }
 
@@ -1889,11 +1871,9 @@ export const App = {
     ChoroplethManager.reset?.();
     MapAdapter.setChoroplethVisible?.(false);
     MapAdapter.cleanup?.();
-    this.clearResearchDisplayInteractions();
+    this.clearDisplayInteractions();
     this.navigationLocations = null;
     this.currentData = null;
-    this.currentResearchDisplay = null;
-    this.currentResearchLayerOptions = null;
     MetricDisplayRegistry.clearLane(ChatManager?.mode || this.currentCanvasMode || 'explore');
   },
 
@@ -1906,32 +1886,17 @@ export const App = {
 
   applyCanvasMode(mode) {
     const normalizedMode = normalizeChatMapLane(mode);
-    if (normalizedMode === 'research') {
-      this.enterResearchCanvasMode();
-      return;
-    }
     if (normalizedMode === 'ops') {
       this.enterOpsCanvasMode();
       return;
     }
-    this.leaveResearchCanvasMode();
+    this.enterExploreCanvasMode();
     this.leaveOpsCanvasMode();
   },
 
   applyMapViewState(mapViewState = {}, options = {}) {
     const state = cloneSerializable(mapViewState) || {};
     this.applyCanvasMode(state.canvasMode || 'explore');
-
-    if (options.lane === 'research') {
-      const laneDisplay = ChatManager?.getResearchDisplayForMode?.('research');
-      if (laneDisplay) {
-        const display = {
-          ...laneDisplay,
-          fit: false
-        };
-        this.displayMapPayload({ display }, { origin: 'research' });
-      }
-    }
 
     if (state.camera && MapAdapter?.map) {
       MapAdapter.map.jumpTo({
@@ -1940,20 +1905,14 @@ export const App = {
       });
     }
 
-    if (options.lane === 'research' && !state.surfaceState?.raster) {
-      RasterPanel.hide?.();
-    }
     this.restoreSurfaceState(state.surfaceState, options);
   },
 
   activateLaneMapView(lane, options = {}) {
     const normalizedLane = normalizeChatMapLane(lane);
-    if (normalizedLane !== 'research') {
-      OverlayController.enableExploreRuntime?.();
-    }
     const targetViewId = this.getLaneMapBinding(normalizedLane);
     const targetView = this.ensureMapView(targetViewId, {
-      canvasMode: normalizedLane === 'research' ? 'research' : normalizedLane === 'ops' ? 'ops' : 'explore'
+      canvasMode: normalizedLane === 'ops' ? 'ops' : 'explore'
     });
 
     if (!MapAdapter?.map) {
@@ -1978,66 +1937,6 @@ export const App = {
     this.clearVisibleMapSurface({ preserveOverlayState: true });
     this.applyMapViewState(targetView.state, { lane: normalizedLane });
     return targetViewId;
-  },
-
-  buildResearchDisplayMemory(display = null) {
-    if (!display) {
-      return null;
-    }
-    const locIds = Array.isArray(display.loc_ids)
-      ? display.loc_ids.map(locId => String(locId || '').trim()).filter(Boolean)
-      : [];
-    const memory = {
-      source_id: display.source_id || null,
-      action: display.action || null,
-      loc_id_count: locIds.length,
-      loc_ids: locIds.slice(0, 50),
-      feature_count: Array.isArray(display?.geojson?.features) ? display.geojson.features.length : 0,
-      context_visibility: display.context_visibility || null,
-      style: display?.style ? cloneSerializable(display.style) : null,
-    };
-    const buildingLegend = this.buildResearchBuildingLegend(display);
-    if (buildingLegend) {
-      memory.building_legend = buildingLegend;
-    }
-    return memory;
-  },
-
-  buildResearchBuildingLegend(display = null) {
-    if (String(display?.source_id || '').trim() !== 'fairfax_buildings') {
-      return null;
-    }
-    const {
-      defaultTypeColors,
-      defaultFallbackColor,
-      typeLabels
-    } = this.getResearchBuildingTypeMetadata();
-    const overrideColors = display?.style?.buildingTypeColors || {};
-    return {
-      source_id: display?.source_id || 'fairfax_buildings',
-      typeColors: { ...defaultTypeColors, ...overrideColors },
-      defaultColor: defaultFallbackColor,
-      typeLabels: { ...typeLabels },
-      locIdCount: Array.isArray(display?.loc_ids) ? display.loc_ids.length : 0,
-      featureCount: Array.isArray(display?.geojson?.features) ? display.geojson.features.length : 0
-    };
-  },
-
-  getCurrentResearchDisplayMemory() {
-    return this.buildResearchDisplayMemory(this.currentResearchDisplay);
-  },
-
-  getCurrentDisplayLegend(mode = ChatManager?.mode || this.currentCanvasMode || 'explore') {
-    const display = ChatManager?.getDisplayForMode?.(mode) || this.currentResearchDisplay;
-    return this.buildResearchBuildingLegend(display);
-  },
-
-  getCurrentResearchBuildingLegend() {
-    return this.getCurrentDisplayLegend('research');
-  },
-
-  getCurrentResearchDisplayLayers() {
-    return ChatManager?.getResearchDisplayLayersForMode?.('research') || [];
   },
 
   getActiveMetricKey() {
@@ -2355,40 +2254,6 @@ export const App = {
     return true;
   },
 
-  updateDisplayStyleForMode(mode = ChatManager?.mode || this.currentCanvasMode || 'explore', styleUpdates = {}) {
-    const currentLayers = ChatManager?.getResearchDisplayLayersForMode?.(mode) || [];
-    if (!currentLayers.length) {
-      return false;
-    }
-    const currentDisplay = currentLayers[currentLayers.length - 1];
-    if (!currentDisplay?.geojson?.features?.length) return false;
-    const mergedDisplay = {
-      ...currentDisplay,
-      style: {
-        ...(currentDisplay.style || {}),
-        ...styleUpdates,
-        buildingTypeColors: {
-          ...((currentDisplay.style || {}).buildingTypeColors || {}),
-          ...((styleUpdates || {}).buildingTypeColors || {})
-        }
-      }
-    };
-    const nextLayers = [...currentLayers.slice(0, -1), mergedDisplay];
-    ChatManager?.setResearchDisplayLayersForMode?.(mode, nextLayers);
-    const activeMode = ChatManager?.mode || this.currentCanvasMode || 'explore';
-    if (mode === activeMode) {
-      this.currentResearchDisplay = mergedDisplay;
-      this.currentResearchLayerOptions = this.getResearchLayerOptions(mergedDisplay);
-      this.renderResearchDisplayLayers(nextLayers);
-      this.setupResearchDisplayInteractions();
-    }
-    return true;
-  },
-
-  updateResearchDisplayStyle(styleUpdates = {}) {
-    return this.updateDisplayStyleForMode('research', styleUpdates);
-  },
-
   applySidebarPadding() {
     if (!MapAdapter?.map) return;
     // Keep the geographic focal point anchored to the true screen center.
@@ -2611,9 +2476,6 @@ export const App = {
    * Load world countries
    */
   async loadCountries() {
-    if (ChatManager?.mode === 'research') {
-      return;
-    }
     // Note: Geometry overlays (ZCTA, tribal) use separate layers, so they can coexist
     // with the main choropleth display. No need to skip.
     try {
@@ -2849,7 +2711,7 @@ export const App = {
    * Shared map display entry point for all chat lanes.
    * Reuses Explore's mature display path whenever the payload can be
    * expressed as a standard order/event/geometry result, and falls back
-   * to Research-style subset highlighting for display-only selections.
+   * to subset highlighting for display-only selections.
    */
   displayMapPayload(payload, options = {}) {
     if (!payload || typeof payload !== 'object') return;
@@ -2862,8 +2724,8 @@ export const App = {
     MapAdapter.clearHurricaneTrack?.();
     MapAdapter.clearEventLayer?.();
     MapAdapter.clearNavigationLayer?.();
-    MapAdapter.clearResearchDisplayLayers?.();
-    this.clearResearchDisplayInteractions?.();
+    MapAdapter.clearDisplayLayers?.();
+    this.clearDisplayInteractions?.();
     if (resetMetrics) {
       TimeSlider.reset?.();
       ChoroplethManager.reset?.();
@@ -2871,23 +2733,6 @@ export const App = {
       this.activeMetricOrderContext = null;
       this.clearMetricPrefetch?.();
     }
-  },
-
-  renderResearchDisplayLayers(displays = []) {
-    const validDisplays = (displays || []).filter(display => display?.geojson?.features?.length);
-    MapAdapter.clearParentOutline?.();
-    MapAdapter.clearNavigationLayer?.();
-    if (!validDisplays.length) {
-      MapAdapter.clearResearchDisplayLayers?.();
-      return;
-    }
-    const layers = validDisplays.map((display, index) => ({
-      id: `research-${index}`,
-      geojson: display.geojson,
-      options: this.getResearchLayerOptions(display),
-      label: display?.label || display?.title || display?.source_id || `Research layer ${index + 1}`
-    }));
-    MapAdapter.loadResearchDisplayLayers?.(layers);
   },
 
   renderStandardDataPayload(data, options = {}) {
@@ -2952,9 +2797,8 @@ export const App = {
       MapAdapter.clearHurricaneLayer();
       MapAdapter.clearHurricaneTrack();
       MapAdapter.clearEventLayer();
-      // The corpus-load focus overlay (e.g. the USA outline drawn when a Research
-      // corpus is first activated) is a navigation layer. Any new data payload
-      // supersedes that focus context, so clear it before rendering.
+      // A navigation layer is a focus context. Any new data payload
+      // supersedes it, so clear it before rendering.
       MapAdapter.clearNavigationLayer?.();
     }
 
@@ -3110,16 +2954,15 @@ export const App = {
           console.log(`Geometry queued for render as type: ${geometryType}`);
         } else {
           // Ad-hoc geometry overlay (OZ tracts, designation lists, etc.):
-          // render directly with hover/click/popup. Same layer system that
-          // serves Research analytical layers today; not lane-specific.
+          // render directly with hover/click/popup. Not lane-specific.
           const layer = {
             id: `geometry-${data.source_id || geometryType}`,
             geojson: data.geojson,
             options: {},
             label: data.source_id || geometryType || 'Geometry layer'
           };
-          MapAdapter.loadResearchDisplayLayers?.([layer]);
-          this.setupResearchDisplayInteractions?.();
+          MapAdapter.loadDisplayLayers?.([layer]);
+          this.setupDisplayInteractions?.();
           if (data.fit !== false && !skipFit) {
             MapAdapter.fitToBounds(data.geojson);
           }
@@ -3359,12 +3202,11 @@ export const App = {
       (Array.isArray(data.scene_periods) && data.scene_periods.length > 0) ||
       (Array.isArray(data.raster_clip_levels) && data.raster_clip_levels.length > 0)
     );
-    const origin = String(options.origin || '').trim().toLowerCase();
     const explicitRasterRequest = Boolean(data?.raster && typeof data.raster === 'object' && data.raster.visibility === 'show');
-    const allowAutoRasterPanel = origin !== 'research' || explicitRasterRequest;
+    const allowAutoRasterPanel = !options.suppressAutoRasterPanel || explicitRasterRequest;
     if (data.data_type === 'metrics' && hasRasterCapability && String(data.source_id || '').trim() && allowAutoRasterPanel) {
       RasterPanel.init(String(data.source_id || '').trim());
-    } else if (!hasRasterCapability || origin === 'research') {
+    } else if (!hasRasterCapability || options.suppressAutoRasterPanel) {
       RasterPanel.hide?.();
     }
 
@@ -3415,56 +3257,7 @@ export const App = {
     this.setupNavigationClickHandler();
   },
 
-  focusResearchGeojson(geojson) {
-    if (!geojson?.features?.length || !MapAdapter?.map) return;
-    MapAdapter.clearNavigationLayer?.();
-    MapAdapter.clearResearchDisplayLayers?.();
-    this.clearResearchDisplayInteractions();
-    this.navigationLocations = null;
-    this.currentData = {
-      geojson,
-      dataset_name: 'Research Focus',
-      source_name: 'Research Focus',
-      isNavigation: true
-    };
-    MapAdapter.loadNavigationLayer(geojson, {
-      fillOpacity: 0,
-      strokeColor: '#ffd38a',
-      strokeWidth: 2.2
-    });
-    MapAdapter.fitToBounds(geojson);
-  },
-
-  enterResearchCanvasMode() {
-    this.currentCanvasMode = 'research';
-    this.pendingCanvasMode = 'research';
-    if (!MapAdapter?.map) return;
-    RasterPanel.hide?.();
-    this.navigationLocations = null;
-    this.currentData = null;
-    this.activeMetricOrderContext = null;
-    this.clearMetricPrefetch();
-    this.currentResearchDisplay = null;
-    this.currentResearchLayerOptions = null;
-    MetricDisplayRegistry.clearLane('research');
-
-    TimeSlider.hide?.();
-    ChoroplethManager.reset?.();
-    MapAdapter.setChoroplethVisible?.(false);
-
-    MapAdapter.clearLayers?.();
-    MapAdapter.clearParentOutline?.();
-    MapAdapter.clearCityOverlay?.();
-    MapAdapter.clearNavigationLayer?.();
-    MapAdapter.clearResearchDisplayLayers?.();
-    this.clearResearchDisplayInteractions();
-    ViewportLoader.orderMode = true;
-  },
-
-  leaveResearchCanvasMode() {
-    if (this.currentCanvasMode === 'research') {
-      this.currentCanvasMode = 'explore';
-    }
+  enterExploreCanvasMode() {
     this.pendingCanvasMode = 'explore';
     if (!MapAdapter?.map) return;
     ViewportLoader.orderMode = false;
@@ -3472,10 +3265,8 @@ export const App = {
       OverlaySelector?.isActive?.('admin_layers') === true
       || OverlaySelector?.isActive?.('demographics') === true
     );
-    this.clearResearchDisplayInteractions();
-    this.currentResearchDisplay = null;
-    this.currentResearchLayerOptions = null;
-    MapAdapter.clearResearchDisplayLayers?.();
+    this.clearDisplayInteractions();
+    MapAdapter.clearDisplayLayers?.();
     this.clearRouteFocus();
   },
 
@@ -3489,16 +3280,14 @@ export const App = {
     this.currentData = null;
     this.activeMetricOrderContext = null;
     this.clearMetricPrefetch();
-    this.currentResearchDisplay = null;
-    this.currentResearchLayerOptions = null;
     MetricDisplayRegistry.clearLane('ops');
 
     MapAdapter.clearParentOutline?.();
     MapAdapter.clearCityOverlay?.();
     MapAdapter.clearNavigationLayer?.();
-    MapAdapter.clearResearchDisplayLayers?.();
+    MapAdapter.clearDisplayLayers?.();
     this.clearRouteFocus();
-    this.clearResearchDisplayInteractions();
+    this.clearDisplayInteractions();
     ViewportLoader.orderMode = true;
   },
 
@@ -3513,105 +3302,24 @@ export const App = {
     if (ViewportLoader.orderMode) {
       ViewportLoader.orderMode = false;
     }
-    this.clearResearchDisplayInteractions();
-    MapAdapter.clearResearchDisplayLayers?.();
+    this.clearDisplayInteractions();
+    MapAdapter.clearDisplayLayers?.();
     this.clearRouteFocus();
   },
 
-  getResearchLayerOptions(display) {
-    const style = display?.style || {};
-    const baseOptions = this.getResearchSimpleLayerOptions(style);
-    if (String(display?.source_id || '').trim() !== 'fairfax_buildings') {
-      return baseOptions;
-    }
-    return {
-      ...this.getResearchBuildingLayerOptions(style),
-      ...baseOptions
-    };
-  },
-
-  getResearchSimpleLayerOptions(style = {}) {
-    const fillColor = style.fill_color || style.fillColor || null;
-    const strokeColor = style.stroke_color || style.strokeColor || null;
-    const options = {};
-    if (fillColor) {
-      options.fillColor = fillColor;
-      options.fillOpacity = 0.22;
-    }
-    if (strokeColor) {
-      options.strokeColor = strokeColor;
-      options.strokeWidth = 2.4;
-    }
-    return options;
-  },
-
-  getResearchBuildingTypeMetadata() {
-    return {
-      defaultTypeColors: {
-        SFR: '#ef4444',
-        C: '#3b82f6',
-        MU: '#2563eb',
-        MG: '#f59e0b',
-        P: '#10b981'
-      },
-      defaultFallbackColor: '#f97316',
-      typeLabels: {
-        SFR: 'Residential',
-        C: 'Commercial',
-        MU: 'Mixed-use',
-        MG: 'Transportation / Parking',
-        P: 'Public / Civic',
-        I: 'Industrial'
-      }
-    };
-  },
-
-  getResearchBuildingLayerOptions(style = {}) {
-    const {
-      defaultTypeColors,
-      defaultFallbackColor
-    } = this.getResearchBuildingTypeMetadata();
-    const overrideColors = style?.buildingTypeColors || {};
-    const typeColors = { ...defaultTypeColors, ...overrideColors };
-    const fillExpression = [
-      'match',
-      ['coalesce', ['get', 'TYPE'], '']
-    ];
-    Object.entries(typeColors).forEach(([typeCode, color]) => {
-      fillExpression.push(typeCode, color);
-    });
-    fillExpression.push(defaultFallbackColor);
-    return {
-      fillColorExpression: fillExpression,
-      fillOpacity: [
-        'case',
-        ['boolean', ['feature-state', 'hover'], false],
-        0.9,
-        0.72
-      ],
-      strokeColor: '#ffe0b2',
-      strokeWidth: [
-        'case',
-        ['boolean', ['feature-state', 'hover'], false],
-        2.6,
-        1.4
-      ]
-    };
-  },
-
-  setupResearchDisplayInteractions() {
+  setupDisplayInteractions() {
     if (!MapAdapter?.map) return;
-    this.clearResearchDisplayInteractions();
-    const interactiveLayerIds = MapAdapter.getResearchDisplayFillLayerIds?.() || [CONFIG.layers.selectionFill];
+    this.clearDisplayInteractions();
+    const interactiveLayerIds = MapAdapter.getDisplayFillLayerIds?.() || [CONFIG.layers.selectionFill];
 
-    this._researchDisplayHoverHandler = (e) => {
+    this._displayHoverHandler = (e) => {
       if (!e.features?.length || MapAdapter.popupLocked) return;
       const feature = e.features[0];
       MapAdapter.map.getCanvas().style.cursor = 'pointer';
       this.handleFeatureHover(feature, e.lngLat);
     };
 
-    this._researchDisplayLeaveHandler = () => {
+    this._displayLeaveHandler = () => {
       if (!MapAdapter?.map) return;
       MapAdapter.map.getCanvas().style.cursor = '';
       if (!MapAdapter.popupLocked) {
@@ -3619,7 +3327,7 @@ export const App = {
       }
     };
 
-    this._researchDisplayClickHandler = async (e) => {
+    this._displayClickHandler = async (e) => {
       if (!e.features?.length) return;
       const feature = e.features[0];
       const popupProperties = this.getPopupProperties(feature);
@@ -3639,33 +3347,33 @@ export const App = {
       }
     };
 
-    this._researchDisplayInteractiveLayerIds = interactiveLayerIds.filter(Boolean);
-    for (const layerId of this._researchDisplayInteractiveLayerIds) {
+    this._displayInteractiveLayerIds = interactiveLayerIds.filter(Boolean);
+    for (const layerId of this._displayInteractiveLayerIds) {
       if (!MapAdapter.map.getLayer(layerId)) continue;
-      MapAdapter.map.on('mousemove', layerId, this._researchDisplayHoverHandler);
-      MapAdapter.map.on('mouseleave', layerId, this._researchDisplayLeaveHandler);
-      MapAdapter.map.on('click', layerId, this._researchDisplayClickHandler);
+      MapAdapter.map.on('mousemove', layerId, this._displayHoverHandler);
+      MapAdapter.map.on('mouseleave', layerId, this._displayLeaveHandler);
+      MapAdapter.map.on('click', layerId, this._displayClickHandler);
     }
   },
 
-  clearResearchDisplayInteractions() {
+  clearDisplayInteractions() {
     if (!MapAdapter?.map) return;
-    const layerIds = this._researchDisplayInteractiveLayerIds || [CONFIG.layers.selectionFill];
+    const layerIds = this._displayInteractiveLayerIds || [CONFIG.layers.selectionFill];
     for (const layerId of layerIds) {
-      if (this._researchDisplayHoverHandler) {
-        MapAdapter.map.off('mousemove', layerId, this._researchDisplayHoverHandler);
+      if (this._displayHoverHandler) {
+        MapAdapter.map.off('mousemove', layerId, this._displayHoverHandler);
       }
-      if (this._researchDisplayLeaveHandler) {
-        MapAdapter.map.off('mouseleave', layerId, this._researchDisplayLeaveHandler);
+      if (this._displayLeaveHandler) {
+        MapAdapter.map.off('mouseleave', layerId, this._displayLeaveHandler);
       }
-      if (this._researchDisplayClickHandler) {
-        MapAdapter.map.off('click', layerId, this._researchDisplayClickHandler);
+      if (this._displayClickHandler) {
+        MapAdapter.map.off('click', layerId, this._displayClickHandler);
       }
     }
-    this._researchDisplayInteractiveLayerIds = [];
-    this._researchDisplayHoverHandler = null;
-    this._researchDisplayLeaveHandler = null;
-    this._researchDisplayClickHandler = null;
+    this._displayInteractiveLayerIds = [];
+    this._displayHoverHandler = null;
+    this._displayLeaveHandler = null;
+    this._displayClickHandler = null;
   },
 
   /**

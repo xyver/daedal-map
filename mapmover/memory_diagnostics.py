@@ -18,7 +18,6 @@ OWNERS = (
     ('admin_hierarchy', 'mapmover.runtime.admin_hierarchy', '_BASE_GEOMETRY_CACHE'),
     ('admin_identity', 'mapmover.runtime.admin_spine_query', '_SHALLOW_IDENTITY_CACHE'),
     ('sessions', 'mapmover.session_cache', 'session_manager'),
-    ('corpus', 'mapmover.corpus_registry', 'corpus_registry'),
     ('orders', 'mapmover.order_queue', 'order_queue'),
 )
 

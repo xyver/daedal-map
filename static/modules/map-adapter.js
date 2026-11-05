@@ -60,7 +60,7 @@ export const MapAdapter = {
   popupFocusOverride: null,
   lockedPopupLocationInfo: null,
   selectedPopupContext: null,
-  researchDisplayLayerIds: [],
+  displayLayerIds: [],
   // Per-display bookkeeping for additive metric fill layers, keyed by
   // display_id: { sourceId, layerId, handlers: { mousemove, mouseleave, click } }.
   // Keying by display_id (instead of parallel index arrays) lets a single
@@ -1441,7 +1441,7 @@ export const MapAdapter = {
     // A coordinate/raster lookup is a shared map tool, not an Explore-only
     // behavior. Keep the lane argument so a future intentionally restricted
     // shell can opt out explicitly.
-    return ['explore', 'research', 'ops'].includes(lane);
+    return ['explore', 'ops'].includes(lane);
   },
 
   _escapePopupHtml(value) {
@@ -3041,17 +3041,17 @@ export const MapAdapter = {
     window.setTimeout(() => DisasterPopup.setupButtonHandlers?.(), 50);
   },
 
-  loadResearchDisplayLayers(layers = []) {
-    this.clearResearchDisplayLayers();
+  loadDisplayLayers(layers = []) {
+    this.clearDisplayLayers();
     if (!Array.isArray(layers) || !layers.length) return;
 
     layers.forEach((layer, index) => {
       const geojson = layer?.geojson;
       if (!geojson?.features?.length) return;
 
-      const sourceId = `research-display-source-${index}`;
-      const fillId = `research-display-fill-${index}`;
-      const strokeId = `research-display-stroke-${index}`;
+      const sourceId = `display-layer-source-${index}`;
+      const fillId = `display-layer-fill-${index}`;
+      const strokeId = `display-layer-stroke-${index}`;
       const options = layer?.options || {};
       const fillColor = options.fillColorExpression || options.fillColor || [
         'case',
@@ -3100,20 +3100,20 @@ export const MapAdapter = {
           'line-width': strokeWidth
         }
       });
-      this.researchDisplayLayerIds.push({ sourceId, fillId, strokeId });
+      this.displayLayerIds.push({ sourceId, fillId, strokeId });
     });
   },
 
-  getResearchDisplayFillLayerIds() {
-    return (this.researchDisplayLayerIds || []).map(layer => layer.fillId).filter(Boolean);
+  getDisplayFillLayerIds() {
+    return (this.displayLayerIds || []).map(layer => layer.fillId).filter(Boolean);
   },
 
-  clearResearchDisplayLayers() {
+  clearDisplayLayers() {
     if (!this.map) {
-      this.researchDisplayLayerIds = [];
+      this.displayLayerIds = [];
       return;
     }
-    for (const layer of this.researchDisplayLayerIds || []) {
+    for (const layer of this.displayLayerIds || []) {
       if (layer?.strokeId && this.map.getLayer(layer.strokeId)) {
         this.map.removeLayer(layer.strokeId);
       }
@@ -3124,7 +3124,7 @@ export const MapAdapter = {
         this.map.removeSource(layer.sourceId);
       }
     }
-    this.researchDisplayLayerIds = [];
+    this.displayLayerIds = [];
   },
 
   /**
@@ -3135,7 +3135,7 @@ export const MapAdapter = {
     this.clearParentOutline();
     this.clearCityOverlay();
     this.clearNavigationLayer();
-    this.clearResearchDisplayLayers();
+    this.clearDisplayLayers();
     this.clearHurricaneLayer();
     this.clearHurricaneTrack();
     this.clearEventLayer();

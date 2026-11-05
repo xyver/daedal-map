@@ -56,12 +56,11 @@ body.tutorial-mode .tutorial-region.tutorial-region-open {
 /* ============================================================
    Tutorial lane scoping
    Regions default to data-tutorial-lane="all" (shown in every lane).
-   A region marked data-tutorial-lane="explore|research|ops" is hidden
+   A region marked data-tutorial-lane="explore|ops" is hidden
    unless body carries the matching chat-mode-<lane> class. The tutorial
    module itself stays lane-agnostic; only the markup declares lane.
    ============================================================ */
 body:not(.chat-mode-explore)  .tutorial-region[data-tutorial-lane="explore"],
-body:not(.chat-mode-research) .tutorial-region[data-tutorial-lane="research"],
 body:not(.chat-mode-ops)      .tutorial-region[data-tutorial-lane="ops"] {
   display: none !important;
 }
@@ -689,16 +688,6 @@ body.map-ui-fullscreen #ocean-raster-panel {
   z-index: 1000;
 }
 
-body.chat-mode-research #overlaySelectorRegion {
-  opacity: 0;
-  visibility: hidden;
-  pointer-events: none;
-  transform: translateX(22px);
-}
-
-body.chat-mode-research #tutorialTimelineRegion:not(.timeline-region-active) > #timeSliderContainer,
-body.chat-mode-research #tutorialTimelineRegion:not(.timeline-region-active) > .tutorial-region-tip,
-body.chat-mode-research #tutorialTimelineRegion:not(.timeline-region-active) > .tutorial-timeline-panel,
 body.chat-mode-ops #tutorialTimelineRegion:not(.timeline-region-active) > #timeSliderContainer,
 body.chat-mode-ops #tutorialTimelineRegion:not(.timeline-region-active) > .tutorial-region-tip,
 body.chat-mode-ops #tutorialTimelineRegion:not(.timeline-region-active) > .tutorial-timeline-panel {

@@ -176,60 +176,6 @@ def evaluate_display_warning_gate(
     return warning, should_interrupt
 
 
-def build_interrupted_display_warning_payload(
-    warning: dict,
-    *,
-    rows: list | None = None,
-    truncated: bool = True,
-    **extra_fields,
-) -> dict:
-    """Build the shared interrupted payload used below final lane responses."""
-    warning = warning or {}
-    row_values = list(rows or [])
-    available_rows = int(warning.get("row_count") or 0)
-    payload = {
-        "rows": row_values,
-        "row_count": available_rows,
-        "truncated": bool(truncated),
-        "display_warning": warning,
-        "available_count": available_rows,
-        "returned_count": len(row_values),
-        **extra_fields,
-    }
-    cap_info = build_cap_info_from_counts(
-        returned_rows=len(row_values),
-        available_rows=available_rows,
-        cap_reason="display_warning_gate",
-        cap_kind="display_warning",
-    )
-    return apply_cap_info_to_payload(payload, cap_info)
-
-
-def interrupt_display_payload_if_needed(
-    available_rows: int,
-    *,
-    policy: DisplayWarningPolicy = DEFAULT_DISPLAY_WARNING_POLICY,
-    force_large_display: bool = False,
-    rows: list | None = None,
-    truncated: bool = True,
-    **extra_fields,
-) -> dict | None:
-    """Return a shared interrupted payload when display gating should stop work."""
-    warning, should_interrupt = evaluate_display_warning_gate(
-        available_rows,
-        policy=policy,
-        force_large_display=force_large_display,
-    )
-    if not should_interrupt:
-        return None
-    return build_interrupted_display_warning_payload(
-        warning or {},
-        rows=rows,
-        truncated=truncated,
-        **extra_fields,
-    )
-
-
 def build_display_warning_result(
     warning: dict,
     *,

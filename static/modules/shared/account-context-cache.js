@@ -9,7 +9,7 @@ function normalizeAccountContext(value) {
   if (!userId) return null;
   const normalizeLaneOverlayMap = (candidate) => {
     if (!candidate || typeof candidate !== 'object' || Array.isArray(candidate)) return undefined;
-    const lanes = ['explore', 'research', 'ops'];
+    const lanes = ['explore', 'ops'];
     const out = {};
     for (const lane of lanes) {
       if (Array.isArray(candidate[lane])) {
@@ -32,7 +32,6 @@ function normalizeAccountContext(value) {
     org_id: value.org_id || null,
     account_url: String(value.account_url || '').trim() || undefined,
     balance_micro_usd: Number.isFinite(Number(value.balance_micro_usd)) ? Number(value.balance_micro_usd) : undefined,
-    saved_corpora_count: Number.isFinite(Number(value.saved_corpora_count)) ? Number(value.saved_corpora_count) : undefined,
     savedAt: Number.isFinite(Number(value.savedAt)) ? Number(value.savedAt) : Date.now()
   };
 }

@@ -222,7 +222,7 @@ export const GeometryCache = {
   /**
    * Return reusable administrative features for the requested canonical ids.
    * This is deliberately separate from an overlay's temporal/data cache:
-   * callers can reuse the same county or region geometry in Explore, Research,
+   * callers can reuse the same county or region geometry in Explore,
    * and Ops without treating an old metric/event response as current state.
    */
   getByLocIds(locIds) {

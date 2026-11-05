@@ -92,9 +92,6 @@ export function handleResponse(ctx, response, deps = {}) {
 
   const targetMode = response?._requestMode || ctx.mode;
   const suppressAssistantMessage = response?._suppressAssistantMessage === true;
-  if (targetMode === 'research' || ctx.mode === 'research') {
-    ctx.enforceResearchUiBoundaries();
-  }
   const add = (text, type = 'assistant', options = {}) => {
     if (suppressAssistantMessage && type === 'assistant') {
       return document.createElement('div');
@@ -158,7 +155,7 @@ export function handleResponse(ctx, response, deps = {}) {
         break;
       }
       ctx.pendingDisplayOrder = null;
-      ctx.pendingResearchDisplayWarning = null;
+      ctx.pendingDisplayWarning = null;
       ctx.pendingMetricOrder = {
         order: response.pending_order,
         full_order: response.full_order,
@@ -193,7 +190,7 @@ export function handleResponse(ctx, response, deps = {}) {
     case 'display_warning': {
       ctx.pendingMetricOrder = null;
       ctx.pendingDisplayOrder = response.pending_order || null;
-      ctx.pendingResearchDisplayWarning = {
+      ctx.pendingDisplayWarning = {
         level: response.warning_level,
         rowCount: response.row_count,
         softCap: response.soft_cap,
@@ -210,7 +207,7 @@ export function handleResponse(ctx, response, deps = {}) {
         yesBtn.className = 'chat-action-btn confirm';
         yesBtn.addEventListener('click', () => {
           btnContainer.remove();
-          ctx.resendWithResearchDisplayForce();
+          ctx.resendWithDisplayForce();
         });
         btnContainer.appendChild(yesBtn);
       }
@@ -222,7 +219,7 @@ export function handleResponse(ctx, response, deps = {}) {
 
     case 'clarify':
       ctx.pendingMetricOrder = null;
-      ctx.pendingResearchDisplayWarning = null;
+      ctx.pendingDisplayWarning = null;
       add(response.message || 'Could you be more specific?', 'assistant');
       break;
 
@@ -396,7 +393,7 @@ export function handleResponse(ctx, response, deps = {}) {
     case 'chat':
     default:
       ctx.pendingMetricOrder = null;
-      ctx.pendingResearchDisplayWarning = null;
+      ctx.pendingDisplayWarning = null;
       if (targetMode === 'ops' && response.ui_action === 'freeze_aurora_latest') {
         AuroraOverlay.freezeAtLatest();
       }

@@ -2,86 +2,6 @@
  * Chat payload assembly helpers.
  */
 
-function normalizeResearchHistory(history) {
-  return (history || [])
-    .map(msg => ({
-      role: msg?.role === 'assistant' ? 'assistant' : 'user',
-      content: String(msg?.content || '').replace(/\s+/g, ' ').trim()
-    }))
-    .filter(msg => msg.content);
-}
-
-function clipResearchMemoryText(text, maxLen = 220) {
-  const normalized = String(text || '').replace(/\s+/g, ' ').trim();
-  if (!normalized) return '';
-  if (normalized.length <= maxLen) return normalized;
-  return normalized.slice(0, maxLen - 3).trimEnd() + '...';
-}
-
-function uniqueResearchLines(values, maxItems) {
-  const lines = [];
-  for (const value of values || []) {
-    const clipped = clipResearchMemoryText(value);
-    if (!clipped || lines.includes(clipped)) continue;
-    lines.push(clipped);
-    if (lines.length >= maxItems) break;
-  }
-  return lines;
-}
-
-function buildResearchMemoryFromHistory(history, config) {
-  const normalized = normalizeResearchHistory(history);
-  const recentLimit = config.research?.recentHistorySendLimit || config.chatHistorySendLimit;
-  const trigger = config.research?.compactionTriggerMessages || recentLimit;
-  const recentHistory = normalized.slice(-recentLimit);
-  const olderHistory = normalized.slice(0, Math.max(0, normalized.length - recentLimit));
-  const originalGoal = normalized.find(msg => msg.role === 'user')?.content || '';
-
-  if (olderHistory.length < trigger) {
-    return {
-      chatHistory: recentHistory,
-      researchMemory: originalGoal
-        ? {
-            originalGoal,
-            summary: '',
-            compactedMessageCount: 0,
-            totalMessageCount: normalized.length
-          }
-        : null
-    };
-  }
-
-  const maxBullets = config.research?.maxSummaryBullets || 4;
-  const olderUserTurns = olderHistory.filter(msg => msg.role === 'user').map(msg => msg.content);
-  const olderAssistantTurns = olderHistory.filter(msg => msg.role === 'assistant').map(msg => msg.content);
-  const recentQuestions = uniqueResearchLines(olderUserTurns.slice(-maxBullets), maxBullets);
-  const recentFindings = uniqueResearchLines(olderAssistantTurns.slice(-maxBullets), maxBullets);
-
-  const summaryParts = [];
-  if (recentQuestions.length) {
-    summaryParts.push(`Earlier questions:\n- ${recentQuestions.join('\n- ')}`);
-  }
-  if (recentFindings.length) {
-    summaryParts.push(`Earlier findings and replies:\n- ${recentFindings.join('\n- ')}`);
-  }
-
-  let summary = summaryParts.join('\n\n').trim();
-  const maxSummaryChars = config.research?.maxSummaryChars || 1800;
-  if (summary.length > maxSummaryChars) {
-    summary = summary.slice(0, maxSummaryChars - 3).trimEnd() + '...';
-  }
-
-  return {
-    chatHistory: recentHistory,
-    researchMemory: {
-      originalGoal,
-      summary,
-      compactedMessageCount: olderHistory.length,
-      totalMessageCount: normalized.length
-    }
-  };
-}
-
 export function getActiveOverlays(ctx, deps = {}) {
   const OverlaySelector = deps.OverlaySelector || null;
   const OverlayController = deps.OverlayController || null;
@@ -259,20 +179,6 @@ export function buildPayload(ctx, query, resolvedLocation = null, extraOptions =
     historyForPayload.pop();
   }
 
-  const researchHistoryState = modeOverride === 'research'
-    ? buildResearchMemoryFromHistory(historyForPayload, CONFIG)
-    : null;
-  if (modeOverride === 'research') {
-    const activeDisplayState = ctx.getResearchDisplayMemoryForMode('research');
-    const nextResearchMemory = researchHistoryState?.researchMemory
-      ? {
-          ...researchHistoryState.researchMemory,
-          activeDisplayState
-        }
-      : (activeDisplayState ? { activeDisplayState } : null);
-    ctx.researchMemory = nextResearchMemory || ctx.researchMemory;
-  }
-
   const activeOpsFeedIds = modeOverride === 'ops'
     ? getActiveOpsFeedIds(deps)
     : [];
@@ -297,12 +203,7 @@ export function buildPayload(ctx, query, resolvedLocation = null, extraOptions =
       bounds: view.bounds,
       adminLevel: view.adminLevel
     },
-    chatHistory: modeOverride === 'research'
-      ? (researchHistoryState?.chatHistory || [])
-      : historyForPayload.slice(-CONFIG.chatHistorySendLimit),
-    researchMemory: modeOverride === 'research'
-      ? (ctx.researchMemory || null)
-      : null,
+    chatHistory: historyForPayload.slice(-CONFIG.chatHistorySendLimit),
     sessionId: ctx.getSessionIdForMode(modeOverride),
     resolved_location: resolvedLocation,
     previous_disambiguation_options: ctx.lastDisambiguationOptions || [],

@@ -3,8 +3,8 @@ Shared runtime-owned helper/foundation loaders.
 
 This module centralizes access to small always-available helper assets that should
 not be modeled as pack-owned data. Explore is the first lane to formalize onto this
-surface, but the intent is that Research and Ops can reuse the same helpers with
-their own access patterns later.
+surface, but the intent is that Ops can reuse the same helpers with its own access
+patterns later.
 """
 
 from __future__ import annotations
@@ -69,12 +69,6 @@ FOUNDATION_HELPER_REGISTRY = {
             "country_crosswalks",
             "global_country_geometry",
             "world_factbook_static",
-            "orchestrator_specs",
-            "runtime_result_cap",
-            "runtime_explainer_response",
-        ],
-        "research": [
-            "country_crosswalks",
             "orchestrator_specs",
             "runtime_result_cap",
             "runtime_explainer_response",
@@ -186,11 +180,6 @@ def load_reference_dict(relative_path: str | Path) -> dict | None:
     """Load a reference helper asset and return it only when it is a dict."""
     data = load_reference_json(relative_path)
     return data if isinstance(data, dict) else None
-
-
-def get_foundation_helper_registry() -> dict[str, Any]:
-    """Return the declared runtime-owned helper assets."""
-    return FOUNDATION_HELPER_REGISTRY
 
 
 def load_runtime_result_cap_helpers() -> dict[str, Any]:
@@ -405,31 +394,3 @@ def load_world_factbook_static_frame():
         return None
 
 
-def bridge_loc_id_family(loc_id: str, target_family: str = "geometry") -> str:
-    """
-    Translate between a local/canonical loc_id family and the geometry/global family.
-
-    `target_family="geometry"` maps local ids toward geometry/global ids.
-    `target_family="local"` maps geometry/global ids back toward preferred local ids.
-    """
-    canonical = str(loc_id or "").strip()
-    if "-" not in canonical:
-        return canonical
-
-    iso3 = canonical.split("-", 1)[0].upper()
-    crosswalk = load_country_crosswalk(iso3) or {}
-    local_to_geo: dict[str, str] = {}
-    geo_to_local: dict[str, str] = {}
-
-    for source_map in (crosswalk.get("mappings") or {}, crosswalk.get("admin_2_fips") or {}):
-        for local_loc_id, geo_loc_id in source_map.items():
-            local_norm = str(local_loc_id or "").strip()
-            geo_norm = str(geo_loc_id or "").strip()
-            if not local_norm or not geo_norm:
-                continue
-            local_to_geo[local_norm] = geo_norm
-            geo_to_local.setdefault(geo_norm, local_norm)
-
-    if target_family == "local":
-        return geo_to_local.get(canonical, canonical)
-    return local_to_geo.get(canonical, canonical)

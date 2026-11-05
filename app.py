@@ -91,7 +91,6 @@ from mapmover.routes.geometry import router as geometry_router
 from mapmover.routes.mcp import router as mcp_router
 from mapmover.routes.ops import router as ops_router
 from mapmover.routes.private_mcp import router as private_mcp_router
-from mapmover.routes.research import router as research_router
 from mapmover.prewarm_status import begin_prewarm, run_prewarm_task, run_prewarm_task_after
 from mapmover.routes.system import prewarm_public_pack_catalog, router as system_router
 from tool_access_shared import HOSTED_MCP_SURFACE_RATE_LIMIT_DEFAULTS
@@ -527,17 +526,7 @@ async def unhandled_exception_handler(request: Request, exc: Exception):
 
 def _apply_common_security_headers(response, request: Request, path: str) -> None:
     response.headers["X-Content-Type-Options"] = "nosniff"
-    if path == "/static/browser-corpus-bridge.html":
-        try:
-            if "X-Frame-Options" in response.headers:
-                del response.headers["X-Frame-Options"]
-        except Exception:
-            pass
-        response.headers["Content-Security-Policy"] = (
-            "frame-ancestors 'self' http://localhost:8080 https://www.daedalmap.com https://daedalmap.com"
-        )
-    else:
-        response.headers["X-Frame-Options"] = "DENY"
+    response.headers["X-Frame-Options"] = "DENY"
     response.headers["Referrer-Policy"] = "strict-origin-when-cross-origin"
     response.headers["Permissions-Policy"] = "geolocation=(), microphone=(), camera=()"
     if is_https_request(request):
@@ -574,8 +563,7 @@ async def static_no_cache(request: Request, call_next):
 
     if path.startswith("/static/"):
         # Static assets skip auth, rate limiting, and analytics logging;
-        # security headers (including the browser-corpus-bridge frame
-        # exception) still apply.
+        # security headers still apply.
         response = await call_next(request)
         if path.endswith(".js") or path.endswith(".mjs") or path.endswith(".css"):
             response.headers["Cache-Control"] = "no-cache, must-revalidate"
@@ -939,7 +927,6 @@ app.include_router(wildfires_router)
 app.include_router(weather_router)
 app.include_router(chat_router)
 app.include_router(ops_router)
-app.include_router(research_router)
 
 # Network is an optional local Mapping expansion. Only a selected installation
 # supplies its import root; the base Mapping package can run on its own.

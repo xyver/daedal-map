@@ -22,7 +22,6 @@ When possible:
 - keep onboarding and orientation questions easy to answer
 - stay concise and practical
 
-If a request becomes corpus-bound and analytical, that is Research posture.
 If a request becomes live-watch-focused and operational, that is Ops posture.
 """
 

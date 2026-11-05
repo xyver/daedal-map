@@ -1,7 +1,7 @@
 /**
  * App route state -- single authority for URL <-> lane mapping.
  *
- * Explore lives at /; Research and Ops use their own paths. Small route-intent
+ * Explore lives at /; Ops uses its own path. Small route-intent
  * params refine each lane. Phase 3 adds a versioned full-share
  * `state` payload. This module is the only place that reads window.location for
  * routing or writes browser history, so routing logic does not fragment across
@@ -12,7 +12,7 @@
  * parsed but unused until Phase 2.
  */
 
-const LANES = ['explore', 'research', 'ops'];
+const LANES = ['explore', 'ops'];
 const DEFAULT_LANE = 'explore';
 import { resolveRouteViewPreset } from './view-presets.js';
 
@@ -21,7 +21,6 @@ const SHARE_STATE_VERSION = 1;
 
 const LANE_TITLES = {
   explore: 'Explore - DaedalMap',
-  research: 'Research - DaedalMap',
   ops: 'Ops - DaedalMap',
 };
 
@@ -494,7 +493,7 @@ export function buildShareStateUrl(shareState, { absolute = false } = {}) {
 
 /**
  * Parse the current URL into a normalized route intent. The root path selects
- * Explore; /ops and /research select their own lanes.
+ * Explore; /ops selects its own lane.
  * @param {Location} [loc]
  * @returns {{lane: string|null, view_id: string|null, view_label: string|null, pack_id: string|null, pack_ids: string[], source_id: string|null, feed_id: string|null, feed_ids: string[], event_id: string|null, exact_id_key: string|null,
  *   focus: object|null, prefill_query: string|null, route_message: string|null, share_state: object|null, requires_auth: boolean, invalid_reason: string|null}}

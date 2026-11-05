@@ -10,7 +10,6 @@ from mapmover.session_cache import session_manager
 _ANON_CHAT_TURN_LIMITS = {
     "explore": 10,
     "ops": 10,
-    "research": 3,
 }
 
 
@@ -139,23 +138,3 @@ def build_usage_recorder(
     return recorder
 
 
-def build_usage_recorders(
-    *,
-    surface: str,
-    call_kinds: tuple[str, ...],
-    session_id: str,
-    caller_ctx: dict,
-    request_id: str | None = None,
-    qa_suite_metadata: dict | None = None,
-) -> tuple[LLMUsageRecorder, ...]:
-    return tuple(
-        build_usage_recorder(
-            surface=surface,
-            call_kind=call_kind,
-            session_id=session_id,
-            caller_ctx=caller_ctx,
-            request_id=request_id,
-            qa_suite_metadata=qa_suite_metadata,
-        )
-        for call_kind in call_kinds
-    )

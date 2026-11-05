@@ -42,8 +42,8 @@ export const TickerController = {
     this._injectStyles();
     this._mount(parent);
     this.initialized = true;
-    // Lane UI owns when the ticker is visible. Start hidden so Explore and
-    // Research do not flash it during boot before mode state is applied.
+    // Lane UI owns when the ticker is visible. Start hidden so Explore does
+    // not flash it during boot before mode state is applied.
     this.setEnabled(false);
     console.log('TickerController initialized');
   },

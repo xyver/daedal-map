@@ -6,10 +6,8 @@ from dataclasses import dataclass
 
 from mapmover.runtime.orchestrator_policy import (
     DEFAULT_OPS_RETRY_POLICY,
-    DEFAULT_RESEARCH_RETRY_POLICY,
     EXPLORE_HEARTBEAT_POLICY,
     OPS_HEARTBEAT_POLICY,
-    RESEARCH_HEARTBEAT_POLICY,
 )
 from mapmover.runtime.warning_policy import DEFAULT_DISPLAY_WARNING_POLICY
 
@@ -53,25 +51,6 @@ EXPLORE_ORCHESTRATOR_SPEC = OrchestratorSpec(
 )
 
 
-RESEARCH_ORCHESTRATOR_SPEC = OrchestratorSpec(
-    lane_id="research",
-    orchestrator_class="ResearchOrchestrator",
-    prompt_provider="ResearchOrchestrator.build_system_prompt",
-    preload_provider="research.corpus_manifest_and_memory",
-    model_policy="research_deep_sonnet_opus_default",
-    helper_policy="runtime_shared_helpers_plus_research_tools",
-    tool_policy="research_tool_loop_enabled",
-    discovery_scope="active_corpus_workspace",
-    history_policy="research_history_with_compacted_memory",
-    warning_policy="research_analysis_and_display_warning",
-    retry_policy="research_tool_guardrail_and_rescue",
-    display_policy="analysis_first_map_capable",
-    heartbeat_policy_obj=RESEARCH_HEARTBEAT_POLICY,
-    display_warning_policy_obj=DEFAULT_DISPLAY_WARNING_POLICY,
-    retry_policy_obj=DEFAULT_RESEARCH_RETRY_POLICY,
-)
-
-
 OPS_ORCHESTRATOR_SPEC = OrchestratorSpec(
     lane_id="ops",
     orchestrator_class="OpsOrchestrator",
@@ -93,7 +72,6 @@ OPS_ORCHESTRATOR_SPEC = OrchestratorSpec(
 
 ORCHESTRATOR_SPECS = {
     EXPLORE_ORCHESTRATOR_SPEC.lane_id: EXPLORE_ORCHESTRATOR_SPEC,
-    RESEARCH_ORCHESTRATOR_SPEC.lane_id: RESEARCH_ORCHESTRATOR_SPEC,
     OPS_ORCHESTRATOR_SPEC.lane_id: OPS_ORCHESTRATOR_SPEC,
 }
 

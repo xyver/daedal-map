@@ -17,7 +17,6 @@ from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, Redirect
 
 from agent_surface_shared import agent_ai_plugin_description_for_model
 from mapmover.auth_context import build_session_cache_key, get_authenticated_user
-from mapmover.corpus_registry import corpus_registry
 from mapmover.paths import ACCOUNT_URL
 from mapmover.data_loading import clear_metadata_cache, initialize_catalog
 from mapmover.logging_analytics import logger
@@ -2237,7 +2236,7 @@ async def set_local_catalog_surface(req: Request):
             body = {}
     use_wip = bool((body or {}).get("use_wip"))
     lane = str((body or {}).get("lane") or "").strip().lower()
-    if lane not in {"explore", "ops", "research"}:
+    if lane not in {"explore", "ops"}:
         return msgpack_error("A valid local catalog lane is required", 400)
     return msgpack_response({"catalog_surface": "wip" if use_wip else "published", "lane": lane})
 
@@ -2469,7 +2468,6 @@ async def admin_runtime_refresh(req: Request):
     cache_clear()
     duckdb_generation = reset_thread_connection_pool()
     cleared_sessions = session_manager.clear_all()
-    cleared_corpora = corpus_registry.clear_all()
     initialize_catalog()
     started_prewarmers = await asyncio.to_thread(_start_runtime_prewarm_threads)
 
@@ -2487,7 +2485,6 @@ async def admin_runtime_refresh(req: Request):
             "duckdb_dataframe_cache": True,
             "duckdb_connection_generation": duckdb_generation,
             "session_caches": cleared_sessions,
-            "corpus_registry": cleared_corpora,
         },
         "prewarmers_started": started_prewarmers,
     }
@@ -2498,7 +2495,7 @@ async def admin_runtime_refresh(req: Request):
 
 @router.post("/api/admin/runtime/soft-refresh")
 async def admin_runtime_soft_refresh(req: Request):
-    """Drop warmed runtime caches without clearing active session/corpus state."""
+    """Drop warmed runtime caches without clearing active session state."""
     import mapmover.data_loading as _dl
     from mapmover.duckdb_helpers import cache_clear, reset_thread_connection_pool
     from mapmover.geometry_handlers import clear_cache as clear_geometry_cache
@@ -2541,11 +2538,10 @@ async def admin_runtime_soft_refresh(req: Request):
             "duckdb_dataframe_cache": True,
             "duckdb_connection_generation": duckdb_generation,
             "session_caches": False,
-            "corpus_registry": False,
         },
         "prewarmers_started": ["control_catalogs"],
         "notes": [
-            "Active session and corpus memory were preserved.",
+            "Active session memory was preserved.",
             "Warm DuckDB connections will rebuild lazily on the next query.",
         ],
     }
@@ -2654,9 +2650,8 @@ async def redirect_explore(request: Request):
 
 
 @router.get("/ops", response_class=HTMLResponse)
-@router.get("/research", response_class=HTMLResponse)
 async def serve_lane_shell():
-    """Serve the same SPA shell for lane deep-links (/ops, /research).
+    """Serve the same SPA shell for the /ops lane deep-link.
 
     The client reads the active lane from the URL path. Unlike the marketing
     routes in app.py, these must NOT redirect to the www site -- they are the
@@ -2702,7 +2697,6 @@ async def serve_settings_page(request: Request):
         else "Set OPENAI_API_KEY or ANTHROPIC_API_KEY in .env before using chat."
     )
     hosted_account_url = f"{SITE_URL}/account" if SITE_URL and not _is_localish_url(SITE_URL) else ""
-    hosted_research_url = f"{hosted_account_url}?tab=research" if hosted_account_url else ""
     hosted_self_host_url = f"{hosted_account_url}?tab=self-host" if hosted_account_url else ""
     hosted_packs_url = f"{SITE_URL}/packs" if SITE_URL and not _is_localish_url(SITE_URL) else ""
 
@@ -2899,14 +2893,6 @@ async def serve_settings_page(request: Request):
                 margin: 0 0 12px;
                 color: var(--muted);
             }}
-            .two-col-layout {{
-                display: grid;
-                grid-template-columns: repeat(2, minmax(0, 1fr));
-                gap: 16px;
-            }}
-            .two-col-panel {{
-                min-width: 0;
-            }}
             .account-note {{
                 color: var(--muted);
             }}
@@ -2926,101 +2912,6 @@ async def serve_settings_page(request: Request):
                 color: var(--muted);
                 font-size: 13px;
                 font-weight: 600;
-            }}
-            .account-corpus-builder {{
-                display: flex;
-                flex-direction: column;
-                gap: 4px;
-            }}
-            .corpus-pack-list {{
-                display: flex;
-                flex-direction: column;
-                gap: 8px;
-                max-height: 640px;
-                overflow: auto;
-                padding-right: 4px;
-                margin-bottom: 4px;
-            }}
-            .corpus-pack-card {{
-                display: flex;
-                gap: 12px;
-                align-items: flex-start;
-                border: 1px solid rgba(255,255,255,.06);
-                border-radius: 10px;
-                padding: 12px;
-                background: rgba(255,255,255,.02);
-            }}
-            .corpus-pack-checkbox {{
-                margin-top: 3px;
-                flex-shrink: 0;
-            }}
-            .corpus-pack-body {{
-                flex: 1;
-                min-width: 0;
-            }}
-            .corpus-pack-title {{
-                font-weight: 700;
-                color: var(--text);
-                margin-bottom: 6px;
-            }}
-            .corpus-pack-meta, .corpus-pack-desc, .saved-corpus-submeta, .saved-corpus-desc {{
-                color: var(--muted);
-                font-size: 13px;
-                line-height: 1.55;
-            }}
-            .account-corpus-actions {{
-                display: flex;
-                flex-wrap: wrap;
-                gap: 10px;
-                margin-top: 8px;
-            }}
-            .saved-corpora-list {{
-                display: grid;
-                gap: 10px;
-            }}
-            .saved-corpus-card {{
-                display: grid;
-                grid-template-columns: minmax(0, 1fr) 180px;
-                gap: 12px;
-                align-items: start;
-                border: 1px solid rgba(255,255,255,.06);
-                border-radius: 10px;
-                padding: 12px;
-                background: rgba(255,255,255,.02);
-            }}
-            .saved-corpus-name {{
-                font-weight: 700;
-                color: var(--text);
-                margin-bottom: 6px;
-            }}
-            .saved-corpus-actions {{
-                display: flex;
-                flex-direction: column;
-                gap: 8px;
-            }}
-            .saved-corpus-badge {{
-                display: inline-flex;
-                align-items: center;
-                border-radius: 999px;
-                padding: 3px 8px;
-                font-size: 11px;
-                font-weight: 700;
-                letter-spacing: .04em;
-                text-transform: uppercase;
-                color: var(--muted);
-                border: 1px solid var(--line);
-                background: rgba(255,255,255,.04);
-                margin-bottom: 8px;
-            }}
-            .saved-corpus-badge.active {{
-                color: var(--green);
-                border-color: rgba(134,239,172,.28);
-                background: rgba(134,239,172,.10);
-            }}
-            .saved-corpus-badge.local {{
-                color: var(--cyan);
-                border-color: rgba(127,231,255,.25);
-                background: rgba(127,231,255,.08);
             }}
             .section {{
                 margin-bottom: 18px;
@@ -3165,12 +3056,6 @@ async def serve_settings_page(request: Request):
                 .settings-panel-card.span-2 {{
                     grid-column: auto;
                 }}
-                .two-col-layout {{
-                    grid-template-columns: minmax(0, 1fr);
-                }}
-                .saved-corpus-card {{
-                    grid-template-columns: minmax(0, 1fr);
-                }}
             }}
         </style>
     </head>
@@ -3192,7 +3077,6 @@ async def serve_settings_page(request: Request):
             <section class="settings-card">
                 <nav class="settings-tabs" id="settingsTabNav" role="tablist">
                     <button class="settings-tab is-active" data-tab="settings" role="tab" aria-selected="true">Settings</button>
-                    <button class="settings-tab" data-tab="research" role="tab" aria-selected="false">Research</button>
                     <button class="settings-tab" data-tab="library" role="tab" aria-selected="false">Library</button>
                     <button class="settings-tab" data-tab="llm" role="tab" aria-selected="false">LLM Setup</button>
                     <button class="settings-tab" data-tab="self-host" role="tab" aria-selected="false">Self Host</button>
@@ -3204,7 +3088,7 @@ async def serve_settings_page(request: Request):
                         <article class="settings-panel-card">
                             <p class="settings-eyebrow">App</p>
                             <h2>Local Runtime</h2>
-                            <p>Go back to the running local app, then switch modes or keep working in Explore and Research.</p>
+                            <p>Go back to the running local app, then switch modes or keep working in Explore.</p>
                             <div class="settings-actions">
                                 <a href="/" class="btn-primary">Open Local App</a>
                             </div>
@@ -3242,38 +3126,6 @@ async def serve_settings_page(request: Request):
                             <div class="settings-row"><span class="settings-label">SETTINGS_PATH</span><span class="settings-value"><code>{SETTINGS_PATH}</code></span></div>
                             <div class="settings-row"><span class="settings-label">RUNTIME_CONFIG_PATH</span><span class="settings-value"><code>{RUNTIME_CONFIG_PATH}</code></span></div>
                         </article>
-                    </div>
-                </div>
-
-                <div class="settings-panel hidden" id="tabPanel-research" role="tabpanel">
-                    <div class="settings-panel-card">
-                        <div class="two-col-layout">
-                            <div class="two-col-panel">
-                                <h2>Build a corpus</h2>
-                                <p class="account-note">Select installed packs to include, name it, then save. This mirrors the hosted corpus-builder layout, but it only uses packs you have already downloaded into the local runtime.</p>
-                                <div class="account-corpus-builder">
-                                    <label class="account-label-block" for="localCorpusName">Corpus name</label>
-                                    <input id="localCorpusName" class="account-input" type="text" maxlength="120" placeholder="Enter name here">
-                                    <div id="localCorpusValidation" class="account-note">Choose one or more installed packs to begin.</div>
-                                    <div id="localCorpusPackList" class="corpus-pack-list">
-                                        <p class="account-note">Loading installed packs...</p>
-                                    </div>
-                                    <div class="account-corpus-actions">
-                                        <button class="btn-secondary" type="button" id="refreshResearchPacksBtn">Refresh packs</button>
-                                        <button class="btn-primary" type="button" id="saveLocalCorpusBtn">Save corpus</button>
-                                        <a href="/" class="btn-secondary">Open Local App</a>
-                                    </div>
-                                    <div id="localCorpusBuilderStatus" class="account-note"></div>
-                                </div>
-                            </div>
-                            <div class="two-col-panel">
-                                <h2>Saved local corpora</h2>
-                                <p class="account-note">These local corpora stay on this device. Mark one active, then use Research mode in the local runtime.</p>
-                                <div id="savedLocalCorporaList" class="saved-corpora-list">
-                                    <p class="account-note">No saved local corpora yet.</p>
-                                </div>
-                            </div>
-                        </div>
                     </div>
                 </div>
 
@@ -3379,9 +3231,6 @@ async def serve_settings_page(request: Request):
                 let localLibraryEntries = [];
                 let localInstalledPacks = [];
                 let localActivePackIds = new Set();
-                let localSelectedResearchPackIds = new Set();
-                const localCorpusStorageKey = 'daedalmap.local.research.corpora.v1';
-                const localActiveCorpusKey = 'daedalmap.local.research.active_corpus.v1';
 
                 function escapeHtml(value) {{
                     return String(value || '')
@@ -3399,177 +3248,6 @@ async def serve_settings_page(request: Request):
                     if (value < 1024 * 1024) return (value / 1024).toFixed(1) + ' KB';
                     if (value < 1024 * 1024 * 1024) return (value / (1024 * 1024)).toFixed(1) + ' MB';
                     return (value / (1024 * 1024 * 1024)).toFixed(2) + ' GB';
-                }}
-
-                function localCorpusStoreRead() {{
-                    try {{
-                        const raw = window.localStorage.getItem(localCorpusStorageKey);
-                        const parsed = raw ? JSON.parse(raw) : [];
-                        return Array.isArray(parsed) ? parsed : [];
-                    }} catch (_error) {{
-                        return [];
-                    }}
-                }}
-
-                function localCorpusStoreWrite(items) {{
-                    window.localStorage.setItem(localCorpusStorageKey, JSON.stringify(Array.isArray(items) ? items : []));
-                }}
-
-                function getActiveLocalCorpusId() {{
-                    return String(window.localStorage.getItem(localActiveCorpusKey) || '').trim();
-                }}
-
-                function setActiveLocalCorpusId(corpusId) {{
-                    const normalized = String(corpusId || '').trim();
-                    if (normalized) {{
-                        window.localStorage.setItem(localActiveCorpusKey, normalized);
-                    }} else {{
-                        window.localStorage.removeItem(localActiveCorpusKey);
-                    }}
-                }}
-
-                function getInstalledResearchPacks() {{
-                    return localInstalledPacks.map(function(installed) {{
-                        const packId = String(installed?.pack_id || '').trim();
-                        const catalogEntry = localLibraryEntries.find(function(entry) {{ return entry.pack_id === packId; }}) || {{}};
-                        return Object.assign({{}}, catalogEntry, installed, {{ pack_id: packId, installed: true }});
-                    }}).filter(function(entry) {{ return !!entry.pack_id; }});
-                }}
-
-                function formatResearchPackMeta(entry) {{
-                    const sourceCount = Number(entry?.source_count || 0);
-                    const version = String(entry?.current_version || entry?.installed_version || '').trim();
-                    const sizeText = Number(entry?.size_bytes || 0) > 0 ? ('download ' + formatBytes(entry.size_bytes)) : '';
-                    const installedSizeText = Number(entry?.installed_size_bytes || 0) > 0 ? ('installs to about ' + formatBytes(entry.installed_size_bytes)) : '';
-                    const tags = Array.isArray(entry?.tags) ? entry.tags.filter(Boolean).slice(0, 4) : [];
-                    const meta = [];
-                    if (sourceCount > 0) {{
-                        meta.push(sourceCount + ' source' + (sourceCount === 1 ? '' : 's'));
-                    }}
-                    if (version) {{
-                        meta.push('v' + version);
-                    }}
-                    if (sizeText) {{
-                        meta.push(sizeText);
-                    }}
-                    if (installedSizeText) {{
-                        meta.push(installedSizeText);
-                    }}
-                    if (tags.length) {{
-                        meta.push(tags.join(', '));
-                    }}
-                    return meta.join(' | ');
-                }}
-
-                function renderResearchPackCards() {{
-                    const packList = document.getElementById('localCorpusPackList');
-                    if (!packList) return;
-                    const installed = getInstalledResearchPacks();
-                    if (!installed.length) {{
-                        packList.innerHTML = '<p class="account-note">Install one or more downloadable packs in Library first. Research corpora only use packs already present in this local runtime.</p>';
-                        updateLocalCorpusValidation();
-                        return;
-                    }}
-                    packList.innerHTML = installed.map(function(entry) {{
-                        const packId = String(entry?.pack_id || '').trim();
-                        const checked = localSelectedResearchPackIds.has(packId) ? ' checked' : '';
-                        const title = escapeHtml(String(entry?.source_name || packId).trim() || packId);
-                        const meta = escapeHtml(formatResearchPackMeta(entry) || 'Installed local pack');
-                        const desc = escapeHtml(String(entry?.description || '').trim() || 'No description yet.');
-                        return '<div class="corpus-pack-card">'
-                            + '<input type="checkbox" class="corpus-pack-checkbox" value="' + escapeHtml(packId) + '"' + checked + ' data-research-pack-id="' + escapeHtml(packId) + '">'
-                            + '<div class="corpus-pack-body">'
-                            + '<div class="corpus-pack-title">' + title + '</div>'
-                            + '<div class="corpus-pack-meta">' + meta + '</div>'
-                            + '<div class="corpus-pack-desc">' + desc + '</div>'
-                            + '</div></div>';
-                    }}).join('');
-                    packList.querySelectorAll('[data-research-pack-id]').forEach(function(input) {{
-                        input.addEventListener('change', function() {{
-                            const packId = String(input.getAttribute('data-research-pack-id') || '').trim();
-                            if (!packId) return;
-                            if (input.checked) localSelectedResearchPackIds.add(packId);
-                            else localSelectedResearchPackIds.delete(packId);
-                            updateLocalCorpusValidation();
-                        }});
-                    }});
-                    updateLocalCorpusValidation();
-                }}
-
-                function updateLocalCorpusValidation() {{
-                    const validationEl = document.getElementById('localCorpusValidation');
-                    if (!validationEl) return false;
-                    const selected = Array.from(localSelectedResearchPackIds);
-                    if (!selected.length) {{
-                        validationEl.textContent = 'Choose one or more installed packs to begin.';
-                        return false;
-                    }}
-                    const summaries = getInstalledResearchPacks().filter(function(entry) {{
-                        return localSelectedResearchPackIds.has(String(entry?.pack_id || '').trim());
-                    }});
-                    const sourceCount = summaries.reduce(function(sum, entry) {{
-                        return sum + Number(entry?.source_count || 0);
-                    }}, 0);
-                    validationEl.textContent = 'Looks good: ' + selected.length + ' pack' + (selected.length === 1 ? '' : 's')
-                        + ' selected' + (sourceCount > 0 ? ' | ' + sourceCount + ' sources' : '') + '.';
-                    return true;
-                }}
-
-                function renderSavedLocalCorpora() {{
-                    const listEl = document.getElementById('savedLocalCorporaList');
-                    if (!listEl) return;
-                    const corpora = localCorpusStoreRead();
-                    const activeId = getActiveLocalCorpusId();
-                    if (!corpora.length) {{
-                        listEl.innerHTML = '<p class="account-note">No saved local corpora yet.</p>';
-                        return;
-                    }}
-                    listEl.innerHTML = corpora.map(function(corpus) {{
-                        const active = String(corpus?.id || '').trim() === activeId;
-                        const packCount = Array.isArray(corpus?.pack_ids) ? corpus.pack_ids.length : 0;
-                        const updated = corpus?.updated_at ? new Date(corpus.updated_at).toLocaleString() : '';
-                        const badgeClass = active ? 'active' : 'local';
-                        const badgeText = active ? 'Active locally' : 'Saved locally';
-                        return '<div class="saved-corpus-card">'
-                            + '<div>'
-                            + '<div class="saved-corpus-badge ' + badgeClass + '">' + escapeHtml(badgeText) + '</div>'
-                            + '<div class="saved-corpus-name">' + escapeHtml(String(corpus?.name || 'Unnamed corpus')) + '</div>'
-                            + '<div class="saved-corpus-submeta">' + packCount + ' pack' + (packCount === 1 ? '' : 's') + ' selected</div>'
-                            + (updated ? '<div class="saved-corpus-submeta">Updated: ' + escapeHtml(updated) + '</div>' : '')
-                            + (Array.isArray(corpus?.pack_ids) && corpus.pack_ids.length
-                                ? '<div class="saved-corpus-desc">' + escapeHtml(corpus.pack_ids.join(', ')) + '</div>'
-                                : '')
-                            + '</div>'
-                            + '<div class="saved-corpus-actions">'
-                            + '<button type="button" class="btn-secondary" data-activate-corpus-id="' + escapeHtml(String(corpus?.id || '')) + '">Use In Research</button>'
-                            + '<button type="button" class="btn-secondary" data-delete-corpus-id="' + escapeHtml(String(corpus?.id || '')) + '">Delete</button>'
-                            + '</div></div>';
-                    }}).join('');
-                    listEl.querySelectorAll('[data-activate-corpus-id]').forEach(function(button) {{
-                        button.addEventListener('click', function() {{
-                            const corpusId = String(button.getAttribute('data-activate-corpus-id') || '').trim();
-                            setActiveLocalCorpusId(corpusId);
-                            const statusEl = document.getElementById('localCorpusBuilderStatus');
-                            if (statusEl) {{
-                                const corpus = localCorpusStoreRead().find(function(item) {{ return String(item?.id || '').trim() === corpusId; }});
-                                statusEl.textContent = corpus ? 'Marked "' + String(corpus.name || 'corpus') + '" active for local Research mode.' : 'Marked corpus active.';
-                            }}
-                            renderSavedLocalCorpora();
-                        }});
-                    }});
-                    listEl.querySelectorAll('[data-delete-corpus-id]').forEach(function(button) {{
-                        button.addEventListener('click', function() {{
-                            const corpusId = String(button.getAttribute('data-delete-corpus-id') || '').trim();
-                            const next = localCorpusStoreRead().filter(function(item) {{
-                                return String(item?.id || '').trim() !== corpusId;
-                            }});
-                            localCorpusStoreWrite(next);
-                            if (getActiveLocalCorpusId() === corpusId) {{
-                                setActiveLocalCorpusId('');
-                            }}
-                            renderSavedLocalCorpora();
-                        }});
-                    }});
                 }}
 
                 async function loadStorageConfig() {{
@@ -3624,43 +3302,6 @@ async def serve_settings_page(request: Request):
                     }} catch (error) {{
                         statusEl.textContent = error?.message || 'Could not save storage settings.';
                     }}
-                }}
-
-                function saveLocalCorpus() {{
-                    const nameInput = document.getElementById('localCorpusName');
-                    const statusEl = document.getElementById('localCorpusBuilderStatus');
-                    const name = String(nameInput?.value || '').trim();
-                    if (!statusEl) return;
-                    if (!name) {{
-                        statusEl.textContent = 'Please enter a corpus name.';
-                        return;
-                    }}
-                    if (!updateLocalCorpusValidation()) {{
-                        statusEl.textContent = 'Choose at least one installed pack.';
-                        return;
-                    }}
-                    const packIds = Array.from(localSelectedResearchPackIds).sort();
-                    const corpora = localCorpusStoreRead();
-                    const existing = corpora.find(function(item) {{
-                        return String(item?.name || '').trim().toLowerCase() === name.toLowerCase();
-                    }});
-                    const nextRecord = {{
-                        id: existing?.id || ('local-' + Date.now()),
-                        name: name,
-                        pack_ids: packIds,
-                        updated_at: new Date().toISOString(),
-                    }};
-                    const next = corpora.filter(function(item) {{
-                        return String(item?.id || '').trim() !== String(nextRecord.id).trim();
-                    }});
-                    next.unshift(nextRecord);
-                    localCorpusStoreWrite(next);
-                    setActiveLocalCorpusId(nextRecord.id);
-                    if (nameInput) nameInput.value = '';
-                    localSelectedResearchPackIds = new Set();
-                    renderResearchPackCards();
-                    renderSavedLocalCorpora();
-                    statusEl.textContent = 'Saved "' + name + '" locally and marked it active for Research mode.';
                 }}
 
                 function renderLibraryView() {{
@@ -3819,8 +3460,6 @@ async def serve_settings_page(request: Request):
                         ? '<span class="status-indicator status-offline"></span> Downloadable store offline; local packs remain available.'
                         : '<span class="status-indicator status-online"></span> Connected to downloadable pack catalog';
                     renderLibraryView();
-                    renderResearchPackCards();
-                    renderSavedLocalCorpora();
                     libraryStoreLoaded = true;
                 }}
 
@@ -3866,10 +3505,6 @@ async def serve_settings_page(request: Request):
                     if (normalized === 'library') {{
                         loadLibraryStore(false);
                     }}
-                    if (normalized === 'research') {{
-                        loadLibraryStore(false);
-                        renderSavedLocalCorpora();
-                    }}
                 }}
                 nav.addEventListener('click', function(event) {{
                     const btn = event.target.closest('.settings-tab');
@@ -3880,15 +3515,9 @@ async def serve_settings_page(request: Request):
                     libraryStoreLoaded = false;
                     loadLibraryStore(true);
                 }});
-                document.getElementById('refreshResearchPacksBtn')?.addEventListener('click', function() {{
-                    libraryStoreLoaded = false;
-                    loadLibraryStore(true);
-                }});
                 document.getElementById('reloadStorageConfigBtn')?.addEventListener('click', loadStorageConfig);
                 document.getElementById('saveStorageConfigBtn')?.addEventListener('click', saveStorageConfig);
-                document.getElementById('saveLocalCorpusBtn')?.addEventListener('click', saveLocalCorpus);
                 const params = new URLSearchParams(window.location.search);
-                renderSavedLocalCorpora();
                 loadStorageConfig();
                 switchTab(params.get('tab') || 'settings');
             }})();
@@ -4053,7 +3682,6 @@ async def clear_session_endpoint(req: Request):
         session_id = build_session_cache_key(frontend_session_id, auth_user)
 
         cleared = session_manager.clear_session(session_id)
-        corpus_registry.clear_session(session_id)
         if cleared:
             logger.info(f"Cleared session cache: {session_id}")
             return msgpack_response({"status": "cleared", "sessionId": frontend_session_id})
@@ -4080,9 +3708,8 @@ async def clear_session_source_endpoint(req: Request):
             return msgpack_response({"status": "not_found", "sessionId": frontend_session_id})
 
         removed = cache.clear_source(source_id)
-        artifacts_removed = corpus_registry.remove_source(session_id, source_id)
         logger.info(f"Cleared source '{source_id}' from session {session_id}: {removed} keys removed")
-        return msgpack_response({"status": "cleared", "sourceId": source_id, "keys_removed": removed, "artifacts_removed": artifacts_removed})
+        return msgpack_response({"status": "cleared", "sourceId": source_id, "keys_removed": removed})
     except Exception as e:
         logger.error(f"Error clearing session source: {e}")
         return msgpack_error(str(e), 500)
