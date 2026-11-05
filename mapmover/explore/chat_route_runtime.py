@@ -30,9 +30,6 @@ from mapmover.routes.chat_shared import (
 )
 from mapmover.runtime.chat_route_context import build_base_chat_route_context
 from mapmover.routes.disasters.helpers import msgpack_response
-from mapmover.runtime.chat_route_support import (
-    anonymous_budget_rejection_payload,
-)
 from mapmover.runtime.confirmed_order_response_runtime import (
     build_confirmed_order_response_payload,
 )

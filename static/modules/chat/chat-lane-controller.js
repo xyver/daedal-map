@@ -135,12 +135,11 @@ export async function seedEmptyConversation(ctx, mode = ctx.mode, deps = {}) {
 }
 
 export function applyModeUiState(ctx, deps = {}) {
-  const laneModeToggle = deps.laneModeToggle || null;
   const OverlaySelector = deps.OverlaySelector || null;
   updateSidebarModeLayout(ctx);
-  if (laneModeToggle) {
-    laneModeToggle.mode = ctx.mode;
-    laneModeToggle.updateActive();
+  const modeTitle = document.getElementById('sidebarModeTitle');
+  if (modeTitle) {
+    modeTitle.textContent = ctx.mode === 'ops' ? 'Ops Mode' : 'Explore Mode';
   }
   ctx.setActiveMessagePane(ctx.mode);
   OverlaySelector?.syncToCurrentMode?.();

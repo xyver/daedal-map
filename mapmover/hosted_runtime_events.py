@@ -10,6 +10,7 @@ from urllib.parse import urljoin
 import requests
 
 from mapmover.paths import SITE_URL
+from mapmover.runtime_config import cloud_internal_api_token
 
 
 RUNTIME_EVENTS_PATH = "/internal/runtime-events"
@@ -19,11 +20,7 @@ logger = logging.getLogger("mapmover")
 
 
 def hosted_runtime_control_enabled() -> bool:
-    return bool(hosted_runtime_control_internal_token())
-
-
-def hosted_runtime_control_internal_token() -> str:
-    return str(os.getenv("CLOUD_INTERNAL_API_TOKEN", "")).strip()
+    return bool(cloud_internal_api_token())
 
 
 def hosted_runtime_control_base_url() -> str:
@@ -47,7 +44,7 @@ def _post_internal(path: str, payload: dict[str, Any]) -> tuple[int, dict[str, A
         "Accept": "application/json",
         "Content-Type": "application/json",
     }
-    token = hosted_runtime_control_internal_token()
+    token = cloud_internal_api_token()
     if token:
         headers["x-internal-api-key"] = token
     response = requests.post(

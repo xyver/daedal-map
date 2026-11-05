@@ -6,7 +6,6 @@
  * Categories are loaded dynamically from /api/catalog/overlays.
  */
 
-import { CONFIG } from './config.js';
 import { fetchMsgpack } from './utils/fetch.js';
 import { getCurrentProfile } from './auth.js';
 import { getExploreDefaultOverlayIds } from './explore/default-overlays.js';

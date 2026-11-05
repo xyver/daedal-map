@@ -77,7 +77,7 @@ from tool_access_shared import (
 from mapmover.point_bulk_policy import point_bulk_shape_error
 from mapmover.api_query_shared import json_safe
 from mapmover.runtime_config import env_int
-from mapmover.paths import docs_url, public_app_url, public_site_url
+from mapmover.paths import public_app_url, public_site_url
 
 
 router = APIRouter()

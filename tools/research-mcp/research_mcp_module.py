@@ -1423,7 +1423,6 @@ def _execute_source_data_query(*, payload: dict[str, Any], boundary_source_ids: 
         api_source_ready,
         execute_dataset_query,
         get_api_source_columns,
-        get_api_source_spec,
         get_api_source_time_bounds,
         normalize_time_granularity,
         resolve_effective_time_spec,

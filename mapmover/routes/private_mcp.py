@@ -11,7 +11,7 @@ from fastapi.responses import JSONResponse, Response
 
 from mapmover.paths import SITE_URL
 from mapmover.private_mcp_loader import get_private_mcp_provider
-from mapmover.hosted_runtime_events import hosted_runtime_control_internal_token
+from mapmover.runtime_config import cloud_internal_api_token
 
 
 router = APIRouter()
@@ -84,7 +84,7 @@ def _forwarded_request_headers(request: Request) -> dict[str, str]:
         # Forward the real caller UA so the private site can attribute the
         # GET info pollers instead of seeing only python-requests.
         headers["User-Agent"] = user_agent[:300]
-    internal_token = hosted_runtime_control_internal_token()
+    internal_token = cloud_internal_api_token()
     if internal_token:
         headers["x-internal-api-key"] = internal_token
     protocol_version = str(request.headers.get("mcp-protocol-version") or "").strip()

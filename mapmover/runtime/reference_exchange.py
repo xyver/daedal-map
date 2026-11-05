@@ -24,10 +24,10 @@ from .geography_reference import (
     translate_geometry_id_to_local_id,
     translate_loc_id_to_geometry_id,
 )
+from geometry_catalog_shared import published_geometry_catalog_records
 from .geometry_catalog import (
     load_country_geometry_catalog,
     load_geometry_catalog,
-    published_geometry_catalog_records,
     resolve_geometry_name,
 )
 from .external_reference_adapters import (

@@ -114,27 +114,6 @@ export function getNames() {
 }
 
 /**
- * Get statistics about saved orders.
- * @returns {Object} { count, names, totalItems }
- */
-export function getStats() {
-  const orders = getAll();
-  return {
-    count: orders.length,
-    names: orders.map(o => o.name),
-    totalItems: orders.reduce((sum, o) => sum + (o.items?.length || 0), 0)
-  };
-}
-
-/**
- * Clear all saved orders.
- */
-export function clearAll() {
-  localStorage.removeItem(STORAGE_KEY);
-  console.log('[SavedOrders] Cleared all');
-}
-
-/**
  * Persist orders array to localStorage.
  * @param {Array} orders - Orders array to save
  */

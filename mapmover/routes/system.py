@@ -2,7 +2,6 @@
 
 import asyncio
 import hashlib
-import io
 import json
 import os
 import re
@@ -27,7 +26,7 @@ from mapmover.hosted_runtime_account import load_account_context
 from mapmover.hosted_runtime_events import submit_runtime_feedback
 from mapmover.prewarm_status import begin_prewarm, prewarm_readiness, run_prewarm_task, run_prewarm_task_after
 from mapmover.catalog_cache_policy import CONTROL_CATALOG_CACHE_TTL_SECONDS
-from mapmover.runtime_config import get_runtime_config
+from mapmover.runtime_config import cloud_internal_api_token, get_runtime_config
 from mapmover.runtime_build_info import runtime_build_info
 from mapmover.routes.disasters.helpers import msgpack_error, msgpack_response
 from mapmover.security import get_client_ip, rate_limiter, is_loopback_host
@@ -79,7 +78,7 @@ def _admin_catalog_refresh_forbidden_response(req: Request) -> Response | None:
     # lets it drive collectors). Accept it in place of an admin user session so
     # the dashboard "Force catalog refresh" button works without hosted-user auth.
     import hmac
-    internal_token = os.getenv("CLOUD_INTERNAL_API_TOKEN", "").strip()
+    internal_token = cloud_internal_api_token()
     provided_token = (req.headers.get("x-internal-api-key") or "").strip()
     if internal_token and provided_token and hmac.compare_digest(provided_token, internal_token):
         logger.info("Admin catalog refresh authorized via internal token ip=%s", get_client_ip(req))
@@ -1154,10 +1153,10 @@ def _geometry_scope_codes(*values) -> set[str]:
 
 
 def _build_geometry_catalog_payload() -> dict:
+    from geometry_catalog_shared import public_geometry_catalog_records
     from mapmover.runtime.geometry_catalog import (
         geometry_capability_summary,
         load_geometry_catalog,
-        public_geometry_catalog_records,
     )
     from mapmover.runtime.country_geography import load_country_geometry_profile
 
@@ -1675,7 +1674,7 @@ def _build_mcp_server_card_payload(pack_id: str | None = None) -> dict:
 
 def _build_apis_json_payload() -> dict:
     app_url = public_app_url()
-    docs_url = docs_url("/agents")
+    agents_docs_url = docs_url("/agents")
     return {
         "name": "DaedalMap API",
         "description": (
@@ -1685,17 +1684,17 @@ def _build_apis_json_payload() -> dict:
         ),
         "url": app_url,
         "version": "1.0",
-        "contact": {"url": docs_url},
+        "contact": {"url": agents_docs_url},
         "tags": ["geospatial", "hazard", "earthquakes", "volcanoes", "tsunamis", "fx", "mcp"],
         "apis": [
             {
                 "name": "DaedalMap Agent API",
                 "description": _mcp_auth_notes(),
-                "humanUrl": docs_url,
+                "humanUrl": agents_docs_url,
                 "baseUrl": f"{app_url}/api/v1",
                 "version": "v1",
                 "tags": ["geospatial", "hazard", "economics", "agent"],
-                "contact": {"url": docs_url},
+                "contact": {"url": agents_docs_url},
                 "properties": [
                     {"type": "x-discovery", "url": f"{app_url}/api/v1/guide"},
                     {"type": "x-catalog", "url": f"{app_url}/api/v1/catalog"},
@@ -1706,7 +1705,7 @@ def _build_apis_json_payload() -> dict:
             {
                 "name": "DaedalMap MCP Server",
                 "description": "Streamable HTTP MCP server for the DaedalMap agent lane.",
-                "humanUrl": docs_url,
+                "humanUrl": agents_docs_url,
                 "baseUrl": f"{app_url}/mcp",
                 "version": "1.0",
                 "tags": ["mcp", "geospatial", "hazard"],
@@ -3712,26 +3711,6 @@ async def clear_session_source_endpoint(req: Request):
         return msgpack_response({"status": "cleared", "sourceId": source_id, "keys_removed": removed})
     except Exception as e:
         logger.error(f"Error clearing session source: {e}")
-        return msgpack_error(str(e), 500)
-
-
-@router.get("/api/session/{session_id}/status")
-async def get_session_status_endpoint(session_id: str):
-    """Get session status for recovery prompt."""
-    try:
-        cache = session_manager.get(session_id)
-        if not cache:
-            return msgpack_response({"exists": False, "session_id": session_id})
-
-        status = cache.get_status()
-        status["cached_results"] = len(cache._results)
-        status["inventory"] = {
-            "total_locations": status.get("total_locations", 0),
-            "total_metrics": status.get("total_metrics", 0),
-        }
-        return msgpack_response({"exists": True, **status})
-    except Exception as e:
-        logger.error(f"Error getting session status: {e}")
         return msgpack_error(str(e), 500)
 
 

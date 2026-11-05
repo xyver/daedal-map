@@ -603,10 +603,6 @@ def source_supports_aggregate_mode(catalog_source: dict | None) -> bool:
     )
 
 
-def apply_aggregate_query_hints(item: dict, query: str) -> None:
-    apply_aggregate_query_hints(item, query)
-
-
 def reroute_item_to_event_sibling(item: dict, catalog: dict) -> bool:
     pack_id = item.get("pack_id")
     if not pack_id:

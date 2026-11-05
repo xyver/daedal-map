@@ -25,7 +25,7 @@ from mapmover.routes.disasters.related import _classify_exact_event_identifier
 from mapmover.runtime.llm_policy import sampling_kwargs
 from mapmover.runtime.loc_id_resolution import resolve_point_to_loc_id_stack
 from mapmover.runtime.preprocess_user_intents import normalize_query_for_location_matching
-from mapmover.runtime_config import get_runtime_config
+from mapmover.runtime_config import cloud_internal_api_token, get_runtime_config
 from mapmover.paths import DATA_ROOT
 from mapmover.ops_feed_registry import ops_feed_ids, ops_feed_record
 from mapmover.ops_ticker import _short_area
@@ -674,7 +674,7 @@ def _site_live_state_base_url() -> str:
 def _live_state_site_headers() -> dict[str, str]:
     headers = {"Accept": "application/json"}
     token = (
-        str(os.environ.get("CLOUD_INTERNAL_API_TOKEN", "") or "").strip()
+        cloud_internal_api_token()
         or str(os.environ.get("CLOUD_TOKEN", "") or "").strip()
     )
     if token:

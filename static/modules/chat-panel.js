@@ -53,7 +53,6 @@ import { OrderTracker as OrderTrackerClass } from './order/tracker.js';
 import * as SavedOrders from './order/saved.js';
 import { getCurrentProfile, isAuthBootPending, isAuthenticated, onAuthChanged, refreshRuntimeSession } from './auth.js';
 import { TutorialMode, parseTutorialCommand } from './tutorial-mode.js';
-import { LaneModeToggle } from './chat/chat-lane-toggle.js';
 import {
   focusActiveOpsOverlays,
   getOpsFeedIdForOverlay,
@@ -771,7 +770,6 @@ function renderGeometryOrder(response) {
 // Module-level instances (created during init)
 let orderPanel = null;
 let orderTracker = null;
-let laneModeToggle = null;
 
 // ============================================================================
 // CHAT MANAGER - Sidebar chat functionality (map-specific orchestrator)
@@ -1264,7 +1262,7 @@ export const ChatManager = {
     this.syncAllMessagePanes();
     this.setActiveMessagePane(this.mode);
 
-    this.initModeToggle();
+    this.applyModeUiState();
     this.updateCatalogSurfaceAccess();
     // auth.js owns the local account-panel WIP checkbox. Keep chat's catalog
     // surface in lockstep when that checkbox changes without reloading the
@@ -1326,21 +1324,6 @@ export const ChatManager = {
         }
       });
     });
-  },
-
-  /**
-   * Initialize workflow mode toggle.
-   */
-  initModeToggle() {
-    laneModeToggle = new LaneModeToggle({
-      container: document.getElementById('chatContainer'),
-      onModeChange: async (mode) => {
-        await this.switchChatMode(mode);
-      }
-    });
-    laneModeToggle.mode = this.mode;
-    laneModeToggle.init();
-    this.applyModeUiState();
   },
 
   async switchChatMode(mode) {
@@ -1999,7 +1982,7 @@ export const ChatManager = {
   },
 
   applyModeUiState() {
-    return applyModeUiStateImpl(this, { laneModeToggle, OverlaySelector });
+    return applyModeUiStateImpl(this, { OverlaySelector });
   },
 
   updateComposerState() {
@@ -2219,12 +2202,6 @@ export const ChatManager = {
         this.addMessage(`Order failed: ${error || 'Unknown error'}`, 'assistant');
       }
     });
-
-    // Make globally available for any legacy onclick handlers
-    if (typeof window !== 'undefined') {
-      window.OrderManager = orderPanel;
-      window.OrderTracker = orderTracker;
-    }
   },
 
   /**
@@ -2510,10 +2487,6 @@ export const ChatManager = {
     this.modeHistories = { explore: [], ops: [] };
     this.modeMessagesHtml = { explore: '', ops: '' };
     this.modeRequestInFlight = { explore: false, ops: false };
-    if (laneModeToggle) {
-      laneModeToggle.mode = preservedMode;
-      laneModeToggle.updateActive();
-    }
     this.lastDisambiguationOptions = null;
     if (this.elements.messages) {
       this.syncAllMessagePanes();
@@ -3639,31 +3612,3 @@ export const OrderManager = {
   renderLoadedTab() { orderPanel?.renderLoadedTab(); }
 };
 
-export const OrderTracker = {
-  addOrder(queueId, info) { orderTracker?.addOrder(queueId, info); },
-  cancel(queueId) { orderTracker?.cancel(queueId); },
-  getStats() { return orderTracker?.getStats() || { pending: 0, isPolling: false }; }
-};
-
-export const SavedOrdersManager = {
-  getAll() { return SavedOrders.getAll(); },
-  save(name) {
-    const items = orderPanel?.currentOrder?.items;
-    const summary = orderPanel?.currentOrder?.summary;
-    return SavedOrders.save(name, items || [], summary || '');
-  },
-  load(nameOrId) { return SavedOrders.load(nameOrId); },
-  delete(nameOrId) { return SavedOrders.deleteOrder(nameOrId); },
-  getNames() { return SavedOrders.getNames(); },
-  getStats() { return SavedOrders.getStats(); },
-  clearAll() { return SavedOrders.clearAll(); },
-  applyToOrderManager(savedOrder) {
-    if (!savedOrder || !savedOrder.items || !orderPanel) return false;
-    orderPanel.currentOrder = {
-      items: JSON.parse(JSON.stringify(savedOrder.items)),
-      summary: savedOrder.summary || 'Loaded saved order: ' + savedOrder.name
-    };
-    orderPanel.render(orderPanel.currentOrder.summary);
-    return true;
-  }
-};

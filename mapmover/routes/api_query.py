@@ -13,10 +13,10 @@ from fastapi import APIRouter, Request
 from fastapi.responses import JSONResponse, Response
 
 from mapmover.caller_identity import resolve_caller_identity
+from mapmover.runtime_config import cloud_internal_api_token
 from mapmover.api_query_commercial import (
     COMMERCIAL_ACCESS_CHECK_PATH,
     commercial_access_enabled,
-    commercial_access_internal_token,
     commercial_access_response,
     forwarded_commercial_headers,
     get_trusted_artifact_token,
@@ -1101,7 +1101,7 @@ async def execute_query_dataset_payload(req: Request, payload: dict[str, Any]) -
                 pack_id=spec.pack_id,
                 source_id=source_id,
             )
-        if not commercial_access_internal_token():
+        if not cloud_internal_api_token():
             return error_response(
                 request_id,
                 "commercial_access_unavailable",

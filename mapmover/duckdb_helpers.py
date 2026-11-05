@@ -8,7 +8,6 @@ DuckDB fetches only the row groups it needs via HTTP range requests.
 
 from __future__ import annotations
 
-import json
 import logging
 import os
 import threading

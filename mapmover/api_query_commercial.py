@@ -13,6 +13,7 @@ from fastapi.responses import JSONResponse, Response
 from access_policy_shared import resolve_effective_access
 from pack_registry_shared import pack_profile
 from mapmover.paths import SITE_URL
+from mapmover.runtime_config import cloud_internal_api_token
 from mapmover.artifact_access import get_artifact_token_record
 
 
@@ -126,10 +127,6 @@ def commercial_access_base_url() -> str:
     return configured or SITE_URL.rstrip("/")
 
 
-def commercial_access_internal_token() -> str:
-    return str(os.getenv("CLOUD_INTERNAL_API_TOKEN", "")).strip()
-
-
 def forwarded_commercial_headers(request: Request) -> dict[str, str]:
     forwarded: dict[str, str] = {}
     for header_name in COMMERCIAL_ACCESS_FORWARDED_HEADERS:
@@ -145,7 +142,7 @@ def post_commercial_access(path: str, payload: dict[str, Any]) -> tuple[int, dic
         "Accept": "application/json",
         "Content-Type": "application/json",
     }
-    token = commercial_access_internal_token()
+    token = cloud_internal_api_token()
     if token:
         headers["x-internal-api-key"] = token
     response = requests.post(

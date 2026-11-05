@@ -12,7 +12,7 @@ from typing import Any
 
 from fastapi import Request
 
-from mapmover.api_query_commercial import commercial_access_internal_token
+from mapmover.runtime_config import cloud_internal_api_token
 
 
 CREDIT_ACTION_HEADER = "x-daedalmap-credit-authorization"
@@ -34,7 +34,7 @@ def verified_credit_action_user_id(
     now: int | None = None,
 ) -> str | None:
     token = str(request.headers.get(CREDIT_ACTION_HEADER) or "").strip()
-    secret = commercial_access_internal_token()
+    secret = cloud_internal_api_token()
     if not token or not secret:
         return None
     try:

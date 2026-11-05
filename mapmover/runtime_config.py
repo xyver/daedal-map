@@ -78,6 +78,11 @@ def env_bool(name: str, default: bool) -> bool:
     return raw.strip().lower() in {"1", "true", "yes", "on"}
 
 
+def cloud_internal_api_token() -> str:
+    """Shared secret for calls between the public runtime and the private site."""
+    return str(os.getenv("CLOUD_INTERNAL_API_TOKEN", "")).strip()
+
+
 def _default_workspace_app_data_root() -> Path:
     """Workspace-local writable runtime root for local development."""
     return APP_ROOT.parent / "appdata" / APP_NAME

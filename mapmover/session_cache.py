@@ -37,7 +37,6 @@ import logging
 from datetime import datetime, timedelta
 from typing import Dict, List, Optional
 
-from .cache_signature import CacheSignature, CacheInventory
 
 logger = logging.getLogger(__name__)
 
@@ -47,7 +46,6 @@ class SessionCache:
     Per-session cache tracking what data has been loaded.
 
     Stores:
-    - inventory: What data signatures have been loaded
     - results: Cached execution results (GeoJSON, etc.)
     - metadata: Session info (created, last activity, etc.)
     """
@@ -56,9 +54,6 @@ class SessionCache:
         self.session_id = session_id
         self.created_at = datetime.now()
         self.last_activity = datetime.now()
-
-        # Cache inventory (tracks signatures of loaded data)
-        self.inventory = CacheInventory(name=f"session_{session_id}")
 
         # Sent data keys - tracks exactly what cells/events were sent to frontend
         # For data: "{loc_id}:{time_key}:{metric}" (one cell in the spreadsheet)
@@ -86,19 +81,10 @@ class SessionCache:
         """Check if session has expired based on TTL."""
         return datetime.now() - self.last_activity > timedelta(hours=ttl_hours)
 
-    def can_serve(self, requested: CacheSignature) -> bool:
-        """Check if inventory can serve the requested data."""
-        return self.inventory.can_serve(requested)
-
-    def compute_delta(self, requested: CacheSignature) -> CacheSignature:
-        """Compute what data needs to be fetched."""
-        return self.inventory.compute_delta(requested)
-
     def store_result(
         self,
         request_key: str,
         result: Dict,
-        signature: CacheSignature = None
     ):
         """
         Store execution result in cache.
@@ -106,11 +92,8 @@ class SessionCache:
         Args:
             request_key: Unique key for this request (hash of order items)
             result: The execution result (GeoJSON, etc.)
-            signature: Optional signature of the data
         """
         self._results[request_key] = result
-        if signature:
-            self.inventory.add_signature(request_key, signature)
         self.touch()
 
     def get_cached_result(self, request_key: str) -> Optional[Dict]:
@@ -310,7 +293,6 @@ class SessionCache:
 
     def clear(self):
         """Clear all cached data."""
-        self.inventory.clear()
         self._sent_all.clear()
         self._sent_by_source.clear()
         self._results.clear()
@@ -333,36 +315,6 @@ class SessionCache:
         self.anon_chat_turn_counts[key] = next_value
         self.touch()
         return next_value
-
-    def get_status(self) -> Dict:
-        """Get session status for recovery prompt."""
-        stats = self.inventory.stats()
-        return {
-            "session_id": self.session_id,
-            "has_data": stats["entry_count"] > 0,
-            "cache_entries": stats["entry_count"],
-            "total_locations": stats["total_locations"],
-            "total_metrics": stats["total_metrics"],
-            "total_years": stats["total_years"],
-            "year_range": stats["year_range"],
-            "chat_message_count": len(self.chat_history),
-            "created_at": self.created_at.isoformat(),
-            "last_activity": self.last_activity.isoformat(),
-        }
-
-    def stats(self) -> Dict:
-        """Get detailed cache statistics."""
-        inv_stats = self.inventory.stats()
-        return {
-            **inv_stats,
-            "sent_count": len(self._sent_all),
-            "sent_sources": list(self._sent_by_source.keys()),
-            "result_count": len(self._results),
-            "chat_history_count": len(self.chat_history),
-            "age_seconds": (datetime.now() - self.created_at).total_seconds(),
-            "idle_seconds": (datetime.now() - self.last_activity).total_seconds(),
-        }
-
 
 class SessionManager:
     """
@@ -448,27 +400,6 @@ class SessionManager:
 
         if expired:
             logger.info(f"Cleaned up {len(expired)} expired sessions")
-
-    def stats(self) -> Dict:
-        """Get overall statistics."""
-        total_entries = 0
-        total_results = 0
-
-        for cache in self._sessions.values():
-            stats = cache.stats()
-            total_entries += stats.get("entry_count", 0)
-            total_results += stats.get("result_count", 0)
-
-        return {
-            "active_sessions": len(self._sessions),
-            "total_cache_entries": total_entries,
-            "total_cached_results": total_results,
-        }
-
-    def list_sessions(self) -> List[Dict]:
-        """List all active sessions with their status."""
-        return [cache.get_status() for cache in self._sessions.values()]
-
 
 # Global session manager instance
 session_manager = SessionManager()

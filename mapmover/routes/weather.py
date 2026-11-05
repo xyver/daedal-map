@@ -101,9 +101,6 @@ async def get_weather_grid(tier: str, variables: str, year: int = None):
     Loads parquet files and pivots to wide format for efficient animation.
     Returns timestamps array + values dict (keyed by variable, 16,020 values per timestamp).
     """
-    import numpy as np
-    import pandas as pd
-
     try:
         weather_base = GLOBAL_DIR / "climate" / "weather"
 

@@ -19,8 +19,6 @@ from .published_artifacts import read_artifact_json
 from geometry_catalog_shared import (
     build_geometry_capability_summary,
     merge_crosswalk_catalog,
-    published_geometry_catalog_records,
-    public_geometry_catalog_records,
 )
 from material_policy_shared import combine_material_access
 from .geometry_storage_layout import country_catalog_relative
