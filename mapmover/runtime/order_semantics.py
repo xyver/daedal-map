@@ -1,16 +1,16 @@
 """Shared order-semantic helpers for event vs aggregate routing."""
 
-from pathlib import Path
 import re
 
 from mapmover.data_loading import load_catalog
 from mapmover.foundation_helpers import load_reference_json
 from mapmover.paths import DATA_ROOT
-from mapmover.runtime.source_hints import source_geometry_kind
 from mapmover.runtime.query_intent_primitives import semantic_query_text
 from mapmover.runtime.postprocess_source_helpers import source_supports_events
 from mapmover.runtime.postprocess_source_helpers import catalog_sources
 from mapmover.runtime.aggregate_primitives import apply_aggregate_query_hints
+from mapmover.runtime.aggregate_primitives import source_has_aggregate_files as _source_has_aggregate_files
+from mapmover.runtime.aggregate_primitives import source_supports_aggregate_mode as _source_supports_aggregate_mode
 from mapmover.runtime.query_intent_primitives import query_explicit_view_mode
 from mapmover.runtime.postprocess_source_helpers import get_catalog_source
 
@@ -124,54 +124,6 @@ def _scope_matches_region(scope: str, region: str | None) -> bool:
 
 def _source_geojson_shape(catalog_source: dict | None) -> str:
     return str((catalog_source or {}).get("geojson_shape") or "").strip().lower()
-
-
-def _resolve_aggregate_admin2_dir(source_path: str) -> Path:
-    source_dir = Path(source_path)
-    if (
-        source_dir.name.lower() == "admin2"
-        and source_dir.parent.name.lower() == "aggregates"
-        and source_dir.parent.parent.name.lower() == "sources"
-    ):
-        return source_dir.parent.parent.parent / "aggregates" / "admin2"
-    if source_dir.name.lower() == "aggregates" and source_dir.parent.name.lower() == "sources":
-        return source_dir.parent.parent / "aggregates" / "admin2"
-    if source_dir.name.lower() == "admin2" and source_dir.parent.name.lower() == "aggregates":
-        return source_dir
-    if source_dir.name.lower() == "aggregates":
-        return source_dir / "admin2"
-    return source_dir / "aggregates" / "admin2"
-
-
-def _source_has_aggregate_files(catalog_source: dict | None) -> bool:
-    files = (catalog_source or {}).get("files") or {}
-    if not isinstance(files, dict):
-        files = {}
-    if any(key in files for key in ("yearly", "rolling_10y", "rolling_20y")):
-        return True
-
-    source_path = (catalog_source or {}).get("path")
-    if not source_path:
-        return False
-    aggregate_dir = _resolve_aggregate_admin2_dir(str(DATA_ROOT / source_path))
-    candidates = (
-        aggregate_dir / "yearly.parquet",
-        aggregate_dir / "rolling_10y.parquet",
-        aggregate_dir / "rolling_20y.parquet",
-    )
-    return any(path.exists() for path in candidates)
-
-
-def _source_supports_aggregate_mode(catalog_source: dict | None) -> bool:
-    if source_geometry_kind(catalog_source) == "entity":
-        return False
-    data_type = (catalog_source or {}).get("data_type")
-    if isinstance(data_type, list):
-        if "events" in data_type and "metrics" not in data_type:
-            return False
-    elif data_type == "events":
-        return False
-    return _source_has_aggregate_files(catalog_source)
 
 
 def _query_requests_recent_events(query: str) -> bool:
@@ -364,7 +316,7 @@ def _resolve_pack_aggregate_source(
         return None
     pack_sources = [
         s for s in catalog_sources(catalog)
-        if s.get("pack_id") == pack_id and _source_supports_aggregate_mode(s)
+        if s.get("pack_id") == pack_id and source_supports_aggregate_mode(s)
     ]
     if not pack_sources:
         return None
@@ -583,7 +535,7 @@ def detect_event_mode(items: list, hints: dict = None) -> list:
                 catalog_source = get_catalog_source(catalog, source_id)
             else:
                 geometry_source_id = _resolve_pack_source_by_shape(catalog, pack_id, item.get("region"), "geometry_shape")
-                if geometry_source_id and _source_supports_aggregate_mode(get_catalog_source(catalog, geometry_source_id)):
+                if geometry_source_id and source_supports_aggregate_mode(get_catalog_source(catalog, geometry_source_id)):
                     item["source_id"] = geometry_source_id
                     if geometry_source_id != source_id:
                         item["_resolved_from_pack"] = True
@@ -608,7 +560,7 @@ def detect_event_mode(items: list, hints: dict = None) -> list:
                         item["limit"] = 1
                 if metric in ("*", "all", "all_metrics", ""):
                     item.pop("metric", None)
-        elif wants_aggregate and _source_supports_aggregate_mode(catalog_source):
+        elif wants_aggregate and source_supports_aggregate_mode(catalog_source):
             apply_aggregate_query_hints(item, query)
 
         updated_items.append(item)
@@ -630,7 +582,7 @@ def normalize_aggregate_metric_mode(items: list, hints: dict = None, catalog: di
             source_id
             and not item.get("mode")
             and (catalog_source or {}).get("metrics")
-            and _source_supports_aggregate_mode(catalog_source)
+            and source_supports_aggregate_mode(catalog_source)
         ):
             apply_aggregate_query_hints(item, query)
         updated_items.append(item)
@@ -642,7 +594,13 @@ def query_prefers_event_source(query: str) -> bool:
 
 
 def source_supports_aggregate_mode(catalog_source: dict | None) -> bool:
-    return _source_supports_aggregate_mode(catalog_source)
+    return _source_supports_aggregate_mode(
+        catalog_source,
+        source_has_aggregate_files_func=lambda source: _source_has_aggregate_files(
+            source,
+            data_root=DATA_ROOT,
+        ),
+    )
 
 
 def apply_aggregate_query_hints(item: dict, query: str) -> None:

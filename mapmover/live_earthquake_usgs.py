@@ -1,11 +1,11 @@
 from __future__ import annotations
 
 from datetime import datetime, timedelta, timezone
-import os
 from typing import Any
 
 import requests
 
+from mapmover.runtime_config import env_int
 from mapmover.runtime.result_cap import apply_row_count_cap_to_payload
 
 
@@ -18,26 +18,16 @@ DEFAULT_MIN_MAGNITUDE = 2.5
 DEFAULT_TIMEOUT_SECONDS = 20
 
 
-def _env_int(name: str, default: int) -> int:
-    raw = str(os.getenv(name, "")).strip()
-    if not raw:
-        return default
-    try:
-        return max(1, int(raw))
-    except ValueError:
-        return default
-
-
 def _max_hours() -> int:
-    return _env_int("LIVE_EARTHQUAKE_MAX_HOURS", MAX_HOURS)
+    return env_int("LIVE_EARTHQUAKE_MAX_HOURS", MAX_HOURS)
 
 
 def _max_limit() -> int:
-    return _env_int("LIVE_EARTHQUAKE_MAX_LIMIT", MAX_LIMIT)
+    return env_int("LIVE_EARTHQUAKE_MAX_LIMIT", MAX_LIMIT)
 
 
 def _timeout_seconds() -> int:
-    return _env_int("LIVE_EARTHQUAKE_TIMEOUT_SECONDS", DEFAULT_TIMEOUT_SECONDS)
+    return env_int("LIVE_EARTHQUAKE_TIMEOUT_SECONDS", DEFAULT_TIMEOUT_SECONDS)
 
 
 def _utc_now() -> datetime:

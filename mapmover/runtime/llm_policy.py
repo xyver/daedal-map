@@ -11,6 +11,8 @@ from dataclasses import dataclass
 import os
 from typing import Any, Mapping
 
+from ..runtime_config import env_float
+
 
 @dataclass(frozen=True)
 class LLMSelection:
@@ -46,22 +48,6 @@ def _env_text(
     return default
 
 
-def _env_float(
-    env: Mapping[str, str],
-    *names: str,
-    default: float,
-) -> float:
-    for name in names:
-        raw = str(env.get(name, "") or "").strip()
-        if not raw:
-            continue
-        try:
-            return float(raw)
-        except ValueError:
-            continue
-    return default
-
-
 def resolve_lane_llm_selection(
     model_policy: str,
     *,
@@ -90,12 +76,14 @@ def resolve_lane_llm_selection(
         "ORDER_TAKER_MODEL" if prefix == "EXPLORE" else "",
         default=default_model,
     )
-    temperature = _env_float(
-        source_env,
+    temperature = env_float(
         f"{prefix}_TEMPERATURE",
-        "DEFAULT_LLM_TEMPERATURE",
-        "ORDER_TAKER_TEMPERATURE" if prefix == "EXPLORE" else "",
-        default=default_temperature,
+        default_temperature,
+        env=source_env,
+        fallbacks=(
+            "DEFAULT_LLM_TEMPERATURE",
+            "ORDER_TAKER_TEMPERATURE" if prefix == "EXPLORE" else "",
+        ),
     )
 
     if override:

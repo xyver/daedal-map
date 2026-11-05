@@ -45,7 +45,7 @@ from mapmover.api_query_shared import (
     build_api_error_response,
     build_request_fingerprint_payload,
     get_api_analytics_metadata,
-    json_safe_value,
+    json_safe,
     normalize_api_request_id,
     request_fingerprint as build_request_fingerprint_hash,
 )
@@ -1301,21 +1301,21 @@ async def execute_query_dataset_payload(req: Request, payload: dict[str, Any]) -
         shaped: dict[str, Any] = {}
         if selected_dimensions:
             shaped["dimensions"] = {
-                dimension.dimension_id: json_safe_value(row.get(dimension.column))
+                dimension.dimension_id: json_safe(row.get(dimension.column))
                 for dimension in selected_dimensions
             }
             if label_columns:
-                shaped["labels"] = {column: json_safe_value(row.get(column)) for column in label_columns}
+                shaped["labels"] = {column: json_safe(row.get(column)) for column in label_columns}
         else:
-            shaped["loc_id"] = json_safe_value(row.get(spec.location_field))
+            shaped["loc_id"] = json_safe(row.get(spec.location_field))
             for identity_column in event_identity_columns:
-                shaped[identity_column] = json_safe_value(row.get(identity_column))
+                shaped[identity_column] = json_safe(row.get(identity_column))
         if spec.time_field and not selected_dimensions:
-            shaped[spec.time_field] = json_safe_value(format_query_time_value(row.get(spec.time_field)))
+            shaped[spec.time_field] = json_safe(format_query_time_value(row.get(spec.time_field)))
         non_null_metric_count = 0
         for metric in metrics:
             metric_column = spec.metrics[metric].column
-            metric_value = json_safe_value(row.get(metric_column))
+            metric_value = json_safe(row.get(metric_column))
             shaped[metric] = metric_value
             if metric_value is not None:
                 non_null_metric_count += 1

@@ -14,7 +14,7 @@ import logging
 import shutil
 from pathlib import Path
 
-from .artifact_utils import sha256_file
+from import_kit.hashing import sha256_file
 from .pack_state import (
     MANAGED_DATA_ROOT_MARKER,
     _normalize_pack_ids,

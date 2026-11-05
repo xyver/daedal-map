@@ -9,7 +9,6 @@ public import surface.
 from __future__ import annotations
 
 import logging
-from pathlib import Path
 from typing import Optional
 
 from ..data_loading import get_source_path, load_catalog, load_source_metadata
@@ -100,13 +99,6 @@ def _load_topics() -> dict:
 
 def _load_disaster_overlays() -> dict:
     return load_disaster_overlays_impl(load_reference_json=load_reference_dict, logger=logger)
-
-
-def load_conversions() -> dict:
-    """Load conversions.json through the shared runtime loader path."""
-    from ..runtime.geography_reference import load_conversions as load_conversions_impl
-
-    return load_conversions_impl() or {}
 
 
 def search_locations_globally(name: str, admin_level: int = None, limit_countries: list = None) -> list:

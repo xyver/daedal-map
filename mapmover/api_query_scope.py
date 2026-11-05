@@ -1,6 +1,5 @@
 from __future__ import annotations
 
-import os
 import re
 from datetime import date, datetime
 from typing import Any
@@ -14,6 +13,7 @@ from mapmover.runtime.api_contract_normalization import (
     normalize_machine_metrics,
     normalize_machine_region_ids,
 )
+from mapmover.runtime_config import env_int
 from import_kit.time import year_of
 
 
@@ -82,16 +82,6 @@ def format_year_start(year: int) -> str:
 
 def format_year_end(year: int) -> str:
     return f"{int(year):04d}-12-31T23:59:59"
-
-
-def env_int(name: str, default: int, *, minimum: int = 0) -> int:
-    raw = str(os.getenv(name, "")).strip()
-    if not raw:
-        return default
-    try:
-        return max(minimum, int(raw))
-    except ValueError:
-        return default
 
 
 def scope_time_span_years(

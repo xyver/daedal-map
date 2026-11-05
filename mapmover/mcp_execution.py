@@ -16,7 +16,6 @@ from __future__ import annotations
 import asyncio
 import hashlib
 import logging
-import os
 import threading
 import time
 from concurrent.futures import Future, ThreadPoolExecutor
@@ -24,22 +23,10 @@ from contextlib import contextmanager
 from functools import partial
 from typing import Any, Callable, TypeVar
 
+from mapmover.runtime_config import env_float, env_int
+
 
 T = TypeVar("T")
-
-
-def _env_int(name: str, default: int) -> int:
-    try:
-        return max(1, int(str(os.environ.get(name, default)).strip()))
-    except (TypeError, ValueError):
-        return default
-
-
-def _env_float(name: str, default: float) -> float:
-    try:
-        return max(0.0, float(str(os.environ.get(name, default)).strip()))
-    except (TypeError, ValueError):
-        return default
 
 
 class MCPExecutionCapacityError(RuntimeError):
@@ -54,13 +41,13 @@ class MCPExecutionTimeoutError(TimeoutError):
         self.timeout_seconds = timeout_seconds
 
 
-_MAX_WORKERS = _env_int("MCP_EXECUTION_MAX_WORKERS", 2)
+_MAX_WORKERS = env_int("MCP_EXECUTION_MAX_WORKERS", 2)
 # A slow object-store read must produce a tool error before interactive clients
 # abandon the request. Timed-out work still holds its slot until it exits.
-_DEFAULT_TIMEOUT_SECONDS = _env_int("MCP_EXECUTION_TIMEOUT_SECONDS", 30)
-_JOB_TIMEOUT_SECONDS = _env_int("MCP_EXECUTION_JOB_TIMEOUT_SECONDS", 120)
+_DEFAULT_TIMEOUT_SECONDS = env_int("MCP_EXECUTION_TIMEOUT_SECONDS", 30)
+_JOB_TIMEOUT_SECONDS = env_int("MCP_EXECUTION_JOB_TIMEOUT_SECONDS", 120)
 _LONG_JOB_TOOLS = frozenset({"create_geometry_export", "create_conversion_job"})
-_CAPACITY_WAIT_SECONDS = _env_float("MCP_EXECUTION_CAPACITY_WAIT_SECONDS", 2.0)
+_CAPACITY_WAIT_SECONDS = env_float("MCP_EXECUTION_CAPACITY_WAIT_SECONDS", 2.0, minimum=0.0)
 _EXECUTOR = ThreadPoolExecutor(max_workers=_MAX_WORKERS, thread_name_prefix="mcp-tool")
 _CAPACITY = threading.BoundedSemaphore(_MAX_WORKERS)
 _STATE_LOCK = threading.Lock()

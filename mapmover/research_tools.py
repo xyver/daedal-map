@@ -8,11 +8,11 @@ from __future__ import annotations
 
 import asyncio
 import json
-import math
 import os
 from pathlib import Path
 from typing import Any
 
+from mapmover.api_query_shared import json_safe
 from mapmover.logging_analytics import logger
 from mapmover.corpus_registry import corpus_registry
 from mapmover.data_loading import (
@@ -462,20 +462,6 @@ def _normalize_tool_input(tool_name: str, tool_input: Any) -> dict:
     return normalized
 
 
-def _jsonable(value: Any):
-    if value is None:
-        return None
-    if isinstance(value, float) and (math.isnan(value) or math.isinf(value)):
-        return None
-    if hasattr(value, "item"):
-        return _jsonable(value.item())
-    if isinstance(value, dict):
-        return {str(k): _jsonable(v) for k, v in value.items()}
-    if isinstance(value, (list, tuple)):
-        return [_jsonable(v) for v in value]
-    return value
-
-
 def _get_cached_result(session_id: str, request_key: str) -> dict | None:
     cache = session_manager.get(session_id)
     if not cache:
@@ -705,7 +691,7 @@ def _query_live_source_rows(
     output_df = run_df(sql, query_params)
     output = output_df.to_dict("records") if not output_df.empty else []
     return apply_row_count_cap_to_payload({
-        "rows": _jsonable(output),
+        "rows": json_safe(output),
         "row_count": row_count,
         "truncated": bool(limit is not None and row_count > limit),
     })
@@ -757,7 +743,7 @@ def _rows_from_result(result: dict) -> list[dict]:
         if loc_id:
             feature_names[str(loc_id)] = props.get("name") or loc_id
         if not result.get("year_data"):
-            rows.append(_jsonable(props))
+            rows.append(json_safe(props))
 
     year_data = result.get("year_data") or {}
     for year, loc_map in year_data.items():
@@ -765,7 +751,7 @@ def _rows_from_result(result: dict) -> list[dict]:
             time_value = int(year) if str(year).isdigit() else year
             row = {"loc_id": loc_id, "name": feature_names.get(str(loc_id), loc_id), time_field: time_value}
             row.update(metrics or {})
-            rows.append(_jsonable(row))
+            rows.append(json_safe(row))
     return rows
 
 
@@ -785,7 +771,7 @@ def _feature_lookup_from_result(result: dict) -> dict[str, dict]:
         props = dict(feature.get("properties") or {})
         identity = _feature_identity_from_props(props, feature.get("id"))
         if identity:
-            lookup[identity] = _jsonable(feature)
+            lookup[identity] = json_safe(feature)
     return lookup
 
 
@@ -1246,7 +1232,7 @@ def _query_rows_duckdb(
             sql += f" LIMIT {limit}"
         output = con.execute(sql, params).fetchdf().to_dict("records")
         return apply_row_count_cap_to_payload({
-            "rows": _jsonable(output),
+            "rows": json_safe(output),
             "row_count": row_count,
             "truncated": bool(limit is not None and row_count > limit),
         })
@@ -1505,7 +1491,7 @@ def _build_research_map_payload(
         props = (lookup_feature or {}).get("properties") or {}
         lid = props.get("loc_id") or key
         if lid is not None and (lookup_feature or {}).get("geometry"):
-            feature_by_loc_id.setdefault(str(lid), _jsonable(lookup_feature))
+            feature_by_loc_id.setdefault(str(lid), json_safe(lookup_feature))
 
     missing = [lid for lid in loc_id_order if lid not in feature_by_loc_id]
     if missing:
@@ -1515,7 +1501,7 @@ def _build_research_map_payload(
             lid = props.get("loc_id")
             if lid is None:
                 continue
-            feature_by_loc_id[str(lid)] = _jsonable(feature)
+            feature_by_loc_id[str(lid)] = json_safe(feature)
 
     # Build time_data for time-varying data families. time_data is keyed by the
     # time value as a string, then by loc_id, with the full per-row metric bundle
@@ -1567,7 +1553,7 @@ def _build_research_map_payload(
         for k, v in (latest_row or {}).items():
             props[k] = v
         props.setdefault("loc_id", loc_id)
-        feature["properties"] = _jsonable(props)
+        feature["properties"] = json_safe(props)
         features.append(feature)
 
     metric = _infer_primary_metric(matched_rows, time_field, tool_input.get("metric"))
@@ -1629,7 +1615,7 @@ def _build_research_map_payload(
         metric_year_ranges = {}
         for metric_name in available_metrics:
             if metric_name in artifact_metric_year_ranges and isinstance(artifact_metric_year_ranges[metric_name], dict):
-                metric_year_ranges[str(metric_name)] = _jsonable(artifact_metric_year_ranges[metric_name])
+                metric_year_ranges[str(metric_name)] = json_safe(artifact_metric_year_ranges[metric_name])
         if not metric_year_ranges:
             metric_year_ranges = build_metric_year_ranges(
                 source_result if isinstance(source_result, dict) else {},
@@ -1686,9 +1672,9 @@ def _build_research_map_payload(
         payload["metric_time_ranges"] = metric_year_ranges
         payload["metric_year_ranges"] = metric_year_ranges
         if artifact.get("scene_periods"):
-            payload["scene_periods"] = _jsonable(artifact.get("scene_periods"))
+            payload["scene_periods"] = json_safe(artifact.get("scene_periods"))
         if artifact.get("raster_clip_levels"):
-            payload["raster_clip_levels"] = _jsonable(artifact.get("raster_clip_levels"))
+            payload["raster_clip_levels"] = json_safe(artifact.get("raster_clip_levels"))
     if isinstance(tool_input.get("style"), dict):
         payload["style"] = dict(tool_input["style"])
 

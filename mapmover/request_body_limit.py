@@ -4,22 +4,12 @@ from __future__ import annotations
 
 import asyncio
 import json
-import os
 from collections import deque
 
 from starlette.requests import Request
 
+from mapmover.runtime_config import env_int
 from mapmover.security import is_local_loopback_request
-
-
-def _positive_env_int(name: str, default: int | None) -> int | None:
-    raw = str(os.getenv(name, "") or "").strip()
-    if not raw:
-        return default
-    try:
-        return max(1, int(raw))
-    except ValueError:
-        return default
 
 
 class RequestBodyLimitMiddleware:
@@ -48,13 +38,13 @@ class RequestBodyLimitMiddleware:
 
         request = Request(scope)
         if is_local_loopback_request(request):
-            limit = _positive_env_int("LOCAL_MAX_REQUEST_BODY_BYTES", None)
+            limit = env_int("LOCAL_MAX_REQUEST_BODY_BYTES", None)
             if limit is None:
                 await self.app(scope, receive, send)
                 return
         else:
-            limit = _positive_env_int("MAX_REQUEST_BODY_BYTES", 1_048_576)
-        timeout = _positive_env_int("REQUEST_BODY_READ_TIMEOUT_SECONDS", 15) or 15
+            limit = env_int("MAX_REQUEST_BODY_BYTES", 1_048_576)
+        timeout = env_int("REQUEST_BODY_READ_TIMEOUT_SECONDS", 15) or 15
 
         raw_headers = {key.lower(): value for key, value in scope.get("headers") or []}
         content_length = raw_headers.get(b"content-length", b"").decode("ascii", errors="ignore").strip()

@@ -3,8 +3,10 @@ from __future__ import annotations
 import hashlib
 import json
 import math
+import numbers
 import uuid
-from datetime import date, datetime
+from datetime import date, datetime, time as dt_time
+from decimal import Decimal
 from typing import Any
 
 from fastapi import Request
@@ -31,9 +33,54 @@ def get_api_analytics_metadata(
     return metadata
 
 
-def json_safe_value(value: Any) -> Any:
-    if isinstance(value, float) and math.isnan(value):
+def json_safe(value: Any) -> Any:
+    """Return `value` in a form both strict JSON and MessagePack can encode.
+
+    Non-finite floats, NaT, and pandas NA become None. Dates and times become
+    ISO strings, numpy and other `.item()` scalars become Python scalars,
+    Decimal becomes float, and dict keys become str. list, tuple, set, and
+    array-like values are converted element by element; str, bytes, bool, and
+    int pass through. Anything else is returned unchanged.
+    """
+    if value is None:
         return None
+    kind = type(value)
+    if kind is str or kind is bool or kind is int or kind is bytes:
+        return value
+    if kind is float:
+        return value if math.isfinite(value) else None
+    if isinstance(value, (datetime, date, dt_time)):
+        encoded = value.isoformat()
+        return None if encoded == "NaT" else encoded
+    if kind is dict:
+        return {str(key): json_safe(item) for key, item in value.items()}
+    if kind is list or kind is tuple or kind is set:
+        return [json_safe(item) for item in value]
+    if isinstance(value, (str, bool, bytes)):
+        return value
+    if isinstance(value, float):
+        return float(value) if math.isfinite(value) else None
+    if isinstance(value, numbers.Integral):
+        return int(value)
+    if isinstance(value, Decimal):
+        number = float(value)
+        return number if math.isfinite(number) else None
+    if kind.__name__ == "NAType":
+        return None
+    if isinstance(value, numbers.Real):
+        number = float(value)
+        return number if math.isfinite(number) else None
+    if isinstance(value, dict):
+        return {str(key): json_safe(item) for key, item in value.items()}
+    if isinstance(value, (list, tuple, set, frozenset)):
+        return [json_safe(item) for item in value]
+    if hasattr(value, "item"):
+        try:
+            return json_safe(value.item())
+        except Exception:
+            pass
+        if hasattr(value, "tolist"):
+            return json_safe(value.tolist())
     return value
 
 

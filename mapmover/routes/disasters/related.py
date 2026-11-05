@@ -9,6 +9,7 @@ from pathlib import Path
 from fastapi import APIRouter, Query
 from fastapi.responses import JSONResponse
 
+from mapmover.api_query_shared import json_safe
 from mapmover.logging_analytics import logger
 from mapmover.catalog_surface import catalog_surface_scope
 from mapmover.data_loading import get_source_path, load_catalog, load_source_metadata
@@ -64,29 +65,6 @@ EVENT_SUMMARY_COLUMNS = [
 EVENT_GEOMETRY_COLUMNS = ["perimeter", "track_coords", "bbox"]
 EVENT_DETAIL_LIMIT = 500
 
-
-def _json_safe_event_value(value):
-    if value is None:
-        return None
-    try:
-        if pd.isna(value):
-            return None
-    except (TypeError, ValueError):
-        pass
-    if isinstance(value, pd.Timestamp):
-        return value.isoformat()
-    if hasattr(value, "item"):
-        try:
-            return value.item()
-        except Exception:
-            pass
-    if isinstance(value, tuple):
-        return [_json_safe_event_value(item) for item in value]
-    if isinstance(value, list):
-        return [_json_safe_event_value(item) for item in value]
-    if isinstance(value, dict):
-        return {str(key): _json_safe_event_value(item) for key, item in value.items()}
-    return value
 
 EVENT_TABLES = {
     "earthquake": {
@@ -635,9 +613,9 @@ def _resolve_event_record(
         if df.empty:
             return None
         row = {
-            str(key): _json_safe_event_value(value)
+            str(key): json_safe(value)
             for key, value in df.iloc[0].to_dict().items()
-            if _json_safe_event_value(value) is not None
+            if json_safe(value) is not None
         }
         row.setdefault("event_id", normalized_identifier)
         return candidate, row
@@ -669,9 +647,9 @@ def _resolve_event_record(
             if df.empty:
                 continue
             row = {
-                str(key): _json_safe_event_value(value)
+                str(key): json_safe(value)
                 for key, value in df.iloc[0].to_dict().items()
-                if _json_safe_event_value(value) is not None
+                if json_safe(value) is not None
             }
             exact_value = str(row.get(identifier_field) or normalized_identifier).strip()
             row.setdefault("event_id", exact_value)
@@ -736,9 +714,9 @@ def _event_relationship_rows(event_id: str, *, depth: int, limit: int) -> dict:
                     "related_event_type": _extract_event_type(related_event_id),
                     "direction": direction,
                     "relationship": link_type,
-                    "source": _json_safe_event_value(raw.get("source")),
-                    "method": _json_safe_event_value(raw.get("derivation_method")),
-                    "confidence": _json_safe_event_value(raw.get("confidence")),
+                    "source": json_safe(raw.get("source")),
+                    "method": json_safe(raw.get("derivation_method")),
+                    "confidence": json_safe(raw.get("confidence")),
                     "depth": current_depth + 1,
                 })
                 if len(links) >= effective_limit:
@@ -792,9 +770,9 @@ def _event_affected_places(candidate: dict, event_id: str, *, limit: int) -> dic
     places = []
     for _, row in rows.head(effective_limit).iterrows():
         places.append({
-            str(key): _json_safe_event_value(value)
+            str(key): json_safe(value)
             for key, value in row.to_dict().items()
-            if key != "event_id" and _json_safe_event_value(value) is not None
+            if key != "event_id" and json_safe(value) is not None
         })
     return {"places": places, "count": len(places), "truncated": truncated, "available": True}
 
@@ -850,9 +828,9 @@ def _event_observations(candidate: dict, row: dict, *, limit: int) -> dict:
     truncated = len(rows) > effective_limit
     shaped = [
         {
-            str(key): _json_safe_event_value(value)
+            str(key): json_safe(value)
             for key, value in item.items()
-            if _json_safe_event_value(value) is not None
+            if json_safe(value) is not None
         }
         for item in rows.head(effective_limit).to_dict(orient="records")
     ]
@@ -909,7 +887,7 @@ def _event_geometry(candidate: dict, row: dict, *, mode: str, limit: int) -> dic
             for item in frames.head(effective_limit).to_dict(orient="records"):
                 geometry = _parse_event_geometry(item.pop("perimeter", None))
                 if geometry:
-                    features.append({"type": "Feature", "geometry": geometry, "properties": {key: _json_safe_event_value(value) for key, value in item.items() if key != "event_id"}})
+                    features.append({"type": "Feature", "geometry": geometry, "properties": {key: json_safe(value) for key, value in item.items() if key != "event_id"}})
             return {"kind": "progression", "features": features, "count": len(features), "truncated": len(frames) > effective_limit}
     geometry = _parse_event_geometry(row.get("perimeter"))
     if geometry:
@@ -946,9 +924,9 @@ def _event_geometry(candidate: dict, row: dict, *, mode: str, limit: int) -> dic
                         "type": "Feature",
                         "geometry": frame_geometry,
                         "properties": {
-                            key: _json_safe_event_value(value)
+                            key: json_safe(value)
                             for key, value in item.items()
-                            if key != "event_id" and _json_safe_event_value(value) is not None
+                            if key != "event_id" and json_safe(value) is not None
                         },
                     })
             if features:

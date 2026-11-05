@@ -46,7 +46,7 @@ from fastapi.responses import JSONResponse
 from mapmover.research_corpus import _annotate_manifest_saved_corpus_state
 from mapmover.research_corpus import _build_browser_install_manifest
 from mapmover.research_corpus import _decode_browser_source_artifact_payloads
-from mapmover.research_corpus import _json_safe_value
+from mapmover.api_query_shared import json_safe
 from mapmover.research_corpus import _read_browser_artifact_bytes
 from mapmover.research_corpus import _restore_browser_install_source_snapshots
 
@@ -375,7 +375,7 @@ async def research_build_browser_install_manifest_endpoint(req: Request):
             return msgpack_response(payload, status_code=404) if wants_msgpack else JSONResponse(payload, status_code=404)
 
         install_manifest = _build_browser_install_manifest(saved_corpus)
-        payload = _json_safe_value({
+        payload = json_safe({
             "ok": True,
             "install_manifest": install_manifest,
         })
@@ -474,7 +474,7 @@ async def research_load_browser_install_manifest_endpoint(req: Request):
             )
         )
         saved_name = ((manifest.get("saved_corpus") or {}).get("name") or "Saved corpus")
-        payload = _json_safe_value({
+        payload = json_safe({
             "ok": True,
             "corpus": manifest,
             "message": f'Loaded "{saved_name}" into the Research workspace from browser-saved source artifacts.',

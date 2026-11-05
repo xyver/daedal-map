@@ -2,23 +2,13 @@
 Shared pack artifact helpers.
 
 Stdlib-only utilities shared by pack_manager and pack_downloader:
-- sha256_file: streaming file hashing
 - safe_extract_zip: zip extraction with path traversal guards
 """
 
 from __future__ import annotations
 
-import hashlib
 import zipfile
 from pathlib import Path, PurePosixPath
-
-
-def sha256_file(path: Path) -> str:
-    digest = hashlib.sha256()
-    with path.open("rb") as fh:
-        for chunk in iter(lambda: fh.read(1024 * 1024), b""):
-            digest.update(chunk)
-    return digest.hexdigest()
 
 
 def safe_extract_zip(zip_path: Path, dest_dir: Path) -> None:

@@ -8,7 +8,7 @@ import shutil
 import tempfile
 from pathlib import Path, PurePosixPath
 
-from .artifact_utils import sha256_file
+from import_kit.hashing import sha256_file
 
 
 def _relative_path(value: str) -> Path:

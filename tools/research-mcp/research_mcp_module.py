@@ -1429,7 +1429,7 @@ def _execute_source_data_query(*, payload: dict[str, Any], boundary_source_ids: 
         resolve_effective_time_spec,
     )
     from mapmover.api_query_scope import format_query_time_value, normalize_region_ids, parse_time_filter
-    from mapmover.api_query_shared import normalize_api_request_id, request_fingerprint
+    from mapmover.api_query_shared import json_safe, normalize_api_request_id, request_fingerprint
     from mapmover.geography import get_country_names_from_codes
 
     request_id = normalize_api_request_id(payload)
@@ -1745,18 +1745,18 @@ def _execute_source_data_query(*, payload: dict[str, Any], boundary_source_ids: 
         shaped: dict[str, Any] = {}
         if selected_dimensions:
             shaped["dimensions"] = {
-                dimension.dimension_id: _json_safe_value(row.get(dimension.column))
+                dimension.dimension_id: json_safe(row.get(dimension.column))
                 for dimension in selected_dimensions
             }
             if label_columns:
-                shaped["labels"] = {column: _json_safe_value(row.get(column)) for column in label_columns}
+                shaped["labels"] = {column: json_safe(row.get(column)) for column in label_columns}
         else:
-            shaped["loc_id"] = _json_safe_value(row.get(spec.location_field))
+            shaped["loc_id"] = json_safe(row.get(spec.location_field))
         if spec.time_field and not selected_dimensions:
-            shaped[spec.time_field] = _json_safe_value(format_query_time_value(row.get(spec.time_field)))
+            shaped[spec.time_field] = json_safe(format_query_time_value(row.get(spec.time_field)))
         non_null_metric_count = 0
         for metric in metrics:
-            metric_value = _json_safe_value(row.get(spec.metrics[metric].column))
+            metric_value = json_safe(row.get(spec.metrics[metric].column))
             shaped[metric] = metric_value
             if metric_value is not None:
                 non_null_metric_count += 1
@@ -1841,17 +1841,6 @@ def _execute_source_data_query(*, payload: dict[str, Any], boundary_source_ids: 
         "server_llm_used": False,
         "reasoning_owner": "client_llm",
     }
-
-
-def _json_safe_value(value: Any) -> Any:
-    try:
-        import math
-
-        if isinstance(value, float) and math.isnan(value):
-            return None
-    except Exception:
-        pass
-    return value
 
 
 def _local_catalog_raw() -> dict[str, Any]:

@@ -18,17 +18,8 @@ from collections import deque
 from dataclasses import dataclass
 from typing import Callable, Deque
 
+from mapmover.runtime_config import env_int
 from mapmover.security import is_loopback_host, local_install_runtime
-
-
-def _env_int(name: str, default: int) -> int:
-    raw = str(os.getenv(name, "") or "").strip()
-    if not raw:
-        return default
-    try:
-        return max(1, int(raw))
-    except ValueError:
-        return default
 
 
 def _env_truthy(name: str, default: bool = False) -> bool:
@@ -149,10 +140,10 @@ class MCPAdmissionController:
 
 def controller_from_env() -> MCPAdmissionController:
     return MCPAdmissionController(
-        burst_limit=_env_int("MCP_ADMISSION_BURST_REQUESTS", 30),
-        burst_window_seconds=_env_int("MCP_ADMISSION_BURST_WINDOW_SECONDS", 10),
-        minute_limit=_env_int("MCP_ADMISSION_REQUESTS_PER_MINUTE", 300),
-        max_concurrency=_env_int("MCP_ADMISSION_MAX_CONCURRENCY", 8),
+        burst_limit=env_int("MCP_ADMISSION_BURST_REQUESTS", 30),
+        burst_window_seconds=env_int("MCP_ADMISSION_BURST_WINDOW_SECONDS", 10),
+        minute_limit=env_int("MCP_ADMISSION_REQUESTS_PER_MINUTE", 300),
+        max_concurrency=env_int("MCP_ADMISSION_MAX_CONCURRENCY", 8),
     )
 
 
@@ -169,8 +160,8 @@ class MCPAdmissionMiddleware:
         self.app = app
         self.controller = controller or controller_from_env()
         self.enabled = _env_truthy("MCP_ADMISSION_ENABLED", True)
-        self.max_body_bytes = _env_int("MCP_MAX_REQUEST_BODY_BYTES", 262_144)
-        self.body_read_timeout_seconds = _env_int("MCP_REQUEST_BODY_READ_TIMEOUT_SECONDS", 10)
+        self.max_body_bytes = env_int("MCP_MAX_REQUEST_BODY_BYTES", 262_144)
+        self.body_read_timeout_seconds = env_int("MCP_REQUEST_BODY_READ_TIMEOUT_SECONDS", 10)
         self.bypass_loopback = _env_truthy("MCP_ADMISSION_BYPASS_LOOPBACK", True)
         self.log_rejections = log_rejections
 

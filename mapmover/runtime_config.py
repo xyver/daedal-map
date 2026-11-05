@@ -15,12 +15,67 @@ import tempfile
 import threading
 from copy import deepcopy
 from pathlib import Path
+from typing import Mapping
 
 
 APP_NAME = "DaedalMap"
 APP_ROOT = Path(__file__).resolve().parent.parent
 STATIC_ROOT = APP_ROOT / "static"
 TEMPLATES_ROOT = APP_ROOT / "templates"
+
+
+def env_int(
+    name: str,
+    default: int | None,
+    *,
+    minimum: int = 1,
+    env: Mapping[str, str] | None = None,
+) -> int | None:
+    """Integer env var; unset, blank, or non-integer text returns `default`.
+
+    A valid value is floored at `minimum`; `default` is returned unchanged.
+    """
+    raw = str((os.environ if env is None else env).get(name, "") or "").strip()
+    if not raw:
+        return default
+    try:
+        return max(minimum, int(raw))
+    except ValueError:
+        return default
+
+
+def env_float(
+    name: str,
+    default: float,
+    *,
+    minimum: float | None = None,
+    env: Mapping[str, str] | None = None,
+    fallbacks: tuple[str, ...] = (),
+) -> float:
+    """Float env var; the first of `name` then `fallbacks` that parses wins.
+
+    Blank or unparsable names are skipped; a valid value is floored at
+    `minimum` when given; `default` is returned unchanged.
+    """
+    source = os.environ if env is None else env
+    for candidate in (name, *fallbacks):
+        raw = str(source.get(candidate, "") or "").strip()
+        if not raw:
+            continue
+        try:
+            value = float(raw)
+        except ValueError:
+            continue
+        return value if minimum is None else max(minimum, value)
+    return default
+
+
+def env_bool(name: str, default: bool) -> bool:
+    """Boolean env var; unset returns `default`, otherwise 1/true/yes/on."""
+    raw = os.environ.get(name)
+    if raw is None:
+        return default
+    return raw.strip().lower() in {"1", "true", "yes", "on"}
 
 
 def _default_workspace_app_data_root() -> Path:

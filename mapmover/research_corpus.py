@@ -5,7 +5,6 @@ from __future__ import annotations
 import gzip
 import hashlib
 import json
-import math
 import os
 from copy import deepcopy
 from datetime import datetime
@@ -714,20 +713,6 @@ def _hydrate_saved_corpus(session_id: str, saved_corpus: dict) -> dict:
             )
             hydration["skipped_sources"].append(outcome)
     return hydration
-
-
-def _json_safe_value(value):
-    if isinstance(value, float):
-        return value if math.isfinite(value) else None
-    if isinstance(value, dict):
-        return {str(k): _json_safe_value(v) for k, v in value.items()}
-    if isinstance(value, list):
-        return [_json_safe_value(item) for item in value]
-    if isinstance(value, tuple):
-        return [_json_safe_value(item) for item in value]
-    if isinstance(value, set):
-        return [_json_safe_value(item) for item in value]
-    return value
 
 
 def _normalize_browser_artifact(raw_value: dict | None) -> dict | None:

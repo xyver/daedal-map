@@ -9,7 +9,7 @@ import requests
 
 from mapmover.runtime.result_cap import apply_row_count_cap_to_payload
 from mapmover.live_earthquake_usgs import _utc_now
-from mapmover.live_earthquake_usgs import _env_int
+from mapmover.runtime_config import env_int
 
 
 GVP_WFS = "https://webservices.volcano.si.edu/geoserver/GVP-VOTW/ows"
@@ -22,15 +22,15 @@ DEFAULT_TIMEOUT_SECONDS = 120
 
 
 def _max_days() -> int:
-    return _env_int("LIVE_VOLCANO_MAX_DAYS", MAX_DAYS)
+    return env_int("LIVE_VOLCANO_MAX_DAYS", MAX_DAYS)
 
 
 def _max_limit() -> int:
-    return _env_int("LIVE_VOLCANO_MAX_LIMIT", MAX_LIMIT)
+    return env_int("LIVE_VOLCANO_MAX_LIMIT", MAX_LIMIT)
 
 
 def _timeout_seconds() -> int:
-    return _env_int("LIVE_VOLCANO_TIMEOUT_SECONDS", DEFAULT_TIMEOUT_SECONDS)
+    return env_int("LIVE_VOLCANO_TIMEOUT_SECONDS", DEFAULT_TIMEOUT_SECONDS)
 
 
 def _parse_datetime(value: Any, field_name: str) -> datetime:

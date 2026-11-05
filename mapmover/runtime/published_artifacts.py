@@ -22,7 +22,7 @@ from datetime import datetime
 from pathlib import Path, PurePosixPath, PureWindowsPath
 from typing import Any, Literal
 
-from ..runtime_config import force_remote_data_reads, get_data_plane_mode, get_runtime_config
+from ..runtime_config import env_bool, force_remote_data_reads, get_data_plane_mode, get_runtime_config
 from import_kit.hashing import sha256_file
 
 
@@ -145,13 +145,6 @@ def relative_data_path(path: Path, *, data_root: Path) -> str:
     return _normalize_relative_path(relative)
 
 
-def _env_bool(name: str, default: bool) -> bool:
-    raw = os.environ.get(name)
-    if raw is None:
-        return default
-    return raw.strip().lower() in {"1", "true", "yes", "on"}
-
-
 def _env_bytes(name: str, default_mb: int) -> int:
     try:
         value_mb = int(os.environ.get(name, str(default_mb)))
@@ -162,7 +155,7 @@ def _env_bytes(name: str, default_mb: int) -> int:
 
 def artifact_cache_enabled() -> bool:
     """Whether immutable local artifact hydration is enabled for this runtime."""
-    return _env_bool("PUBLISHED_ARTIFACT_CACHE_ENABLED", True)
+    return env_bool("PUBLISHED_ARTIFACT_CACHE_ENABLED", True)
 
 
 def artifact_cache_root() -> Path:

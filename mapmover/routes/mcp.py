@@ -12,7 +12,6 @@ import threading
 import uuid
 from copy import deepcopy
 from contextlib import suppress
-from datetime import date, datetime, time as datetime_time
 from functools import lru_cache, wraps
 from typing import Any
 
@@ -76,6 +75,8 @@ from tool_access_shared import (
     tool_sub_limit,
 )
 from mapmover.point_bulk_policy import point_bulk_shape_error
+from mapmover.api_query_shared import json_safe
+from mapmover.runtime_config import env_int
 from mapmover.paths import docs_url, public_app_url, public_site_url
 
 
@@ -753,30 +754,6 @@ def _free_facade_gate(request: Request, tool_name: str, arguments: dict[str, Any
     return None
 
 
-def _parse_env_int(name: str, default: int) -> int:
-    import os
-
-    raw = str(os.getenv(name, "")).strip()
-    if not raw:
-        return default
-    try:
-        return max(1, int(raw))
-    except ValueError:
-        return default
-
-
-def _parse_env_int_optional(name: str) -> int | None:
-    import os
-
-    raw = str(os.getenv(name, "")).strip()
-    if not raw:
-        return None
-    try:
-        return max(1, int(raw))
-    except ValueError:
-        return None
-
-
 def _parse_admin_level_value(value: Any, default: int | None = None) -> int | None:
     raw = str(value if value is not None else default).strip().lower()
     if raw in {"", "none", "null", "deepest", "all"}:
@@ -1443,7 +1420,7 @@ def _tool_batch_item_limit(
     incident response and load testing.
     """
     for env_name in fallback_env_names:
-        value = _parse_env_int_optional(env_name)
+        value = env_int(env_name, None)
         if value is not None:
             return max(1, value)
     value = tool_effective_item_limit(tool_name, lane="free", default=default)
@@ -1491,7 +1468,7 @@ def _json_size_bytes(payload: Any) -> int | None:
 
 
 def _mcp_text_inline_limit_bytes() -> int:
-    return _parse_env_int_optional("MCP_TOOL_TEXT_INLINE_MAX_BYTES") or 750_000
+    return env_int("MCP_TOOL_TEXT_INLINE_MAX_BYTES", None) or 750_000
 
 
 def _summarize_structured_tool_payload(payload: Any, payload_bytes: int) -> str:
@@ -1807,37 +1784,8 @@ def _mcp_origin_allowed(request: Request) -> bool:
     return origin in set(get_allowed_origins())
 
 
-def _json_safe(value: Any) -> Any:
-    """Normalize data-frame scalars before strict JSON encoding.
-
-    Starlette renders with allow_nan=False, so a single NaN or infinity
-    anywhere in a payload raises and the caller sees a 500 instead of the
-    result. Geometry banks legitimately carry missing numerics - a row with no
-    measured land area, an identity with no centroid - so those become null
-    rather than failing the whole response. Non-float reals are normalized
-    through float() because numpy scalars are not JSON serializable either.
-    """
-    if isinstance(value, (datetime, date, datetime_time)):
-        encoded = value.isoformat()
-        return None if encoded == "NaT" else encoded
-    if isinstance(value, float):
-        return value if math.isfinite(value) else None
-    if isinstance(value, dict):
-        return {key: _json_safe(item) for key, item in value.items()}
-    if isinstance(value, (list, tuple)):
-        return [_json_safe(item) for item in value]
-    if isinstance(value, bool):
-        return value
-    if isinstance(value, numbers.Integral):
-        return int(value)
-    if isinstance(value, numbers.Real) and not isinstance(value, (int, bool)):
-        numeric = float(value)
-        return numeric if math.isfinite(numeric) else None
-    return value
-
-
 def _jsonrpc_response(result: dict[str, Any], request_id: Any) -> JSONResponse:
-    response = JSONResponse(jsonrpc_result_envelope(_json_safe(result), request_id))
+    response = JSONResponse(jsonrpc_result_envelope(json_safe(result), request_id))
     response.headers["MCP-Protocol-Version"] = MCP_PROTOCOL_VERSION
     response.headers["Cache-Control"] = "no-store"
     return response
@@ -1845,7 +1793,7 @@ def _jsonrpc_response(result: dict[str, Any], request_id: Any) -> JSONResponse:
 
 def _jsonrpc_error(request_id: Any, code: int, message: str, *, data: dict[str, Any] | None = None, status_code: int = 200) -> JSONResponse:
     response = JSONResponse(
-        jsonrpc_error_envelope(request_id, code, message, data=_json_safe(data) if data is not None else None),
+        jsonrpc_error_envelope(request_id, code, message, data=json_safe(data) if data is not None else None),
         status_code=status_code,
     )
     response.headers["MCP-Protocol-Version"] = MCP_PROTOCOL_VERSION
@@ -1947,7 +1895,7 @@ def _tool_result(payload: Any, *, is_error: bool = False, structured_only: bool 
         payload = {**payload, "provenance": _provenance_summary(payload)}
     payload = _with_agent_safety(payload, surface="tool_result") if not is_error else payload
     # Sanitize before serializing so structuredContent is valid strict JSON.
-    payload = _json_safe(payload)
+    payload = json_safe(payload)
     if structured_only:
         # MCP requires the content array, but it may be empty. Discovery tools
         # have one result channel: structuredContent.
@@ -2054,7 +2002,7 @@ def _resolved_query(tool_name: str, arguments: dict[str, Any]) -> dict[str, Any]
         key: value for key, value in arguments.items()
         if key != "request_id" and value not in (None, "")
     }
-    return {"tool": tool_name, "arguments": _json_safe(resolved)}
+    return {"tool": tool_name, "arguments": json_safe(resolved)}
 
 
 @lru_cache(maxsize=2)
@@ -4427,7 +4375,7 @@ async def _execute_get_geometry_tool(request: Request, arguments: dict[str, Any]
     polygon_policy = tool_sub_limit("get_shape", "polygons")
     polygon_limit_env = str(polygon_policy.get("limit_env") or "").strip()
     polygon_limit = (
-        (_parse_env_int_optional(polygon_limit_env) if polygon_limit_env else None)
+        (env_int(polygon_limit_env, None) if polygon_limit_env else None)
         or int(polygon_policy.get("free_item_limit") or base_limit)
     )
     limit = polygon_limit if include_polygon else base_limit
@@ -4911,7 +4859,7 @@ async def _execute_geometry_job_runtime_tool(request: Request, arguments: dict[s
                 limit = None
             elif trusted_token is not None:
                 limit = (
-                    _parse_env_int_optional("MCP_TOOL_TRUSTED_BATCH_LIMIT_RESOLVE_LOC_ID_SCOPE")
+                    env_int("MCP_TOOL_TRUSTED_BATCH_LIMIT_RESOLVE_LOC_ID_SCOPE", None)
                     or int(tool_profile("resolve_loc_id_scope").get("trusted_item_limit") or 100000)
                 )
             result = await run_mcp_blocking(
@@ -5223,7 +5171,7 @@ async def _execute_get_event_tool(
         geometry_policy = tool_sub_limit("get_event", "geometry")
         geometry_limit_env = str(geometry_policy.get("limit_env") or "").strip()
         geometry_limit = (
-            (_parse_env_int_optional(geometry_limit_env) if geometry_limit_env else None)
+            (env_int(geometry_limit_env, None) if geometry_limit_env else None)
             or int(geometry_policy.get("free_item_limit") or base_limit)
         )
         effective_limit = min(base_limit, geometry_limit) if "geometry" in include else base_limit
