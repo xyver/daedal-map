@@ -380,51 +380,6 @@ class NameStandardizer:
 
         return name_str, False  # Return original if no match
 
-    def standardize_country_column(self, df: pd.DataFrame, column: str) -> pd.DataFrame:
-        """
-        Standardize all country names in a DataFrame column.
-
-        Args:
-            df: DataFrame with country names
-            column: Column name to standardize
-
-        Returns:
-            DataFrame with standardized names
-        """
-        self._load_data()
-
-        if column not in df.columns:
-            print(f"[NameStandardizer] Warning: Column '{column}' not found")
-            return df
-
-        df = df.copy()
-        exact_matches = 0
-        fuzzy_matches = 0
-        no_matches = 0
-
-        def standardize(name):
-            nonlocal exact_matches, fuzzy_matches, no_matches
-            std_name, exact = self.standardize_country_name(name, log_mismatch=True)
-            if exact:
-                exact_matches += 1
-            elif std_name != name:
-                fuzzy_matches += 1
-            else:
-                no_matches += 1
-            return std_name
-
-        df[column] = df[column].apply(standardize)
-
-        print(f"[NameStandardizer] Standardized '{column}': "
-              f"{exact_matches} exact, {fuzzy_matches} fuzzy, {no_matches} unmatched")
-
-        return df
-
-    def get_canonical_country_names(self) -> Set[str]:
-        """Get set of all canonical country names."""
-        self._load_data()
-        return set(self._country_names.values())
-
     def get_country_code(self, name: str) -> Optional[str]:
         """Get ISO-3 code for a country name, common or formal."""
         self._load_data()
@@ -448,77 +403,9 @@ class NameStandardizer:
 
         return None
 
-    def validate_dataset_names(self, df: pd.DataFrame, name_column: str,
-                               level: str = 'country') -> Dict:
-        """
-        Validate names in a dataset against canonical geometry.
-
-        Args:
-            df: DataFrame to validate
-            name_column: Column containing place names
-            level: Geographic level ('country', 'city', 'us_place')
-
-        Returns:
-            Dict with validation results
-        """
-        self._load_data()
-
-        if name_column not in df.columns:
-            return {'error': f"Column '{name_column}' not found"}
-
-        # Get unique names
-        unique_names = df[name_column].dropna().unique()
-
-        # Get canonical names for this level
-        if level == 'country':
-            canonical = set(self._country_names.values())
-        elif level == 'city':
-            canonical = set(self._place_names.values())
-        elif level == 'us_place':
-            canonical = set(self._us_place_names.values())
-        else:
-            return {'error': f"Unknown level: {level}"}
-
-        # Check each name
-        matched = []
-        unmatched = []
-
-        for name in unique_names:
-            name_lower = self._normalize_lookup_text(str(name))
-
-            # Check canonical
-            if level == 'country':
-                if name_lower in self._country_names or name_lower in self._aliases:
-                    matched.append(name)
-                else:
-                    unmatched.append(name)
-            elif level == 'city':
-                if name_lower in self._place_names:
-                    matched.append(name)
-                else:
-                    unmatched.append(name)
-            elif level == 'us_place':
-                if name_lower in self._us_place_names:
-                    matched.append(name)
-                else:
-                    unmatched.append(name)
-
-        return {
-            'total_unique': len(unique_names),
-            'matched': len(matched),
-            'unmatched': len(unmatched),
-            'match_rate': len(matched) / len(unique_names) * 100 if unique_names.size > 0 else 0,
-            'unmatched_names': unmatched[:20],  # First 20 for review
-            'level': level
-        }
-
     def get_mismatches(self) -> List[Dict]:
         """Get list of name mismatches found during standardization."""
         return self.mismatches
-
-    def clear_mismatches(self):
-        """Clear the mismatches list."""
-        self.mismatches = []
 
     # =================================================================
     # loc_id lookup methods (new parquet-based system)
@@ -748,53 +635,6 @@ class NameStandardizer:
                     return alpha2_map[iso_code]
 
         return iso_code if iso_code in self._country_codes else None
-
-    def log_mismatches_to_control_plane(self, dataset_filename: str = None):
-        """
-        Log name mismatches to the hosted control plane for data quality tracking.
-
-        Deduplicates mismatches before logging - each unique name is logged once.
-
-        Args:
-            dataset_filename: Name of the dataset being processed
-        """
-        if not self.mismatches:
-            return
-
-        try:
-            from mapmover.logging_analytics import log_data_quality_issue_to_cloud
-
-            # Deduplicate mismatches - only log each unique name once
-            seen_names = set()
-            unique_mismatches = []
-            for mismatch in self.mismatches:
-                name = mismatch.get('original', '')
-                if name and name not in seen_names:
-                    seen_names.add(name)
-                    unique_mismatches.append(mismatch)
-
-            logged_count = 0
-            for mismatch in unique_mismatches:
-                issue_type = 'name_mismatch_fuzzy' if mismatch.get('matched') else 'name_mismatch_none'
-
-                log_data_quality_issue_to_cloud(
-                    issue_type=issue_type,
-                    name=mismatch.get('original', 'unknown'),
-                    dataset=dataset_filename,
-                    metadata={
-                        'source': 'data_ingestion',  # NOT from user requests
-                        'matched_to': mismatch.get('matched'),
-                        'score': mismatch.get('score'),
-                        'type': mismatch.get('type'),
-                        'note': 'Logged during ETL data ingestion, not user query'
-                    }
-                )
-                logged_count += 1
-
-            print(f"[NameStandardizer] Logged {logged_count} unique mismatches to hosted control plane (source: data_ingestion)")
-
-        except Exception as e:
-            print(f"[NameStandardizer] Error logging to hosted control plane: {e}")
 
 
 # Convenience function for quick use

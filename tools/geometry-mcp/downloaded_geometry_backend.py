@@ -823,9 +823,3 @@ class DownloadedGeometryBackend:
         return {"request_id": args.get("request_id"), "batch_id": args.get("batch_id"),
                 "loc_id_count": len(ids), "available_shape_count": sum(item["has_shape"] for item in results if "has_shape" in item),
                 "missing_shape_count": sum(not item.get("has_shape", False) for item in results), "results": results}
-
-    @staticmethod
-    def _public(row, *, include_polygon):
-        out = {k: v for k, v in row.items() if k != "geometry"}
-        if include_polygon and row.get("geometry") is not None: out["geometry"] = mapping(_shape(row["geometry"]))
-        return out

@@ -698,20 +698,6 @@ def load_local_corpora() -> list[LocalCorpus]:
     return corpora
 
 
-def save_local_corpora(corpora: list[LocalCorpus]) -> None:
-    ensure_dirs()
-    payload = [
-        {
-            "corpus_id": corpus.corpus_id,
-            "name": corpus.name,
-            "pack_ids": corpus.pack_ids,
-            "updated_at": corpus.updated_at,
-        }
-        for corpus in corpora
-    ]
-    LOCAL_CORPORA_PATH.write_text(json.dumps(payload, indent=2), encoding="utf-8")
-
-
 def is_runtime_reachable() -> bool:
     try:
         with create_connection((DEFAULT_HOST, DEFAULT_PORT), timeout=0.5):
@@ -3251,17 +3237,6 @@ class LauncherApp:
         self.store_var.set(text)
         self._set_selectable_text(self.store_status_text, text)
 
-    def _pack_display_text(self, pack: AvailablePack) -> str:
-        status = get_local_pack_status(pack.pack_id)
-        if status.active:
-            badge = f"ACTIVE v{status.installed_version or pack.version}"
-        elif status.installed_version:
-            badge = f"INSTALLED v{status.installed_version}"
-        else:
-            badge = "NOT INSTALLED"
-        name = pack.source_name or pack.pack_id
-        return f"{name} [{badge}]"
-
     def _pack_title_lookup(self) -> dict[str, str]:
         return {
             pack.pack_id: (pack.source_name or pack.pack_id)
@@ -3587,52 +3562,6 @@ class LauncherApp:
             self.research_detail_text,
             "Select installed packs to draft a local corpus, or choose a saved corpus to inspect it.",
         )
-
-    def save_local_corpus_clicked(self) -> None:
-        name = self.research_name_entry.get().strip()
-        selected_pack_ids = self.get_selected_research_pack_ids()
-        if not name:
-            messagebox.showinfo("Corpus Name Required", "Enter a corpus name before saving.")
-            return
-        if not selected_pack_ids:
-            messagebox.showinfo("No Packs Selected", "Select one or more installed packs for this corpus.")
-            return
-        corpus_id = name.lower().replace(" ", "_")
-        corpora = load_local_corpora()
-        updated = False
-        for corpus in corpora:
-            if corpus.corpus_id == corpus_id or corpus.name.lower() == name.lower():
-                corpus.corpus_id = corpus_id
-                corpus.name = name
-                corpus.pack_ids = selected_pack_ids
-                corpus.updated_at = _now_iso()
-                updated = True
-                break
-        if not updated:
-            corpora.append(LocalCorpus(corpus_id=corpus_id, name=name, pack_ids=selected_pack_ids, updated_at=_now_iso()))
-        save_local_corpora(corpora)
-        self.local_corpora = corpora
-        self.research_name_entry.delete(0, END)
-        self.refresh_saved_corpora_list()
-        self.update_research_detail()
-        self.set_status(f'Saved local corpus "{name}"')
-        self.append_log(f'Saved local corpus "{name}" with {len(selected_pack_ids)} pack(s)')
-
-    def delete_selected_corpus_clicked(self) -> None:
-        selected = self.get_selected_local_corpus()
-        if not selected:
-            messagebox.showinfo("No Corpus Selected", "Choose a saved local corpus first.")
-            return
-        corpora = [corpus for corpus in load_local_corpora() if corpus.corpus_id != selected.corpus_id]
-        save_local_corpora(corpora)
-        self.local_corpora = corpora
-        self.refresh_saved_corpora_list()
-        self.update_research_detail()
-        self.set_status(f'Deleted local corpus "{selected.name}"')
-        self.append_log(f'Deleted local corpus "{selected.name}"')
-
-    def open_local_app_clicked(self) -> None:
-        self.launch_clicked()
 
     def choose_storage_location_clicked(self) -> None:
         current_root = str(RUNTIME_ROOT)

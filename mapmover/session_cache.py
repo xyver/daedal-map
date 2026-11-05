@@ -100,27 +100,6 @@ class SessionCache:
         """Get cached result by request key."""
         return self._results.get(request_key)
 
-    def export_results(self, request_keys: list[str] | None = None) -> Dict[str, Dict]:
-        """Export cached results, optionally filtered to a specific request key set."""
-        if not request_keys:
-            return dict(self._results)
-        requested = {str(key) for key in request_keys if key}
-        return {key: value for key, value in self._results.items() if key in requested}
-
-    def import_results(self, results: Dict[str, Dict] | None) -> None:
-        """Import cached results into the session cache."""
-        if not isinstance(results, dict):
-            return
-        for key, value in results.items():
-            if not key or not isinstance(value, dict):
-                continue
-            self._results[str(key)] = value
-        self.touch()
-
-    def has_result(self, request_key: str) -> bool:
-        """Check if result is cached."""
-        return request_key in self._results
-
     def register_sent_events(self, features: list, source_id: str):
         """
         Register event features that were sent to the frontend.
@@ -149,14 +128,6 @@ class SessionCache:
                     source_set = self._sent_by_source.setdefault(metric, set())
                     source_set.add(key)
 
-    def is_event_sent(self, event_id: str) -> bool:
-        """Check if an event was already sent."""
-        return event_id in self._sent_all
-
-    def is_cell_sent(self, loc_id: str, time_key, metric: str) -> bool:
-        """Check if a specific (loc_id, time_key, metric) cell was already sent."""
-        return f"{loc_id}:{time_key}:{metric}" in self._sent_all
-
     def filter_time_data(self, time_data: dict) -> dict:
         """
         Filter time_data to only include cells not yet sent.
@@ -174,13 +145,6 @@ class SessionCache:
                         filtered[time_key] = {}
                     filtered[time_key][loc_id] = new_metrics
         return filtered
-
-    # TEMPORARY MIRRORS: remove after remaining year_* callers are migrated.
-    def register_sent_year_data(self, year_data: dict):
-        self.register_sent_time_data(year_data)
-
-    def filter_year_data(self, year_data: dict) -> dict:
-        return self.filter_time_data(year_data)
 
     def filter_events(self, features: list) -> list:
         """
@@ -285,11 +249,6 @@ class SessionCache:
                 removed += 1
 
         return removed
-
-    @property
-    def sent_count(self) -> int:
-        """Number of data points tracked as sent."""
-        return len(self._sent_all)
 
     def clear(self):
         """Clear all cached data."""

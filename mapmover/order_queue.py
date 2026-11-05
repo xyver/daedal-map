@@ -436,10 +436,6 @@ class OrderProcessor:
 
         return result
 
-    def is_processing(self, queue_id: str) -> bool:
-        """Check if a specific order is currently being processed."""
-        return self.current_order and self.current_order.queue_id == queue_id
-
 
 # Global instances
 order_queue = OrderQueue()
