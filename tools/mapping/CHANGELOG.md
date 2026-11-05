@@ -2,7 +2,7 @@
 
 Versions below describe published program changes.
 
-## 0.1.1 — released (2026-10-27)
+## 0.1.1 - released (2026-10-27)
 
 ### Added
 

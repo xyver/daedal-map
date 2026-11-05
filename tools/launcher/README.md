@@ -18,8 +18,8 @@ Folders with `metadata.json` retain their source details, while a plain
 top-level Parquet folder gets a basic local research entry. Restart Mapping if
 it is already running when the catalog changes.
 
-The launcher defaults to DaedalMap release and Store checks. **Settings →
-Launcher connection → Switch to Local Custom** copies installed Mapping and any
+The launcher defaults to DaedalMap release and Store checks. **Settings >
+Launcher connection > Switch to Local Custom** copies installed Mapping and any
 installed Network expansion into `launcher-data/custom/` when no source link
 is saved. Source links take priority in Local Custom, so edits can be tested
 without rebuilding program ZIPs. It stops DaedalMap release and Store
@@ -89,7 +89,7 @@ using product `daedalmap-mapping` and a `source_root` containing `app.py` and
 installations need an update for the map overlay. The spreadsheet editor runs
 without Mapping. Both links remain saved
 across mode switches; neither creates a ZIP. A compatible installed Network
-program also shows **Open Network Editor** in Programs → Installed and reads
+program also shows **Open Network Editor** in Programs > Installed and reads
 packs from `launcher-data/runtime/data/networks/packs/`.
 
 Run the launcher tests with `python -m pytest -q tools/launcher`. Build a
