@@ -12,6 +12,7 @@ Modules:
 
 - ``format``: the release format (1.0.0): pointer, manifest, file inventory.
 - ``program``: the ``program.json`` contract every program carries.
+- ``notes``: patch notes from ``CHANGELOG.md``, carried in each manifest.
 - ``build``: a folder to a deterministic ZIP, its manifest, and the pointer.
 - ``verify``: check a release tree from the pointer down to every file.
 """

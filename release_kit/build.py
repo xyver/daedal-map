@@ -4,6 +4,8 @@ The same input always gives the same ZIP bytes (sorted names, fixed
 timestamps, fixed file modes), so a rebuild can be checked against a
 published release by hash. A version folder is written once: building the
 same version again with different content fails instead of replacing it.
+A program needs ``CHANGELOG.md`` with an entry for the version; any
+release that carries one gets that entry as its manifest ``notes``.
 
     python -m release_kit.build <folder> <package root> --package-id ID \
         --profile program --version 1.0.0
@@ -24,6 +26,7 @@ from import_kit.hashing import sha256_bytes
 from release_kit.format import (
     MANIFEST_FILE, POINTER_FILE, ReleaseFormatError, build_manifest, build_pointer, token,
 )
+from release_kit.notes import CHANGELOG_FILE, notes_for
 from release_kit.program import PROGRAM_FILE, program_issues
 
 FIXED_TIMESTAMP = (1980, 1, 1, 0, 0, 0)
@@ -81,6 +84,9 @@ def write_release(content: dict[str, bytes] | Path, package_root: Path, *, packa
             issues.append(f"program.json version {program.get('version')!r} is not {version!r}")
         if issues:
             raise ReleaseFormatError("program.json: " + "; ".join(issues))
+        if CHANGELOG_FILE not in files:
+            raise ReleaseFormatError(f"a program release needs {CHANGELOG_FILE} with an entry for {version}")
+    notes = notes_for(files[CHANGELOG_FILE].decode("utf-8"), version) if CHANGELOG_FILE in files else None
     artifact_bytes = deterministic_zip(files)
     artifact_name = f"{package_id}-{version}.zip"
     manifest = build_manifest(
@@ -88,7 +94,7 @@ def write_release(content: dict[str, bytes] | Path, package_root: Path, *, packa
         published_at=published_at or _now(),
         artifact={"filename": artifact_name, "size_bytes": len(artifact_bytes), "sha256": sha256_bytes(artifact_bytes)},
         files=[{"path": name, "size_bytes": len(data), "sha256": sha256_bytes(data)} for name, data in files.items()],
-        source=source, extra=extra)
+        source=source, notes=notes, extra=extra)
     version_dir = Path(package_root) / channel / version
     manifest_path, artifact_path = version_dir / MANIFEST_FILE, version_dir / artifact_name
     if manifest_path.exists():

@@ -52,7 +52,32 @@ python -c "import json; from release_kit.program import program_issues; print(pr
 
 An empty list means it meets the contract.
 
-## 2. Build the release
+## 2. Write the patch notes
+
+Put `CHANGELOG.md` beside `program.json`, newest version first. Every
+release needs an entry for its version; the build refuses one without it and
+copies the entry into the release manifest, so the history can be read from
+the releases themselves:
+
+```markdown
+# Example Geometry MCP changelog
+
+## 1.0.0 - released (2026-11-05)
+
+### Added
+
+- Serves geometry tools over local MCP.
+
+### Fixed
+
+- Port conflicts are reported instead of failing silently.
+```
+
+Use `### Added`, `### Changed`, `### Fixed`, `### Removed`, or any other
+`###` heading; bullets without a heading are filed under Changes. Keep every
+older entry.
+
+## 3. Build the release
 
 ```
 python -m release_kit.build path/to/your/folder releases/example-geometry-mcp \
@@ -71,7 +96,7 @@ The ZIP is deterministic, so the same folder always gives the same bytes. A
 released version cannot be rebuilt with different content; release a new
 version instead.
 
-## 3. Check it
+## 4. Check it
 
 ```
 python -m release_kit.verify releases/example-geometry-mcp
@@ -79,9 +104,10 @@ python -m release_kit.verify releases/example-geometry-mcp
 
 It checks the pointer against the manifest's hash, the manifest against the
 ZIP's size and hash, every file in the ZIP against the manifest's inventory,
-and `program.json` against the contract.
+`program.json` against the contract, and the patch notes against the ZIP's
+changelog.
 
-## 4. Share it
+## 5. Share it
 
 Serve the `releases/<product>/` folder from any static host, or give people
 the ZIP: the Launcher's import option installs a ZIP through the same

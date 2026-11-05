@@ -8,8 +8,9 @@ A package root holds one folder per channel:
 
 The pointer names the current version and pins its manifest by sha256. The
 manifest records the artifact's filename, size, and sha256, the path, size,
-and sha256 of every file inside it, and optionally the repository and
-commit it was built from. Paths in both are relative, so a
+and sha256 of every file inside it, the release's patch notes, and
+optionally the repository and commit it was built from. Paths in both are
+relative, so a
 release tree can be served from any base URL.
 """
 
@@ -114,7 +115,10 @@ def _merge(payload: dict[str, Any], extra: dict[str, Any] | None) -> dict[str, A
 
 def build_manifest(*, package_id: str, profile: str, version: str, channel: str, published_at: str,
                    artifact: dict[str, Any], files: Iterable[dict[str, Any]],
-                   source: dict[str, Any] | None = None, extra: dict[str, Any] | None = None) -> dict[str, Any]:
+                   source: dict[str, Any] | None = None, notes: dict[str, Any] | None = None,
+                   extra: dict[str, Any] | None = None) -> dict[str, Any]:
+    from release_kit.notes import notes_issues
+
     if not str(published_at or "").strip():
         raise ReleaseFormatError("published_at is required")
     payload = {
@@ -130,6 +134,11 @@ def build_manifest(*, package_id: str, profile: str, version: str, channel: str,
     }
     if source is not None:
         payload["source"] = _source(source)
+    if notes is not None:
+        issues = notes_issues(notes)
+        if issues:
+            raise ReleaseFormatError("; ".join(issues))
+        payload["notes"] = notes
     return _merge(payload, extra)
 
 
@@ -163,7 +172,7 @@ def manifest_issues(manifest: Any) -> list[str]:
         issues.append(f"manifest artifact_type must be {MANIFEST_TYPE}")
     try:
         build_manifest(**{key: manifest.get(key) for key in (
-            "package_id", "profile", "version", "channel", "published_at", "artifact", "source")},
+            "package_id", "profile", "version", "channel", "published_at", "artifact", "source", "notes")},
             files=manifest.get("files") or [])
     except (ReleaseFormatError, AttributeError, TypeError) as exc:
         issues.append(str(exc))

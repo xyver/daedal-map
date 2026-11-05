@@ -9,10 +9,11 @@ from __future__ import annotations
 
 import json
 import zipfile
+from pathlib import Path
 
 import pytest
 
-from release_kit import build, format as release_format, program, verify
+from release_kit import build, format as release_format, notes, program, verify
 
 
 def program_doc(**changes):
@@ -27,11 +28,31 @@ def program_doc(**changes):
     return doc
 
 
+CHANGELOG = b"""# Example MCP changelog
+
+## 1.0.0 - released (2026-11-05)
+
+### Added
+
+- Serves geometry tools
+  over local MCP.
+
+### Fixed
+
+- Port conflicts are reported.
+
+## 0.9.0
+
+- First trial.
+"""
+
+
 def program_files(doc=None):
     return {
         "program.json": json.dumps(doc or program_doc()).encode("utf-8"),
         "server.py": b"print('serving')\n",
         "requirements.txt": b"mcp==1.0\n",
+        "CHANGELOG.md": CHANGELOG,
     }
 
 
@@ -87,7 +108,11 @@ def test_build_is_deterministic_and_verifies(tmp_path):
     release = verify.read_release(tmp_path / "a")
     assert (release.package_id, release.profile, release.version) == ("example-mcp", "program", "1.0.0")
     assert release.program["kind"] == "mcp_service"
-    assert [item["path"] for item in release.manifest["files"]] == ["program.json", "requirements.txt", "server.py"]
+    assert [item["path"] for item in release.manifest["files"]] == [
+        "CHANGELOG.md", "program.json", "requirements.txt", "server.py"]
+    assert release.manifest["notes"] == {
+        "label": "released (2026-11-05)",
+        "sections": {"Added": ["Serves geometry tools over local MCP."], "Fixed": ["Port conflicts are reported."]}}
 
 
 def test_collect_skips_caches(tmp_path):
@@ -175,6 +200,69 @@ def test_inventory_rejects_escapes_and_duplicates():
         release_format.normalize_inventory([dict(good, path="../x")])
     with pytest.raises(release_format.ReleaseFormatError, match="twice"):
         release_format.normalize_inventory([dict(good, path="x"), dict(good, path="x")])
+
+
+def test_changelog_entries_parse_with_sections_summaries_and_continuations():
+    entries = notes.parse_changelog(CHANGELOG.decode() + "\n## Geometry 1.2.6\n\nCompacted storage.\n\n### Changed\n\n- Storage.\n")
+    assert [entry["version"] for entry in entries] == ["1.0.0", "0.9.0", "1.2.6"]
+    assert entries[1]["sections"] == {"Changes": ["First trial."]}
+    assert entries[2]["summary"] == "Compacted storage."
+
+
+def test_program_release_needs_a_changelog_entry(tmp_path):
+    files = program_files()
+    files["CHANGELOG.md"] = b"# Example\n\n## 0.9.0\n\n- First trial.\n"
+    with pytest.raises(release_format.ReleaseFormatError, match="no entry for 1.0.0"):
+        build.write_release(files, tmp_path, package_id="example-mcp", profile="program", version="1.0.0")
+    del files["CHANGELOG.md"]
+    with pytest.raises(release_format.ReleaseFormatError, match="needs CHANGELOG.md"):
+        build.write_release(files, tmp_path, package_id="example-mcp", profile="program", version="1.0.0")
+    files["CHANGELOG.md"] = b"# Example\n\n## 1.0.0\n\n### Added\n"
+    with pytest.raises(release_format.ReleaseFormatError, match="at least one change"):
+        build.write_release(files, tmp_path, package_id="example-mcp", profile="program", version="1.0.0")
+
+
+def test_verify_catches_a_changelog_that_no_longer_matches(tmp_path):
+    paths = _released(tmp_path)
+    files = program_files()
+    files["CHANGELOG.md"] = CHANGELOG.replace(b"Port conflicts are reported.", b"Something else.")
+    artifact = build.deterministic_zip(files)
+    manifest = json.loads(paths["manifest"].read_bytes())
+    manifest["artifact"].update(size_bytes=len(artifact), sha256=build.sha256_bytes(artifact))
+    for item in manifest["files"]:
+        if item["path"] == "CHANGELOG.md":
+            item.update(size_bytes=len(files["CHANGELOG.md"]), sha256=build.sha256_bytes(files["CHANGELOG.md"]))
+    paths["artifact"].write_bytes(artifact)
+    manifest_bytes = build.canonical_json(manifest)
+    paths["manifest"].write_bytes(manifest_bytes)
+    pointer = json.loads(paths["pointer"].read_bytes())
+    pointer["manifest_sha256"] = build.sha256_bytes(manifest_bytes)
+    paths["pointer"].write_bytes(build.canonical_json(pointer))
+    with pytest.raises(verify.ReleaseCheckError, match="manifest notes differ"):
+        verify.read_release(tmp_path)
+
+
+def test_changelog_renders_from_manifests(tmp_path):
+    older = program_files(program_doc(version="0.9.0"))
+    build.write_release(older, tmp_path, package_id="example-mcp", profile="program", version="0.9.0")
+    build.write_release(program_files(), tmp_path, package_id="example-mcp", profile="program", version="1.0.0")
+    manifests = [json.loads(p.read_bytes()) for p in sorted(tmp_path.glob("stable/*/manifest.json"))]
+    text = notes.render_changelog("Example MCP changelog", manifests)
+    assert text.index("## 1.0.0 - released (2026-11-05)") < text.index("## 0.9.0")
+    assert "### Fixed\n\n- Port conflicts are reported." in text
+    assert "## 0.9.0\n\n- First trial." in text
+    assert [notes.notes_for(text, m["version"]) for m in manifests] == [m["notes"] for m in manifests]
+
+
+def test_every_program_in_the_repo_meets_the_contract_and_has_its_patch_notes():
+    root = Path(__file__).resolve().parents[1] / "tools"
+    found = sorted(root.glob("*/program.json"))
+    assert len(found) == 6
+    for path in found:
+        doc = json.loads(path.read_text(encoding="utf-8"))
+        assert program.program_issues(doc) == [], path
+        changelog = path.with_name("CHANGELOG.md").read_text(encoding="utf-8")
+        assert notes.notes_for(changelog, doc["version"])["sections"], path
 
 
 def test_zip_entries_are_fixed(tmp_path):

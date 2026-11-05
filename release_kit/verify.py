@@ -20,6 +20,8 @@ from typing import Any
 
 from import_kit.hashing import sha256_bytes, sha256_file
 from release_kit.format import POINTER_FILE, manifest_issues, pointer_issues, token
+from release_kit.format import ReleaseFormatError
+from release_kit.notes import CHANGELOG_FILE, notes_for
 from release_kit.program import PROGRAM_FILE, program_issues
 
 
@@ -61,7 +63,7 @@ def _artifact_issues(artifact_path: Path, manifest: dict[str, Any]) -> tuple[lis
     if artifact_path.stat().st_size != artifact["size_bytes"] or sha256_file(artifact_path) != artifact["sha256"]:
         return [f"artifact {artifact_path.name} does not match the manifest size and sha256"], None
     expected = {item["path"]: item for item in manifest["files"]}
-    program = None
+    program = changelog = None
     with zipfile.ZipFile(artifact_path) as archive:
         names = [info.filename for info in archive.infolist() if not info.is_dir()]
         for name in sorted(set(names) - set(expected)):
@@ -77,7 +79,17 @@ def _artifact_issues(artifact_path: Path, manifest: dict[str, Any]) -> tuple[lis
                     program = json.loads(data)
                 except ValueError as exc:
                     issues.append(f"{PROGRAM_FILE} is not JSON: {exc}")
+            elif name == CHANGELOG_FILE:
+                changelog = data.decode("utf-8", errors="replace")
+        if changelog is not None:
+            try:
+                if notes_for(changelog, manifest["version"]) != manifest.get("notes"):
+                    issues.append(f"the manifest notes differ from the {CHANGELOG_FILE} entry for {manifest['version']}")
+            except ReleaseFormatError as exc:
+                issues.append(str(exc))
         if manifest["profile"] == "program":
+            if changelog is None:
+                issues.append(f"a program release needs {CHANGELOG_FILE} at its root")
             if program is None:
                 issues.append(f"a program release needs {PROGRAM_FILE} at its root")
             else:
