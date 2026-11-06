@@ -13,7 +13,7 @@ from ..paths import GEOMETRY_DIR
 from ..duckdb_helpers import is_cloud_mode, parquet_available
 from .geometry_catalog import load_geometry_catalog
 from .geometry_storage_layout import catalog_artifact_path, global_admin0_point_path
-from .geometry_predicate_query import (
+from ..queries.points import (
     read_bbox_candidates_for_points,
     read_hash_sharded_rows,
     read_rows_by_ids,

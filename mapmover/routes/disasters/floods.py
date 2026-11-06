@@ -10,7 +10,11 @@ from mapmover.duckdb_helpers import (
     parquet_available,
     resolve_flood_events_path,
 )
-from mapmover.queries.events import select_filtered_event_rows, select_filtered_event_rows_cached
+from mapmover.queries.events import (
+    select_event_row_by_id,
+    select_filtered_event_rows,
+    select_filtered_event_rows_cached,
+)
 from mapmover.logging_analytics import logger
 from mapmover.paths import GLOBAL_DIR
 
@@ -230,8 +234,7 @@ async def get_flood_geometry(event_id: str):
             "event_id", "perimeter", "timestamp", "end_timestamp",
             "latitude", "longitude", "duration_days", "country", "severity",
         ]
-        df = pd.read_parquet(events_path, columns=columns)
-        rows = df[df["event_id"] == event_id]
+        rows = select_event_row_by_id(events_path, columns=columns, event_id=event_id)
         if rows.empty:
             return msgpack_error(f"Geometry not found for {event_id}", 404)
 

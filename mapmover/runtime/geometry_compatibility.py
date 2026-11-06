@@ -3,59 +3,22 @@
 from __future__ import annotations
 
 from functools import lru_cache
-from pathlib import Path
 from typing import Iterable
 
 import pandas as pd
 
-from ..duckdb_helpers import is_cloud_mode, parquet_columns
-from ..queries.tables import select_rows
 from ..paths import GEOMETRY_DIR
+from ..queries.geometry import read_compat_rows
 
 COMPATIBILITY_RELEASE_ID = "geoboundaries_v2_to_exact_2026"
 COMPATIBILITY_ROOT = GEOMETRY_DIR / "crosswalks" / COMPATIBILITY_RELEASE_ID
 ALIASES_PATH = COMPATIBILITY_ROOT / "aliases.parquet"
 LEGACY_AREAS_PATH = COMPATIBILITY_ROOT / "legacy_areas.parquet"
 
-# Marker for "every column the published file has". It is expanded to the
-# file's own schema (parquet_columns) before any read, so no read is unnamed.
-# Use it only where the file row itself is the response.
-FILE_SCHEMA = "*"
-
-
-def physical_columns(path: Path, columns: list[str]) -> list[str]:
-    """Return an explicit column list for ``path``.
-
-    Requested columns the file lacks are dropped; the FILE_SCHEMA marker is
-    replaced by the file's full schema. ``loc_id`` is always kept first.
-    """
-    available = sorted(parquet_columns(path))
-    if FILE_SCHEMA in columns:
-        selected = list(available)
-    else:
-        selected = [column for column in columns if column in available]
-    if "loc_id" in available and "loc_id" not in selected:
-        selected.insert(0, "loc_id")
-    return selected
-
-
-def _read_parquet(path: Path, *, columns: list[str]) -> pd.DataFrame:
-    if path.exists():
-        selected = physical_columns(path, columns)
-        if not selected:
-            return pd.DataFrame()
-        return pd.read_parquet(path, columns=selected)
-    if not is_cloud_mode():
-        return pd.DataFrame()
-    try:
-        return select_rows(path, columns=columns)
-    except Exception:
-        return pd.DataFrame()
-
 
 @lru_cache(maxsize=1)
 def compatibility_aliases() -> dict[str, str]:
-    frame = _read_parquet(ALIASES_PATH, columns=["source_loc_id", "target_loc_id"])
+    frame = read_compat_rows(ALIASES_PATH, ["source_loc_id", "target_loc_id"])
     if frame.empty:
         return {}
     return {
@@ -67,7 +30,7 @@ def compatibility_aliases() -> dict[str, str]:
 
 @lru_cache(maxsize=1)
 def retained_legacy_loc_ids() -> set[str]:
-    frame = _read_parquet(LEGACY_AREAS_PATH, columns=["loc_id"])
+    frame = read_compat_rows(LEGACY_AREAS_PATH, ["loc_id"])
     if frame.empty or "loc_id" not in frame:
         return set()
     return {
@@ -99,22 +62,7 @@ def load_legacy_geometry_rows(
     requested = sorted({str(value or "").strip().upper() for value in loc_ids if str(value or "").strip()})
     if not requested:
         return pd.DataFrame()
-    if LEGACY_AREAS_PATH.exists():
-        return pd.read_parquet(
-            LEGACY_AREAS_PATH,
-            columns=physical_columns(LEGACY_AREAS_PATH, columns),
-            filters=[("loc_id", "in", requested)],
-        )
-    if not is_cloud_mode():
-        return pd.DataFrame()
-    try:
-        return select_rows(
-            LEGACY_AREAS_PATH,
-            columns=physical_columns(LEGACY_AREAS_PATH, columns),
-            in_filters={"loc_id": requested},
-        )
-    except Exception:
-        return pd.DataFrame()
+    return read_compat_rows(LEGACY_AREAS_PATH, columns, {"loc_id": requested})
 
 
 def load_current_alias_target_rows(
@@ -132,23 +80,7 @@ def load_current_alias_target_rows(
     frames: list[pd.DataFrame] = []
     for iso3, iso_ids in grouped.items():
         path = GEOMETRY_DIR / f"{iso3}.parquet"
-        if path.exists():
-            frame = pd.read_parquet(
-                path,
-                columns=physical_columns(path, columns),
-                filters=[("loc_id", "in", iso_ids)],
-            )
-        elif is_cloud_mode():
-            try:
-                frame = select_rows(
-                    path,
-                    columns=physical_columns(path, columns),
-                    in_filters={"loc_id": iso_ids},
-                )
-            except Exception:
-                frame = pd.DataFrame()
-        else:
-            frame = pd.DataFrame()
+        frame = read_compat_rows(path, columns, {"loc_id": iso_ids})
         if frame is not None and not frame.empty:
             frames.append(frame)
     return pd.concat(frames, ignore_index=True) if frames else pd.DataFrame()

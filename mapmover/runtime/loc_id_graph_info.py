@@ -19,7 +19,7 @@ CONNECTION_LIMIT = 50
 
 def _marine_info_items(loc_ids: list[str]) -> dict[str, dict[str, Any]]:
     """Read the selected Marine release's small Reference tables by exact ID."""
-    from .geometry_predicate_query import read_rows_by_ids
+    from ..queries.points import read_rows_by_ids
     from .marine_geometry import _active_domain_paths
     from ..duckdb_helpers import parquet_available
 

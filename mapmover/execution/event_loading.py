@@ -6,6 +6,7 @@ from pathlib import Path
 
 import pandas as pd
 
+from mapmover.queries.events import select_event_rows_ordered
 from mapmover.runtime.filter_primitives import (
     partition_region_filter_codes,
     resolve_exact_id_filter_field,
@@ -130,9 +131,7 @@ def load_event_data_duckdb(
     load_iso_codes_func,
     load_usa_admin_func,
     append_duckdb_filter_clause_func,
-    path_to_uri_func,
     quote_ident_func,
-    run_df_func,
     default_event_limit: int,
     max_event_limit: int,
 ) -> tuple[pd.DataFrame, dict]:
@@ -149,7 +148,7 @@ def load_event_data_duckdb(
     loc_id_col = "loc_id" if "loc_id" in available_cols else None
 
     where_clauses = []
-    params = [path_to_uri_func(parquet_path)]
+    params = []
 
     if year_start is not None and year_end is not None:
         if time_col == "year":
@@ -226,10 +225,7 @@ def load_event_data_duckdb(
 
     # Every column becomes a GeoJSON feature property on the map, so the
     # payload is the file's column set until a display-field list exists.
-    select_columns = ", ".join(quote_ident_func(col) for col in sorted(available_cols))
-    sql = f"SELECT {select_columns} FROM read_parquet(?)"
-    if where_clauses:
-        sql += " WHERE " + " AND ".join(where_clauses)
+    select_columns = sorted(available_cols)
 
     limit = min(requested_limit or default_event_limit, max_event_limit)
     sort_col = None
@@ -247,10 +243,14 @@ def load_event_data_duckdb(
         if sig_col and sig_col in available_cols:
             sort_col = sig_col
             sort_order = "DESC"
-    if sort_col:
-        sql += f" ORDER BY {quote_ident_func(sort_col)} {sort_order} NULLS LAST"
-    sql += " LIMIT ?"
-    params.append(limit)
 
-    df = run_df_func(sql, params)
+    df = select_event_rows_ordered(
+        parquet_path,
+        columns=select_columns,
+        where_clauses=where_clauses,
+        where_params=params,
+        sort_column=sort_col,
+        sort_order=sort_order,
+        limit=limit,
+    )
     return df, metadata

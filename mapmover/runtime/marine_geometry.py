@@ -13,7 +13,7 @@ from typing import Any, Iterable, Optional
 
 import pandas as pd
 
-from ..duckdb_helpers import parquet_available, path_to_uri, quote_ident, run_df
+from ..duckdb_helpers import parquet_available
 from ..queries.tables import select_columns_from_parquet
 from ..paths import DATA_ROOT, GEOMETRY_DIR
 from contracts.mcp_surface import MARINE_JURISDICTION_FAMILIES
@@ -24,10 +24,12 @@ from .geography_reference import (
 )
 from .geometry_catalog import load_geometry_catalog
 from .geometry_storage_layout import catalog_artifact_path
-from .geometry_predicate_query import (
+from ..queries.points import (
+    read_all_rows,
     read_bbox_candidates,
     read_bbox_candidates_for_points,
     read_geojson_containment_for_points,
+    read_physical_land_wkb,
     read_rows_by_ids,
 )
 
@@ -154,7 +156,7 @@ def _physical_land_tree(path: str):
     from shapely import wkb
     from shapely.strtree import STRtree
 
-    frame = run_df("SELECT geometry FROM read_parquet(?)", [path_to_uri(Path(path))], raw_geoparquet=True)
+    frame = read_physical_land_wkb(Path(path))
     geometries = [wkb.loads(bytes(value)) for value in frame["geometry"] if value is not None]
     if not geometries:
         raise ValueError(f"Marine physical-land mask is empty: {path}")
@@ -185,9 +187,7 @@ def _read_bank(path: Path, want: Optional[set], columns: Optional[list[str]] = N
             raw_geoparquet=raw,
         )
     if raw:
-        projection = ", ".join(quote_ident(column) for column in selected_columns)
-        return run_df(f"SELECT {projection} FROM read_parquet(?)", [path_to_uri(path)],
-                      raw_geoparquet=True)
+        return read_all_rows(path, selected_columns, raw_geoparquet=True)
     return select_columns_from_parquet(path, selected_columns)
 
 

@@ -10,7 +10,7 @@ from mapmover.runtime.result_cap import apply_cap_info_to_payload
 from mapmover.runtime.retry_primitives import execute_event_retry_fallback
 from mapmover.data_loading import source_data_version
 from mapmover.execution.event_execution import _build_default_time_note
-from mapmover.runtime.geometry_compatibility import FILE_SCHEMA
+from mapmover.queries.geometry import FILE_SCHEMA
 
 
 def _source_info_entry(source_id: str, metadata: dict) -> dict:

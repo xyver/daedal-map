@@ -40,6 +40,7 @@ from mapmover.geometry_handlers import (
     resolve_points_to_locations,
 )
 from mapmover.paths import COUNTRIES_DIR
+from mapmover.queries.geometry import read_overture_divisions
 from mapmover.routes.disasters.helpers import msgpack_error, msgpack_response
 from mapmover.point_bulk_policy import point_bulk_shape_error
 from mapmover.routes.disasters.helpers import decode_request_body
@@ -239,20 +240,12 @@ async def get_overture_divisions_geojson(req: Request, admin_level: int = None, 
         return error
     try:
         import json as json_lib
-        import pandas as pd
 
         source_path = COUNTRIES_DIR / iso3 / "overture_divisions" / f"{iso3}.parquet"
         if not source_path.exists():
             return msgpack_error(f"overture_divisions not built for {iso3}", 404)
 
-        # Exactly the fields the feature properties below read.
-        df = pd.read_parquet(source_path, columns=[
-            "loc_id", "overture_name", "daedalmap_name", "admin_level",
-            "overture_subtype", "gers_division_id", "our_area_share",
-            "their_area_share", "matched", "geometry",
-        ])
-        if admin_level is not None:
-            df = df[df["admin_level"] == admin_level]
+        df = read_overture_divisions(source_path, admin_level)
 
         features = []
         for row in df.itertuples(index=False):

@@ -166,20 +166,8 @@ def resolve_flood_events_path(global_dir: Path) -> Path:
 
 def _configure_httpfs(con) -> None:
     """Configure object-storage access via httpfs on an existing connection."""
-    # Some local/dev environments cannot write to the default DuckDB home under
-    # the user profile. Point extension storage at our writable runtime cache so
-    # cloud-mode queries behave the same way in hosted and local QA.
-    from .paths import CACHE_DIR
-
-    extension_dir = CACHE_DIR / "duckdb_extensions"
-    extension_dir.mkdir(parents=True, exist_ok=True)
-    extension_dir_sql = str(extension_dir).replace("'", "''")
-    con.execute(f"SET extension_directory='{extension_dir_sql}'")
-    try:
-        con.execute("LOAD httpfs")
-    except Exception:
-        con.execute("INSTALL httpfs")
-        con.execute("LOAD httpfs")
+    # httpfs is installed with the engine at build time (Dockerfile, venv setup).
+    con.execute("LOAD httpfs")
     endpoint = _get_s3_endpoint()
     if endpoint:
         con.execute(f"SET s3_endpoint='{endpoint}'")

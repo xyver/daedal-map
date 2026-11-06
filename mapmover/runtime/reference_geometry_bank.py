@@ -20,8 +20,14 @@ from shapely.geometry import mapping, shape
 from shapely.ops import transform as transform_geometry, unary_union
 from shapely.wkb import loads as load_wkb
 
-from ..duckdb_helpers import parquet_available, parquet_columns, path_to_uri, run_df
-from ..queries.tables import select_rows
+from ..duckdb_helpers import parquet_available
+from ..queries.geometry import (
+    geoparquet_crs_declaration,
+    read_identity_versions,
+    read_shape_attributes,
+    read_shape_partition,
+    read_single_file_bank,
+)
 from ..paths import DATA_ROOT
 from .reference_graph import identities, identity_at
 from .geometry_catalog import geometry_bank_lineage
@@ -29,49 +35,19 @@ from .compact_reverse_geometry import read_compact_reverse_rows
 from .compact_edition_history import read_compact_edition_history_rows
 
 
-IDENTITY_VERSION_COLUMNS = ["loc_id", "geometry_partition", "shape_storage"]
 DIRECT_ADMIN_PARTITION_BANKS = {"dissemination_area", "dissemination_block", "deep"}
 
 
 @lru_cache(maxsize=256)
 def _geoparquet_crs(path_text: str) -> CRS | None:
-    """Return the declared primary-geometry CRS through the DuckDB read path.
-
-    Geometry-bank paths are logical DATA_ROOT paths.  In hosted mode the
-    corresponding file normally exists only in object storage, so opening the
-    logical path with PyArrow races temporary hydration or fails outright.
-    DuckDB's parquet metadata function follows the same stable local-cache or
-    S3 URI selected for the actual filtered geometry query.
-    """
+    """Return the declared primary-geometry CRS of a GeoParquet bank, or None."""
+    declared = geoparquet_crs_declaration(Path(path_text))
+    if not declared:
+        return None
     try:
-        uri = path_to_uri(Path(path_text))
-        rows = run_df(
-            "SELECT value FROM parquet_kv_metadata(?) WHERE key = ? LIMIT 1",
-            [uri, b"geo"],
-        )
-        if rows.empty:
-            return None
-        raw = rows.iloc[0]["value"]
-        payload = json.loads(bytes(raw).decode("utf-8"))
-        primary = str(payload.get("primary_column") or "geometry")
-        crs_value = (payload.get("columns") or {}).get(primary, {}).get("crs")
-        return CRS.from_user_input(crs_value) if crs_value else None
+        return CRS.from_user_input(declared)
     except Exception:
         return None
-
-
-def _parquet_geometry_type(path: Path) -> str:
-    """Return DuckDB's physical geometry-column type without a local open."""
-    try:
-        rows = run_df(
-            "SELECT duckdb_type FROM parquet_schema(?) WHERE name = ? LIMIT 1",
-            [path_to_uri(path), "geometry"],
-        )
-        if not rows.empty:
-            return str(rows.iloc[0]["duckdb_type"] or "").strip().upper()
-    except Exception:
-        pass
-    return ""
 
 
 def _safe_bank_root(value: str | None) -> Path | None:
@@ -99,69 +75,11 @@ def _safe_partition_path(bank_root: Path, value: str | None) -> Path | None:
 
 
 def _read_shape_partition(path: Path, loc_ids: list[str]) -> pd.DataFrame:
-    if not loc_ids or not parquet_available(path):
+    if not loc_ids:
         return pd.DataFrame()
-    available = parquet_columns(path)
-    if "loc_id" not in available or "geometry" not in available:
-        return pd.DataFrame()
-    ordinary = [
-        column for column in (
-            "loc_id", "name", "name_en", "name_fr", "family", "subtype",
-            "source_id", "source_release", "frame_id",
-            "frame_part_id", "valid_from", "valid_to", "validity_status",
-        ) if column in available
-    ]
-    if _geoparquet_crs(str(path.resolve())) is not None:
-        geometry_expression = 'ST_AsWKB("geometry") AS __geometry_wkb'
-    elif _parquet_geometry_type(path) in {"BLOB", "BYTEA", "VARBINARY"}:
-        geometry_expression = '"geometry" AS __geometry_wkb'
-    else:
-        geometry_expression = '"geometry"'
-    selected = ", ".join(f'"{column}"' for column in ordinary)
-    # On DuckDB 2.0 one IN list prunes geometry row groups of these sorted
-    # banks as tightly as per-ID BETWEEN predicates, without their per-ID cost.
-    unique_ids = sorted(set(loc_ids))
-    try:
-        placeholders = ", ".join("?" for _ in unique_ids)
-        return run_df(
-            f'SELECT {selected}, {geometry_expression} FROM read_parquet(?) WHERE "loc_id" IN ({placeholders})',
-            [path_to_uri(path), *unique_ids],
-            raw_geoparquet=geometry_expression.startswith('"geometry" AS'),
-        )
-    except Exception as exc:
-        if "Out of Memory" not in str(exc):
-            raise
-        # A few official Canadian partitions contain single 100MB+ geometry
-        # cells. DuckDB's guarded 512MB runtime connection can exhaust its
-        # allocation while converting an otherwise small filtered result.
-        # PyArrow applies the same loc_id predicate without weakening the
-        # caller's bank/partition boundary.
-        return pd.read_parquet(
-            path, columns=[*ordinary, "geometry"],
-            filters=[("loc_id", "in", loc_ids)],
-        )
-
-
-#: Non-geometry shape-partition columns the metadata read selects. Banks that
-#: store per-row bboxes supply them; no polygon is selected or decoded.
-SHAPE_ATTRIBUTE_COLUMNS = (
-    "loc_id", "name", "name_en", "name_fr", "family", "subtype",
-    "source_id", "source_release", "frame_id", "frame_part_id",
-    "valid_from", "valid_to", "validity_status",
-    "bbox_min_lon", "bbox_min_lat", "bbox_max_lon", "bbox_max_lat",
-)
-
-
-def _read_shape_attributes(path: Path, loc_ids: list[str]) -> pd.DataFrame:
-    """Read the non-geometry attribute columns of a shape partition for loc_ids."""
-    if not loc_ids or not parquet_available(path):
-        return pd.DataFrame()
-    available = parquet_columns(path)
-    if "loc_id" not in available or "geometry" not in available:
-        return pd.DataFrame()
-    columns = [column for column in SHAPE_ATTRIBUTE_COLUMNS if column in available]
-    rows = select_rows(path, columns=columns, in_filters={"loc_id": sorted(set(loc_ids))})
-    return rows if rows is not None else pd.DataFrame()
+    return read_shape_partition(
+        path, loc_ids, declared_crs=_geoparquet_crs(str(path.resolve())) is not None,
+    )
 
 
 def _read_single_file_bank(path: Path, loc_ids: list[str]) -> pd.DataFrame:
@@ -170,28 +88,7 @@ def _read_single_file_bank(path: Path, loc_ids: list[str]) -> pd.DataFrame:
         # Avoid DuckDB attempting to materialize a projected GeoParquet
         # extension type directly into NumPy/Pandas.
         return _read_shape_partition(path, loc_ids)
-    if not loc_ids or not parquet_available(path):
-        return pd.DataFrame()
-    available = parquet_columns(path)
-    if "loc_id" not in available or "geometry" not in available:
-        return pd.DataFrame()
-    columns = [
-        column for column in (
-            "loc_id", "name", "name_en", "name_fr", "family", "subtype",
-            "source_id", "source_release", "geometry",
-        ) if column in available
-    ]
-    try:
-        return select_rows(path, columns=columns, in_filters={"loc_id": loc_ids})
-    except Exception as exc:
-        message = str(exc)
-        if "Unsupported type" in message and "GEOMETRY" in message:
-            return _read_shape_partition(path, loc_ids)
-        if "Out of Memory" not in message:
-            raise
-        return pd.read_parquet(
-            path, columns=columns, filters=[("loc_id", "in", loc_ids)],
-        )
+    return read_single_file_bank(path, loc_ids)
 
 
 def _direct_admin_partitions(bank_root: Path, loc_ids: list[str]) -> dict[Path, list[str]]:
@@ -400,12 +297,12 @@ def _collect_graph_rows(
     def read_file_bank(path: Path, ids: list[str]) -> pd.DataFrame:
         if with_geometry:
             return _read_single_file_bank(path, ids)
-        return _read_shape_attributes(path, ids)
+        return read_shape_attributes(path, ids)
 
     def read_partition(path: Path, ids: list[str]) -> pd.DataFrame:
         if with_geometry:
             return _read_shape_partition(path, ids)
-        return _read_shape_attributes(path, ids)
+        return read_shape_attributes(path, ids)
 
     def partition_crs(path: Path) -> CRS | None:
         return _geoparquet_crs(str(path.resolve())) if with_geometry else None
@@ -431,11 +328,7 @@ def _collect_graph_rows(
             continue
         versions_path = bank_root / "identity_versions.parquet"
         record_mcp_file(versions_path)
-        version_rows = select_rows(
-            versions_path,
-            columns=IDENTITY_VERSION_COLUMNS,
-            in_filters={"loc_id": bank_ids},
-        )
+        version_rows = read_identity_versions(versions_path, bank_ids)
         if version_rows is None or version_rows.empty:
             continue
         partitions: dict[Path, list[str]] = {}

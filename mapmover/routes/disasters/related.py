@@ -15,7 +15,7 @@ from mapmover.catalog_surface import catalog_surface_scope
 from mapmover.data_loading import get_source_path, load_catalog, load_source_metadata
 from mapmover.duckdb_helpers import is_cloud_mode, parquet_available
 from mapmover.queries.tables import select_rows
-from mapmover.queries.events import select_filtered_event_rows
+from mapmover.queries.events import select_filtered_event_rows, select_named_events
 from mapmover.paths import GLOBAL_DIR
 from mapmover.runtime_config import get_runtime_config
 from mapmover.storage_mode import get_runtime_mode
@@ -1136,8 +1136,6 @@ def _search_named_event_candidates(
     pack_id: str | None = None,
     limit: int = 10,
 ) -> list[dict]:
-    import pyarrow.parquet as pq
-
     variants = _build_event_search_variants(query_text)
     if not variants:
         return []
@@ -1159,47 +1157,27 @@ def _search_named_event_candidates(
             [primary_id_field, *name_fields, overrides.get("country_field"), "year", "timestamp"]
         ))
         requested_columns = [column for column in requested_columns if column]
-        columns = requested_columns
+
+        matches = pd.DataFrame()
         try:
-            available_columns = set(pq.read_schema(parquet_path).names)
-            columns = [column for column in requested_columns if column in available_columns]
-        except Exception:
-            columns = requested_columns
-        try:
-            df = pd.read_parquet(parquet_path, columns=columns)
+            for variant in variants:
+                variant_tokens = [token for token in variant.split() if token]
+                if not variant_tokens:
+                    continue
+                matches = select_named_events(
+                    parquet_path,
+                    columns=requested_columns,
+                    name_fields=name_fields,
+                    tokens=variant_tokens,
+                    limit=limit,
+                )
+                if not matches.empty:
+                    break
         except Exception as exc:
             logger.warning("Named event search failed for %s: %s", candidate.get("source_id"), exc)
             continue
-        if df.empty:
+        if matches.empty:
             continue
-
-        best_mask = None
-        for variant in variants:
-            variant_tokens = [token for token in variant.split() if token]
-            if not variant_tokens:
-                continue
-            current_mask = pd.Series(False, index=df.index)
-            for field in name_fields:
-                if field not in df.columns:
-                    continue
-                normalized_series = (
-                    df[field]
-                    .fillna("")
-                    .astype(str)
-                    .map(_normalize_event_search_text)
-                )
-                field_mask = normalized_series.apply(lambda text: all(token in text for token in variant_tokens))
-                current_mask = current_mask | field_mask
-            if bool(current_mask.any()):
-                best_mask = current_mask
-                break
-        if best_mask is None:
-            continue
-
-        matches = df.loc[best_mask].copy()
-        sort_columns = [column for column in ("timestamp", "year") if column in matches.columns]
-        if sort_columns:
-            matches = matches.sort_values(by=sort_columns, ascending=False, na_position="last")
 
         for _, row in matches.head(limit).iterrows():
             event_id = str(row.get(primary_id_field) or "").strip()

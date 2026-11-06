@@ -15,11 +15,9 @@ from io import BytesIO
 from pathlib import Path
 from typing import Any
 
-import pandas as pd
-import pyarrow.parquet as pq
-
-from .duckdb_helpers import is_cloud_mode, parquet_columns, path_to_uri, run_df
+from .duckdb_helpers import is_cloud_mode
 from .paths import COUNTRIES_DIR, COUNTRY_GEOMETRY_DIR, DATA_ROOT, GEOMETRY_DIR
+from .queries.geometry import parquet_accessible, read_admin0_source, read_world_factbook
 from .runtime.explainer_response import build_explainer_response, looks_like_explainer_question
 from .runtime.geometry_storage_layout import (
     global_admin0_display_path_from_geometry_root,
@@ -138,17 +136,6 @@ def resolve_artifact_read(local_path: Path) -> str:
     if is_cloud_mode():
         return READ_REMOTE
     return READ_UNAVAILABLE
-
-
-def _parquet_accessible(path: Path) -> bool:
-    """Returns True if a parquet file exists locally or is accessible via S3/DuckDB."""
-    if not is_cloud_mode():
-        return path.exists()
-    try:
-        cols = parquet_columns(path)
-        return bool(cols)
-    except Exception:
-        return False
 
 
 def load_reference_json(relative_path: str | Path) -> Any:
@@ -301,7 +288,7 @@ def load_global_countries_frame():
     try:
         source, label = _admin0_exact_source()
         if source is not None:
-            frame = _read_all_columns(source)
+            frame = read_admin0_source(source)
             if "geometry" not in frame.columns and "geometry_wkb" in frame.columns:
                 frame = frame.rename(columns={"geometry_wkb": "geometry"})
                 frame["parent_id"] = "WORLD"
@@ -332,7 +319,7 @@ def load_global_country_names():
     try:
         source, label = _admin0_exact_source()
         if source is not None:
-            frame = pd.read_parquet(source, columns=["loc_id", "name"])
+            frame = read_admin0_source(source, only=["loc_id", "name"])
             _GLOBAL_COUNTRY_NAMES_CACHE = frame
             logger.info("Loaded %d country names from %s", len(frame), label)
             return frame
@@ -368,10 +355,7 @@ def load_global_country_display_metadata():
     try:
         source, label = _admin0_display_source()
         if source is not None:
-            columns = [name for name in pq.read_schema(source).names if name != "geometry"]
-            if hasattr(source, "seek"):
-                source.seek(0)
-            _GLOBAL_COUNTRY_DISPLAY_METADATA_CACHE = pd.read_parquet(source, columns=columns)
+            _GLOBAL_COUNTRY_DISPLAY_METADATA_CACHE = read_admin0_source(source, exclude=("geometry",))
             logger.info(
                 "Loaded %d Admin0 Display metadata rows from %s",
                 len(_GLOBAL_COUNTRY_DISPLAY_METADATA_CACHE), label,
@@ -393,31 +377,10 @@ def load_global_country_display_geometry(loc_ids=None):
         source, _label = _admin0_display_source()
         if source is None:
             return None
-        filters = None
-        if loc_ids is not None:
-            filters = [("loc_id", "in", sorted({str(item) for item in loc_ids}))]
-        return pd.read_parquet(source, columns=["loc_id", "geometry"], filters=filters)
+        return read_admin0_source(source, only=["loc_id", "geometry"], loc_ids=loc_ids)
     except Exception as e:
         logger.warning("Failed to load Admin0 Display geometry: %s", e)
         return None
-
-
-#: The only factbook fields read repo-wide (geometry_handlers location info).
-_FACTBOOK_COLUMNS = ("loc_id", "capital_name", "area_total_sq_km", "coastline_km")
-
-
-def _read_all_columns(source) -> pd.DataFrame:
-    """Read a parquet source naming every schema column explicitly.
-
-    The remaining whole-frame Admin0 caches serve consumers that need every
-    column, so the whole schema is named explicitly.
-    """
-    if hasattr(source, "seek"):
-        source.seek(0)
-    columns = list(pq.read_schema(source).names)
-    if hasattr(source, "seek"):
-        source.seek(0)
-    return pd.read_parquet(source, columns=columns)
 
 
 def load_world_factbook_static_frame():
@@ -427,24 +390,12 @@ def load_world_factbook_static_frame():
         return _WORLD_FACTBOOK_STATIC_CACHE
 
     factbook_file = DATA_ROOT / "global" / "world_factbook_static" / "all_countries.parquet"
-    if not _parquet_accessible(factbook_file):
+    if not parquet_accessible(factbook_file):
         logger.warning("world_factbook_static parquet not accessible at %s", factbook_file)
         return None
 
     try:
-        if is_cloud_mode():
-            factbook_columns = [
-                name for name in _FACTBOOK_COLUMNS if name in parquet_columns(factbook_file)
-            ]
-            _WORLD_FACTBOOK_STATIC_CACHE = run_df(
-                f"SELECT {', '.join(factbook_columns)} FROM read_parquet(?)",
-                [path_to_uri(factbook_file)],
-            )
-        else:
-            available = set(pq.read_schema(factbook_file).names)
-            _WORLD_FACTBOOK_STATIC_CACHE = pd.read_parquet(
-                factbook_file, columns=[name for name in _FACTBOOK_COLUMNS if name in available],
-            )
+        _WORLD_FACTBOOK_STATIC_CACHE = read_world_factbook(factbook_file)
         logger.info("Loaded %d rows from world_factbook_static", len(_WORLD_FACTBOOK_STATIC_CACHE))
         return _WORLD_FACTBOOK_STATIC_CACHE
     except Exception as e:

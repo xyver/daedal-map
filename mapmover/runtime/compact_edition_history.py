@@ -7,15 +7,19 @@ import json
 from pathlib import Path
 
 import pandas as pd
-import pyarrow.parquet as pq
 import zstandard as zstd
 
 from import_kit.hashing import sha256_file
-from ..queries.tables import select_rows
+from ..queries.geometry import (
+    parquet_row_count,
+    read_compact_baseline_shapes,
+    read_compact_edition_index,
+    read_compact_patch_links,
+    read_compact_patch_payloads,
+)
 from ..paths import DATA_ROOT
 
 DICT_LIMIT = 128 * 1024
-INDEX_COLUMNS = ["loc_id", "geometry_hash", "source_id", "source_release"]
 
 
 def _contained(root: Path, relative: str) -> Path:
@@ -74,10 +78,7 @@ def read_compact_edition_history_rows(bank_root: Path, loc_ids: list[str]) -> pd
             not years or manifest["latest_year"] != years[-1] or year not in years):
         raise ValueError(f"invalid compact history edition: {year!r}")
     _pinned_object(object_root, manifest["editions"][str(year)]["metadata"])
-    index = select_rows(
-        bank_root / "shapes/edition_index.parquet", columns=INDEX_COLUMNS,
-        in_filters={"loc_id": loc_ids},
-    )
+    index = read_compact_edition_index(bank_root / "shapes/edition_index.parquet", loc_ids)
     if index.empty:
         return pd.DataFrame(columns=["loc_id", "source_id", "source_release", "geometry"])
     if index["loc_id"].duplicated().any():
@@ -93,7 +94,7 @@ def read_compact_edition_history_rows(bank_root: Path, loc_ids: list[str]) -> pd
         if older < year:
             break
         path = _pinned_object(object_root, step["patches"])
-        if pq.ParquetFile(path).metadata.num_rows != step["patch_count"]:
+        if parquet_row_count(path) != step["patch_count"]:
             raise ValueError("compact history patch count drift")
         traversed.append(path)
 
@@ -102,29 +103,20 @@ def read_compact_edition_history_rows(bank_root: Path, loc_ids: list[str]) -> pd
     # would make the runtime grow with the whole country's history.
     required = set(index["geometry_hash"])
     for path in reversed(traversed):
-        links = select_rows(
-            path, columns=["old_geometry_hash", "newer_geometry_hash", "codec"],
-            in_filters={"old_geometry_hash": required},
-        )
+        links = read_compact_patch_links(path, required)
         for row in links.to_dict("records"):
             if row["codec"] == "zstd-newer-dictionary":
                 required.add(row["newer_geometry_hash"])
     baseline_path = _pinned_object(object_root, manifest["baseline"])
     objects: dict[str, bytes] = {}
-    baseline = select_rows(
-        baseline_path, columns=["geometry_hash", "geometry"],
-        in_filters={"geometry_hash": required},
-    )
+    baseline = read_compact_baseline_shapes(baseline_path, required)
     for row in baseline.to_dict("records"):
         digest, wkb = row["geometry_hash"], row["geometry"]
         if digest in objects or hashlib.sha256(wkb).hexdigest() != digest:
             raise ValueError(f"invalid compact history baseline shape: {digest}")
         objects[digest] = wkb
     for path in traversed:
-        patches = select_rows(
-            path, columns=["old_geometry_hash", "newer_geometry_hash", "codec", "payload"],
-            in_filters={"old_geometry_hash": required},
-        )
+        patches = read_compact_patch_payloads(path, required)
         for row in patches.to_dict("records"):
             digest = row["old_geometry_hash"]
             if digest in objects:

@@ -31,23 +31,8 @@ def ensure_year_column(df):
     return df
 
 
-def filter_by_proximity(df, lat: float, lon: float, radius_km: float, lat_col: str = "latitude", lon_col: str = "longitude"):
-    """Filter DataFrame to rows within radius_km of a point."""
-    import numpy as np
-
-    lat_range = radius_km / 111.0
-    lon_range = radius_km / (111.0 * max(0.01, np.cos(np.radians(lat))))
-
-    return df[
-        (df[lat_col] >= lat - lat_range)
-        & (df[lat_col] <= lat + lat_range)
-        & (df[lon_col] >= lon - lon_range)
-        & (df[lon_col] <= lon + lon_range)
-    ]
-
-
-def filter_by_time_window(df, timestamp: str, days_before: int, days_after: int, time_col: str = "timestamp"):
-    """Filter DataFrame to rows within a time window around a timestamp."""
+def nearby_time_window(timestamp: str, days_before: int, days_after: int):
+    """Naive-UTC (start, end) window text around timestamp, or None when it cannot be parsed."""
     import pandas as pd
     from datetime import timedelta
 
@@ -55,17 +40,13 @@ def filter_by_time_window(df, timestamp: str, days_before: int, days_after: int,
         event_time = pd.to_datetime(timestamp)
         if event_time.tzinfo is not None:
             event_time = event_time.tz_convert("UTC").tz_localize(None)
-
-        start_time = event_time - timedelta(days=days_before)
-        end_time = event_time + timedelta(days=days_after)
-
-        df[time_col] = pd.to_datetime(df[time_col], errors="coerce")
-        if df[time_col].dt.tz is not None:
-            df[time_col] = df[time_col].dt.tz_convert("UTC").dt.tz_localize(None)
-
-        return df[(df[time_col] >= start_time) & (df[time_col] <= end_time)]
+        fmt = "%Y-%m-%d %H:%M:%S.%f"
+        return (
+            (event_time - timedelta(days=days_before)).strftime(fmt),
+            (event_time + timedelta(days=days_after)).strftime(fmt),
+        )
     except Exception:
-        return df
+        return None
 
 
 def filter_by_time_range(df, start: str = None, end: str = None, time_col: str = "timestamp"):

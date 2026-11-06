@@ -1,5 +1,6 @@
 """Volcano and eruption disaster endpoints."""
 
+import numpy as np
 from fastapi import APIRouter
 import pandas as pd
 
@@ -11,16 +12,18 @@ from mapmover.duckdb_helpers import (
     is_default_preload_range,
     make_preload_cache_key,
 )
-from mapmover.queries.events import select_filtered_event_rows, select_filtered_event_rows_cached
+from mapmover.queries.events import (
+    select_filtered_event_rows,
+    select_filtered_event_rows_cached,
+    select_volcanoes_in_box,
+)
 from mapmover.logging_analytics import logger
 from mapmover.paths import GLOBAL_DIR
 
 from .helpers import (
     DISPLAY_LIFECYCLE_FIELDS,
     build_geojson_features,
-    ensure_year_column,
-    filter_by_proximity,
-    filter_by_time_window,
+    nearby_time_window,
     msgpack_error,
     msgpack_response,
     safe_bool,
@@ -173,24 +176,25 @@ async def get_nearby_volcanoes(
         if not parquet_available(eruptions_path):
             return msgpack_error("Volcano data not available", 404)
 
+        lat_range = radius_km / 111.0
+        lon_range = radius_km / (111.0 * max(0.01, float(np.cos(np.radians(lat)))))
+        window_start = window_end = None
         if timestamp:
-            df = select_filtered_event_rows(eruptions_path, columns=VOLCANO_EVENT_COLUMNS, start=timestamp)
-        elif year:
-            df = select_filtered_event_rows(eruptions_path, columns=VOLCANO_EVENT_COLUMNS, year=year)
-        else:
-            df = select_filtered_event_rows(eruptions_path, columns=VOLCANO_EVENT_COLUMNS)
-        df = filter_by_proximity(df, lat, lon, radius_km)
-
-        if timestamp:
-            df = filter_by_time_window(df, timestamp, days_before, 0)
-        elif year:
-            df = ensure_year_column(df)
-            df = df[df["year"] == year]
-
-        if min_vei is not None:
-            vei_col = "vei" if "vei" in df.columns else "VEI"
-            if vei_col in df.columns:
-                df = df[df[vei_col] >= min_vei]
+            window = nearby_time_window(timestamp, days_before, 0)
+            if window is not None:
+                window_start, window_end = window
+        df = select_volcanoes_in_box(
+            eruptions_path,
+            columns=VOLCANO_EVENT_COLUMNS,
+            lat_min=lat - lat_range,
+            lat_max=lat + lat_range,
+            lon_min=lon - lon_range,
+            lon_max=lon + lon_range,
+            window_start=window_start,
+            window_end=window_end,
+            year=None if timestamp else (year or None),
+            min_vei=min_vei,
+        )
 
         if len(df) == 0:
             return msgpack_response(

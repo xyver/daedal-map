@@ -24,6 +24,7 @@ from rapidfuzz import fuzz, process
 
 from .foundation_helpers import load_global_country_names, load_reference_json
 from .paths import GEOMETRY_DIR
+from .queries.tables import select_rows
 
 
 class NameStandardizer:
@@ -449,14 +450,11 @@ class NameStandardizer:
                 return None
 
             try:
-                columns = ["loc_id", "name", "admin_level"]
-                # Name resolution should prefer the local geometry spine directly.
-                # Falling through cloud DuckDB here makes deterministic resolver QA
-                # brittle and can fail even when the local geometry bank is healthy.
-                df = pd.read_parquet(parquet_file, columns=columns)
-
-                if admin_level is not None:
-                    df = df[df["admin_level"] == admin_level]
+                df = select_rows(
+                    parquet_file,
+                    columns=["loc_id", "name", "admin_level"],
+                    exact_filters={"admin_level": admin_level},
+                )
 
                 df["name_key"] = df["name"].astype(str).map(self._normalize_lookup_text)
                 df = df[df["name_key"] != ""]

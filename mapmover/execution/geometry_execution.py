@@ -1,5 +1,4 @@
 import logging
-import pandas as pd
 
 
 def execute_geometry_overlay_impl(
@@ -37,8 +36,6 @@ def execute_geometry_overlay_impl(
         # Overlay source is whatever the catalog published; its schema is the response.
         columns = parquet_columns_func(parquet_path) or ["loc_id", "name", "geometry", "parent_id"]
         df = select_columns_from_parquet_func(parquet_path, columns)
-        if df.empty:
-            df = pd.read_parquet(parquet_path, columns=columns)
         logger.info(f"Loaded {len(df)} features from {parquet_path}")
 
         if filter_loc_ids and len(filter_loc_ids) > 0 and "parent_id" in df.columns:

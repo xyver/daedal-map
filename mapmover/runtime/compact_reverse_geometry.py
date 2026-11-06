@@ -15,7 +15,12 @@ from pathlib import Path
 import pandas as pd
 import zstandard as zstd
 
-from ..queries.tables import select_rows
+from ..queries.geometry import (
+    read_compact_object,
+    read_compact_reverse_index,
+    read_compact_reverse_patches,
+    read_compact_runtime_override,
+)
 from ..paths import DATA_ROOT
 
 DICT_LIMIT = 128 * 1024
@@ -49,17 +54,6 @@ def _paths(bank_root: Path) -> tuple[Path, Path, dict[str, dict]]:
     return source, codec, overrides
 
 
-def _one(path: Path, *, columns: list[str], filters: dict,
-         raw_geoparquet: bool = False) -> dict | None:
-    frame = select_rows(path, columns=columns, exact_filters=filters, limit=2,
-                        raw_geoparquet=raw_geoparquet)
-    if frame.empty:
-        return None
-    if len(frame) != 1:
-        raise ValueError(f"ambiguous compact geometry row: {path.name}/{filters}")
-    return frame.iloc[0].to_dict()
-
-
 def _bytes(value: object) -> bytes | None:
     if value is None or value is pd.NA:
         return None
@@ -73,16 +67,11 @@ def _object(digest: str, baseline: Path, patches: Path,
     if digest in visiting:
         raise ValueError(f"cyclic reverse geometry dependency: {digest}")
     visiting.add(digest)
-    baseline_row = _one(baseline, columns=["geometry_hash", "geometry"],
-                        filters={"geometry_hash": digest})
+    baseline_row = read_compact_object(baseline, digest)
     if baseline_row is not None:
         result = _bytes(baseline_row["geometry"])
     else:
-        matches = select_rows(
-            patches,
-            columns=["old_geometry_hash", "newer_geometry_hash", "codec", "payload"],
-            exact_filters={"old_geometry_hash": digest},
-        )
+        matches = read_compact_reverse_patches(patches, digest)
         if matches.empty:
             raise ValueError(f"compact WKB hash has no object or patch: {digest}")
         payloads = [row for row in matches.to_dict("records")
@@ -119,12 +108,7 @@ def read_compact_reverse_rows(bank_root: Path, loc_ids: list[str]) -> pd.DataFra
     if not loc_ids:
         return pd.DataFrame()
     _source, codec, overrides = _paths(bank_root)
-    index = select_rows(
-        bank_root / "shapes/edition_index.parquet",
-        columns=["loc_id", "year", "admin_level", "source_code",
-                 "geometry_hash", "source_release_id"],
-        in_filters={"loc_id": loc_ids},
-    )
+    index = read_compact_reverse_index(bank_root / "shapes/edition_index.parquet", loc_ids)
     if index.empty:
         return pd.DataFrame()
     baseline = codec / "current_geometry_objects.parquet"
@@ -139,11 +123,9 @@ def read_compact_reverse_rows(bank_root: Path, loc_ids: list[str]) -> pd.DataFra
             if override["source_geometry_hash"] != digest:
                 raise ValueError(f"runtime override source hash drift: {row['loc_id']}")
             override_path = _inside_data_root(override["path"])
-            override_row = _one(override_path,
-                                columns=["source_code", "year", "source_geometry_hash",
-                                         "runtime_geometry_hash", "geometry"],
-                                filters={"source_code": row["source_code"], "year": row["year"]},
-                                raw_geoparquet=True)
+            override_row = read_compact_runtime_override(
+                override_path, row["source_code"], row["year"],
+            )
             if override_row is None or override_row["source_geometry_hash"] != digest:
                 raise ValueError(f"runtime override row missing: {row['loc_id']}")
             geometry = _bytes(override_row["geometry"])

@@ -8,7 +8,7 @@ from mapmover.runtime.filter_primitives import (
     resolve_exact_id_filter_field,
 )
 from mapmover.data_loading import source_data_version
-from mapmover.runtime.geometry_compatibility import FILE_SCHEMA
+from mapmover.queries.geometry import FILE_SCHEMA
 
 
 def _format_event_timestamp_utc(value) -> str:

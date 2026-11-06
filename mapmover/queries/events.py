@@ -25,6 +25,14 @@ logger = logging.getLogger(__name__)
 _MISSING_TIME_FILTER_WARNING_KEYS: set[tuple[str, tuple[str, ...]]] = set()
 
 
+def _utc_frame(frame: pd.DataFrame) -> pd.DataFrame:
+    """DuckDB hands back timestamptz in the session zone; the route contract is UTC."""
+    for col in frame.columns:
+        if isinstance(frame[col].dtype, pd.DatetimeTZDtype):
+            frame[col] = frame[col].dt.tz_convert("UTC")
+    return frame
+
+
 def select_filtered_event_rows(
     parquet_path: Path,
     *,
@@ -520,12 +528,7 @@ def select_earthquakes_in_box(
 
     selected = list(dict.fromkeys(str(col) for col in columns if str(col) in available_cols))
     sql = f"SELECT {', '.join(quote_ident(col) for col in selected)} FROM read_parquet(?) WHERE " + " AND ".join(where)
-    frame = run_df(sql, params)
-    # DuckDB hands back timestamptz in the session zone; the route contract is UTC.
-    for col in frame.columns:
-        if isinstance(frame[col].dtype, pd.DatetimeTZDtype):
-            frame[col] = frame[col].dt.tz_convert("UTC")
-    return frame
+    return _utc_frame(run_df(sql, params))
 
 
 def select_nws_playback_years(parquet_path: Path) -> list[int]:
@@ -564,3 +567,151 @@ def select_nws_events_overlapping(
 def select_nws_events_active_at(parquet_path: Path, *, columns: Iterable[str], moment: str) -> pd.DataFrame:
     """Events with start_time <= moment and end_time > moment; ISO UTC text moment."""
     return _select_nws_events(parquet_path, columns, "start_time <= ? AND end_time > ?", [moment, moment])
+
+
+def select_volcanoes_in_box(
+    parquet_path: Path,
+    *,
+    columns: Iterable[str],
+    lat_min: float,
+    lat_max: float,
+    lon_min: float,
+    lon_max: float,
+    window_start: str | None = None,
+    window_end: str | None = None,
+    year: int | None = None,
+    min_vei: int | None = None,
+) -> pd.DataFrame:
+    """Volcano eruptions inside a lat/lon box, with an optional time window or year and VEI floor.
+
+    window_start/window_end are naive UTC 'YYYY-MM-DD HH:MM:SS[.ffffff]' strings
+    and take precedence over year. The VEI floor reads "vei" or "VEI", whichever
+    the file carries.
+    """
+    if not parquet_available(parquet_path):
+        return pd.DataFrame()
+    available_cols = parquet_columns(parquet_path)
+    where = [
+        '"latitude" >= ?', '"latitude" <= ?', '"longitude" >= ?', '"longitude" <= ?',
+    ]
+    params: list = [path_to_uri(parquet_path), lat_min, lat_max, lon_min, lon_max]
+    if window_start is not None and window_end is not None:
+        where.append('"timestamp" >= CAST(? AS TIMESTAMP)')
+        params.append(window_start)
+        where.append('"timestamp" <= CAST(? AS TIMESTAMP)')
+        params.append(window_end)
+    elif year is not None:
+        if "year" in available_cols:
+            where.append('"year" = ?')
+        else:
+            where.append('year(CAST("timestamp" AS TIMESTAMP)) = ?')
+        params.append(year)
+    if min_vei is not None:
+        vei_col = "vei" if "vei" in available_cols else ("VEI" if "VEI" in available_cols else None)
+        if vei_col:
+            where.append(f"{quote_ident(vei_col)} >= ?")
+            params.append(min_vei)
+
+    selected = list(dict.fromkeys(str(col) for col in columns if str(col) in available_cols))
+    sql = f"SELECT {', '.join(quote_ident(col) for col in selected)} FROM read_parquet(?) WHERE " + " AND ".join(where)
+    return run_df(sql, params)
+
+
+def select_event_rows_ordered(
+    parquet_path: Path,
+    *,
+    columns: Iterable[str],
+    where_clauses: list[str],
+    where_params: list,
+    sort_column: str | None,
+    sort_order: str,
+    limit: int,
+) -> pd.DataFrame:
+    """Event rows under prebuilt WHERE clauses, sorted descending/ascending with NULLs last, capped by limit.
+
+    where_clauses carry only quoted identifiers and ? placeholders; where_params
+    are their values in order. The caller guarantees sort_column is a file column.
+    """
+    select_columns = ", ".join(quote_ident(col) for col in columns)
+    sql = f"SELECT {select_columns} FROM read_parquet(?)"
+    if where_clauses:
+        sql += " WHERE " + " AND ".join(where_clauses)
+    if sort_column:
+        order = "ASC" if str(sort_order).upper() == "ASC" else "DESC"
+        sql += f" ORDER BY {quote_ident(sort_column)} {order} NULLS LAST"
+    sql += " LIMIT ?"
+    return run_df(sql, [path_to_uri(parquet_path), *where_params, limit])
+
+
+def select_event_row_by_id(
+    parquet_path: Path,
+    *,
+    columns: Iterable[str],
+    event_id: str,
+    id_column: str = "event_id",
+) -> pd.DataFrame:
+    """The first file-order row whose id column equals event_id, or an empty frame."""
+    if not parquet_available(parquet_path):
+        return pd.DataFrame()
+    available_cols = parquet_columns(parquet_path)
+    selected = list(dict.fromkeys(str(col) for col in columns if str(col) in available_cols))
+    if not selected or id_column not in available_cols:
+        return pd.DataFrame()
+    sql = (
+        f"SELECT {', '.join(quote_ident(col) for col in selected)} "
+        f"FROM read_parquet(?, file_row_number = true) "
+        f"WHERE {quote_ident(id_column)} = ? "
+        "ORDER BY file_row_number LIMIT 1"
+    )
+    return _utc_frame(run_df(sql, [path_to_uri(parquet_path), event_id]))
+
+
+_EVENT_SEARCH_NORMALIZE_SQL = (
+    "trim(regexp_replace(regexp_replace(regexp_replace(regexp_replace("
+    "lower(trim(COALESCE(CAST({col} AS VARCHAR), ''))), "
+    r"'[^\p{{L}}\p{{N}}_\s-]', ' ', 'g'), "
+    r"'\bmount\b', 'mt', 'g'), "
+    r"'\bsaint\b', 'st', 'g'), "
+    r"'\s+', ' ', 'g'))"
+)
+
+
+def select_named_events(
+    parquet_path: Path,
+    *,
+    columns: Iterable[str],
+    name_fields: Iterable[str],
+    tokens: Iterable[str],
+    limit: int,
+) -> pd.DataFrame:
+    """Events where some name field contains every token, newest first, capped by limit.
+
+    Name fields are normalized the way the search variants are (lowercase,
+    punctuation to spaces, mount to mt, saint to st, whitespace collapsed)
+    before the substring test. Ties keep file order.
+    """
+    tokens = [token for token in tokens if token]
+    if not tokens or not parquet_available(parquet_path):
+        return pd.DataFrame()
+    available_cols = parquet_columns(parquet_path)
+    fields = [field for field in name_fields if field in available_cols]
+    selected = list(dict.fromkeys(str(col) for col in columns if str(col) in available_cols))
+    if not fields or not selected:
+        return pd.DataFrame()
+
+    field_tests: list[str] = []
+    params: list = [path_to_uri(parquet_path)]
+    for field in fields:
+        normalized = _EVENT_SEARCH_NORMALIZE_SQL.format(col=quote_ident(field))
+        field_tests.append("(" + " AND ".join(f"strpos({normalized}, ?) > 0" for _ in tokens) + ")")
+        params.extend(tokens)
+    sort_cols = [f"{quote_ident(col)} DESC NULLS LAST" for col in ("timestamp", "year") if col in available_cols]
+    sort_cols.append("file_row_number")
+    sql = (
+        f"SELECT {', '.join(quote_ident(col) for col in selected)} "
+        "FROM read_parquet(?, file_row_number = true) "
+        f"WHERE {' OR '.join(field_tests)} "
+        f"ORDER BY {', '.join(sort_cols)} LIMIT ?"
+    )
+    params.append(limit)
+    return _utc_frame(run_df(sql, params))

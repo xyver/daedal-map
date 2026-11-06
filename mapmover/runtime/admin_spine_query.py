@@ -5,39 +5,23 @@ from __future__ import annotations
 from pathlib import Path
 from typing import Any
 from functools import lru_cache
-import os
 import threading
 import time
-from urllib.parse import urlparse
 
-import pyarrow.fs as arrow_fs
-import pyarrow.parquet as arrow_parquet
 from shapely import from_wkb
 from shapely.geometry import Point
 import pandas as pd
 
-from ..duckdb_helpers import is_cloud_mode, lease_query_connection, path_to_uri
+from ..duckdb_helpers import is_cloud_mode, lease_query_connection
 from ..paths import COUNTRY_GEOMETRY_DIR, DATA_ROOT
+from ..queries import points as point_queries
 from .geometry_catalog import load_geometry_catalog
 from .geometry_storage_layout import country_admin_spine_root
-from .published_artifacts import artifact_ref, read_artifact_json
+from .published_artifacts import read_artifact_json
 from .geometry_spine import geometry_spine_index_for_frame
 
 
-META_COLUMNS = """
-loc_id, parent_id, admin_level, name,
-admin_0_loc_id, admin_1_loc_id, admin_2_loc_id, admin_3_loc_id,
-admin_4_loc_id, admin_5_loc_id, admin_6_loc_id,
-bbox_min_lon, bbox_min_lat, bbox_max_lon, bbox_max_lat
-"""
-META_COLUMN_NAMES = [part.strip() for part in META_COLUMNS.replace("\n", " ").split(",")]
-# The shallow identity cache serves only loc_id and admin_level lookups.
-IDENTITY_CACHE_COLUMNS = "loc_id, admin_level"
-# Descendant pages feed _row_summary, which reads identity, parent, and bbox only.
-DESCENDANT_PAGE_COLUMNS = (
-    "loc_id, parent_id, admin_level, name, "
-    "bbox_min_lon, bbox_min_lat, bbox_max_lon, bbox_max_lat"
-)
+META_COLUMN_NAMES = list(point_queries.SPINE_META_COLUMNS)
 ROUTE_INDEX_NAME = "loc_id_routes.parquet"
 _SHALLOW_IDENTITY_CACHE: dict[tuple[str, int], pd.DataFrame] = {}
 _SHALLOW_IDENTITY_CACHE_LOCK = threading.Lock()
@@ -109,11 +93,9 @@ def prewarm_shallow_identity_index(iso3: str, maximum_level: int = 2) -> int:
         return 0
     connection = lease_query_connection()
     try:
-        frame = connection.execute(
-            f"SELECT {IDENTITY_CACHE_COLUMNS} FROM read_parquet(?) "
-            "WHERE admin_level <= ? ORDER BY admin_level, loc_id",
-            [path_to_uri(layout_root(country) / "admin_0_3.parquet"), level],
-        ).fetchdf()
+        frame = point_queries.read_spine_identity_slice(
+            connection, layout_root(country) / "admin_0_3.parquet", level,
+        )
     finally:
         connection.close()
     if frame.empty:
@@ -192,31 +174,7 @@ def _published_layout_manifest_available(iso3: str, relative_path: str) -> bool:
     )
 
 
-def _metadata_with_geometry(connection, path: Path, lon: float, lat: float,
-                            admin3: str = "", minimum_level: int = 0) -> list[tuple]:
-    """Return bbox candidates and their shapes in one object-store read.
-
-    The old resolver queried a file once for metadata and then reopened the
-    same file to fetch WKB for those candidate IDs.  On an unsorted remote
-    shard the second ``loc_id IN`` query can scan nearly every row group again.
-    Keep the bbox/owner predicate and exact Shapely test, but project WKB in
-    this same read so the candidate scan is not duplicated.
-    """
-    owner_clause = "" if not admin3 else " AND admin_3_loc_id = ?"
-    parameters: list[Any] = [path_to_uri(path), lon, lon, lat, lat, minimum_level]
-    if admin3:
-        parameters.append(admin3)
-    return connection.execute(f"""
-        SELECT {META_COLUMNS}, ST_AsWKB(geometry) AS geometry_wkb
-        FROM read_parquet(?)
-        WHERE bbox_max_lon >= ? AND bbox_min_lon <= ?
-          AND bbox_max_lat >= ? AND bbox_min_lat <= ?
-          AND admin_level >= ? {owner_clause}
-        ORDER BY admin_level, loc_id
-    """, parameters).fetchall()
-
-
-def _metadata_with_geometry_bbox(
+def _candidates_for_points(
     connection,
     path: Path,
     points: list[dict[str, Any]],
@@ -242,45 +200,18 @@ def _metadata_with_geometry_bbox(
         (float(point["lon"]), float(point["lat"])) for point in points
     ))
     multiple = len(unique_points) > 1
-    parameters: list[Any] = (
-        [coordinate for point in unique_points for coordinate in point]
-        if multiple else []
-    )
-    uri = path_to_uri(path)
-    parameters.append(uri)
-    clauses = []
-    if maximum_level is not None:
-        clauses.append("admin_level <= ?")
-        parameters.append(int(maximum_level))
-    clauses.append("admin_level >= ?")
-    parameters.append(int(minimum_level))
-    if admin3:
-        clauses.append("admin_3_loc_id = ?")
-        parameters.append(admin3)
-    clauses.extend([
-        "bbox_min_lon <= ?", "bbox_max_lon >= ?",
-        "bbox_min_lat <= ?", "bbox_max_lat >= ?",
-    ])
+    started = time.perf_counter()
     if multiple:
-        lons, lats = zip(*unique_points)
-        parameters.extend([max(lons), min(lons), max(lats), min(lats)])
-        point_values = ", ".join("(?, ?)" for _ in unique_points)
-        sql = (
-            f"WITH input_points(point_lon, point_lat) AS (VALUES {point_values}) "
-            f"SELECT DISTINCT {META_COLUMNS} FROM read_parquet(?) AS regions "
-            "JOIN input_points ON bbox_min_lon <= point_lon AND bbox_max_lon >= point_lon "
-            "AND bbox_min_lat <= point_lat AND bbox_max_lat >= point_lat "
-            f"WHERE {' AND '.join(clauses)} ORDER BY admin_level, loc_id"
+        metadata = point_queries.read_spine_candidates_for_points(
+            connection, path, unique_points,
+            maximum_level=maximum_level, minimum_level=minimum_level, admin3=admin3,
         )
     else:
         lon, lat = unique_points[0]
-        parameters.extend([lon, lon, lat, lat])
-        sql = (
-            f"SELECT {META_COLUMNS}, ST_AsWKB(geometry) AS geometry FROM read_parquet(?) "
-            f"WHERE {' AND '.join(clauses)} ORDER BY admin_level, loc_id"
+        metadata = point_queries.read_spine_candidates_for_point(
+            connection, path, lon, lat,
+            maximum_level=maximum_level, minimum_level=minimum_level, admin3=admin3,
         )
-    started = time.perf_counter()
-    metadata = connection.execute(sql, parameters).fetchdf()
     if stage_timing_ms is not None:
         timing_key = "bbox_metadata_ms" if multiple else "direct_point_bank_ms"
         stage_timing_ms[timing_key] = stage_timing_ms.get(timing_key, 0) + int((time.perf_counter() - started) * 1000)
@@ -291,13 +222,8 @@ def _metadata_with_geometry_bbox(
         metadata["geometry"] = pd.Series(dtype="object")
         return metadata
     ids = list(dict.fromkeys(str(value) for value in metadata["loc_id"]))
-    placeholders = ", ".join("?" for _ in ids)
     started = time.perf_counter()
-    shapes = connection.execute(
-        f"SELECT loc_id, ST_AsWKB(geometry) AS geometry FROM read_parquet(?) "
-        f"WHERE loc_id IN ({placeholders})",
-        [uri, *ids],
-    ).fetchdf()
+    shapes = point_queries.read_spine_geometry_by_ids(connection, path, ids)
     if stage_timing_ms is not None:
         stage_timing_ms["candidate_wkb_ms"] = stage_timing_ms.get("candidate_wkb_ms", 0) + int((time.perf_counter() - started) * 1000)
     if len(shapes) != len(ids) or shapes["loc_id"].duplicated().any():
@@ -316,12 +242,7 @@ def _identity_rows(connection, path: Path, loc_ids: list[str]) -> list[dict[str,
     requested = list(dict.fromkeys(str(value).strip() for value in loc_ids if str(value).strip()))
     if not requested:
         return []
-    placeholders = ",".join("?" for _ in requested)
-    rows = connection.execute(
-        f"SELECT {META_COLUMNS} FROM read_parquet(?) "
-        f"WHERE loc_id IN ({placeholders})",
-        [path_to_uri(path), *requested],
-    ).fetchall()
+    rows = point_queries.read_spine_identity_rows(connection, path, requested)
     return [_row_dict(row) for row in rows]
 
 
@@ -385,7 +306,7 @@ def resolve_point(
     root = layout_root(iso3)
     connection = lease_query_connection()
     try:
-        shallow_candidates = _metadata_with_geometry(
+        shallow_candidates = point_queries.read_spine_candidates_at_point(
             connection, root / "admin_0_3.parquet", lon, lat,
             minimum_level=1 if country_already_resolved else 0,
         )
@@ -409,8 +330,8 @@ def resolve_point(
         deep_path = root / "deep" / f"{admin1}.parquet"
         needs_deep = target_admin_level is None or int(target_admin_level) > 3
         if needs_deep and admin1 and (is_cloud_mode() or deep_path.is_file()):
-            deep_candidates = _metadata_with_geometry(
-                connection, deep_path, lon, lat, admin3 if admin3 else "",
+            deep_candidates = point_queries.read_spine_candidates_at_point(
+                connection, deep_path, lon, lat, admin3=admin3 if admin3 else "",
             )
             deep = _exact_candidate_rows(deep_candidates, lon, lat)
             deep.sort(key=lambda item: (int(item[0][2]), -item[2], str(item[0][0])))
@@ -498,7 +419,7 @@ def resolve_points(
     try:
         matches: list[dict[int, dict[str, Any]]] = [dict() for _ in point_items]
         shallow_path = root / "admin_0_3.parquet"
-        shallow = _metadata_with_geometry_bbox(
+        shallow = _candidates_for_points(
             connection, shallow_path, point_items,
             maximum_level=shallow_maximum,
             minimum_level=1 if country_already_resolved else 0,
@@ -561,7 +482,7 @@ def resolve_points(
                 if not is_cloud_mode() and not deep_path.is_file():
                     continue
                 owned_points = [point for _, point in owned]
-                deep = _metadata_with_geometry_bbox(
+                deep = _candidates_for_points(
                     connection, deep_path, owned_points,
                     maximum_level=target, stage_timing_ms=stage_timing_ms,
                 )
@@ -647,14 +568,7 @@ def load_rows_by_loc_ids(iso3: str, loc_ids: list[str], columns: list[str] | Non
     if not requested or not layout_available(iso3):
         return pd.DataFrame()
     projection = list(dict.fromkeys(["loc_id", *(columns or [])]))
-    # DuckDB's spatial GEOMETRY logical type cannot be converted directly to
-    # a pandas/NumPy column. Runtime geometry loaders use WKB, so normalize the
-    # shape at the SQL boundary while preserving every other field.
     # columns=None takes the Arrow full-row path below, so no SQL projection.
-    select_clause = (
-        None if columns is None
-        else ", ".join(f'"{name}"' for name in projection)
-    )
     root = layout_root(iso3)
     manifest = _layout_manifest(iso3)
     route_spec = manifest.get("route_index") or {}
@@ -664,15 +578,12 @@ def load_rows_by_loc_ids(iso3: str, loc_ids: list[str], columns: list[str] | Non
     if route_index_required or route_path.is_file():
         route_connection = lease_query_connection()
         try:
-            placeholders = ",".join("?" for _ in requested)
-            rows = route_connection.execute(
-                f"SELECT loc_id, admin_level, admin_1_loc_id FROM read_parquet(?) "
-                f"WHERE loc_id IN ({placeholders})",
-                [path_to_uri(route_path), *requested],
-            ).fetchall()
+            rows = point_queries.read_route_rows(route_connection, route_path, requested)
             route_rows = {
-                str(loc_id): (int(admin_level), str(owner or ""))
-                for loc_id, admin_level, owner in rows
+                str(loc_id): (int(admin_level), "" if pd.isna(owner) else str(owner))
+                for loc_id, admin_level, owner in zip(
+                    rows["loc_id"], rows["admin_level"], rows["admin_1_loc_id"],
+                )
             }
         except Exception:
             if route_index_required:
@@ -706,19 +617,15 @@ def load_rows_by_loc_ids(iso3: str, loc_ids: list[str], columns: list[str] | Non
                 continue
             for admin_level, path_loc_ids in sorted(requests_by_level.items()):
                 if columns is None:
-                    # Full-fidelity Admin0 may be a single >256 MB WKB value.
-                    # Arrow reads its Parquet row group directly instead of
-                    # asking DuckDB to hold two copies under a 512 MB budget.
-                    # The full row is the response: get_selection_geometries ->
+                    # Full-fidelity Admin0 may be a single >256 MB WKB value, so
+                    # the Arrow reader serves it. The full row is the response:
+                    # get_selection_geometries ->
                     # df_to_geojson sends every property to /geometry/selection.
-                    frame = _read_exact_shape_rows_arrow(path, admin_level, path_loc_ids)
+                    frame = point_queries.read_exact_shape_rows_arrow(path, admin_level, path_loc_ids)
                 else:
-                    placeholders = ",".join("?" for _ in path_loc_ids)
-                    frame = connection.execute(
-                        f"SELECT {select_clause} FROM read_parquet(?) "
-                        f"WHERE admin_level = ? AND loc_id IN ({placeholders})",
-                        [path_to_uri(path), admin_level, *path_loc_ids],
-                    ).fetchdf()
+                    frame = point_queries.read_spine_rows(
+                        connection, path, admin_level, path_loc_ids, projection,
+                    )
                 if not frame.empty:
                     frames.append(frame)
         if not frames:
@@ -731,60 +638,11 @@ def load_rows_by_loc_ids(iso3: str, loc_ids: list[str], columns: list[str] | Non
         connection.close()
 
 
-def _open_layout_arrow_source(path: Path) -> Any:
-    """Open a layout Parquet file locally or through ranged active-lane S3 reads."""
-    if is_cloud_mode():
-        relative = path.relative_to(Path(DATA_ROOT)).as_posix()
-        ref = artifact_ref(relative, lane="active")
-        endpoint = urlparse(ref.endpoint_url or "")
-        filesystem = arrow_fs.S3FileSystem(
-            access_key=os.environ.get("AWS_ACCESS_KEY_ID"),
-            secret_key=os.environ.get("AWS_SECRET_ACCESS_KEY"),
-            region=ref.region,
-            endpoint_override=endpoint.netloc,
-            scheme=endpoint.scheme or "https",
-            force_virtual_addressing=False,
-        )
-        return filesystem.open_input_file(f"{ref.bucket}/{ref.key}")
-    return path
-
-
 def admin0_inline_geometry_bytes(iso3: str) -> int:
     """Estimate the largest Admin0 WKB row group before constructing GeoJSON."""
-    path = layout_root(iso3) / "admin_0_3.parquet"
-    source = _open_layout_arrow_source(path)
-    try:
-        metadata = arrow_parquet.ParquetFile(source).metadata
-        level_column = metadata.schema.names.index("admin_level")
-        geometry_column = metadata.schema.names.index("geometry")
-        sizes = []
-        for index in range(metadata.num_row_groups):
-            group = metadata.row_group(index)
-            stats = group.column(level_column).statistics
-            if stats and stats.has_min_max and int(stats.min) <= 0 <= int(stats.max):
-                sizes.append(group.column(geometry_column).total_uncompressed_size)
-        return max(sizes, default=0)
-    finally:
-        if source is not path:
-            source.close()
-
-
-def _read_exact_shape_rows_arrow(path: Path, admin_level: int, loc_ids: list[str]) -> pd.DataFrame:
-    """Read exact WKB with Parquet predicate pushdown outside DuckDB's buffer cap.
-
-    No column list on purpose: the full row is the response (see load_rows_by_loc_ids).
-    """
-    source = _open_layout_arrow_source(path)
-    try:
-        table = arrow_parquet.read_table(
-            source,
-            filters=[("admin_level", "=", admin_level), ("loc_id", "in", loc_ids)],
-            use_threads=False,
-        )
-        return table.to_pandas()
-    finally:
-        if source is not path:
-            source.close()
+    return point_queries.read_admin0_inline_geometry_bytes(
+        layout_root(iso3) / "admin_0_3.parquet"
+    )
 
 
 def load_route_rows_by_loc_ids(iso3: str, loc_ids: list[str]) -> pd.DataFrame:
@@ -807,12 +665,7 @@ def load_route_rows_by_loc_ids(iso3: str, loc_ids: list[str]) -> pd.DataFrame:
         return pd.DataFrame(columns=["loc_id", "admin_level", "admin_1_loc_id"])
     connection = lease_query_connection()
     try:
-        placeholders = ",".join("?" for _ in requested)
-        frame = connection.execute(
-            f"SELECT loc_id, admin_level, admin_1_loc_id FROM read_parquet(?) "
-            f"WHERE loc_id IN ({placeholders})",
-            [path_to_uri(route_path), *requested],
-        ).fetchdf()
+        frame = point_queries.read_route_rows(connection, route_path, requested)
         if frame.empty:
             return frame
         order = {loc_id: index for index, loc_id in enumerate(requested)}
@@ -853,14 +706,12 @@ def query_descendant_scope(
     route_path = root / ROUTE_INDEX_NAME
     connection = lease_query_connection()
     try:
-        route = connection.execute(
-            "SELECT admin_level, admin_1_loc_id FROM read_parquet(?) WHERE loc_id = ? LIMIT 1",
-            [path_to_uri(route_path), parent],
-        ).fetchone()
-        if route is None:
+        route = point_queries.read_route_rows(connection, route_path, [parent])
+        if route.empty:
             return {"rows": [], "total_count": 0, "single_bank": True}
-        parent_level = int(route[0])
-        owner = str(route[1] or "").strip()
+        parent_level = int(route["admin_level"].iloc[0])
+        owner_value = route["admin_1_loc_id"].iloc[0]
+        owner = "" if pd.isna(owner_value) else str(owner_value).strip()
         if target <= parent_level:
             return {"rows": [], "total_count": 0, "single_bank": True}
         if target <= 3:
@@ -873,47 +724,26 @@ def query_descendant_scope(
             return {"rows": [], "total_count": 0, "single_bank": True}
 
         ancestry_column = f"admin_{parent_level}_loc_id"
-        clauses = ["admin_level = ?", f'"{ancestry_column}" = ?']
-        parameters: list[Any] = [path_to_uri(bank_path), target, parent]
-        if bbox is not None:
-            min_lon, min_lat, max_lon, max_lat = bbox
-            clauses.extend([
-                "bbox_max_lon >= ?", "bbox_min_lon <= ?",
-                "bbox_max_lat >= ?", "bbox_min_lat <= ?",
-            ])
-            parameters.extend([min_lon, max_lon, min_lat, max_lat])
-        where_clause = " AND ".join(clauses)
         page_limit = None if limit is None else max(0, int(limit))
         if count_only or page_limit == 0:
-            total = int(connection.execute(
-                f"SELECT count(*) FROM read_parquet(?) WHERE {where_clause}",
-                parameters,
-            ).fetchone()[0])
+            total = point_queries.count_descendants(
+                connection, bank_path, ancestry_column, target, parent, bbox,
+            )
             return {"rows": [], "total_count": total, "single_bank": True}
 
         page_offset = max(0, int(offset))
-        page_parameters = [*parameters]
-        page_clause = ""
-        if page_limit is not None:
-            page_clause += " LIMIT ?"
-            page_parameters.append(page_limit)
-        if page_offset:
-            page_clause += " OFFSET ?"
-            page_parameters.append(page_offset)
-        frame = connection.execute(
-            f"SELECT {DESCENDANT_PAGE_COLUMNS}, count(*) OVER () AS __total_count "
-            f"FROM read_parquet(?) WHERE {where_clause} ORDER BY loc_id{page_clause}",
-            page_parameters,
-        ).fetchdf()
+        frame = point_queries.read_descendant_page(
+            connection, bank_path, ancestry_column, target, parent,
+            bbox=bbox, limit=page_limit, offset=page_offset,
+        )
         if frame.empty:
             # OFFSET beyond the final row loses the window count; use one small
             # count query only for that uncommon pagination edge case.
             total = 0
             if page_offset:
-                total = int(connection.execute(
-                    f"SELECT count(*) FROM read_parquet(?) WHERE {where_clause}",
-                    parameters,
-                ).fetchone()[0])
+                total = point_queries.count_descendants(
+                    connection, bank_path, ancestry_column, target, parent, bbox,
+                )
             return {"rows": [], "total_count": total, "single_bank": True}
         total = int(frame["__total_count"].iloc[0])
         rows = frame.drop(columns=["__total_count"]).to_dict("records")

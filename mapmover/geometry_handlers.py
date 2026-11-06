@@ -33,8 +33,14 @@ except ImportError:
         return json.loads(s)
 
 from .paths import COUNTRY_GEOMETRY_DIR, GEOMETRY_DIR, DATA_ROOT
-from .duckdb_helpers import is_cloud_mode, parquet_columns, path_to_uri, quote_ident, run_df
-from .queries.tables import select_rows
+from .duckdb_helpers import is_cloud_mode
+from .queries import geometry as geometry_queries
+from .queries.geometry import (
+    FILE_SCHEMA,
+    GEOMETRY_INDEX_COLUMNS,
+    GEOMETRY_METADATA_COLUMNS,
+    parquet_accessible,
+)
 from .foundation_helpers import (
     load_country_crosswalk,
     load_global_country_display_geometry,
@@ -66,7 +72,6 @@ from .runtime.geometry_loader import (
     resolve_country_geometry_source,
 )
 from .runtime.geometry_compatibility import (
-    FILE_SCHEMA,
     load_current_alias_target_rows,
     load_legacy_geometry_rows,
     requested_aliases,
@@ -97,24 +102,6 @@ _country_parquet_waiters = {}  # key -> Event for concurrent waiters
 _country_bounds_cache = None
 
 _GEOMETRY_CACHE_MAX_BYTES = max(32 * 1024 * 1024, int(float(os.environ.get("GEOMETRY_CACHE_MAX_MB", "256")) * 1024 * 1024))
-GEOMETRY_INDEX_COLUMNS = [
-    "loc_id",
-    "local_loc_id",
-    "source_loc_id",
-    "parent_id",
-    "admin_level",
-    "name",
-    "code",
-    "iso_3166_2",
-    "bbox_min_lon",
-    "bbox_min_lat",
-    "bbox_max_lon",
-    "bbox_max_lat",
-    "centroid_lon",
-    "centroid_lat",
-    "has_polygon",
-    "iso_a3",
-]
 
 # Smallest physical projection that can resolve a point and return a useful
 # hierarchy row.  In particular, do not use ``SELECT *`` against monolithic
@@ -123,36 +110,6 @@ GEOMETRY_INDEX_COLUMNS = [
 # lookup needs.
 POINT_RESOLUTION_COLUMNS = list(GEOMETRY_INDEX_COLUMNS)
 POINT_RESOLUTION_COLUMNS.append("geometry")
-
-GEOMETRY_METADATA_COLUMNS = list(GEOMETRY_INDEX_COLUMNS)
-GEOMETRY_METADATA_COLUMNS.extend([
-    "subtype",
-    "source_native_subtype",
-    "children_count",
-    "children_by_level",
-    "descendants_count",
-    "descendants_by_level",
-    "land_area",
-    "water_area",
-    "valid_from",
-    "valid_to",
-    "valid_from_date",
-    "valid_to_date",
-    "geometry_vintage",
-    "source_vintage",
-    "reference_date",
-    "source_id",
-    "source_system",
-    "geometry_source",
-    "geometry_bank",
-    "bank_id",
-    "release_id",
-    "geography_release_id",
-    "lifecycle_status",
-    "superseded_by",
-    "successor_loc_id",
-    "lineage",
-])
 
 # Rows that feed point-stack entries (_compact_point_stack_entry reads the
 # lineage fields) and the point-in-polygon index (geometry).
@@ -172,10 +129,6 @@ REGION_SHORTLIST_COLUMNS = [
     "centroid_lon", "centroid_lat",
 ]
 
-# Used only when a file's schema cannot be probed and the caller asked for the
-# whole file row (FILE_SCHEMA).
-_SCHEMA_FALLBACK_COLUMNS = [*GEOMETRY_METADATA_COLUMNS, "geometry"]
-
 
 def _project_frame(df, columns: list[str]):
     if df is None or not columns or FILE_SCHEMA in columns:
@@ -188,7 +141,7 @@ def _ensure_loc_id_projection(columns: list[str]) -> list[str]:
     """Return the caller's explicit projection with ``loc_id`` guaranteed.
 
     ``FILE_SCHEMA`` is kept as is: it is expanded to the file's own column list
-    at read time (see ``_select_available``).
+    at read time (see ``geometry_queries.select_available``).
     """
     if not columns:
         raise ValueError("geometry reads require explicit columns (or [FILE_SCHEMA])")
@@ -196,23 +149,6 @@ def _ensure_loc_id_projection(columns: list[str]) -> list[str]:
     if FILE_SCHEMA not in selected and "loc_id" not in selected:
         selected.insert(0, "loc_id")
     return selected
-
-
-def _select_available(available, columns: list[str]) -> list[str]:
-    """Explicit read list: requested columns the file has, or its whole schema."""
-    if FILE_SCHEMA in columns:
-        selected = sorted(available)
-    else:
-        selected = [column for column in columns if column in available]
-    return selected or ["loc_id"]
-
-
-def _physical_parquet_columns(path: Path, columns: list[str], *, raw_geoparquet: bool = False) -> list[str]:
-    try:
-        available_columns = parquet_columns(path, raw_geoparquet=raw_geoparquet)
-    except Exception:
-        return list(_SCHEMA_FALLBACK_COLUMNS) if FILE_SCHEMA in columns else list(columns)
-    return _select_available(available_columns, columns)
 
 
 def _frame_bytes(df) -> int:
@@ -256,19 +192,6 @@ def _cached_country_admin_frame(iso3: str, admin_level: int):
 
 def _prefer_local_geometry_reads() -> bool:
     return prefer_local_geometry_reads()
-
-def _parquet_accessible(path: Path) -> bool:
-    """Returns True if a parquet file exists locally or is accessible via S3/DuckDB."""
-    if path.exists():
-        return True
-    if not is_cloud_mode():
-        return False
-    try:
-        cols = parquet_columns(path)
-        return bool(cols)
-    except Exception:
-        return False
-
 
 def load_country_parquet(iso3: str, admin_level: int = None, *, columns: list[str]):
     """
@@ -355,31 +278,9 @@ def load_country_parquet(iso3: str, admin_level: int = None, *, columns: list[st
             waiter.set()
         return None
     logger.debug(f"Using {resolved['source_kind']} geometry: {parquet_file}")
-    read_columns = _physical_parquet_columns(parquet_file, columns)
 
     try:
-        # Use predicate pushdown if admin_level specified
-        if admin_level is not None:
-            if parquet_file.exists():
-                df = pd.read_parquet(
-                    parquet_file,
-                    columns=read_columns,
-                    filters=[('admin_level', '==', admin_level)]
-                )
-            else:
-                df = select_rows(
-                    parquet_file,
-                    columns=read_columns,
-                    exact_filters={"admin_level": admin_level},
-                )
-        else:
-            if parquet_file.exists():
-                df = pd.read_parquet(parquet_file, columns=read_columns)
-            else:
-                if is_cloud_mode():
-                    df = select_rows(parquet_file, columns=read_columns)
-                else:
-                    df = pd.read_parquet(parquet_file, columns=read_columns)
+        df = geometry_queries.read_country_bank(parquet_file, columns, admin_level)
 
         # If a crosswalk exists, add the reverse mapping so country-family
         # loc_ids can resolve against the admitted global-baseline bank.
@@ -431,80 +332,16 @@ def load_country_parquet_viewport(iso3: str, admin_level: int | None, bbox: tupl
     substantially cheaper for a monolithic multi-level spine than reopening it once
     per level.
     """
-    min_lon, min_lat, max_lon, max_lat = bbox
-
     resolved = resolve_country_geometry_source(iso3, admin_level=admin_level)
     parquet_file = resolved["parquet_file"]
     crosswalk_data = resolved["crosswalk"]
     if parquet_file is None:
         return None
 
-
     columns = _ensure_loc_id_projection(columns)
 
     try:
-        available_cols = parquet_columns(parquet_file)
-        read_columns = _select_available(available_cols, columns)
-        has_bbox = all(
-            col in available_cols
-            for col in ("bbox_min_lon", "bbox_max_lon", "bbox_min_lat", "bbox_max_lat")
-        )
-        has_centroid = "centroid_lon" in available_cols and "centroid_lat" in available_cols
-
-        compare_filters = []
-        if has_bbox:
-            compare_filters = [
-                ("bbox_max_lon", ">=", min_lon),
-                ("bbox_min_lon", "<=", max_lon),
-                ("bbox_max_lat", ">=", min_lat),
-                ("bbox_min_lat", "<=", max_lat),
-            ]
-        elif has_centroid:
-            compare_filters = [
-                ("centroid_lon", ">=", min_lon),
-                ("centroid_lon", "<=", max_lon),
-                ("centroid_lat", ">=", min_lat),
-                ("centroid_lat", "<=", max_lat),
-            ]
-
-        # PyArrow can stream-filter very wide local row groups without first
-        # constructing DuckDB's full VARCHAR vector.  This matters for the
-        # adopted AUS spine whose first mixed-level row group is ~577 MB
-        # uncompressed: a bounded three-row point query otherwise requests a
-        # 512 MB allocation under the runtime's 488 MB DuckDB ceiling.
-        # Always use Arrow for a real local file. New authority releases use
-        # GeoParquet's native GEOMETRY logical type; current DuckDB can query
-        # it, but converting that typed column directly to a NumPy-backed frame
-        # raises ``Unsupported type GEOMETRY``. Arrow preserves the geometry
-        # payload and predicate pushdown for both small and large local banks.
-        # DuckDB remains the bounded path for cloud URIs/non-local sources.
-        use_local_pushdown = parquet_file.exists()
-        if use_local_pushdown:
-            filters = []
-            if admin_level is not None:
-                filters.append(("admin_level", "==", admin_level))
-            if has_bbox:
-                filters.extend([
-                    ("bbox_max_lon", ">=", min_lon),
-                    ("bbox_min_lon", "<=", max_lon),
-                    ("bbox_max_lat", ">=", min_lat),
-                    ("bbox_min_lat", "<=", max_lat),
-                ])
-            elif has_centroid:
-                filters.extend([
-                    ("centroid_lon", ">=", min_lon),
-                    ("centroid_lon", "<=", max_lon),
-                    ("centroid_lat", ">=", min_lat),
-                    ("centroid_lat", "<=", max_lat),
-                ])
-            df = pd.read_parquet(parquet_file, columns=read_columns, filters=filters)
-        else:
-            df = select_rows(
-                parquet_file,
-                columns=read_columns,
-                exact_filters={"admin_level": admin_level} if admin_level is not None else None,
-                compare_filters=compare_filters,
-            )
+        df = geometry_queries.read_bank_viewport(parquet_file, columns, admin_level, bbox)
 
         if crosswalk_data and not df.empty:
             _, reverse_map = build_crosswalk_maps(crosswalk_data)
@@ -559,7 +396,7 @@ def _country_display_sources(
         return release_paths, None, "country_display_release"
 
     fallback = GEOMETRY_DIR / f"{str(iso3).upper()}.parquet"
-    if _parquet_accessible(fallback):
+    if parquet_accessible(fallback):
         return [fallback], load_country_crosswalk(iso3), "geoboundaries_display_fallback"
     return [], None, "missing"
 
@@ -614,8 +451,6 @@ def load_country_display_rows(
     frames: list[pd.DataFrame] = []
     for parquet_file in paths:
         try:
-            available = parquet_columns(parquet_file, raw_geoparquet=True)
-            read_columns = _select_available(available, columns)
             in_filters = {}
             if parent_ids:
                 query_parents = sorted(parent_ids)
@@ -629,33 +464,13 @@ def load_country_display_rows(
                     local_to_geo, _ = build_crosswalk_maps(crosswalk_data)
                     query_ids = [local_to_geo.get(value, value) for value in requested_ids]
                 in_filters["loc_id"] = query_ids
-            compare_filters = None
-            if bbox:
-                min_lon, min_lat, max_lon, max_lat = bbox
-                if all(column in available for column in ("bbox_min_lon", "bbox_max_lon", "bbox_min_lat", "bbox_max_lat")):
-                    compare_filters = [
-                        ("bbox_max_lon", ">=", min_lon),
-                        ("bbox_min_lon", "<=", max_lon),
-                        ("bbox_max_lat", ">=", min_lat),
-                        ("bbox_min_lat", "<=", max_lat),
-                    ]
-            if parquet_file.exists():
-                filters = []
-                if admin_level is not None:
-                    filters.append(("admin_level", "==", admin_level))
-                for column, values in in_filters.items():
-                    filters.append((column, "in", list(values)))
-                filters.extend(compare_filters or [])
-                frame = pd.read_parquet(parquet_file, columns=read_columns, filters=filters)
-            else:
-                frame = select_rows(
-                    parquet_file,
-                    columns=read_columns,
-                    exact_filters={"admin_level": admin_level} if admin_level is not None else None,
-                    in_filters=in_filters or None,
-                    compare_filters=compare_filters,
-                    raw_geoparquet=True,
-                )
+            frame = geometry_queries.read_display_bank(
+                parquet_file,
+                columns,
+                admin_level=admin_level,
+                in_filters=in_filters,
+                bbox=bbox,
+            )
             if frame is not None and not frame.empty:
                 frames.append(frame)
         except Exception:
@@ -681,14 +496,14 @@ def _resolve_geometry_source(iso3: str):
     crosswalk_file = DATA_ROOT / "geometry" / "countries" / iso3 / "crosswalk.json"
     global_geom_file = GEOMETRY_DIR / f"{iso3}.parquet"
 
-    if _parquet_accessible(country_geom_file):
+    if parquet_accessible(country_geom_file):
         return country_geom_file, None
 
-    if crosswalk_file.exists() and _parquet_accessible(global_geom_file):
+    if crosswalk_file.exists() and parquet_accessible(global_geom_file):
         crosswalk_data = load_country_crosswalk(iso3)
         return global_geom_file, crosswalk_data
 
-    if _parquet_accessible(global_geom_file):
+    if parquet_accessible(global_geom_file):
         return global_geom_file, None
 
     return None, None
@@ -847,16 +662,8 @@ def load_geometry_rows_by_loc_ids(iso3: str, loc_ids: list[str], columns: list[s
         return _concat_geometry_frames(frames, requested_ids)
 
     def _load_direct_family_bank(parquet_file: Path, columns: list[str]) -> pd.DataFrame:
-        read_columns = _physical_parquet_columns(parquet_file, columns)
         try:
-            # Keep local and cloud execution on the same DuckDB planner. A
-            # pandas/PyArrow local shortcut hides row-group and predicate
-            # regressions from the very benchmarks intended to catch them.
-            df = select_rows(
-                parquet_file,
-                columns=read_columns,
-                in_filters={"loc_id": requested_ids},
-            )
+            df = geometry_queries.read_bank_rows_by_loc_id(parquet_file, columns, requested_ids)
         except Exception as e:
             logger.error(f"Error loading geometry rows from {parquet_file}: {e}")
             df = pd.DataFrame()
@@ -865,7 +672,7 @@ def load_geometry_rows_by_loc_ids(iso3: str, loc_ids: list[str], columns: list[s
     direct_family = next(iter(families), None) if len(families) == 1 else None
     direct_family_bank = _direct_family_bank_path(direct_family, iso3)
     if direct_family_bank is not None:
-        if (prefer_local and direct_family_bank.exists()) or _parquet_accessible(direct_family_bank):
+        if parquet_accessible(direct_family_bank):
             return _load_direct_family_bank(direct_family_bank, columns)
         return pd.DataFrame()
 
@@ -898,9 +705,7 @@ def load_geometry_rows_by_loc_ids(iso3: str, loc_ids: list[str], columns: list[s
     # Query the shared authority spine in canonical/local id space, translating
     # a legacy global G-ID through the crosswalk only when the caller supplied
     # one. Exact graph-owned family geometry was already attempted above.
-    if county_geom_file is not None and (
-        (prefer_local and county_geom_file.exists()) or _parquet_accessible(county_geom_file)
-    ):
+    if county_geom_file is not None and parquet_accessible(county_geom_file):
         county_query_ids = []
         for loc_id in requested_ids:
             local_id = geo_to_local.get(loc_id, loc_id)
@@ -920,19 +725,9 @@ def load_geometry_rows_by_loc_ids(iso3: str, loc_ids: list[str], columns: list[s
                 if cached_counties is not None:
                     df = cached_counties[cached_counties["loc_id"].isin(county_query_ids)].copy()
                     df = _project_frame(df, columns)
-                elif prefer_local and county_geom_file.exists():
-                    read_columns = _physical_parquet_columns(county_geom_file, columns)
-                    df = pd.read_parquet(
-                        county_geom_file,
-                        columns=read_columns,
-                        filters=[("loc_id", "in", county_query_ids)],
-                    )
                 else:
-                    read_columns = _physical_parquet_columns(county_geom_file, columns)
-                    df = select_rows(
-                        county_geom_file,
-                        columns=read_columns,
-                        in_filters={"loc_id": county_query_ids},
+                    df = geometry_queries.read_bank_rows_by_loc_id(
+                        county_geom_file, columns, county_query_ids,
                     )
 
                 if not df.empty:
@@ -982,20 +777,7 @@ def load_geometry_rows_by_loc_ids(iso3: str, loc_ids: list[str], columns: list[s
         query_ids = [local_to_geo.get(loc_id, loc_id) for loc_id in requested_ids]
 
     try:
-        if prefer_local and parquet_file.exists():
-            read_columns = _physical_parquet_columns(parquet_file, columns)
-            df = pd.read_parquet(
-                parquet_file,
-                columns=read_columns,
-                filters=[("loc_id", "in", query_ids)],
-            )
-        else:
-            read_columns = _physical_parquet_columns(parquet_file, columns)
-            df = select_rows(
-                parquet_file,
-                columns=read_columns,
-                in_filters={"loc_id": query_ids},
-            )
+        df = geometry_queries.read_bank_rows_by_loc_id(parquet_file, columns, query_ids)
 
         # A country-specific spine has priority, but it is not necessarily a
         # complete replacement for the global GeoBoundaries namespace. Data
@@ -1011,22 +793,10 @@ def load_geometry_rows_by_loc_ids(iso3: str, loc_ids: list[str], columns: list[s
             if loc_id not in found_ids and classify_loc_id_family(loc_id) == "admin_geometry"
         ]
         global_geom_file = GEOMETRY_DIR / f"{iso3}.parquet"
-        if missing_global_ids and global_geom_file != parquet_file and (
-            (prefer_local and global_geom_file.exists()) or _parquet_accessible(global_geom_file)
-        ):
-            global_columns = _physical_parquet_columns(global_geom_file, columns)
-            if prefer_local and global_geom_file.exists():
-                global_df = pd.read_parquet(
-                    global_geom_file,
-                    columns=global_columns,
-                    filters=[("loc_id", "in", missing_global_ids)],
-                )
-            else:
-                global_df = select_rows(
-                    global_geom_file,
-                    columns=global_columns,
-                    in_filters={"loc_id": missing_global_ids},
-                )
+        if missing_global_ids and global_geom_file != parquet_file and parquet_accessible(global_geom_file):
+            global_df = geometry_queries.read_bank_rows_by_loc_id(
+                global_geom_file, columns, missing_global_ids,
+            )
             if global_df is not None and not global_df.empty:
                 df = pd.concat([df, global_df], ignore_index=True)
 
@@ -2334,12 +2104,7 @@ def calculate_coverage_from_parquet(iso3: str, from_level: int = 1):
     source = _location_info_source(iso3)
     counts = None
     if source is not None:
-        counts = run_df(
-            'SELECT "admin_level" AS level, count(*) AS row_count, '
-            'count("geometry") AS geometry_count FROM read_parquet(?) '
-            'WHERE "admin_level" >= ? GROUP BY "admin_level" ORDER BY "admin_level"',
-            [path_to_uri(source), int(from_level)],
-        )
+        counts = geometry_queries.level_coverage_counts(source, from_level)
     if counts is None or len(counts) == 0:
         return {
             "level_counts": {},
@@ -2701,47 +2466,16 @@ def _location_row_has_polygon(row) -> bool:
     if declared is not None:
         return bool(declared)
     # Banks that do not declare has_polygon get a SQL presence flag instead of
-    # their WKB (see _read_location_info_row).
+    # their WKB (see geometry_queries.location_info_row).
     return bool(_geometry_metadata_value(row, "__has_geometry"))
 
 
 def _location_info_source(iso3: str):
     """Return the country bank file get_location_info/coverage read, or None."""
     parquet_file = resolve_country_geometry_source(iso3)["parquet_file"]
-    if parquet_file is None or not parquet_columns(parquet_file):
+    if parquet_file is None or not geometry_queries.bank_has_schema(parquet_file):
         return None
     return parquet_file
-
-
-def _read_location_info_row(source, loc_id: str):
-    """Read one bank row as metadata only, never its WKB.
-
-    When the bank does not declare ``has_polygon``, polygon presence is derived
-    with a ``geometry IS NOT NULL`` check in SQL.
-    """
-    available = parquet_columns(source)
-    selected = [quote_ident(name) for name in GEOMETRY_METADATA_COLUMNS if name in available]
-    if "has_polygon" not in available and "geometry" in available:
-        selected.append('("geometry" IS NOT NULL) AS "__has_geometry"')
-    frame = run_df(
-        f"SELECT {', '.join(selected)} FROM read_parquet(?) WHERE \"loc_id\" = ?",
-        [path_to_uri(source), loc_id],
-    )
-    return frame.iloc[0] if len(frame) else None
-
-
-def _country_bank_stats(source, loc_id: str) -> dict:
-    """Row count, deepest level, and direct-child count of a country bank."""
-    frame = run_df(
-        'SELECT count(*) AS row_count, max("admin_level") AS max_level, '
-        'count(*) FILTER (WHERE "parent_id" = ?) AS child_count FROM read_parquet(?)',
-        [loc_id, path_to_uri(source)],
-    )
-    return {
-        "row_count": int(frame["row_count"].iloc[0]),
-        "max_level": int(frame["max_level"].iloc[0]) if frame["row_count"].iloc[0] else 0,
-        "child_count": int(frame["child_count"].iloc[0]),
-    }
 
 
 def _reference_graph_location_info(loc_id: str) -> dict | None:
@@ -2864,12 +2598,12 @@ def get_location_info(loc_id: str, *, include_memberships: bool = True):
                 # Get children info from country parquet
                 country_source = _location_info_source(iso3)
                 country_stats = (
-                    _country_bank_stats(country_source, loc_id)
+                    geometry_queries.country_bank_stats(country_source, loc_id)
                     if country_source is not None
                     else None
                 )
                 if country_stats is not None and country_stats["row_count"] > 0:
-                    cr = _read_location_info_row(country_source, loc_id)
+                    cr = geometry_queries.location_info_row(country_source, loc_id)
                     if cr is not None:
                         result["children_count"] = int(cr.get("children_count", 0)) if pd.notna(cr.get("children_count")) else 0
                         result["children_by_level"] = cr.get("children_by_level", "{}")
@@ -2932,7 +2666,7 @@ def get_location_info(loc_id: str, *, include_memberships: bool = True):
             return graph_info
         return {"error": f"No data for {iso3}"}
 
-    row = _read_location_info_row(source, loc_id)
+    row = geometry_queries.location_info_row(source, loc_id)
     if row is None:
         metadata = _get_selection_metadata_for_loc_id(loc_id)
         if metadata:
@@ -3146,54 +2880,6 @@ DEFAULT_LEVEL_NAMES = {
 _subcounty_geometry_cache = {}
 
 
-def _read_subcounty_geometry(
-    file_path: Path,
-    *,
-    loc_ids: list[str] | None = None,
-    parent_loc_id: str | None = None,
-    bbox: tuple[float, float, float, float] | None = None,
-    columns: list[str],
-) -> pd.DataFrame:
-    """Read only the deep-geometry rows needed by the current request.
-
-    State block files can contain millions of features.  They must never be
-    loaded into an application-wide DataFrame cache merely to serve a viewport
-    or selection request.  Both local PyArrow reads and cloud DuckDB/R2 reads
-    receive the same predicates and projection here.
-    """
-    exact_filters = {"parent_id": parent_loc_id} if parent_loc_id else None
-    in_filters = {"loc_id": loc_ids} if loc_ids else None
-    compare_filters = None
-    if bbox:
-        min_lon, min_lat, max_lon, max_lat = bbox
-        compare_filters = [
-            ("bbox_max_lon", ">=", min_lon),
-            ("bbox_min_lon", "<=", max_lon),
-            ("bbox_max_lat", ">=", min_lat),
-            ("bbox_min_lat", "<=", max_lat),
-        ]
-
-    read_columns = _physical_parquet_columns(file_path, columns)
-
-    if _prefer_local_geometry_reads() and file_path.exists():
-        filters = []
-        if parent_loc_id:
-            filters.append(("parent_id", "==", parent_loc_id))
-        if loc_ids:
-            filters.append(("loc_id", "in", loc_ids))
-        if compare_filters:
-            filters.extend(compare_filters)
-        return pd.read_parquet(file_path, columns=read_columns, filters=filters or None)
-
-    return select_rows(
-        file_path,
-        columns=read_columns,
-        exact_filters=exact_filters,
-        in_filters=in_filters,
-        compare_filters=compare_filters,
-    )
-
-
 def _apply_subcounty_filters(
     df: pd.DataFrame,
     *,
@@ -3340,7 +3026,7 @@ def load_subcounty_geometry(
             return None
 
         try:
-            df = _read_subcounty_geometry(
+            df = geometry_queries.read_subcounty_rows(
                 file_path, loc_ids=loc_ids, parent_loc_id=parent_loc_id,
                 bbox=bbox, columns=columns or [FILE_SCHEMA],
             )
@@ -3365,7 +3051,7 @@ def load_subcounty_geometry(
             return None
 
         try:
-            df = _read_subcounty_geometry(
+            df = geometry_queries.read_subcounty_rows(
                 file_path, loc_ids=loc_ids, parent_loc_id=parent_loc_id,
                 bbox=bbox, columns=columns or [FILE_SCHEMA],
             )
@@ -3450,10 +3136,7 @@ def _get_parent_hierarchy(source, parent_id: str, iso3: str) -> list:
             break
 
         # Find in country parquet
-        parent_row = select_rows(
-            source, columns=["loc_id", "name", "parent_id"],
-            exact_filters={"loc_id": current_id},
-        )
+        parent_row = geometry_queries.read_parent_row(source, current_id)
         if len(parent_row) == 0:
             break
 
@@ -3791,14 +3474,7 @@ def prewarm_geometry() -> None:
         with _country_parquet_cache_lock:
             cached = _country_parquet_cache.get(county_cache_key)
         if cached is None and county_geom_file is not None:
-            counties = select_rows(
-                county_geom_file,
-                columns=_physical_parquet_columns(
-                    county_geom_file, [FILE_SCHEMA], raw_geoparquet=True,
-                ),
-                exact_filters={"admin_level": 2},
-                raw_geoparquet=True,
-            )
+            counties = geometry_queries.read_display_admin_level(county_geom_file, 2)
             if counties is not None and not counties.empty:
                 with _country_parquet_cache_lock:
                     _cache_country_frame(county_cache_key, counties)

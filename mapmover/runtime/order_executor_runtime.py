@@ -42,7 +42,6 @@ from ..duckdb_helpers import (
     parquet_columns,
     path_to_uri,
     quote_ident,
-    run_df,
 )
 from ..queries.tables import select_columns_from_parquet, select_rows
 from ..queries.events import count_rows, select_event_ids_by_regions, select_peak_positions_by_storm_ids
@@ -504,9 +503,7 @@ def execute_order(order: dict) -> dict:
                         value,
                         quote_ident_func=quote_ident,
                     ),
-                    path_to_uri_func=path_to_uri,
                     quote_ident_func=quote_ident,
-                    run_df_func=run_df,
                     default_event_limit=DEFAULT_EVENT_LIMIT,
                     max_event_limit=MAX_EVENT_LIMIT,
                 ),
