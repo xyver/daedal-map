@@ -13,12 +13,9 @@ from mapmover.api_query_shared import json_safe
 from mapmover.logging_analytics import logger
 from mapmover.catalog_surface import catalog_surface_scope
 from mapmover.data_loading import get_source_path, load_catalog, load_source_metadata
-from mapmover.duckdb_helpers import (
-    is_cloud_mode,
-    parquet_available,
-    select_filtered_event_rows,
-    select_rows,
-)
+from mapmover.duckdb_helpers import is_cloud_mode, parquet_available
+from mapmover.queries.tables import select_rows
+from mapmover.queries.events import select_filtered_event_rows
 from mapmover.paths import GLOBAL_DIR
 from mapmover.runtime_config import get_runtime_config
 from mapmover.storage_mode import get_runtime_mode

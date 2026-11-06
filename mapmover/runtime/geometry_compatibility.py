@@ -8,7 +8,8 @@ from typing import Iterable
 
 import pandas as pd
 
-from ..duckdb_helpers import is_cloud_mode, parquet_columns, select_rows
+from ..duckdb_helpers import is_cloud_mode, parquet_columns
+from ..queries.tables import select_rows
 from ..paths import GEOMETRY_DIR
 
 COMPATIBILITY_RELEASE_ID = "geoboundaries_v2_to_exact_2026"

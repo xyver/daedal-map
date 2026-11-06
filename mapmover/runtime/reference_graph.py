@@ -18,7 +18,8 @@ import pyarrow.parquet as pq
 from pathlib import Path
 from typing import Any, Callable
 
-from ..duckdb_helpers import is_cloud_mode, lease_query_connection, parquet_columns, path_to_uri, select_rows
+from ..duckdb_helpers import is_cloud_mode, lease_query_connection, parquet_columns, path_to_uri
+from ..queries.tables import select_rows
 from ..paths import DATA_ROOT
 from .published_artifacts import read_artifact_bytes, read_artifact_json, relative_data_path
 from .geometry_catalog import load_geometry_catalog

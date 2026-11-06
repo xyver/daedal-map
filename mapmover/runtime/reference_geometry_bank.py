@@ -20,7 +20,8 @@ from shapely.geometry import mapping, shape
 from shapely.ops import transform as transform_geometry, unary_union
 from shapely.wkb import loads as load_wkb
 
-from ..duckdb_helpers import parquet_available, parquet_columns, path_to_uri, run_df, select_rows
+from ..duckdb_helpers import parquet_available, parquet_columns, path_to_uri, run_df
+from ..queries.tables import select_rows
 from ..paths import DATA_ROOT
 from .reference_graph import identities, identity_at
 from .geometry_catalog import geometry_bank_lineage

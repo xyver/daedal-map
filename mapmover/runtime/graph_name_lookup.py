@@ -25,7 +25,8 @@ from typing import Any, Callable
 import pyarrow as pa
 import pyarrow.compute as pc
 
-from ..duckdb_helpers import lease_query_connection, path_to_uri, select_rows
+from ..duckdb_helpers import lease_query_connection, path_to_uri
+from ..queries.tables import select_rows
 from . import reference_graph as graph
 from .admin_spine_query import layout_available, layout_root
 from .geography_reference import translate_geometry_id_to_local_id

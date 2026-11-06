@@ -15,7 +15,7 @@ from pathlib import Path
 import pandas as pd
 import zstandard as zstd
 
-from ..duckdb_helpers import select_rows
+from ..queries.tables import select_rows
 from ..paths import DATA_ROOT
 
 DICT_LIMIT = 128 * 1024

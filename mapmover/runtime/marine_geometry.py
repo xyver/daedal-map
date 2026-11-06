@@ -13,13 +13,8 @@ from typing import Any, Iterable, Optional
 
 import pandas as pd
 
-from ..duckdb_helpers import (
-    parquet_available,
-    path_to_uri,
-    quote_ident,
-    run_df,
-    select_columns_from_parquet,
-)
+from ..duckdb_helpers import parquet_available, path_to_uri, quote_ident, run_df
+from ..queries.tables import select_columns_from_parquet
 from ..paths import DATA_ROOT, GEOMETRY_DIR
 from contracts.mcp_surface import MARINE_JURISDICTION_FAMILIES
 from .geography_reference import (

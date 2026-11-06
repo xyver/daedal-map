@@ -12,10 +12,9 @@ from mapmover.duckdb_helpers import (
     make_cache_key,
     make_preload_cache_key,
     parquet_available,
-    select_filtered_event_rows,
-    select_filtered_partitioned_rows,
-    select_rows,
 )
+from mapmover.queries.tables import select_rows
+from mapmover.queries.events import select_filtered_event_rows, select_filtered_partitioned_rows
 from mapmover.logging_analytics import logger
 from mapmover.paths import COUNTRIES_DIR, GLOBAL_DIR
 

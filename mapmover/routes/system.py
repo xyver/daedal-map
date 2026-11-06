@@ -214,7 +214,8 @@ def _start_runtime_prewarm_threads() -> list[str]:
         logger.warning("Runtime refresh: public pack catalog prewarm failed: %s", exc)
 
     try:
-        from mapmover.duckdb_helpers import is_cloud_mode, prewarm_disaster_sources
+        from mapmover.duckdb_helpers import is_cloud_mode
+        from mapmover.routes.disasters.prewarm import prewarm_disaster_sources
         from mapmover.geometry_handlers import prewarm_geometry
         from mapmover.ops_orchestrator_runtime import prewarm_ops_snapshots
         from mapmover.paths import GLOBAL_DIR

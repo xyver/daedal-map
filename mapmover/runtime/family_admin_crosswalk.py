@@ -13,7 +13,8 @@ from typing import Any
 
 import pandas as pd
 
-from ..duckdb_helpers import is_cloud_mode, parquet_columns, select_rows
+from ..duckdb_helpers import is_cloud_mode, parquet_columns
+from ..queries.tables import select_rows
 from ..paths import DATA_ROOT
 
 

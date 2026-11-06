@@ -13,7 +13,8 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
-from ..duckdb_helpers import is_cloud_mode, path_to_uri, quote_ident, run_df, select_rows
+from ..duckdb_helpers import is_cloud_mode, path_to_uri, quote_ident, run_df
+from ..queries.tables import select_rows
 from ..geometry_handlers import get_location_info, get_selection_geometries, get_selection_geometry_metadata
 from ..paths import DATA_ROOT
 from .admin_hierarchy import infer_admin_level_from_loc_id

@@ -38,17 +38,14 @@ from ..foundation_helpers import (
 )
 from ..duckdb_helpers import (
     can_query_event_source,
-    count_rows,
     is_cloud_mode,
     parquet_columns,
     path_to_uri,
     quote_ident,
     run_df,
-    select_columns_from_parquet,
-    select_event_ids_by_regions,
-    select_peak_positions_by_storm_ids,
-    select_rows,
 )
+from ..queries.tables import select_columns_from_parquet, select_rows
+from ..queries.events import count_rows, select_event_ids_by_regions, select_peak_positions_by_storm_ids
 from ..execution.event_loading import (
     load_event_data as load_event_data_impl,
     load_event_data_duckdb as load_event_data_duckdb_impl,

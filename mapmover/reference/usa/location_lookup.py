@@ -26,7 +26,7 @@ import json
 from pathlib import Path
 from typing import Optional, Dict, List, Any
 
-from ...duckdb_helpers import select_columns_from_parquet
+from ...queries.tables import select_columns_from_parquet
 
 class LocationLookup:
     """

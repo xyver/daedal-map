@@ -3,7 +3,17 @@
 from fastapi import APIRouter
 
 from mapmover.disaster_filters import apply_location_filters, get_default_min_year
-from mapmover.duckdb_helpers import cache_get, cache_set, hurricane_track_join_columns, is_default_preload_range, make_cache_key, make_preload_cache_key, parquet_available, select_filtered_event_rows, select_peak_positions_by_storm_ids, select_rows_by_exact_value
+from mapmover.duckdb_helpers import (
+    cache_get,
+    cache_set,
+    hurricane_track_join_columns,
+    is_default_preload_range,
+    make_cache_key,
+    make_preload_cache_key,
+    parquet_available,
+)
+from mapmover.queries.tables import select_rows_by_exact_value
+from mapmover.queries.events import select_filtered_event_rows, select_peak_positions_by_storm_ids
 from mapmover.logging_analytics import logger
 from mapmover.paths import GLOBAL_DIR
 

@@ -9,9 +9,8 @@ from mapmover.duckdb_helpers import (
     make_preload_cache_key,
     parquet_available,
     resolve_flood_events_path,
-    select_filtered_event_rows,
-    select_filtered_event_rows_cached,
 )
+from mapmover.queries.events import select_filtered_event_rows, select_filtered_event_rows_cached
 from mapmover.logging_analytics import logger
 from mapmover.paths import GLOBAL_DIR
 

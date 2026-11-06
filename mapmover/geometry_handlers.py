@@ -33,7 +33,8 @@ except ImportError:
         return json.loads(s)
 
 from .paths import COUNTRY_GEOMETRY_DIR, GEOMETRY_DIR, DATA_ROOT
-from .duckdb_helpers import is_cloud_mode, parquet_columns, path_to_uri, quote_ident, run_df, select_rows
+from .duckdb_helpers import is_cloud_mode, parquet_columns, path_to_uri, quote_ident, run_df
+from .queries.tables import select_rows
 from .foundation_helpers import (
     load_country_crosswalk,
     load_global_country_display_geometry,

@@ -2,7 +2,8 @@
 
 from fastapi import APIRouter
 
-from mapmover.duckdb_helpers import parquet_available, select_filtered_event_rows
+from mapmover.duckdb_helpers import parquet_available
+from mapmover.queries.events import select_filtered_event_rows
 from mapmover.logging_analytics import logger
 from mapmover.paths import GLOBAL_DIR
 

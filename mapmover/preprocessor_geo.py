@@ -56,7 +56,7 @@ def load_parquet_names(iso3: str, *, geometry_dir: Path, logger) -> dict:
         return {}
 
     try:
-        from .duckdb_helpers import select_columns_from_parquet
+        from .queries.tables import select_columns_from_parquet
 
         columns = ["loc_id", "name", "parent_id", "admin_level"]
         df = select_columns_from_parquet(parquet_file, columns)

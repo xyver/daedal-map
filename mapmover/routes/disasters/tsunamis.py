@@ -10,11 +10,12 @@ from mapmover.duckdb_helpers import (
     make_preload_cache_key,
     parquet_available,
     parquet_columns,
+)
+from mapmover.queries.tables import select_rows_by_exact_value
+from mapmover.queries.events import (
     select_filtered_event_rows,
     select_filtered_event_rows_cached,
-    select_linked_loc_ids,
     select_linked_values,
-    select_rows_by_exact_value,
 )
 from mapmover.logging_analytics import logger
 from mapmover.paths import GLOBAL_DIR
@@ -391,10 +392,10 @@ async def get_related_earthquakes_for_tsunami(event_id: str):
                 link_type="triggered",
             )
         if not target_event_ids and source_loc_id:
-            target_loc_ids = select_linked_loc_ids(
+            target_loc_ids = select_linked_values(
                 links_path,
                 source_column="child_loc_id",
-                source_loc_id=source_loc_id,
+                source_value=source_loc_id,
                 target_column="parent_loc_id",
                 link_type="triggered",
             )

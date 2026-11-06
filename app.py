@@ -304,7 +304,8 @@ async def lifespan(app: FastAPI):
     try:
         from mapmover.control_catalog_prewarm import maintain_app_catalogs, prewarm_control_catalogs
         from mapmover.data_loading import prewarm_api_catalog
-        from mapmover.duckdb_helpers import is_cloud_mode, prewarm_disaster_sources
+        from mapmover.duckdb_helpers import is_cloud_mode
+        from mapmover.routes.disasters.prewarm import prewarm_disaster_sources
         from mapmover.geometry_handlers import prewarm_geometry
         from mapmover.ops_orchestrator_runtime import prewarm_ops_snapshots
         from mapmover.paths import GLOBAL_DIR

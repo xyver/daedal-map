@@ -16,8 +16,8 @@ from mapmover.duckdb_helpers import (
     quote_ident,
     run_df,
     run_rows,
-    select_rows,
 )
+from mapmover.queries.tables import select_rows
 from mapmover.geometry_handlers import get_selection_geometries
 from mapmover.paths import GLOBAL_DIR
 from .helpers import msgpack_error, msgpack_response

@@ -11,7 +11,7 @@ import pyarrow.parquet as pq
 import zstandard as zstd
 
 from import_kit.hashing import sha256_file
-from ..duckdb_helpers import select_rows
+from ..queries.tables import select_rows
 from ..paths import DATA_ROOT
 
 DICT_LIMIT = 128 * 1024
