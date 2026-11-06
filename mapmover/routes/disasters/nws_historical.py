@@ -11,7 +11,6 @@ from mapmover.catalog_surface import request_can_use_wip_catalog
 from mapmover.duckdb_helpers import (
     is_cloud_mode,
     parquet_available,
-    parquet_columns,
 )
 from mapmover.queries.events import (
     select_nws_events_active_at,
@@ -79,12 +78,6 @@ def _load_events() -> pd.DataFrame:
     global _events_df
     if _events_df is None:
         _events_df = select_rows(EVENTS, columns=NWS_EVENT_GEOMETRY_COLUMNS)
-        if _events_df.empty and not is_cloud_mode():
-            available = parquet_columns(EVENTS)
-            _events_df = pd.read_parquet(
-                EVENTS,
-                columns=[column for column in NWS_EVENT_GEOMETRY_COLUMNS if column in available],
-            )
         _events_df["_start_at"] = pd.to_datetime(_events_df["start_time"], utc=True, errors="coerce")
         _events_df["_end_at"] = pd.to_datetime(_events_df["end_time"], utc=True, errors="coerce")
     return _events_df
@@ -182,8 +175,6 @@ def _load_yearly_text(product_id: str) -> dict:
         return {"product_id": product_id, "fetch_status": "not_materialized"}
     columns = list(NWS_YEARLY_TEXT_COLUMNS)
     frame = select_rows(path, columns=columns, exact_filters={"product_id": product_id})
-    if frame.empty and not is_cloud_mode():
-        frame = pd.read_parquet(path, columns=columns, filters=[("product_id", "=", product_id)])
     if frame.empty:
         return {"product_id": product_id, "fetch_status": "missing"}
     row = frame.iloc[0].to_dict()
