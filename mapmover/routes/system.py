@@ -2653,409 +2653,36 @@ async def serve_lane_shell():
     return _render_app_shell()
 
 
-@router.get("/settings", response_class=HTMLResponse)
-async def serve_settings_page(request: Request):
-    """Serve the local browser settings hub for launcher-driven runtime use."""
-    from mapmover.paths import CONFIG_DIR, DATA_ROOT, LOGS_DIR, PACKS_ROOT, RUNTIME_CONFIG_PATH, SETTINGS_PATH, SITE_URL, STATE_DIR
-    from mapmover.runtime_config import get_runtime_config
+_SETTINGS_TEMPLATE_DIR = BASE_DIR / "templates"
 
-    runtime_mode = str(get_runtime_config().get("mode", "") or os.getenv("RUNTIME_MODE", "")).strip().lower()
-    if runtime_mode and runtime_mode != "local":
-        return HTMLResponse("<h1>Not Found</h1>", status_code=404)
 
-    if os.getenv("DAEDALMAP_ACCESS_MODE", "").strip().lower() == "local_wrapper":
-        requested = str(request.query_params.get("tab") or "settings").lower()
-        tabs = {"settings": ("advanced", "Settings"), "library": ("library", "Data"),
-                "research": ("research", "Research"), "llm": ("llm", "AI"),
-                "runtime": ("runtime", "Explore Map"), "self-host": ("advanced", "Settings")}
-        tab, title = tabs.get(requested, tabs["settings"])
-        navigation = STATE_DIR / "launcher_navigation.json"
-        navigation.parent.mkdir(parents=True, exist_ok=True)
-        temporary = navigation.with_suffix(".json.tmp")
-        temporary.write_text(json.dumps({"tab": tab}), encoding="utf-8")
-        os.replace(temporary, navigation)
-        return HTMLResponse(
-            '<!doctype html><html><head><meta charset="utf-8"><title>DaedalMap Launcher</title></head>'
-            '<body style="font:16px system-ui;background:#091723;color:#eef7fb;padding:3rem">'
-            f'<h1>Open {title} in DaedalMap Launcher</h1>'
-            '<p>The launcher manages program settings and data downloads. '
-            'If it is open, this page has requested the matching tab.</p>'
-            '<p>You can close this browser tab.</p></body></html>'
-        )
+def _settings_launcher_redirect(request: Request) -> HTMLResponse:
+    """local_wrapper mode: ask the launcher to open the matching tab instead of serving the page."""
+    from mapmover.paths import STATE_DIR
 
-    llm_ready = bool(os.getenv("ANTHROPIC_API_KEY", "").strip() or os.getenv("OPENAI_API_KEY", "").strip())
-    llm_status = "Configured" if llm_ready else "Missing"
-    llm_note = (
-        "Chat can run with your configured provider key."
-        if llm_ready
-        else "Set OPENAI_API_KEY or ANTHROPIC_API_KEY in .env before using chat."
+    requested = str(request.query_params.get("tab") or "settings").lower()
+    tabs = {"settings": ("advanced", "Settings"), "library": ("library", "Data"),
+            "research": ("research", "Research"), "llm": ("llm", "AI"),
+            "runtime": ("runtime", "Explore Map"), "self-host": ("advanced", "Settings")}
+    tab, title = tabs.get(requested, tabs["settings"])
+    navigation = STATE_DIR / "launcher_navigation.json"
+    navigation.parent.mkdir(parents=True, exist_ok=True)
+    temporary = navigation.with_suffix(".json.tmp")
+    temporary.write_text(json.dumps({"tab": tab}), encoding="utf-8")
+    os.replace(temporary, navigation)
+    return HTMLResponse(
+        '<!doctype html><html><head><meta charset="utf-8"><title>DaedalMap Launcher</title></head>'
+        '<body style="font:16px system-ui;background:#091723;color:#eef7fb;padding:3rem">'
+        f'<h1>Open {title} in DaedalMap Launcher</h1>'
+        '<p>The launcher manages program settings and data downloads. '
+        'If it is open, this page has requested the matching tab.</p>'
+        '<p>You can close this browser tab.</p></body></html>'
     )
-    hosted_account_url = f"{SITE_URL}/account" if SITE_URL and not _is_localish_url(SITE_URL) else ""
-    hosted_self_host_url = f"{hosted_account_url}?tab=self-host" if hosted_account_url else ""
-    hosted_packs_url = f"{SITE_URL}/packs" if SITE_URL and not _is_localish_url(SITE_URL) else ""
 
-    html = f"""
-    <!DOCTYPE html>
-    <html>
-    <head>
-        <title>DaedalMap Settings</title>
-        <meta charset="utf-8">
-        <meta name="viewport" content="width=device-width, initial-scale=1.0">
-        <style>
-            :root {{
-                --bg: #07111a;
-                --panel: #112131;
-                --panel-strong: #15283a;
-                --line: rgba(147, 197, 253, 0.14);
-                --line-strong: rgba(127, 231, 255, 0.34);
-                --text: #e7f1fb;
-                --muted: #b7cadb;
-                --cyan: #9be7ff;
-                --amber: #f3c96a;
-                --green: #86efac;
-                --yellow: #fbbf24;
-                --shadow: 0 18px 46px rgba(0, 0, 0, 0.28);
-            }}
-            * {{ box-sizing: border-box; }}
-            body {{
-                font-family: "Segoe UI", Arial, sans-serif;
-                background: radial-gradient(circle at top, #173247 0%, #0b1622 55%, #060d15 100%);
-                color: var(--text);
-                margin: 0;
-                padding: 32px 18px 56px;
-            }}
-            .shell {{
-                max-width: 1060px;
-                margin: 0 auto;
-            }}
-            .page-hero h1 {{
-                margin: 0 0 10px;
-                font-size: 34px;
-            }}
-            .page-hero-head {{
-                display: flex;
-                align-items: flex-start;
-                justify-content: space-between;
-                gap: 16px;
-            }}
-            .subtitle {{
-                margin: 0 0 18px;
-                max-width: 820px;
-                line-height: 1.7;
-                color: var(--muted);
-                font-size: 16px;
-            }}
-            .page-connection-status {{
-                display: inline-flex;
-                gap: 10px;
-                align-items: center;
-                color: var(--muted);
-                font-size: 14px;
-                white-space: nowrap;
-                padding-top: 8px;
-            }}
-            .settings-card {{
-                width: 100%;
-                background: transparent;
-            }}
-            .settings-tabs {{
-                display: flex;
-                flex-wrap: wrap;
-                gap: 10px;
-                margin-bottom: 18px;
-            }}
-            .settings-tab {{
-                font: inherit;
-                border: 1px solid var(--line);
-                background: #0d1b29;
-                color: var(--muted);
-                border-radius: 10px;
-                padding: 10px 14px;
-                cursor: pointer;
-            }}
-            .settings-tab.is-active {{
-                background: rgba(127, 231, 255, .14);
-                border-color: var(--line-strong);
-                color: var(--text);
-            }}
-            .settings-panel.hidden {{
-                display: none !important;
-            }}
-            .settings-grid {{
-                display: grid;
-                grid-template-columns: repeat(2, minmax(0, 1fr));
-                gap: 16px;
-            }}
-            .settings-panel-card {{
-                background: var(--panel-strong);
-                border: 1px solid var(--line);
-                border-radius: 12px;
-                padding: 22px;
-                box-shadow: var(--shadow);
-                min-width: 0;
-            }}
-            .settings-panel-card.span-2 {{
-                grid-column: 1 / -1;
-            }}
-            .settings-eyebrow {{
-                margin: 0 0 8px;
-                font-size: 11px;
-                letter-spacing: .12em;
-                text-transform: uppercase;
-                color: var(--amber);
-            }}
-            h2 {{
-                margin: 0 0 12px;
-                font-size: 24px;
-            }}
-            p, li {{
-                line-height: 1.65;
-                color: var(--muted);
-            }}
-            ul {{
-                margin: 10px 0 0 18px;
-                padding: 0;
-            }}
-            code {{
-                background: rgba(15, 23, 36, 0.7);
-                border-radius: 6px;
-                padding: 2px 6px;
-                color: #f8fafc;
-            }}
-            .status-ok {{
-                color: var(--green);
-                font-weight: 700;
-            }}
-            .status-warn {{
-                color: var(--yellow);
-                font-weight: 700;
-            }}
-            .settings-actions {{
-                display: flex;
-                flex-wrap: wrap;
-                gap: 10px;
-                margin-top: 16px;
-            }}
-            .btn-primary, .btn-secondary {{
-                display: inline-block;
-                border-radius: 8px;
-                padding: 10px 16px;
-                font-size: 13px;
-                font-weight: 600;
-                text-decoration: none;
-                border: 1px solid transparent;
-            }}
-            .btn-primary {{
-                background: rgba(127, 231, 255, .16);
-                border-color: rgba(127, 231, 255, .34);
-                color: var(--cyan);
-            }}
-            .btn-primary:hover {{
-                background: rgba(127, 231, 255, .24);
-            }}
-            .btn-secondary {{
-                background: transparent;
-                border-color: var(--line);
-                color: var(--muted);
-            }}
-            .btn-secondary:hover {{
-                color: var(--text);
-                border-color: rgba(147, 197, 253, 0.26);
-            }}
-            .settings-row {{
-                display: flex;
-                justify-content: space-between;
-                align-items: center;
-                gap: 16px;
-                padding: 11px 0;
-                border-bottom: 1px solid var(--line);
-            }}
-            .settings-row:last-child {{
-                border-bottom: 0;
-            }}
-            .settings-label {{
-                color: var(--muted);
-                font-size: 14px;
-            }}
-            .settings-value {{
-                color: var(--text);
-                font-size: 14px;
-                font-weight: 600;
-                text-align: right;
-            }}
-            .store-status {{
-                margin: 0 0 12px;
-                color: var(--muted);
-            }}
-            .account-note {{
-                color: var(--muted);
-            }}
-            .account-input {{
-                width: 100%;
-                border-radius: 10px;
-                border: 1px solid var(--line);
-                background: rgba(8, 18, 29, .9);
-                color: var(--text);
-                padding: 12px 14px;
-                font: inherit;
-                margin-bottom: 10px;
-            }}
-            .account-label-block {{
-                display: block;
-                margin-bottom: 8px;
-                color: var(--muted);
-                font-size: 13px;
-                font-weight: 600;
-            }}
-            .section {{
-                margin-bottom: 18px;
-            }}
-            .section p.description {{
-                color: var(--muted);
-                font-size: 0.9rem;
-                margin-bottom: 1rem;
-            }}
-            .connection-status {{
-                display: inline-flex;
-                gap: 10px;
-                align-items: center;
-                color: var(--muted);
-                font-size: 14px;
-            }}
-            .status-indicator {{
-                width: 10px;
-                height: 10px;
-                border-radius: 999px;
-                display: inline-block;
-            }}
-            .status-online {{ background: #4ecca3; }}
-            .status-offline {{ background: #e94560; }}
-            .status-warn-dot {{ background: #f9a825; }}
-            .pack-grid {{
-                display: grid;
-                grid-template-columns: repeat(auto-fill, minmax(280px, 1fr));
-                gap: 1rem;
-            }}
-            .pack-card {{
-                border: 1px solid var(--line);
-                border-radius: 12px;
-                padding: 1rem;
-                background: rgba(255,255,255,.02);
-                transition: border-color 0.2s ease, transform 0.2s ease;
-            }}
-            .pack-card:hover {{
-                border-color: rgba(127,231,255,.34);
-                transform: translateY(-1px);
-            }}
-            .pack-card.installed {{
-                border-color: #4ecca3;
-                background: rgba(78,204,163,.09);
-            }}
-            .pack-card.complete {{
-                border-color: #4ecca3;
-            }}
-            .pack-card.incomplete {{
-                border-color: #f9a825;
-                opacity: 0.95;
-            }}
-            .pack-header {{
-                display: flex;
-                justify-content: space-between;
-                align-items: flex-start;
-                margin-bottom: 0.75rem;
-            }}
-            .pack-name {{
-                font-size: 1rem;
-                font-weight: 600;
-                color: var(--text);
-            }}
-            .pack-tier {{
-                display: inline-flex;
-                align-items: center;
-                font-size: 0.7rem;
-                padding: 0.2rem 0.5rem;
-                border-radius: 4px;
-                text-transform: uppercase;
-                font-weight: 700;
-            }}
-            .tier-official {{
-                background: #4ecca3;
-                color: #091520;
-            }}
-            .tier-community {{
-                background: #f9a825;
-                color: #091520;
-            }}
-            .tier-personal {{
-                background: #506070;
-                color: #eef4fb;
-            }}
-            .tier-ready {{
-                background: rgba(134,239,172,.12);
-                color: var(--green);
-                border: 1px solid rgba(134,239,172,.25);
-            }}
-            .tier-active {{
-                color: var(--cyan);
-                border-color: rgba(127,231,255,.25);
-                background: rgba(127,231,255,.08);
-                border: 1px solid rgba(127,231,255,.25);
-            }}
-            .pack-meta {{
-                font-size: 13px;
-                color: var(--muted);
-                margin-bottom: 0.5rem;
-            }}
-            .pack-meta span {{
-                margin-right: 1rem;
-            }}
-            .pack-description {{
-                font-size: 0.85rem;
-                color: var(--muted);
-                margin-bottom: 0.75rem;
-                line-height: 1.4;
-            }}
-            .pack-tags {{
-                display: flex;
-                flex-wrap: wrap;
-                gap: 0.25rem;
-                margin-bottom: 0.75rem;
-            }}
-            .tag {{
-                font-size: 0.7rem;
-                background: #0f3460;
-                color: #9be7ff;
-                padding: 0.2rem 0.5rem;
-                border-radius: 3px;
-            }}
-            .pack-actions {{
-                display: flex;
-                gap: 0.5rem;
-                flex-wrap: wrap;
-            }}
-            .btn-installed {{
-                background: #2e4a2e;
-                color: #4ecca3;
-                cursor: default;
-            }}
-            .empty-state, .loading {{
-                text-align: center;
-                padding: 2rem;
-                color: #8ea2b5;
-            }}
-            @media (max-width: 900px) {{
-                .settings-grid {{
-                    grid-template-columns: minmax(0, 1fr);
-                }}
-                .settings-panel-card.span-2 {{
-                    grid-column: auto;
-                }}
-            }}
-        </style>
-    </head>
-    <body>
-        <div class="shell">
-            <section class="page-hero">
+
+def _settings_page_hero() -> str:
+    """Header block with the connection-status badge."""
+    return """            <section class="page-hero">
                 <div class="page-hero-head">
                     <div>
                         <h1>DaedalMap Settings</h1>
@@ -3066,18 +2693,24 @@ async def serve_settings_page(request: Request):
                     </div>
                 </div>
                 <p class="subtitle">The launcher gets you into the local runtime. After that, this browser settings surface should feel like the main control panel, with the same tabbed pattern as the hosted account page.</p>
-            </section>
+            </section>"""
 
-            <section class="settings-card">
-                <nav class="settings-tabs" id="settingsTabNav" role="tablist">
+
+def _settings_page_tab_nav() -> str:
+    """Tab strip; panel ids below must match the data-tab values."""
+    return """                <nav class="settings-tabs" id="settingsTabNav" role="tablist">
                     <button class="settings-tab is-active" data-tab="settings" role="tab" aria-selected="true">Settings</button>
                     <button class="settings-tab" data-tab="library" role="tab" aria-selected="false">Library</button>
                     <button class="settings-tab" data-tab="llm" role="tab" aria-selected="false">LLM Setup</button>
                     <button class="settings-tab" data-tab="self-host" role="tab" aria-selected="false">Self Host</button>
                     <button class="settings-tab" data-tab="runtime" role="tab" aria-selected="false">Runtime</button>
-                </nav>
+                </nav>"""
 
-                <div class="settings-panel" id="tabPanel-settings" role="tabpanel">
+
+def _settings_panel_settings(hosted_account_url: str) -> str:
+    """Settings tab: app link, hosted account link, storage root form, runtime paths."""
+    from mapmover.paths import CONFIG_DIR, DATA_ROOT, LOGS_DIR, PACKS_ROOT, RUNTIME_CONFIG_PATH, SETTINGS_PATH, STATE_DIR
+    return f"""                <div class="settings-panel" id="tabPanel-settings" role="tabpanel">
                     <div class="settings-grid">
                         <article class="settings-panel-card">
                             <p class="settings-eyebrow">App</p>
@@ -3121,9 +2754,13 @@ async def serve_settings_page(request: Request):
                             <div class="settings-row"><span class="settings-label">RUNTIME_CONFIG_PATH</span><span class="settings-value"><code>{RUNTIME_CONFIG_PATH}</code></span></div>
                         </article>
                     </div>
-                </div>
+                </div>"""
 
-                <div class="settings-panel hidden" id="tabPanel-library" role="tabpanel">
+
+def _settings_panel_library(hosted_packs_url: str) -> str:
+    """Library tab: pack store containers filled by settings.js."""
+    from mapmover.paths import PACKS_ROOT
+    return f"""                <div class="settings-panel hidden" id="tabPanel-library" role="tabpanel">
                     <div class="settings-panel-card">
                         <div class="section">
                             <h2>Pack Store</h2>
@@ -3148,9 +2785,12 @@ async def serve_settings_page(request: Request):
                             {f'<a href="{hosted_packs_url}" class="btn-secondary">Open Hosted Pack Library</a>' if hosted_packs_url else ''}
                         </div>
                     </div>
-                </div>
+                </div>"""
 
-                <div class="settings-panel hidden" id="tabPanel-llm" role="tabpanel">
+
+def _settings_panel_llm(hosted_account_url: str, llm_ready: bool, llm_status: str, llm_note: str) -> str:
+    """LLM Setup tab: provider key status."""
+    return f"""                <div class="settings-panel hidden" id="tabPanel-llm" role="tabpanel">
                     <div class="settings-grid">
                         <article class="settings-panel-card">
                             <p class="settings-eyebrow">LLM Setup</p>
@@ -3170,9 +2810,12 @@ async def serve_settings_page(request: Request):
                             </div>
                         </article>
                     </div>
-                </div>
+                </div>"""
 
-                <div class="settings-panel hidden" id="tabPanel-self-host" role="tabpanel">
+
+def _settings_panel_self_host(hosted_self_host_url: str) -> str:
+    """Self Host tab."""
+    return f"""                <div class="settings-panel hidden" id="tabPanel-self-host" role="tabpanel">
                     <div class="settings-grid">
                         <article class="settings-panel-card">
                             <p class="settings-eyebrow">Self Host</p>
@@ -3188,9 +2831,12 @@ async def serve_settings_page(request: Request):
                             <p>Mirror the hosted account-page structure where it helps orientation, but keep the local runtime focused on running well from local files.</p>
                         </article>
                     </div>
-                </div>
+                </div>"""
 
-                <div class="settings-panel hidden" id="tabPanel-runtime" role="tabpanel">
+
+def _settings_panel_runtime() -> str:
+    """Runtime tab."""
+    return """                <div class="settings-panel hidden" id="tabPanel-runtime" role="tabpanel">
                     <div class="settings-grid">
                         <article class="settings-panel-card">
                             <p class="settings-eyebrow">Runtime</p>
@@ -3206,321 +2852,74 @@ async def serve_settings_page(request: Request):
                             <p>Hosted account, billing, and admin controls remain optional and are not required for local or self-hosted runtime use.</p>
                         </article>
                     </div>
-                </div>
+                </div>"""
+
+
+def _render_settings_page() -> str:
+    """Assemble the settings page: static CSS/JS from templates/, section HTML from the functions above."""
+    from mapmover.paths import SITE_URL
+
+    llm_ready = bool(os.getenv("ANTHROPIC_API_KEY", "").strip() or os.getenv("OPENAI_API_KEY", "").strip())
+    llm_status = "Configured" if llm_ready else "Missing"
+    llm_note = (
+        "Chat can run with your configured provider key."
+        if llm_ready
+        else "Set OPENAI_API_KEY or ANTHROPIC_API_KEY in .env before using chat."
+    )
+    hosted_account_url = f"{SITE_URL}/account" if SITE_URL and not _is_localish_url(SITE_URL) else ""
+    hosted_self_host_url = f"{hosted_account_url}?tab=self-host" if hosted_account_url else ""
+    hosted_packs_url = f"{SITE_URL}/packs" if SITE_URL and not _is_localish_url(SITE_URL) else ""
+    css = (_SETTINGS_TEMPLATE_DIR / "settings.css").read_text(encoding="utf-8")
+    js = (_SETTINGS_TEMPLATE_DIR / "settings.js").read_text(encoding="utf-8")
+
+    return f"""
+    <!DOCTYPE html>
+    <html>
+    <head>
+        <title>DaedalMap Settings</title>
+        <meta charset="utf-8">
+        <meta name="viewport" content="width=device-width, initial-scale=1.0">
+        <style>
+{css}        </style>
+    </head>
+    <body>
+        <div class="shell">
+{_settings_page_hero()}
+
+            <section class="settings-card">
+{_settings_page_tab_nav()}
+
+{_settings_panel_settings(hosted_account_url)}
+
+{_settings_panel_library(hosted_packs_url)}
+
+{_settings_panel_llm(hosted_account_url, llm_ready, llm_status, llm_note)}
+
+{_settings_panel_self_host(hosted_self_host_url)}
+
+{_settings_panel_runtime()}
             </section>
         </div>
 
         <script>
-            (function() {{
-                const nav = document.getElementById('settingsTabNav');
-                const settingsConfig = {{
-                    packStoreUrl: "/api/local-wrapper/packs/store",
-                    localPackStatusUrl: "/api/local-wrapper/packs/status",
-                    localPackInstallUrl: "/api/local-wrapper/packs/install",
-                    storageConfigUrl: "/api/local-wrapper/storage-config",
-                }};
-                let libraryStoreLoaded = false;
-                let libraryStoreError = '';
-                let localPackStatusError = '';
-                let localLibraryEntries = [];
-                let localInstalledPacks = [];
-                let localActivePackIds = new Set();
-
-                function escapeHtml(value) {{
-                    return String(value || '')
-                        .replace(/&/g, '&amp;')
-                        .replace(/</g, '&lt;')
-                        .replace(/>/g, '&gt;')
-                        .replace(/"/g, '&quot;')
-                        .replace(/'/g, '&#39;');
-                }}
-
-                function formatBytes(bytes) {{
-                    const value = Number(bytes || 0);
-                    if (!value || value <= 0) return 'Unknown size';
-                    if (value < 1024) return value + ' B';
-                    if (value < 1024 * 1024) return (value / 1024).toFixed(1) + ' KB';
-                    if (value < 1024 * 1024 * 1024) return (value / (1024 * 1024)).toFixed(1) + ' MB';
-                    return (value / (1024 * 1024 * 1024)).toFixed(2) + ' GB';
-                }}
-
-                async function loadStorageConfig() {{
-                    const inputEl = document.getElementById('storageRootInput');
-                    const statusEl = document.getElementById('storageConfigStatus');
-                    const currentEl = document.getElementById('storageRootCurrentValue');
-                    const nextEl = document.getElementById('storageRootNextValue');
-                    if (!inputEl || !statusEl || !currentEl || !nextEl) return;
-                    statusEl.textContent = 'Loading storage settings...';
-                    try {{
-                        const response = await fetch(settingsConfig.storageConfigUrl, {{ credentials: 'same-origin' }});
-                        const payload = await response.json();
-                        if (!response.ok || payload?.ok === false) {{
-                            throw new Error(payload?.error || ('Storage config HTTP ' + response.status));
-                        }}
-                        const currentRoot = String(payload?.current_storage_root || '').trim();
-                        const nextRoot = String(payload?.configured_storage_root || currentRoot).trim();
-                        inputEl.value = nextRoot;
-                        currentEl.textContent = currentRoot || 'unknown';
-                        nextEl.textContent = nextRoot || currentRoot || 'unknown';
-                        statusEl.textContent = payload?.restart_required
-                            ? 'A different storage root is saved for the next launch. Restart the local runtime to use it. Existing packs and data remain in the old location for now; new downloads and future runtime use will follow the new location.'
-                            : 'Launcher and runtime are using the same storage root. Existing data is not moved automatically if you change it later.';
-                    }} catch (error) {{
-                        statusEl.textContent = error?.message || 'Could not load storage settings.';
-                    }}
-                }}
-
-                async function saveStorageConfig() {{
-                    const inputEl = document.getElementById('storageRootInput');
-                    const statusEl = document.getElementById('storageConfigStatus');
-                    if (!inputEl || !statusEl) return;
-                    const storageRoot = String(inputEl.value || '').trim();
-                    if (!storageRoot) {{
-                        statusEl.textContent = 'Enter a storage root path first.';
-                        return;
-                    }}
-                    statusEl.textContent = 'Saving storage root...';
-                    try {{
-                        const response = await fetch(settingsConfig.storageConfigUrl, {{
-                            method: 'POST',
-                            headers: {{ 'Content-Type': 'application/json' }},
-                            body: JSON.stringify({{ storage_root: storageRoot }}),
-                            credentials: 'same-origin',
-                        }});
-                        const payload = await response.json();
-                        if (!response.ok || payload?.ok === false) {{
-                            throw new Error(payload?.error || ('Storage save HTTP ' + response.status));
-                        }}
-                        await loadStorageConfig();
-                        statusEl.textContent = payload?.message || 'Saved new storage root for the next launch. Existing packs and data remain in the old location for now; new downloads and future runtime use will follow the new location.';
-                    }} catch (error) {{
-                        statusEl.textContent = error?.message || 'Could not save storage settings.';
-                    }}
-                }}
-
-                function renderLibraryView() {{
-                    const availableEl = document.getElementById('libraryAvailablePacks');
-                    const localEl = document.getElementById('libraryLocalPacks');
-                    if (!availableEl || !localEl) return;
-
-                    if (libraryStoreError) {{
-                        availableEl.innerHTML = '<div class="empty-state">Downloadable catalog unavailable. Check the connection and refresh the store.</div>';
-                    }} else if (!localLibraryEntries.length) {{
-                        availableEl.innerHTML = '<div class="empty-state">No downloadable packs found.</div>';
-                    }} else {{
-                        availableEl.innerHTML = localLibraryEntries.map(function(entry) {{
-                            const packId = String(entry?.pack_id || '').trim();
-                            const title = escapeHtml(String(entry?.source_name || packId).trim() || packId);
-                            const packageId = String(entry?.package_id || '').trim();
-                            const tier = escapeHtml(String(entry?.package_tier || '').trim());
-                            const desc = escapeHtml(String(entry?.description || '').trim() || '');
-                            const installed = !!entry.installed;
-                            const version = String(entry?.current_version || '').trim();
-                            const sourceCount = Number(entry?.source_count || 0);
-                            const sizeText = Number(entry?.size_bytes || 0) > 0 ? formatBytes(entry.size_bytes) : 'Unknown size';
-                            const installedSizeText = Number(entry?.installed_size_bytes || 0) > 0 ? formatBytes(entry.installed_size_bytes) : 'Unknown install size';
-                            const tags = Array.isArray(entry?.tags) ? entry.tags.filter(Boolean).slice(0, 4) : [];
-                            return '<div class="pack-card ' + (installed ? 'installed' : '') + '">'
-                                + '<div class="pack-header">'
-                                + '<span class="pack-name">' + title + '</span>'
-                                + '<span class="pack-tier ' + (installed ? 'tier-ready' : 'tier-official') + '">' + (installed ? 'Installed' : 'Downloadable') + '</span>'
-                                + '</div>'
-                                + '<div class="pack-meta">'
-                                + (sourceCount > 0 ? '<span>' + sourceCount + ' source' + (sourceCount === 1 ? '' : 's') + '</span>' : '')
-                                + (version ? '<span>v' + escapeHtml(version) + '</span>' : '')
-                                + (tier ? '<span>' + tier + '</span>' : '')
-                                + '<span>Download: ' + escapeHtml(sizeText) + '</span>'
-                                + (Number(entry?.installed_size_bytes || 0) > 0 ? '<span>Installs to: ' + escapeHtml(installedSizeText) + '</span>' : '')
-                                + '</div>'
-                                + '<div class="pack-description">' + (desc || 'No description yet.') + '</div>'
-                                + (tags.length ? '<div class="pack-tags">' + tags.map(function(tag) {{ return '<span class="tag">' + escapeHtml(String(tag)) + '</span>'; }}).join('') + '</div>' : '')
-                                + '<div class="pack-actions">'
-                                + (installed
-                                    ? '<button class="btn-installed" type="button" disabled>Installed</button><button class="btn-secondary" type="button" data-install-pack-id="' + escapeHtml(packId) + '" data-package-id="' + escapeHtml(packageId) + '">Reinstall / Switch Edition</button>'
-                                    : '<button class="btn-primary" type="button" data-install-pack-id="' + escapeHtml(packId) + '" data-package-id="' + escapeHtml(packageId) + '">Install</button>')
-                                + '</div></div>';
-                        }}).join('');
-                    }}
-
-                    const installedEntries = localLibraryEntries.filter(function(entry, index, entries) {{
-                        return !!entry.installed && entries.findIndex(function(candidate) {{ return candidate.pack_id === entry.pack_id; }}) === index;
-                    }});
-                    const orphanInstalled = localInstalledPacks.filter(function(installed) {{
-                        const packId = String(installed?.pack_id || '').trim();
-                        return packId && !installedEntries.some(function(entry) {{ return String(entry?.pack_id || '').trim() === packId; }});
-                    }}).map(function(installed) {{
-                        const packId = String(installed?.pack_id || '').trim();
-                        return {{
-                            pack_id: packId,
-                            source_name: packId,
-                            description: '',
-                            installed: true,
-                            active: localActivePackIds.has(packId),
-                            installed_version: String(installed?.version || '').trim(),
-                            current_version: '',
-                            source_count: 0,
-                            tags: [],
-                        }};
-                    }});
-                    const localEntries = installedEntries.concat(orphanInstalled);
-                    if (localPackStatusError) {{
-                        localEl.innerHTML = '<div class="empty-state">Could not read local pack state.</div>';
-                    }} else if (!localEntries.length) {{
-                        localEl.innerHTML = '<div class="empty-state">No local packs installed yet. Install one from the catalog above.</div>';
-                    }} else {{
-                        localEl.innerHTML = localEntries.map(function(entry) {{
-                            const packId = String(entry?.pack_id || '').trim();
-                            const title = escapeHtml(String(entry?.source_name || packId).trim() || packId);
-                            const desc = escapeHtml(String(entry?.description || '').trim() || 'Installed local pack');
-                            const active = !!entry.active;
-                            const installedVersion = String(entry?.installed_version || entry?.current_version || '').trim();
-                            const sourceCount = Number(entry?.source_count || 0);
-                            const sizeText = Number(entry?.size_bytes || 0) > 0 ? formatBytes(entry.size_bytes) : '';
-                            const installedSizeText = Number(entry?.installed_size_bytes || 0) > 0 ? formatBytes(entry.installed_size_bytes) : '';
-                            return '<div class="pack-card ' + (active ? 'complete' : 'installed') + '">'
-                                + '<div class="pack-header">'
-                                + '<span class="pack-name">' + title + '</span>'
-                                + '<span class="pack-tier ' + (active ? 'tier-active' : 'tier-ready') + '">' + (active ? 'Active' : 'Installed') + '</span>'
-                                + '</div>'
-                                + '<div class="pack-meta">'
-                                + (sourceCount > 0 ? '<span>' + sourceCount + ' source' + (sourceCount === 1 ? '' : 's') + '</span>' : '')
-                                + (installedVersion ? '<span>v' + escapeHtml(installedVersion) + '</span>' : '')
-                                + (sizeText ? '<span>Download: ' + escapeHtml(sizeText) + '</span>' : '')
-                                + (installedSizeText ? '<span>Installs to: ' + escapeHtml(installedSizeText) + '</span>' : '')
-                                + '<span><code>' + escapeHtml(packId) + '</code></span>'
-                                + '</div>'
-                                + '<div class="pack-description">' + desc + '</div>'
-                                + (libraryStoreError ? '' : '<div class="pack-actions"><button class="btn-secondary" type="button" data-install-pack-id="' + escapeHtml(packId) + '">Reinstall Lite / Activate</button></div>')
-                                + '</div>';
-                        }}).join('');
-                    }}
-
-                    document.querySelectorAll('[data-install-pack-id]').forEach(function(button) {{
-                        button.addEventListener('click', function() {{
-                            installLibraryPack(String(button.getAttribute('data-install-pack-id') || ''), String(button.getAttribute('data-package-id') || ''));
-                        }});
-                    }});
-                }}
-
-                async function loadLibraryStore(force) {{
-                    const connectionEl = document.getElementById('pageConnectionStatus');
-                    const availableEl = document.getElementById('libraryAvailablePacks');
-                    const localEl = document.getElementById('libraryLocalPacks');
-                    if (!connectionEl || !availableEl || !localEl) return;
-                    if (libraryStoreLoaded && !force) return;
-                    connectionEl.innerHTML = '<span class="status-indicator status-warn-dot"></span> Connecting to downloadable pack catalog...';
-                    availableEl.innerHTML = '<div class="loading">Loading downloadable pack catalog...</div>';
-                    localEl.innerHTML = '<div class="loading">Loading local pack state...</div>';
-                    const [storeResult, localResult] = await Promise.allSettled([
-                        fetch(settingsConfig.packStoreUrl, {{ credentials: 'same-origin' }}).then(async function(response) {{
-                            if (!response.ok) throw new Error('Pack index HTTP ' + response.status);
-                            const payload = await response.json();
-                            if (payload?.ok === false) throw new Error(payload.error || 'Pack store unavailable.');
-                            return payload;
-                        }}),
-                        fetch(settingsConfig.localPackStatusUrl, {{ credentials: 'same-origin' }}).then(async function(response) {{
-                            if (!response.ok) throw new Error('Local pack status HTTP ' + response.status);
-                            const payload = await response.json();
-                            if (payload?.ok === false) throw new Error(payload.error || 'Local pack state unavailable.');
-                            return payload;
-                        }}).then(function(payload) {{
-                            const count = Array.isArray(payload?.installed_packs) ? payload.installed_packs.length : 0;
-                            localEl.innerHTML = '<div class="loading">' + count + ' local pack' + (count === 1 ? '' : 's') + ' found. Loading downloadable catalog...</div>';
-                            return payload;
-                        }}),
-                    ]);
-                    libraryStoreError = storeResult.status === 'rejected' ? String(storeResult.reason?.message || 'Pack store unavailable.') : '';
-                    localPackStatusError = localResult.status === 'rejected' ? String(localResult.reason?.message || 'Local pack state unavailable.') : '';
-                    const entries = libraryStoreError ? [] : (Array.isArray(storeResult.value?.packs) ? storeResult.value.packs : []);
-                    if (!localPackStatusError) {{
-                        const localData = localResult.value;
-                        localInstalledPacks = Array.isArray(localData?.installed_packs) ? localData.installed_packs : [];
-                        localActivePackIds = new Set(Array.isArray(localData?.active_pack_ids) ? localData.active_pack_ids.map(String) : []);
-                    }}
-                    const installedById = new Map(localInstalledPacks.map(function(entry) {{
-                        return [String(entry?.pack_id || '').trim(), entry];
-                    }}));
-                    localLibraryEntries = entries.map(function(entry) {{
-                        const packId = String(entry?.pack_id || '').trim();
-                        const installed = installedById.get(packId) || null;
-                        return Object.assign({{}}, entry, {{
-                            pack_id: packId,
-                            installed: !!installed,
-                            active: localActivePackIds.has(packId),
-                            installed_version: installed ? String(installed.version || '').trim() : '',
-                        }});
-                    }});
-                    connectionEl.innerHTML = libraryStoreError
-                        ? '<span class="status-indicator status-offline"></span> Downloadable store offline; local packs remain available.'
-                        : '<span class="status-indicator status-online"></span> Connected to downloadable pack catalog';
-                    renderLibraryView();
-                    libraryStoreLoaded = true;
-                }}
-
-                async function installLibraryPack(packId, packageId) {{
-                    const connectionEl = document.getElementById('pageConnectionStatus');
-                    if (!packId || !connectionEl) return;
-                    connectionEl.innerHTML = '<span class="status-indicator status-warn-dot"></span> Installing ' + escapeHtml(packId) + '...';
-                    try {{
-                        const response = await fetch(settingsConfig.localPackInstallUrl, {{
-                            method: 'POST',
-                            headers: {{ 'Content-Type': 'application/json' }},
-                            body: JSON.stringify({{ pack_id: packId, package_id: packageId, activate: true, replace_existing: true }}),
-                            credentials: 'same-origin',
-                        }});
-                        const payload = await response.json();
-                        if (!response.ok || payload?.ok === false) {{
-                            throw new Error(payload?.error || ('Install failed with HTTP ' + response.status));
-                        }}
-                        libraryStoreLoaded = false;
-                        connectionEl.innerHTML = '<span class="status-indicator status-warn-dot"></span> Installed ' + escapeHtml(packId) + '. Refreshing local state...';
-                        await loadLibraryStore(true);
-                    }} catch (error) {{
-                        connectionEl.innerHTML = '<span class="status-indicator status-offline"></span> ' + escapeHtml(error?.message || ('Could not install ' + packId + '.'));
-                    }}
-                }}
-
-                if (!nav) return;
-                function switchTab(tabId) {{
-                    const normalized = String(tabId || '').trim().toLowerCase();
-                    if (!normalized) return;
-                    document.querySelectorAll('.settings-tab').forEach(function(btn) {{
-                        const active = String(btn.dataset.tab || '').trim().toLowerCase() === normalized;
-                        btn.classList.toggle('is-active', active);
-                        btn.setAttribute('aria-selected', active ? 'true' : 'false');
-                    }});
-                    document.querySelectorAll('.settings-panel').forEach(function(panel) {{
-                        panel.classList.toggle('hidden', panel.id !== 'tabPanel-' + normalized);
-                    }});
-                    const params = new URLSearchParams(window.location.search);
-                    params.set('tab', normalized);
-                    const nextUrl = window.location.pathname + '?' + params.toString();
-                    window.history.replaceState(null, '', nextUrl);
-                    if (normalized === 'library') {{
-                        loadLibraryStore(false);
-                    }}
-                }}
-                nav.addEventListener('click', function(event) {{
-                    const btn = event.target.closest('.settings-tab');
-                    if (!btn) return;
-                    switchTab(btn.dataset.tab || 'settings');
-                }});
-                document.getElementById('refreshLibraryStoreBtn')?.addEventListener('click', function() {{
-                    libraryStoreLoaded = false;
-                    loadLibraryStore(true);
-                }});
-                document.getElementById('reloadStorageConfigBtn')?.addEventListener('click', loadStorageConfig);
-                document.getElementById('saveStorageConfigBtn')?.addEventListener('click', saveStorageConfig);
-                const params = new URLSearchParams(window.location.search);
-                loadStorageConfig();
-                switchTab(params.get('tab') || 'settings');
-            }})();
-        </script>
+{js}        </script>
         <script type="module" src="/static/modules/local-catalog-notice.js"></script>
     </body>
     </html>
     """
-    return HTMLResponse(html)
+
+
+@router.get("/settings", response_class=HTMLResponse)
+async def serve_settings_page(request: Request):
+    """Serve the local browser settings hub for launcher-driven runtime use."""
+    runtime_mode = str(get_runtime_config().get("mode", "") or os.getenv("RUNTIME_MODE", "")).strip().lower()
+    if runtime_mode and runtime_mode != "local":
+        return HTMLResponse("<h1>Not Found</h1>", status_code=404)
+
+    if os.getenv("DAEDALMAP_ACCESS_MODE", "").strip().lower() == "local_wrapper":
+        return _settings_launcher_redirect(request)
+
+    return HTMLResponse(_render_settings_page())
 
 
 @router.get("/reference/admin-levels")
