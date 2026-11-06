@@ -9,7 +9,7 @@ import hashlib
 import tracemalloc
 
 OWNERS = (
-    ('ops_state', 'mapmover.ops_orchestrator_runtime', '_LIVE_STATE_CACHE'),
+    ('ops_state', 'mapmover.ops.live_state', '_LIVE_STATE_CACHE'),
     ('foundation_reference', 'mapmover.foundation_helpers', '_REFERENCE_JSON_CACHE'),
     ('foundation_assets', 'mapmover.foundation_helpers', '_COUNTRY_JSON_ASSET_CACHE'),
     ('foundation_crosswalks', 'mapmover.foundation_helpers', '_COUNTRY_CROSSWALK_CACHE'),

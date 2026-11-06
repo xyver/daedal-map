@@ -12,7 +12,8 @@ from fastapi.responses import Response
 from mapmover.session_cache import session_manager
 from mapmover.ops_feed_registry import load_ops_feed_records, ops_feed_ids
 from mapmover.paths import ACCOUNT_URL
-from mapmover.ops_orchestrator_runtime import build_ops_report, load_current_state_snapshot
+from mapmover.ops.live_state import load_current_state_snapshot
+from mapmover.ops.report import build_ops_report
 from mapmover.runtime.explainer_response import (
     build_explainer_response,
     build_view_orientation_response,

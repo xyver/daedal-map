@@ -66,7 +66,7 @@ def read_live_snapshot(collector: str) -> dict | None:
     if not name:
         return None
     try:
-        from mapmover.ops_orchestrator_runtime import load_current_state_snapshot
+        from mapmover.ops.live_state import load_current_state_snapshot
         data = load_current_state_snapshot(name)
         return data if isinstance(data, dict) else None
     except Exception as exc:
@@ -533,7 +533,7 @@ def build_cached_aurora_payload() -> dict:
 
 def build_cached_aurora_frames_payload() -> dict:
     """Compact rolling Aurora frames; decoded by the browser overlay."""
-    from mapmover.ops_orchestrator_runtime import load_aurora_frame_bundle
+    from mapmover.ops.live_state import load_aurora_frame_bundle
     bundle = load_aurora_frame_bundle()
     frames = bundle.get("frames") if isinstance(bundle.get("frames"), list) else []
     return _get_cached_view(

@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from mapmover.ops_preprocessor import build_ops_hint_context
+from mapmover.ops.preprocessor import build_ops_hint_context
 from mapmover.runtime.prompt_composer import compose_lane_system_prompt
 
 

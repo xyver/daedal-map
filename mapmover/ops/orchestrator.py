@@ -2,9 +2,9 @@
 
 from __future__ import annotations
 
-from mapmover.ops_prompt import build_ops_system_prompt
-from mapmover.ops_orchestrator_runtime import run_ops_chat
-from mapmover.ops_watch_runtime import preload_ops_watch_scope
+from mapmover.ops.chat import run_ops_chat
+from mapmover.ops.preprocessor import preload_ops_watch_scope
+from mapmover.ops.prompt import build_ops_system_prompt
 from mapmover.orchestrator_specs import OPS_ORCHESTRATOR_SPEC, OrchestratorSpec
 from mapmover.runtime.orchestrator_base import BaseOrchestrator
 
