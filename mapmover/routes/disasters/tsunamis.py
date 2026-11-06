@@ -5,7 +5,6 @@ from fastapi import APIRouter
 from mapmover.disaster_filters import apply_location_filters, get_default_min_year
 from mapmover.data_loading import get_source_path
 from mapmover.duckdb_helpers import (
-    duckdb_available,
     is_default_preload_range,
     make_cache_key,
     make_preload_cache_key,
@@ -22,7 +21,6 @@ from mapmover.paths import GLOBAL_DIR
 
 from .helpers import (
     build_geojson_features,
-    filter_by_time_range,
     msgpack_error,
     msgpack_response,
     safe_float,
@@ -84,8 +82,6 @@ async def get_tsunamis_geojson(
     affected_loc_id: str = None,
 ):
     """Get tsunami source events as GeoJSON points for map display."""
-    import pandas as pd
-
     if min_year is None:
         min_year = get_default_min_year("tsunamis", fallback=1900)
 
@@ -94,56 +90,44 @@ async def get_tsunamis_geojson(
         if not parquet_available(events_path):
             return msgpack_error("Tsunami data not available", 404)
 
-        use_duckdb = duckdb_available()
-        if use_duckdb:
-            if year is not None:
+        if year is not None:
+            df = select_filtered_event_rows_cached(
+                events_path,
+                cache_key=make_cache_key("tsunamis", year=year, min_height_m=min_height_m),
+                year=year,
+                min_value_filters={"max_water_height_m": min_height_m} if min_height_m is not None else None,
+            )
+        elif start is not None or end is not None:
+            if (
+                loc_prefix is None and affected_loc_id is None and cause is None
+                and is_default_preload_range(start, end)
+            ):
                 df = select_filtered_event_rows_cached(
                     events_path,
-                    cache_key=make_cache_key("tsunamis", year=year, min_height_m=min_height_m),
-                    year=year,
+                    cache_key=make_preload_cache_key("tsunamis", min_height_m=min_height_m),
+                    permanent=True,
+                    start=start,
+                    end=end,
                     min_value_filters={"max_water_height_m": min_height_m} if min_height_m is not None else None,
                 )
-            elif start is not None or end is not None:
-                if (
-                    loc_prefix is None and affected_loc_id is None and cause is None
-                    and is_default_preload_range(start, end)
-                ):
-                    df = select_filtered_event_rows_cached(
-                        events_path,
-                        cache_key=make_preload_cache_key("tsunamis", min_height_m=min_height_m),
-                        permanent=True,
-                        start=start,
-                        end=end,
-                        min_value_filters={"max_water_height_m": min_height_m} if min_height_m is not None else None,
-                    )
-                else:
-                    df = select_filtered_event_rows(
-                        events_path,
-                        start=start,
-                        end=end,
-                        min_value_filters={"max_water_height_m": min_height_m} if min_height_m is not None else None,
-                    )
             else:
-                min_filters = {}
-                if min_year is not None:
-                    min_filters["year"] = min_year
-                if min_height_m is not None:
-                    min_filters["max_water_height_m"] = min_height_m
-                df = select_filtered_event_rows_cached(
+                df = select_filtered_event_rows(
                     events_path,
-                    cache_key=make_cache_key("tsunamis", min_year=min_year, min_height_m=min_height_m),
-                    min_value_filters=min_filters or None,
+                    start=start,
+                    end=end,
+                    min_value_filters={"max_water_height_m": min_height_m} if min_height_m is not None else None,
                 )
         else:
-            df = pd.read_parquet(events_path)
-
-        if not use_duckdb:
-            if year is not None:
-                df = df[df["year"] == year]
-            elif start is not None or end is not None:
-                df = filter_by_time_range(df, start, end)
-            elif min_year is not None:
-                df = df[df["year"] >= min_year]
+            min_filters = {}
+            if min_year is not None:
+                min_filters["year"] = min_year
+            if min_height_m is not None:
+                min_filters["max_water_height_m"] = min_height_m
+            df = select_filtered_event_rows_cached(
+                events_path,
+                cache_key=make_cache_key("tsunamis", min_year=min_year, min_height_m=min_height_m),
+                min_value_filters=min_filters or None,
+            )
         if min_height_m is not None and "max_water_height_m" in df.columns:
             df = df[df["max_water_height_m"] >= min_height_m]
         if cause is not None:
@@ -185,21 +169,13 @@ async def get_tsunami_runups(event_id: str):
         if not parquet_available(runups_path):
             return msgpack_error("Runup data not available", 404)
 
-        if duckdb_available():
-            runups_df = select_rows_by_exact_value(runups_path, "event_id", event_id)
-        else:
-            runups_df = pd.read_parquet(runups_path)
-            runups_df = runups_df[runups_df["event_id"] == event_id]
+        runups_df = select_rows_by_exact_value(runups_path, "event_id", event_id)
         if len(runups_df) == 0:
             return msgpack_error(f"No runups found for event {event_id}", 404)
 
         source_event = None
         if parquet_available(events_path):
-            if duckdb_available():
-                event_row = select_rows_by_exact_value(events_path, "event_id", event_id)
-            else:
-                events_df = pd.read_parquet(events_path)
-                event_row = events_df[events_df["event_id"] == event_id]
+            event_row = select_rows_by_exact_value(events_path, "event_id", event_id)
             if len(event_row) > 0:
                 row = event_row.iloc[0]
                 source_event = {
@@ -270,11 +246,7 @@ async def get_tsunami_animation_data(event_id: str):
         if not parquet_available(events_path) or not parquet_available(runups_path):
             return msgpack_error("Tsunami data not available", 404)
 
-        if duckdb_available():
-            event_row = select_rows_by_exact_value(events_path, "event_id", event_id)
-        else:
-            events_df = pd.read_parquet(events_path)
-            event_row = events_df[events_df["event_id"] == event_id]
+        event_row = select_rows_by_exact_value(events_path, "event_id", event_id)
         if len(event_row) == 0:
             return msgpack_error(f"Event {event_id} not found", 404)
         row = event_row.iloc[0]
@@ -296,11 +268,7 @@ async def get_tsunami_animation_data(event_id: str):
             }
         ]
 
-        if duckdb_available():
-            runups_df = select_rows_by_exact_value(runups_path, "event_id", event_id)
-        else:
-            runups_df = pd.read_parquet(runups_path)
-            runups_df = runups_df[runups_df["event_id"] == event_id]
+        runups_df = select_rows_by_exact_value(runups_path, "event_id", event_id)
         for _, rrow in runups_df.iterrows():
             if pd.isna(rrow["latitude"]) or pd.isna(rrow["longitude"]):
                 continue
@@ -345,8 +313,6 @@ async def get_tsunami_animation_data(event_id: str):
 @router.get("/api/tsunamis/{event_id}/related-earthquakes")
 async def get_related_earthquakes_for_tsunami(event_id: str):
     """Return earthquake events linked to a tsunami through links.parquet."""
-    import pandas as pd
-
     try:
         tsunami_path = _tsunami_file("events.parquet")
         eq_path = GLOBAL_DIR / "disasters/earthquakes/events.parquet"
@@ -355,9 +321,6 @@ async def get_related_earthquakes_for_tsunami(event_id: str):
             return msgpack_error("Linked disaster data not available", 404)
 
         tsunami_df = select_rows_by_exact_value(tsunami_path, "event_id", event_id)
-        if tsunami_df.empty and not duckdb_available():
-            tsunami_df = pd.read_parquet(tsunami_path)
-            tsunami_df = tsunami_df[tsunami_df["event_id"] == event_id]
         if tsunami_df.empty:
             return msgpack_error(f"Tsunami event {event_id} not found", 404)
 
@@ -394,12 +357,6 @@ async def get_related_earthquakes_for_tsunami(event_id: str):
             in_filters={"event_id": target_event_ids} if target_event_ids else {"loc_id": target_loc_ids},
             order_by_desc="magnitude",
         )
-        if eq_df.empty and not duckdb_available():
-            eq_df = pd.read_parquet(eq_path)
-            if target_event_ids and "event_id" in eq_df.columns:
-                eq_df = eq_df[eq_df["event_id"].isin(target_event_ids)]
-            else:
-                eq_df = eq_df[eq_df["loc_id"].isin(target_loc_ids)]
 
         related = []
         for _, row in eq_df.iterrows():

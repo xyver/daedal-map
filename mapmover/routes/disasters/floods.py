@@ -4,7 +4,6 @@ from fastapi import APIRouter
 
 from mapmover.disaster_filters import apply_location_filters, get_default_min_year
 from mapmover.duckdb_helpers import (
-    duckdb_available,
     is_default_preload_range,
     make_cache_key,
     make_preload_cache_key,
@@ -16,7 +15,7 @@ from mapmover.duckdb_helpers import (
 from mapmover.logging_analytics import logger
 from mapmover.paths import GLOBAL_DIR
 
-from .helpers import add_display_lifecycle_properties, filter_by_time_range, msgpack_error, msgpack_response
+from .helpers import add_display_lifecycle_properties, msgpack_error, msgpack_response
 
 
 router = APIRouter()
@@ -46,63 +45,50 @@ async def get_floods_geojson(
         if not parquet_available(events_path):
             return msgpack_error("Flood data not available", 404)
 
-        use_duckdb = duckdb_available()
-        if use_duckdb:
-            if year is not None:
+        if year is not None:
+            df = select_filtered_event_rows_cached(
+                events_path,
+                cache_key=make_cache_key("floods", year=year, min_severity=min_severity),
+                year=year,
+                min_value_filters={"severity": min_severity} if min_severity is not None else None,
+            )
+        elif start is not None or end is not None:
+            if (
+                loc_prefix is None and affected_loc_id is None
+                and is_default_preload_range(start, end)
+            ):
                 df = select_filtered_event_rows_cached(
                     events_path,
-                    cache_key=make_cache_key("floods", year=year, min_severity=min_severity),
-                    year=year,
+                    cache_key=make_preload_cache_key(
+                        "floods",
+                        min_severity=min_severity,
+                        include_geometry=include_geometry,
+                    ),
+                    permanent=True,
+                    start=start,
+                    end=end,
                     min_value_filters={"severity": min_severity} if min_severity is not None else None,
                 )
-            elif start is not None or end is not None:
-                if (
-                    loc_prefix is None and affected_loc_id is None
-                    and is_default_preload_range(start, end)
-                ):
-                    df = select_filtered_event_rows_cached(
-                        events_path,
-                        cache_key=make_preload_cache_key(
-                            "floods",
-                            min_severity=min_severity,
-                            include_geometry=include_geometry,
-                        ),
-                        permanent=True,
-                        start=start,
-                        end=end,
-                        min_value_filters={"severity": min_severity} if min_severity is not None else None,
-                    )
-                else:
-                    df = select_filtered_event_rows(
-                        events_path,
-                        start=start,
-                        end=end,
-                        min_value_filters={"severity": min_severity} if min_severity is not None else None,
-                    )
             else:
-                min_filters = {}
-                if min_year is not None:
-                    min_filters["year"] = min_year
-                if min_severity is not None:
-                    min_filters["severity"] = min_severity
-                df = select_filtered_event_rows_cached(
+                df = select_filtered_event_rows(
                     events_path,
-                    cache_key=make_cache_key("floods", min_year=min_year, min_severity=min_severity),
-                    min_value_filters=min_filters or None,
+                    start=start,
+                    end=end,
+                    min_value_filters={"severity": min_severity} if min_severity is not None else None,
                 )
-                if max_year is not None and "year" in df.columns:
-                    df = df[df["year"] <= max_year]
         else:
-            df = pd.read_parquet(events_path)
-            if year is not None:
-                df = df[df["year"] == year]
-            elif start is not None or end is not None:
-                df = filter_by_time_range(df, start, end)
-            else:
-                if min_year:
-                    df = df[df["year"] >= min_year]
-                if max_year:
-                    df = df[df["year"] <= max_year]
+            min_filters = {}
+            if min_year is not None:
+                min_filters["year"] = min_year
+            if min_severity is not None:
+                min_filters["severity"] = min_severity
+            df = select_filtered_event_rows_cached(
+                events_path,
+                cache_key=make_cache_key("floods", min_year=min_year, min_severity=min_severity),
+                min_value_filters=min_filters or None,
+            )
+            if max_year is not None and "year" in df.columns:
+                df = df[df["year"] <= max_year]
         if min_severity is not None and "severity" in df.columns:
             df = df[df["severity"] >= min_severity]
 

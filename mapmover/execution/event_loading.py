@@ -106,8 +106,6 @@ def load_event_data(
         is_cloud_mode_func=is_cloud_mode_func,
     )
     df = select_rows_func(parquet_path)
-    if df.empty:
-        df = pd.read_parquet(parquet_path)
     return df, metadata
 
 

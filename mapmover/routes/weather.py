@@ -6,7 +6,7 @@ from pathlib import Path
 
 from fastapi import APIRouter
 
-from mapmover.duckdb_helpers import duckdb_available, select_columns_from_parquet
+from mapmover.duckdb_helpers import select_columns_from_parquet
 from mapmover.logging_analytics import logger
 from mapmover.paths import GLOBAL_DIR
 from mapmover.routes.disasters.helpers import msgpack_error, msgpack_response
@@ -25,7 +25,6 @@ def _build_grid_payload(
     color_scales: dict,
 ):
     import numpy as np
-    import pandas as pd
 
     timestamps = []
     all_values = {var: [] for var in requested_vars}
@@ -35,12 +34,7 @@ def _build_grid_payload(
     for filepath in files:
         try:
             parquet_path = Path(filepath)
-            if duckdb_available():
-                df = select_columns_from_parquet(parquet_path, columns_to_read)
-                if df.empty:
-                    df = pd.read_parquet(filepath, columns=columns_to_read)
-            else:
-                df = pd.read_parquet(filepath, columns=columns_to_read)
+            df = select_columns_from_parquet(parquet_path, columns_to_read)
 
             ts = parse_timestamp(Path(filepath))
             df = df.sort_values(["lat", "lon"], ascending=[False, True])

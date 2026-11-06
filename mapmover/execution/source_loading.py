@@ -364,7 +364,5 @@ def load_source_data(
                 )
             if not df.empty:
                 break
-        if df.empty and not resolved_exact_filters and not starts_with_filters and not in_filters and not compare_filters:
-            df = pd.read_parquet(parquet_path, columns=selected_columns or None)
 
     return df, metadata

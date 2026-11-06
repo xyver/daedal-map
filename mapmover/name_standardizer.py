@@ -22,7 +22,6 @@ import re
 import unicodedata
 from rapidfuzz import fuzz, process
 
-from .duckdb_helpers import duckdb_available, select_columns_from_parquet
 from .foundation_helpers import load_global_countries_frame, load_reference_json
 from .paths import GEOMETRY_DIR
 
@@ -47,8 +46,6 @@ class NameStandardizer:
         # Canonical name lookups (populated on first use)
         self._country_names: Dict[str, str] = {}  # lowercase -> canonical
         self._country_codes: Dict[str, str] = {}  # code -> canonical name
-        self._place_names: Dict[str, str] = {}    # lowercase -> canonical
-        self._us_place_names: Dict[str, str] = {} # lowercase -> canonical
 
         # Alias mappings from conversions.json
         self._aliases: Dict[str, str] = {}  # alias lowercase -> canonical
@@ -136,27 +133,8 @@ class NameStandardizer:
                         if len(code_str) == 3 and code_str.isalpha():
                             self._name_to_code.setdefault(self._normalize_lookup_text(abbrev), code_str)
 
-        # Optional older geometry extracts for point/city aliases.
-        places_path = self.geom_dir / "places_geometry.csv"
-        if places_path.exists():
-            df = pd.read_csv(places_path)
-            for _, row in df.iterrows():
-                name = row.get('name')
-                if pd.notna(name):
-                    self._place_names[self._normalize_lookup_text(name)] = name
-
-        # Load usplaces_geometry.csv
-        usplaces_path = self.geom_dir / "usplaces_geometry.csv"
-        if usplaces_path.exists():
-            df = pd.read_csv(usplaces_path)
-            for _, row in df.iterrows():
-                name = row.get('name')
-                if pd.notna(name):
-                    self._us_place_names[self._normalize_lookup_text(name)] = name
-
         self._loaded = True
         print(f"[NameStandardizer] Loaded {len(self._country_names)} countries, "
-              f"{len(self._place_names)} places, {len(self._us_place_names)} US places, "
               f"{len(self._aliases)} aliases")
 
     def _add_common_aliases(self):
@@ -480,12 +458,7 @@ class NameStandardizer:
                 # Name resolution should prefer the local geometry spine directly.
                 # Falling through cloud DuckDB here makes deterministic resolver QA
                 # brittle and can fail even when the local geometry bank is healthy.
-                if parquet_file.exists():
-                    df = pd.read_parquet(parquet_file, columns=columns)
-                elif duckdb_available():
-                    df = select_columns_from_parquet(parquet_file, columns)
-                else:
-                    return None
+                df = pd.read_parquet(parquet_file, columns=columns)
 
                 if admin_level is not None:
                     df = df[df["admin_level"] == admin_level]

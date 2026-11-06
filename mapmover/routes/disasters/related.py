@@ -14,7 +14,6 @@ from mapmover.logging_analytics import logger
 from mapmover.catalog_surface import catalog_surface_scope
 from mapmover.data_loading import get_source_path, load_catalog, load_source_metadata
 from mapmover.duckdb_helpers import (
-    duckdb_available,
     is_cloud_mode,
     parquet_available,
     select_filtered_event_rows,
@@ -1315,22 +1314,15 @@ def _load_earthquake_exact_event_row(event_id: str) -> pd.DataFrame:
     events_path = GLOBAL_DIR / "disasters/earthquakes/events.parquet"
     if not parquet_available(events_path):
         return pd.DataFrame()
-    if duckdb_available():
-        return select_rows(events_path, exact_filters={"event_id": event_id}, limit=1)
-    df = pd.read_parquet(events_path)
-    if "event_id" not in df.columns:
-        return pd.DataFrame()
-    return df[df["event_id"] == event_id].head(1).copy()
+    return select_rows(events_path, exact_filters={"event_id": event_id}, limit=1)
 
 
 def _read_link_rows(links_path, column: str, loc_id: str) -> pd.DataFrame:
-    if duckdb_available():
-        return select_rows(
-            links_path,
-            columns=LINK_COLUMNS,
-            exact_filters={column: loc_id},
-        )
-    return pd.read_parquet(links_path, columns=LINK_COLUMNS, filters=[(column, "==", loc_id)])
+    return select_rows(
+        links_path,
+        columns=LINK_COLUMNS,
+        exact_filters={column: loc_id},
+    )
 
 
 def _normalize_link_rows(df: pd.DataFrame) -> pd.DataFrame:
@@ -1571,31 +1563,21 @@ def _discover_disaster_link_chains(
         parent_pattern = _loc_id_like_pattern_for_event_type(parent_event_type)
         child_pattern = _loc_id_like_pattern_for_event_type(child_event_type)
         try:
-            if duckdb_available():
-                return _normalize_link_rows(
-                    select_filtered_event_rows(
-                        links_path,
-                        like_filters={
-                            "parent_loc_id": parent_pattern,
-                            "child_loc_id": child_pattern,
-                        },
-                    )
+            return _normalize_link_rows(
+                select_filtered_event_rows(
+                    links_path,
+                    like_filters={
+                        "parent_loc_id": parent_pattern,
+                        "child_loc_id": child_pattern,
+                    },
                 )
-            df = pd.read_parquet(links_path, columns=LINK_COLUMNS)
+            )
         except Exception as exc:
             runtime_mode = get_runtime_mode(get_runtime_config().get("runtime_mode", "local"))
             if runtime_mode == "cloud":
                 logger.warning("Disaster link discovery parquet unavailable in cloud runtime: %s", exc)
                 return pd.DataFrame(columns=LINK_COLUMNS)
             raise
-
-        if parent_pattern:
-            token = str(parent_pattern).strip("%")
-            df = df[df["parent_loc_id"].astype(str).str.contains(token, regex=False, na=False)]
-        if child_pattern:
-            token = str(child_pattern).strip("%")
-            df = df[df["child_loc_id"].astype(str).str.contains(token, regex=False, na=False)]
-        return _normalize_link_rows(df)
 
     raw_candidates: list[tuple[list[str], list[dict]]] = []
 

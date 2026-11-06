@@ -7,7 +7,6 @@ from mapmover.disaster_filters import apply_location_filters, get_default_min_ye
 from mapmover.duckdb_helpers import (
     cache_get,
     cache_set,
-    duckdb_available,
     is_cloud_mode,
     is_default_preload_range,
     make_cache_key,
@@ -101,13 +100,10 @@ def _load_wildfire_event_record(event_id: str):
         if not parquet_available(summary_path):
             continue
         try:
-            if duckdb_available():
-                df = select_rows(
-                    summary_path,
-                    exact_filters={"event_id": normalized_event_id},
-                )
-            else:
-                df = pd.read_parquet(summary_path, filters=[("event_id", "=", normalized_event_id)])
+            df = select_rows(
+                summary_path,
+                exact_filters={"event_id": normalized_event_id},
+            )
         except Exception:
             continue
         if df is None or df.empty:
@@ -178,7 +174,6 @@ def _split_wildfire_detail_years(resolved_year: int | None) -> tuple[list[int], 
 def _resolve_wildfire_event_year(event_id: str, year: int | None = None) -> int | None:
     """Resolve a wildfire event's year from summary data before scanning detail files."""
     import pandas as pd
-    import pyarrow.parquet as pq
 
     if year is not None:
         return year
@@ -204,18 +199,11 @@ def _resolve_wildfire_event_year(event_id: str, year: int | None = None) -> int 
         if summary_path is None or not parquet_available(summary_path):
             continue
         try:
-            if duckdb_available():
-                df = select_rows(
-                    summary_path,
-                    columns=["event_id", "timestamp"],
-                    exact_filters={"event_id": event_id},
-                )
-            else:
-                df = pq.read_table(
-                    summary_path,
-                    columns=["event_id", "timestamp"],
-                    filters=[("event_id", "=", event_id)],
-                ).to_pandas()
+            df = select_rows(
+                summary_path,
+                columns=["event_id", "timestamp"],
+                exact_filters={"event_id": event_id},
+            )
             if df is None or df.empty:
                 continue
             row = df.iloc[0]
@@ -230,18 +218,13 @@ def _resolve_wildfire_event_year(event_id: str, year: int | None = None) -> int 
         if not parquet_available(summary_path):
             continue
         try:
-            if duckdb_available():
-                df = select_rows(
-                    summary_path,
-                    columns=["event_id"],
-                    exact_filters={"event_id": event_id},
-                )
-                if df is not None and not df.empty:
-                    matched_years.append(candidate_year)
-            else:
-                table = pq.read_table(summary_path, columns=["event_id"], filters=[("event_id", "=", event_id)])
-                if table.num_rows > 0:
-                    matched_years.append(candidate_year)
+            df = select_rows(
+                summary_path,
+                columns=["event_id"],
+                exact_filters={"event_id": event_id},
+            )
+            if df is not None and not df.empty:
+                matched_years.append(candidate_year)
         except Exception:
             continue
 
@@ -265,7 +248,6 @@ async def get_wildfires_geojson(
     """Get wildfires as GeoJSON for map display."""
     import json as json_lib
     import pandas as pd
-    import pyarrow.parquet as pq
 
     if min_year is None:
         min_year = get_default_min_year("wildfires", fallback=2010)
@@ -409,21 +391,14 @@ async def get_wildfires_geojson(
         if loc_prefix is None or loc_prefix.startswith("USA"):
             if parquet_available(usa_fires_path):
                 try:
-                    if duckdb_available():
-                        usa_df = select_filtered_event_rows(
-                            usa_fires_path,
-                            columns=query_columns,
-                            start=query_start,
-                            end=query_end,
-                            min_value_filters={"area_km2": min_area_km2} if min_area_km2 is not None else None,
-                            like_filters={"loc_id": f"{loc_prefix}%"} if loc_prefix else None,
-                        )
-                    else:
-                        available = set(pq.read_schema(usa_fires_path).names)
-                        usa_df = pd.read_parquet(
-                            usa_fires_path,
-                            columns=[column for column in query_columns if column in available],
-                        )
+                    usa_df = select_filtered_event_rows(
+                        usa_fires_path,
+                        columns=query_columns,
+                        start=query_start,
+                        end=query_end,
+                        min_value_filters={"area_km2": min_area_km2} if min_area_km2 is not None else None,
+                        like_filters={"loc_id": f"{loc_prefix}%"} if loc_prefix else None,
+                    )
                     usa_df["timestamp"] = pd.to_datetime(usa_df["timestamp"], errors="coerce")
                     usa_df["year"] = usa_df["timestamp"].dt.year
                     if year is not None:
@@ -456,21 +431,14 @@ async def get_wildfires_geojson(
         if loc_prefix is None or loc_prefix.startswith("CAN"):
             if parquet_available(can_fires_path):
                 try:
-                    if duckdb_available():
-                        can_df = select_filtered_event_rows(
-                            can_fires_path,
-                            columns=query_columns,
-                            start=query_start,
-                            end=query_end,
-                            min_value_filters={"area_km2": min_area_km2} if min_area_km2 is not None else None,
-                            like_filters={"loc_id": f"{loc_prefix}%"} if loc_prefix else None,
-                        )
-                    else:
-                        available = set(pq.read_schema(can_fires_path).names)
-                        can_df = pd.read_parquet(
-                            can_fires_path,
-                            columns=[column for column in query_columns if column in available],
-                        )
+                    can_df = select_filtered_event_rows(
+                        can_fires_path,
+                        columns=query_columns,
+                        start=query_start,
+                        end=query_end,
+                        min_value_filters={"area_km2": min_area_km2} if min_area_km2 is not None else None,
+                        like_filters={"loc_id": f"{loc_prefix}%"} if loc_prefix else None,
+                    )
                     can_df["timestamp"] = pd.to_datetime(can_df["timestamp"], errors="coerce")
                     can_df["year"] = can_df["timestamp"].dt.year
                     if year is not None:
@@ -500,23 +468,14 @@ async def get_wildfires_geojson(
             # and total more than a gigabyte; only touch them when an explicit
             # caller asks to inline final perimeter geometry.
             if not include_perimeter and parquet_available(global_summary_path):
-                if duckdb_available():
-                    global_df = select_filtered_event_rows(
-                        global_summary_path,
-                        columns=query_columns,
-                        start=query_start,
-                        end=query_end,
-                        min_value_filters={"area_km2": min_area_km2} if min_area_km2 is not None else None,
-                        like_filters={"loc_id": f"{loc_prefix}%"} if loc_prefix else None,
-                    )
-                else:
-                    filters = [("area_km2", ">=", min_area_km2)] if min_area_km2 is not None else None
-                    available = set(pq.read_schema(global_summary_path).names)
-                    global_df = pq.read_table(
-                        global_summary_path,
-                        columns=[column for column in query_columns if column in available],
-                        filters=filters,
-                    ).to_pandas()
+                global_df = select_filtered_event_rows(
+                    global_summary_path,
+                    columns=query_columns,
+                    start=query_start,
+                    end=query_end,
+                    min_value_filters={"area_km2": min_area_km2} if min_area_km2 is not None else None,
+                    like_filters={"loc_id": f"{loc_prefix}%"} if loc_prefix else None,
+                )
             elif parquet_available(global_by_year_path) or is_cloud_mode():
                 available_year_files = dict(list_wildfire_year_files())
                 year_files = []
@@ -525,7 +484,7 @@ async def get_wildfires_geojson(
                     if year_file is not None:
                         year_files.append(year_file)
 
-                if year_files and duckdb_available():
+                if year_files:
                     global_df = select_filtered_partitioned_rows(
                         year_files,
                         columns=query_columns,
@@ -533,29 +492,6 @@ async def get_wildfires_geojson(
                         end=end,
                         min_value_filters={"area_km2": min_area_km2} if min_area_km2 is not None else None,
                     )
-
-                if global_df.empty and year_files:
-                    all_tables = []
-                    for year_file in year_files:
-                        filters = [("area_km2", ">=", min_area_km2)] if min_area_km2 is not None else None
-                        try:
-                            table = pq.read_table(
-                                year_file,
-                                columns=[c for c in query_columns if c != "land_cover"],
-                                filters=filters,
-                            )
-                            if table.num_rows > 0:
-                                all_tables.append(table)
-                        except Exception:
-                            table = pq.read_table(year_file, filters=filters)
-                            if table.num_rows > 0:
-                                all_tables.append(table)
-
-                    if all_tables:
-                        import pyarrow as pa
-
-                        combined = pa.concat_tables(all_tables)
-                        global_df = combined.to_pandas()
 
             if not global_df.empty:
                 global_df["timestamp"] = pd.to_datetime(global_df["timestamp"], errors="coerce")
@@ -688,7 +624,6 @@ async def get_wildfires_geojson(
 async def get_wildfire_perimeter(event_id: str, year: int = None):
     """Get perimeter polygon for a single wildfire."""
     import json as json_lib
-    import pyarrow.parquet as pq
 
     try:
         event_row = _load_wildfire_event_record(event_id)
@@ -725,20 +660,14 @@ async def get_wildfire_perimeter(event_id: str, year: int = None):
         for candidate_files in candidate_groups:
             for year_file in candidate_files:
                 try:
-                    if duckdb_available():
-                        df = select_rows(
-                            year_file,
-                            columns=["event_id", "perimeter"],
-                            exact_filters={"event_id": event_id},
-                        )
-                        if df.empty:
-                            continue
-                        perimeter_str = df.iloc[0].get("perimeter")
-                    else:
-                        table = pq.read_table(year_file, columns=["event_id", "perimeter"], filters=[("event_id", "=", event_id)])
-                        if table.num_rows == 0:
-                            continue
-                        perimeter_str = table.column("perimeter")[0].as_py()
+                    df = select_rows(
+                        year_file,
+                        columns=["event_id", "perimeter"],
+                        exact_filters={"event_id": event_id},
+                    )
+                    if df.empty:
+                        continue
+                    perimeter_str = df.iloc[0].get("perimeter")
                 except Exception:
                     continue
                 if perimeter_str:
@@ -765,20 +694,14 @@ async def get_wildfire_perimeter(event_id: str, year: int = None):
             return msgpack_response({"type": "Feature", "geometry": perimeter, "properties": props})
 
         if parquet_available(main_path):
-            if duckdb_available():
-                df = select_rows(
-                    main_path,
-                    columns=["event_id", "perimeter"],
-                    exact_filters={"event_id": event_id},
-                )
-                if df.empty:
-                    return msgpack_error(f"Fire {event_id} not found", 404)
-                perimeter_str = df.iloc[0].get("perimeter")
-            else:
-                table = pq.read_table(main_path, columns=["event_id", "perimeter"], filters=[("event_id", "=", event_id)])
-                if table.num_rows == 0:
-                    return msgpack_error(f"Fire {event_id} not found", 404)
-                perimeter_str = table.column("perimeter")[0].as_py()
+            df = select_rows(
+                main_path,
+                columns=["event_id", "perimeter"],
+                exact_filters={"event_id": event_id},
+            )
+            if df.empty:
+                return msgpack_error(f"Fire {event_id} not found", 404)
+            perimeter_str = df.iloc[0].get("perimeter")
             if perimeter_str is None:
                 return msgpack_error("No perimeter data for this fire", 404)
 
@@ -799,7 +722,6 @@ async def get_wildfire_perimeter(event_id: str, year: int = None):
 async def get_wildfire_progression(event_id: str, year: int = None):
     """Get daily fire progression snapshots for animation."""
     import json as json_lib
-    import pyarrow.parquet as pq
 
     try:
         event_row = _load_wildfire_event_record(event_id)
@@ -855,17 +777,12 @@ async def get_wildfire_progression(event_id: str, year: int = None):
             for prog_file in candidate_files:
                 if not is_cloud_mode() and not prog_file.exists():
                     continue
-                if duckdb_available():
-                    current_df = select_rows(
-                        prog_file,
-                        exact_filters={"event_id": str(event_id)},
-                    )
-                    if not current_df.empty:
-                        matches.append((wildfire_year_from_path(prog_file), current_df))
-                else:
-                    current = pq.read_table(prog_file, filters=[("event_id", "=", str(event_id))])
-                    if current.num_rows > 0:
-                        matches.append((wildfire_year_from_path(prog_file), current.to_pandas()))
+                current_df = select_rows(
+                    prog_file,
+                    exact_filters={"event_id": str(event_id)},
+                )
+                if not current_df.empty:
+                    matches.append((wildfire_year_from_path(prog_file), current_df))
             if matches:
                 break
 

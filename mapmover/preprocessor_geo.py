@@ -56,16 +56,10 @@ def load_parquet_names(iso3: str, *, geometry_dir: Path, logger) -> dict:
         return {}
 
     try:
-        import pandas as pd
-        from .duckdb_helpers import duckdb_available, select_columns_from_parquet
+        from .duckdb_helpers import select_columns_from_parquet
 
         columns = ["loc_id", "name", "parent_id", "admin_level"]
-        if duckdb_available():
-            df = select_columns_from_parquet(parquet_file, columns)
-            if df.empty:
-                df = pd.read_parquet(parquet_file, columns=columns)
-        else:
-            df = pd.read_parquet(parquet_file, columns=columns)
+        df = select_columns_from_parquet(parquet_file, columns)
 
         names_dict = {}
         for _, row in df.iterrows():

@@ -69,8 +69,6 @@ def load_fx_with_aggregation(
 
     try:
         fx = select_columns_from_parquet_func(published_path, ["date", "loc_id", "local_per_usd"])
-        if fx.empty:
-            fx = pd.read_parquet(published_path, columns=["date", "loc_id", "local_per_usd"])
     except Exception as e:
         trace["applied"] = {
             "path": "all_countries.parquet",

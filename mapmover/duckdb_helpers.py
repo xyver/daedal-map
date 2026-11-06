@@ -24,10 +24,7 @@ from .catalog_surface import get_catalog_surface_override
 from .mcp_execution import mcp_duckdb_query
 from .runtime.published_artifacts import resolve_data_artifact_uri
 
-try:
-    import duckdb
-except ImportError:
-    duckdb = None
+import duckdb
 
 
 logger = logging.getLogger(__name__)
@@ -58,12 +55,8 @@ DUCKDB_EVENT_SOURCES = {
 }
 
 
-def duckdb_available() -> bool:
-    return duckdb is not None
-
-
 def can_query_event_source(source_id: str) -> bool:
-    return duckdb_available() and source_id in DUCKDB_EVENT_SOURCES
+    return source_id in DUCKDB_EVENT_SOURCES
 
 
 def hurricane_track_join_columns(available_columns: Iterable[str]) -> tuple[str, ...]:
@@ -229,8 +222,6 @@ def build_guarded_connection(
     configure_cloud: bool | None = None,
 ):
     """Create a DuckDB connection with the shared runtime safety settings."""
-    if duckdb is None:
-        return None
     con = duckdb.connect(database=database)
     _configure_common_runtime_settings(con)
     if configure_cloud is None:
@@ -495,8 +486,6 @@ class _QueryConnectionLease:
 
 def lease_query_connection() -> _QueryConnectionLease:
     """Lease a configured connection for a multi-statement bounded query."""
-    if duckdb is None:
-        raise RuntimeError("DuckDB is unavailable")
     if not is_cloud_mode():
         return _QueryConnectionLease(_get_thread_connection(), None)
     connection, generation = _acquire_query_connection()
@@ -526,8 +515,6 @@ def _execute_rows(con, sql: str, params: list, *, raw_geoparquet: bool = False) 
 
 
 def run_df(sql: str, params: list, *, raw_geoparquet: bool = False) -> pd.DataFrame:
-    if duckdb is None:
-        return pd.DataFrame()
     if not is_cloud_mode():
         con = _get_thread_connection()
         return _execute_df(con, sql, params, raw_geoparquet=raw_geoparquet)
@@ -544,8 +531,6 @@ def run_df(sql: str, params: list, *, raw_geoparquet: bool = False) -> pd.DataFr
 
 
 def run_rows(sql: str, params: list, *, raw_geoparquet: bool = False) -> list[tuple]:
-    if duckdb is None:
-        return []
     if not is_cloud_mode():
         con = _get_thread_connection()
         return _execute_rows(con, sql, params, raw_geoparquet=raw_geoparquet)
@@ -578,8 +563,6 @@ def _normalize_ts_for_duckdb(val: str | None) -> str | None:
 
 
 def parquet_columns(parquet_path: Path, *, raw_geoparquet: bool = False) -> set[str]:
-    if duckdb is None:
-        return set()
     cloud_mode = is_cloud_mode()
     if not cloud_mode:
         if not parquet_path.exists():
@@ -645,7 +628,7 @@ def quote_ident(name: str) -> str:
 # ---------------------------------------------------------------------------
 
 def select_distinct_event_ids(areas_path: Path, affected_loc_id: str, exact: bool = False, limit: int | None = None) -> list[str]:
-    if duckdb is None or not parquet_available(areas_path):
+    if not parquet_available(areas_path):
         return []
     uri = path_to_uri(areas_path)
     comparator = "=" if exact else "LIKE"
@@ -676,7 +659,7 @@ def select_distinct_event_ids(areas_path: Path, affected_loc_id: str, exact: boo
 
 
 def select_event_ids_by_regions(parquet_path: Path, regions: Iterable[str]) -> list[str]:
-    if duckdb is None or not parquet_available(parquet_path):
+    if not parquet_available(parquet_path):
         return []
     uri = path_to_uri(parquet_path)
     regions = list(regions)
@@ -707,7 +690,7 @@ def select_filtered_event_rows(
     order_by_desc: str | None = None,
     limit: int | None = None,
 ) -> pd.DataFrame:
-    if duckdb is None or not parquet_available(parquet_path):
+    if not parquet_available(parquet_path):
         return pd.DataFrame()
 
     uri = path_to_uri(parquet_path)
@@ -799,7 +782,7 @@ def select_rows_by_exact_value(
     limit: int | None = None,
     order_by: str | None = None,
 ) -> pd.DataFrame:
-    if duckdb is None or not parquet_available(parquet_path):
+    if not parquet_available(parquet_path):
         return pd.DataFrame()
 
     uri = path_to_uri(parquet_path)
@@ -837,7 +820,7 @@ def select_rows(
     limit: int | None = None,
     raw_geoparquet: bool = False,
 ) -> pd.DataFrame:
-    if duckdb is None or not parquet_available(parquet_path):
+    if not parquet_available(parquet_path):
         return pd.DataFrame()
 
     uri = path_to_uri(parquet_path)
@@ -906,7 +889,7 @@ def count_rows(
     compare_filters: list[tuple[str, str, object]] | None = None,
     starts_with_filters: dict | None = None,
 ) -> int:
-    if duckdb is None or not parquet_available(parquet_path):
+    if not parquet_available(parquet_path):
         return 0
 
     uri = path_to_uri(parquet_path)
@@ -959,7 +942,7 @@ def select_linked_values(
     target_column: str,
     link_type: str | None = None,
 ) -> list[str]:
-    if duckdb is None or not parquet_available(links_path):
+    if not parquet_available(links_path):
         return []
 
     uri = path_to_uri(links_path)
@@ -999,7 +982,7 @@ def select_linked_loc_ids(
 
 
 def select_peak_positions_by_storm_ids(positions_path: Path, storm_ids: Iterable[str]) -> pd.DataFrame:
-    if duckdb is None or not parquet_available(positions_path):
+    if not parquet_available(positions_path):
         return pd.DataFrame()
 
     storm_ids = [s for s in storm_ids if s]
@@ -1041,9 +1024,6 @@ def select_filtered_partitioned_rows(
     like_filters: dict | None = None,
     in_filters: dict | None = None,
 ) -> pd.DataFrame:
-    if duckdb is None:
-        return pd.DataFrame()
-
     if is_cloud_mode():
         # In S3 mode, convert paths to s3:// URIs - skip local exists check
         uris = [path_to_uri(Path(p)) for p in parquet_paths]
@@ -1146,7 +1126,7 @@ def select_filtered_partitioned_rows(
 
 
 def select_columns_from_parquet(parquet_path: Path, columns: Iterable[str]) -> pd.DataFrame:
-    if duckdb is None or not parquet_available(parquet_path):
+    if not parquet_available(parquet_path):
         return pd.DataFrame()
 
     uri = path_to_uri(parquet_path)

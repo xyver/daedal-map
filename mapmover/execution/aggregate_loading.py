@@ -250,9 +250,6 @@ def load_disaster_aggregate_data_impl(
                                 compare_filters=compare_filters or None,
                                 starts_with_filters=starts_with_filters or None,
                             )
-                            if maybe_df.empty and candidate.exists():
-                                maybe_df = pd.read_parquet(candidate)
-                                maybe_df = maybe_df[maybe_df["loc_id"].astype(str).isin(loc_id_values)]
                             parquet_path = candidate
                             df = maybe_df
                             continue
@@ -262,8 +259,6 @@ def load_disaster_aggregate_data_impl(
                 compare_filters=compare_filters or None,
                 starts_with_filters=starts_with_filters or None,
             )
-            if maybe_df.empty and candidate.exists():
-                maybe_df = pd.read_parquet(candidate)
             parquet_path = candidate
             df = maybe_df
         except Exception as exc:

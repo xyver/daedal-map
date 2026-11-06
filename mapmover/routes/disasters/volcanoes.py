@@ -6,7 +6,6 @@ import pandas as pd
 from mapmover.disaster_filters import apply_location_filters
 from mapmover.data_loading import get_source_path
 from mapmover.duckdb_helpers import (
-    duckdb_available,
     make_cache_key,
     parquet_available,
     is_default_preload_range,
@@ -21,7 +20,6 @@ from .helpers import (
     build_geojson_features,
     ensure_year_column,
     filter_by_proximity,
-    filter_by_time_range,
     filter_by_time_window,
     msgpack_error,
     msgpack_response,
@@ -110,39 +108,17 @@ async def get_eruptions_geojson(
                 min_value_filters={"VEI": min_vei},
                 like_filters={"loc_id": f"{loc_prefix}%"} if loc_prefix else None,
             )
-        if df.empty and not duckdb_available():
-            df = pd.read_parquet(eruptions_path)
-            df = ensure_year_column(df)
-
-            if year is not None and "year" in df.columns:
-                df = df[df["year"] == year]
-            elif start is not None or end is not None:
-                df = filter_by_time_range(df, start, end)
-            elif min_year is not None and "year" in df.columns:
-                df = df[df["year"] >= min_year]
-            if min_vei is not None and "VEI" in df.columns:
-                df = df[df["VEI"] >= min_vei]
-            if exclude_ongoing and "is_ongoing" in df.columns:
-                df = df[df["is_ongoing"] != True]
-
+        if min_year is not None and "year" in df.columns:
+            df = df[df["year"] >= min_year]
+        if exclude_ongoing and "is_ongoing" in df.columns:
+            df = df[df["is_ongoing"] != True]
+        if affected_loc_id is not None and not df.empty:
             df = apply_location_filters(
                 df,
                 "volcanoes",
-                loc_prefix=loc_prefix,
+                loc_prefix=None,
                 affected_loc_id=affected_loc_id,
             )
-        else:
-            if min_year is not None and "year" in df.columns:
-                df = df[df["year"] >= min_year]
-            if exclude_ongoing and "is_ongoing" in df.columns:
-                df = df[df["is_ongoing"] != True]
-            if affected_loc_id is not None and not df.empty:
-                df = apply_location_filters(
-                    df,
-                    "volcanoes",
-                    loc_prefix=None,
-                    affected_loc_id=affected_loc_id,
-                )
 
         features = build_geojson_features(df, get_eruption_property_builders())
         return msgpack_response({"type": "FeatureCollection", "features": features})
@@ -170,16 +146,10 @@ async def get_nearby_volcanoes(
 
         if timestamp:
             df = select_filtered_event_rows(eruptions_path, start=timestamp)
-            if df.empty and not duckdb_available():
-                df = pd.read_parquet(eruptions_path)
         elif year:
             df = select_filtered_event_rows(eruptions_path, year=year)
-            if df.empty and not duckdb_available():
-                df = pd.read_parquet(eruptions_path)
         else:
             df = select_filtered_event_rows(eruptions_path)
-            if df.empty and not duckdb_available():
-                df = pd.read_parquet(eruptions_path)
         df = filter_by_proximity(df, lat, lon, radius_km)
 
         if timestamp:
@@ -239,10 +209,6 @@ async def get_related_earthquakes_for_volcano(event_id: str):
             exact_filters={"event_id": event_id},
             limit=1,
         )
-        if df.empty:
-            df = pd.read_parquet(eruptions_path)
-            df = df[df["event_id"] == event_id].head(1)
-
         if df.empty:
             return msgpack_error(f"Volcano event {event_id} not found", 404)
 

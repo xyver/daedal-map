@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 
-import pandas as pd
 
 
 def get_source_from_catalog(source_id: str, *, load_catalog_func) -> dict:
@@ -59,8 +58,6 @@ def get_event_ids_by_region(
 
         columns = ["loc_id", "parent_id"]
         df = select_columns_from_parquet_func(parquet_files[0], columns)
-        if df.empty:
-            df = pd.read_parquet(parquet_files[0], columns=columns)
 
         if "event_id" not in df.columns:
             return []
@@ -98,8 +95,6 @@ def get_loc_ids_by_region(
 
         columns = ["loc_id", "parent_id"]
         df = select_columns_from_parquet_func(parquet_files[0], columns)
-        if df.empty:
-            df = pd.read_parquet(parquet_files[0], columns=columns)
 
         if "parent_id" not in df.columns:
             logger.warning(f"No parent_id column in {source_id}")

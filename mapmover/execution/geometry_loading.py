@@ -62,8 +62,6 @@ def load_geometry_from_source(
     try:
         columns = ["loc_id", "name", "geometry", "parent_id"]
         df = select_columns_from_parquet_func(parquet_path, columns)
-        if df.empty:
-            df = pd.read_parquet(parquet_path, columns=columns)
 
         if filter_regions and "parent_id" in df.columns:
             prefixes = tuple(f"{region}-" for region in filter_regions)

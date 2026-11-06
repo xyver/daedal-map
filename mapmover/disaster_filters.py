@@ -131,10 +131,6 @@ def apply_location_filters(
         if parquet_available(areas_path):
             try:
                 affected_events = set(select_distinct_event_ids(areas_path, affected_loc_id))
-                if not affected_events and areas_path.exists():
-                    areas_df = pd.read_parquet(areas_path)
-                    mask = areas_df['affected_loc_id'].str.startswith(affected_loc_id, na=False)
-                    affected_events = set(areas_df[mask]['event_id'].unique())
                 df = df[df[event_id_col].isin(affected_events)]
             except Exception:
                 # If event_areas fails, return unfiltered (graceful degradation)
@@ -164,10 +160,6 @@ def get_affected_event_ids(
 
     try:
         affected = set(select_distinct_event_ids(areas_path, affected_loc_id))
-        if not affected and areas_path.exists():
-            areas_df = pd.read_parquet(areas_path)
-            mask = areas_df['affected_loc_id'].str.startswith(affected_loc_id, na=False)
-            affected = areas_df[mask]['event_id'].unique()
         return set(affected)
     except Exception:
         return set()

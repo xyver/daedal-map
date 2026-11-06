@@ -3,7 +3,7 @@
 from fastapi import APIRouter
 
 from mapmover.disaster_filters import apply_location_filters, get_default_min_year
-from mapmover.duckdb_helpers import cache_get, cache_set, duckdb_available, hurricane_track_join_columns, is_default_preload_range, make_cache_key, make_preload_cache_key, parquet_available, select_filtered_event_rows, select_peak_positions_by_storm_ids, select_rows_by_exact_value
+from mapmover.duckdb_helpers import cache_get, cache_set, hurricane_track_join_columns, is_default_preload_range, make_cache_key, make_preload_cache_key, parquet_available, select_filtered_event_rows, select_peak_positions_by_storm_ids, select_rows_by_exact_value
 from mapmover.logging_analytics import logger
 from mapmover.paths import GLOBAL_DIR
 
@@ -102,35 +102,22 @@ async def get_storms_geojson(
                 } for s in records]
                 return msgpack_response({"type": "FeatureCollection", "features": features, "count": len(features)})
 
-        use_duckdb = duckdb_available()
-        if use_duckdb:
-            storms_df = select_filtered_event_rows(
-                storms_path,
-                columns=HURRICANE_MAP_STORM_COLUMNS,
-                year=year,
-                min_value_filters={"year": min_year} if year is None and start is None and end is None and min_year is not None else None,
-                exact_filters={"basin": basin.upper()} if basin is not None else None,
-            )
-            storms_df = _apply_storm_filters_pandas(
-                storms_df,
-                year=year,
-                start=start,
-                end=end,
-                min_year=min_year,
-                basin=basin,
-                min_category=min_category,
-            )
-        else:
-            storms_df = pd.read_parquet(storms_path)
-            storms_df = _apply_storm_filters_pandas(
-                storms_df,
-                year=year,
-                start=start,
-                end=end,
-                min_year=min_year,
-                basin=basin,
-                min_category=min_category,
-            )
+        storms_df = select_filtered_event_rows(
+            storms_path,
+            columns=HURRICANE_MAP_STORM_COLUMNS,
+            year=year,
+            min_value_filters={"year": min_year} if year is None and start is None and end is None and min_year is not None else None,
+            exact_filters={"basin": basin.upper()} if basin is not None else None,
+        )
+        storms_df = _apply_storm_filters_pandas(
+            storms_df,
+            year=year,
+            start=start,
+            end=end,
+            min_year=min_year,
+            basin=basin,
+            min_category=min_category,
+        )
 
         storms_df = apply_location_filters(
             storms_df,
@@ -142,14 +129,7 @@ async def get_storms_geojson(
         )
 
         storm_ids = storms_df["storm_id"].tolist()
-        if use_duckdb:
-            max_positions = select_peak_positions_by_storm_ids(positions_path, storm_ids)
-            positions_subset = max_positions
-        else:
-            positions_df = pd.read_parquet(positions_path)
-            positions_subset = positions_df[positions_df["storm_id"].isin(storm_ids)].copy()
-            positions_subset["wind_sort"] = positions_subset["wind_kt"].fillna(-1)
-            positions_subset = positions_subset.loc[positions_subset.groupby("storm_id")["wind_sort"].idxmax()]
+        positions_subset = select_peak_positions_by_storm_ids(positions_path, storm_ids)
         positions_subset = positions_subset.dropna(subset=["latitude", "longitude"])
         if positions_subset.empty:
             return msgpack_response({"type": "FeatureCollection", "features": [], "count": 0})
@@ -214,19 +194,11 @@ async def get_storm_track(storm_id: str):
         if not parquet_available(positions_path):
             return msgpack_error("Storm data not available", 404)
 
-        if duckdb_available():
-            storm_positions = select_rows_by_exact_value(positions_path, "storm_id", storm_id, order_by="timestamp")
-        else:
-            positions_df = pd.read_parquet(positions_path)
-            storm_positions = positions_df[positions_df["storm_id"] == storm_id].sort_values("timestamp")
+        storm_positions = select_rows_by_exact_value(positions_path, "storm_id", storm_id, order_by="timestamp")
         if len(storm_positions) == 0:
             return msgpack_error(f"Storm {storm_id} not found", 404)
 
-        if duckdb_available():
-            storm_meta = select_rows_by_exact_value(storms_path, "storm_id", storm_id)
-        else:
-            storms_df = pd.read_parquet(storms_path)
-            storm_meta = storms_df[storms_df["storm_id"] == storm_id]
+        storm_meta = select_rows_by_exact_value(storms_path, "storm_id", storm_id)
         storm_name = storm_meta.iloc[0]["name"] if len(storm_meta) > 0 and pd.notna(storm_meta.iloc[0]["name"]) else storm_id
 
         positions = []
@@ -283,7 +255,6 @@ async def get_storm_tracks_geojson(
         if not parquet_available(storms_path):
             return msgpack_error("Storm data not available", 404)
 
-        use_duckdb = duckdb_available()
         preload_ck = None
         positions_already_clean = False
         if (
@@ -299,7 +270,6 @@ async def get_storm_tracks_geojson(
                 # endpoint skips the redundant dropna/sort the prewarm did.
                 positions_subset = cached_joined
                 storms_df = None
-                use_duckdb = False
                 positions_already_clean = True
                 logger.info(
                     "hurricanes preload cache HIT key=%s rows=%d",
@@ -315,7 +285,7 @@ async def get_storm_tracks_geojson(
         else:
             positions_subset = None
             storms_df = None
-        if positions_subset is None and use_duckdb:
+        if positions_subset is None:
             # storms.parquet has no `timestamp` column (it has `start_date`/
             # `end_date` per storm), so DuckDB-side start/end filters silently
             # fall through and return all 13.5k storms. Pull what DuckDB can
@@ -334,31 +304,16 @@ async def get_storm_tracks_geojson(
                 end=end,
                 min_category=min_category,
             )
-        elif positions_subset is None:
-            storms_df = pd.read_parquet(storms_path)
-            storms_df = _apply_storm_filters_pandas(
-                storms_df,
-                year=year,
-                start=start,
-                end=end,
-                min_year=min_year,
-                basin=basin,
-                min_category=min_category,
-            )
 
         if positions_subset is None:
             storms_df = storms_df.set_index("storm_id")
             storm_ids_set = set(storms_df.index.tolist())
 
-            if use_duckdb:
-                positions_subset = select_filtered_event_rows(
-                    positions_path,
-                    columns=HURRICANE_TRACK_POSITION_COLUMNS,
-                    in_filters={"storm_id": sorted(storm_ids_set)},
-                )
-            else:
-                positions_df = pd.read_parquet(positions_path)
-                positions_subset = positions_df[positions_df["storm_id"].isin(storm_ids_set)].copy()
+            positions_subset = select_filtered_event_rows(
+                positions_path,
+                columns=HURRICANE_TRACK_POSITION_COLUMNS,
+                in_filters={"storm_id": sorted(storm_ids_set)},
+            )
             positions_subset = positions_subset.dropna(subset=["latitude", "longitude"])
             positions_subset = positions_subset.sort_values(["storm_id", "timestamp"])
             # Rebuild path now produced a clean+sorted frame; the post-merge

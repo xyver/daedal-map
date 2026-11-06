@@ -4,13 +4,12 @@ from fastapi import APIRouter
 from fastapi.responses import JSONResponse
 import pandas as pd
 
-from mapmover.disaster_filters import apply_location_filters, get_affected_event_ids
+from mapmover.disaster_filters import get_affected_event_ids
 from mapmover.data_loading import get_source_path
 from mapmover.duckdb_helpers import (
     _normalize_ts_for_duckdb,
     cache_get,
     cache_set,
-    duckdb_available,
     is_default_preload_range,
     make_cache_key,
     make_preload_cache_key,
@@ -31,7 +30,6 @@ from .helpers import (
     build_geojson_features,
     ensure_year_column,
     filter_by_proximity,
-    filter_by_time_range,
     filter_by_time_window,
     msgpack_error,
     msgpack_response,
@@ -106,7 +104,7 @@ def _load_earthquakes_duckdb(
 ) -> pd.DataFrame:
     """Load filtered earthquake rows via DuckDB."""
     events_path = _earthquake_events_path()
-    if not duckdb_available() or not parquet_available(events_path):
+    if not parquet_available(events_path):
         return pd.DataFrame()
     where = []
     params = [path_to_uri(events_path)]
@@ -161,21 +159,14 @@ def _load_earthquakes_duckdb(
 
 
 def _load_earthquake_event_row(event_id: str) -> pd.DataFrame:
-    events_path = _earthquake_events_path()
-    if duckdb_available():
-        return _load_earthquakes_duckdb(event_id=event_id)
-    df = pd.read_parquet(events_path)
-    return df[df["event_id"] == event_id].copy()
+    return _load_earthquakes_duckdb(event_id=event_id)
 
 
 def _load_earthquake_source_event_row(source_event_id: str) -> pd.DataFrame:
     events_path = _earthquake_events_path()
     if "source_event_id" not in parquet_columns(events_path):
         return pd.DataFrame()
-    if duckdb_available():
-        return _load_earthquakes_duckdb(source_event_id=source_event_id)
-    df = pd.read_parquet(events_path)
-    return df[df["source_event_id"] == source_event_id].copy()
+    return _load_earthquakes_duckdb(source_event_id=source_event_id)
 
 
 def _resolve_aftershock_anchor_event_id(event_id: str) -> tuple[str | None, str | None, pd.DataFrame]:
@@ -207,20 +198,13 @@ def _build_aftershock_feature_collection(event_id: str, min_magnitude: float = N
     if not anchor_event_id or len(mainshock_df) == 0:
         return None
 
-    if duckdb_available():
-        aftershocks_df = _load_earthquakes_duckdb(mainshock_id=anchor_source_id, min_magnitude=min_magnitude)
-        if anchor_source_id != anchor_event_id:
-            legacy_df = _load_earthquakes_duckdb(mainshock_id=anchor_event_id, min_magnitude=min_magnitude)
-            aftershocks_df = pd.concat([aftershocks_df, legacy_df], ignore_index=True)
-        result_df = pd.concat([mainshock_df, aftershocks_df], ignore_index=True)
-        if min_magnitude is not None:
-            result_df = result_df[(result_df["event_id"] == anchor_event_id) | (result_df["magnitude"] >= min_magnitude)]
-    else:
-        df = pd.read_parquet(events_path)
-        aftershocks_df = df[df["mainshock_id"].isin({anchor_event_id, anchor_source_id})]
-        result_df = pd.concat([mainshock_df, aftershocks_df], ignore_index=True)
-        if min_magnitude is not None:
-            result_df = result_df[(result_df["event_id"] == anchor_event_id) | (result_df["magnitude"] >= min_magnitude)]
+    aftershocks_df = _load_earthquakes_duckdb(mainshock_id=anchor_source_id, min_magnitude=min_magnitude)
+    if anchor_source_id != anchor_event_id:
+        legacy_df = _load_earthquakes_duckdb(mainshock_id=anchor_event_id, min_magnitude=min_magnitude)
+        aftershocks_df = pd.concat([aftershocks_df, legacy_df], ignore_index=True)
+    result_df = pd.concat([mainshock_df, aftershocks_df], ignore_index=True)
+    if min_magnitude is not None:
+        result_df = result_df[(result_df["event_id"] == anchor_event_id) | (result_df["magnitude"] >= min_magnitude)]
 
     result_df = ensure_year_column(result_df.drop_duplicates(subset=["event_id"]))
     features = build_geojson_features(result_df, get_earthquake_property_builders())
@@ -308,27 +292,6 @@ async def get_earthquakes_geojson(
                 affected_loc_id=affected_loc_id,
                 columns=EARTHQUAKE_MAP_COLUMNS,
             )
-        if df.empty and not duckdb_available():
-            df = pd.read_parquet(events_path)
-            df = ensure_year_column(df)
-
-            if year is not None and "year" in df.columns:
-                df = df[df["year"] == year]
-            elif start is not None or end is not None:
-                df = filter_by_time_range(df, start, end)
-            if min_magnitude is not None:
-                df = df[df["magnitude"] >= min_magnitude]
-
-            df = apply_location_filters(
-                df,
-                "earthquakes",
-                loc_prefix=loc_prefix,
-                affected_loc_id=affected_loc_id,
-            )
-
-            if limit is not None and limit > 0:
-                df = df.nlargest(limit, "magnitude")
-
         features = build_geojson_features(df, get_earthquake_property_builders())
         return msgpack_response({"type": "FeatureCollection", "features": features})
 
@@ -346,11 +309,6 @@ async def get_earthquake_sequence(sequence_id: str, min_magnitude: float = None)
             return msgpack_error("Earthquake data not available", 404)
 
         df = _load_earthquakes_duckdb(sequence_id=sequence_id, min_magnitude=min_magnitude)
-        if df.empty and not duckdb_available():
-            df = pd.read_parquet(events_path)
-            df = df[df["sequence_id"] == sequence_id]
-            if min_magnitude is not None:
-                df = df[df["magnitude"] >= min_magnitude]
 
         if len(df) == 0:
             return msgpack_error(f"Sequence {sequence_id} not found", 404)
@@ -420,9 +378,6 @@ async def get_related_tsunamis_for_earthquake(event_id: str):
             return msgpack_error("Linked disaster data not available", 404)
 
         eq_df = _load_earthquakes_duckdb(event_id=event_id)
-        if eq_df.empty and not duckdb_available():
-            eq_df = pd.read_parquet(events_path)
-            eq_df = eq_df[eq_df["event_id"] == event_id]
         if eq_df.empty:
             return msgpack_error(f"Earthquake event {event_id} not found", 404)
 
@@ -459,12 +414,6 @@ async def get_related_tsunamis_for_earthquake(event_id: str):
             in_filters={"event_id": target_event_ids} if target_event_ids else {"loc_id": target_loc_ids},
             order_by_desc="year",
         )
-        if ts_df.empty and not duckdb_available():
-            ts_df = pd.read_parquet(tsunami_path)
-            if target_event_ids and "event_id" in ts_df.columns:
-                ts_df = ts_df[ts_df["event_id"].isin(target_event_ids)]
-            else:
-                ts_df = ts_df[ts_df["loc_id"].isin(target_loc_ids)]
 
         related = []
         for _, row in ts_df.iterrows():
