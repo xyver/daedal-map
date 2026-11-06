@@ -15,10 +15,36 @@ from mapmover.duckdb_helpers import (
 from mapmover.logging_analytics import logger
 from mapmover.paths import GLOBAL_DIR
 
-from .helpers import add_display_lifecycle_properties, msgpack_error, msgpack_response
+from .helpers import DISPLAY_LIFECYCLE_FIELDS, add_display_lifecycle_properties, msgpack_error, msgpack_response
 
 
 router = APIRouter()
+
+
+FLOOD_EVENT_COLUMNS = (
+    "event_id",
+    "year",
+    "timestamp",
+    "end_timestamp",
+    "duration_days",
+    "country",
+    "area_km2",
+    "severity",
+    "deaths",
+    "displaced",
+    "source",
+    "has_geometry",
+    "latitude",
+    "longitude",
+    "loc_id",
+    "parent_loc_id",
+    "sibling_level",
+    "iso3",
+    "loc_confidence",
+) + tuple(DISPLAY_LIFECYCLE_FIELDS)
+
+# The heavy GeoJSON perimeter string is only read when the caller asks for it.
+FLOOD_EVENT_GEOMETRY_COLUMNS = FLOOD_EVENT_COLUMNS + ("perimeter",)
 
 
 @router.get("/api/floods/geojson")
@@ -45,10 +71,13 @@ async def get_floods_geojson(
         if not parquet_available(events_path):
             return msgpack_error("Flood data not available", 404)
 
+        flood_columns = FLOOD_EVENT_GEOMETRY_COLUMNS if include_geometry else FLOOD_EVENT_COLUMNS
+
         if year is not None:
             df = select_filtered_event_rows_cached(
                 events_path,
-                cache_key=make_cache_key("floods", year=year, min_severity=min_severity),
+                cache_key=make_cache_key("floods", year=year, min_severity=min_severity, include_geometry=include_geometry),
+                columns=flood_columns,
                 year=year,
                 min_value_filters={"severity": min_severity} if min_severity is not None else None,
             )
@@ -65,6 +94,7 @@ async def get_floods_geojson(
                         include_geometry=include_geometry,
                     ),
                     permanent=True,
+                    columns=flood_columns,
                     start=start,
                     end=end,
                     min_value_filters={"severity": min_severity} if min_severity is not None else None,
@@ -72,6 +102,7 @@ async def get_floods_geojson(
             else:
                 df = select_filtered_event_rows(
                     events_path,
+                    columns=flood_columns,
                     start=start,
                     end=end,
                     min_value_filters={"severity": min_severity} if min_severity is not None else None,
@@ -84,7 +115,8 @@ async def get_floods_geojson(
                 min_filters["severity"] = min_severity
             df = select_filtered_event_rows_cached(
                 events_path,
-                cache_key=make_cache_key("floods", min_year=min_year, min_severity=min_severity),
+                cache_key=make_cache_key("floods", min_year=min_year, min_severity=min_severity, include_geometry=include_geometry),
+                columns=flood_columns,
                 min_value_filters=min_filters or None,
             )
             if max_year is not None and "year" in df.columns:

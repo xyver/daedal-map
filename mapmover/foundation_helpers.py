@@ -16,6 +16,7 @@ from pathlib import Path
 from typing import Any
 
 import pandas as pd
+import pyarrow.parquet as pq
 from shapely import from_wkb
 from shapely.geometry import mapping
 
@@ -301,9 +302,9 @@ def load_global_countries_frame():
     lane = resolve_artifact_read(full_file)
     try:
         if lane == READ_LOCAL:
-            frame = pd.read_parquet(full_file)
+            frame = _read_all_columns(full_file)
         elif lane == READ_REMOTE:
-            frame = pd.read_parquet(BytesIO(read_artifact_bytes(remote_path, lane="published")))
+            frame = _read_all_columns(BytesIO(read_artifact_bytes(remote_path, lane="published")))
         else:
             frame = None
         if frame is not None:
@@ -343,9 +344,9 @@ def load_global_country_display_frame():
     lane = resolve_artifact_read(display_file)
     try:
         if lane == READ_LOCAL:
-            base = pd.read_parquet(display_file)
+            base = _read_all_columns(display_file)
         elif lane == READ_REMOTE:
-            base = pd.read_parquet(BytesIO(read_artifact_bytes(remote_path, lane="published")))
+            base = _read_all_columns(BytesIO(read_artifact_bytes(remote_path, lane="published")))
         else:
             base = None
 
@@ -369,6 +370,24 @@ def load_global_country_display_frame():
     return None
 
 
+#: The only factbook fields read repo-wide (geometry_handlers location info).
+_FACTBOOK_COLUMNS = ("loc_id", "capital_name", "area_total_sq_km", "coastline_km")
+
+
+def _read_all_columns(source) -> pd.DataFrame:
+    """Read a parquet source naming every schema column explicitly.
+
+    The Admin0 frames are shared caches whose consumers read disjoint column
+    subsets, so the whole schema is named until the geometry split lands.
+    """
+    if hasattr(source, "seek"):
+        source.seek(0)
+    columns = list(pq.read_schema(source).names)
+    if hasattr(source, "seek"):
+        source.seek(0)
+    return pd.read_parquet(source, columns=columns)
+
+
 def load_world_factbook_static_frame():
     """Load the shared static country-context helper parquet."""
     global _WORLD_FACTBOOK_STATIC_CACHE
@@ -382,11 +401,18 @@ def load_world_factbook_static_frame():
 
     try:
         if is_cloud_mode():
+            factbook_columns = [
+                name for name in _FACTBOOK_COLUMNS if name in parquet_columns(factbook_file)
+            ]
             _WORLD_FACTBOOK_STATIC_CACHE = run_df(
-                "SELECT * FROM read_parquet(?)", [path_to_uri(factbook_file)]
+                f"SELECT {', '.join(factbook_columns)} FROM read_parquet(?)",
+                [path_to_uri(factbook_file)],
             )
         else:
-            _WORLD_FACTBOOK_STATIC_CACHE = pd.read_parquet(factbook_file)
+            available = set(pq.read_schema(factbook_file).names)
+            _WORLD_FACTBOOK_STATIC_CACHE = pd.read_parquet(
+                factbook_file, columns=[name for name in _FACTBOOK_COLUMNS if name in available],
+            )
         logger.info("Loaded %d rows from world_factbook_static", len(_WORLD_FACTBOOK_STATIC_CACHE))
         return _WORLD_FACTBOOK_STATIC_CACHE
     except Exception as e:

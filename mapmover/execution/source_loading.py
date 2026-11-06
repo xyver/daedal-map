@@ -293,7 +293,7 @@ def load_source_data(
                     logger.info(f"[S3] load_source_data({source_id}): trying uri={uri} year={year} prefix={prefix_candidate}")
                 df = select_rows_func(
                     parquet_path,
-                    columns=selected_columns or None,
+                    columns=selected_columns,
                     exact_filters=resolved_exact_filters or None,
                     in_filters=resolved_in_filters or None,
                     compare_filters=compare_filters or None,
@@ -340,7 +340,7 @@ def load_source_data(
             starts_with_filters = {"loc_id": prefix_candidate} if prefix_candidate else {}
             df = select_rows_func(
                 parquet_path,
-                columns=selected_columns or None,
+                columns=selected_columns,
                 exact_filters=resolved_exact_filters or None,
                 in_filters=resolved_in_filters or None,
                 compare_filters=compare_filters or None,

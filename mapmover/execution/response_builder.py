@@ -10,6 +10,7 @@ from mapmover.runtime.result_cap import apply_cap_info_to_payload
 from mapmover.runtime.retry_primitives import execute_event_retry_fallback
 from mapmover.data_loading import source_data_version
 from mapmover.execution.event_execution import _build_default_time_note
+from mapmover.runtime.geometry_compatibility import FILE_SCHEMA
 
 
 def _source_info_entry(source_id: str, metadata: dict) -> dict:
@@ -210,9 +211,9 @@ def build_metrics_response(
             if not country_loc_ids:
                 continue
 
-            country_geom = load_geometry_rows_by_loc_ids_func(iso3, country_loc_ids)
+            country_geom = load_geometry_rows_by_loc_ids_func(iso3, country_loc_ids, [FILE_SCHEMA])
             if country_geom is None or country_geom.empty:
-                country_geom = load_country_parquet_func(iso3, admin_level=primary_admin_num)
+                country_geom = load_country_parquet_func(iso3, admin_level=primary_admin_num, columns=[FILE_SCHEMA])
                 if country_geom is not None and not country_geom.empty:
                     country_geom = country_geom[country_geom["loc_id"].isin(country_loc_ids)]
 

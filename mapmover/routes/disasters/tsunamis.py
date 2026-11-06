@@ -20,6 +20,7 @@ from mapmover.logging_analytics import logger
 from mapmover.paths import GLOBAL_DIR
 
 from .helpers import (
+    DISPLAY_LIFECYCLE_FIELDS,
     build_geojson_features,
     msgpack_error,
     msgpack_response,
@@ -30,6 +31,50 @@ from .helpers import (
 
 
 router = APIRouter()
+
+
+TSUNAMI_EVENT_COLUMNS = (
+    "event_id",
+    "year",
+    "timestamp",
+    "country",
+    "location",
+    "cause",
+    "cause_code",
+    "eq_magnitude",
+    "max_water_height_m",
+    "intensity",
+    "runup_count",
+    "deaths",
+    "damage_millions",
+    "loc_id",
+    "geometry_assignment_kind",
+    "geometry_family",
+    "geometry_bank",
+    "geometry_candidate_count",
+    "physical_surface",
+    "latitude",
+    "longitude",
+) + tuple(DISPLAY_LIFECYCLE_FIELDS)
+
+TSUNAMI_RUNUP_COLUMNS = (
+    "runup_id",
+    "event_id",
+    "year",
+    "timestamp",
+    "country",
+    "location",
+    "water_height_m",
+    "dist_from_source_km",
+    "arrival_travel_time_min",
+    "deaths",
+    "latitude",
+    "longitude",
+)
+
+TSUNAMI_LINK_COLUMNS = ("event_id", "loc_id")
+
+EARTHQUAKE_LINK_SUMMARY_COLUMNS = ("event_id", "loc_id", "year", "magnitude", "place")
 
 
 def _tsunami_file(name: str):
@@ -94,6 +139,7 @@ async def get_tsunamis_geojson(
             df = select_filtered_event_rows_cached(
                 events_path,
                 cache_key=make_cache_key("tsunamis", year=year, min_height_m=min_height_m),
+                columns=TSUNAMI_EVENT_COLUMNS,
                 year=year,
                 min_value_filters={"max_water_height_m": min_height_m} if min_height_m is not None else None,
             )
@@ -106,6 +152,7 @@ async def get_tsunamis_geojson(
                     events_path,
                     cache_key=make_preload_cache_key("tsunamis", min_height_m=min_height_m),
                     permanent=True,
+                    columns=TSUNAMI_EVENT_COLUMNS,
                     start=start,
                     end=end,
                     min_value_filters={"max_water_height_m": min_height_m} if min_height_m is not None else None,
@@ -113,6 +160,7 @@ async def get_tsunamis_geojson(
             else:
                 df = select_filtered_event_rows(
                     events_path,
+                    columns=TSUNAMI_EVENT_COLUMNS,
                     start=start,
                     end=end,
                     min_value_filters={"max_water_height_m": min_height_m} if min_height_m is not None else None,
@@ -126,6 +174,7 @@ async def get_tsunamis_geojson(
             df = select_filtered_event_rows_cached(
                 events_path,
                 cache_key=make_cache_key("tsunamis", min_year=min_year, min_height_m=min_height_m),
+                columns=TSUNAMI_EVENT_COLUMNS,
                 min_value_filters=min_filters or None,
             )
         if min_height_m is not None and "max_water_height_m" in df.columns:
@@ -169,13 +218,13 @@ async def get_tsunami_runups(event_id: str):
         if not parquet_available(runups_path):
             return msgpack_error("Runup data not available", 404)
 
-        runups_df = select_rows_by_exact_value(runups_path, "event_id", event_id)
+        runups_df = select_rows_by_exact_value(runups_path, "event_id", event_id, columns=TSUNAMI_RUNUP_COLUMNS)
         if len(runups_df) == 0:
             return msgpack_error(f"No runups found for event {event_id}", 404)
 
         source_event = None
         if parquet_available(events_path):
-            event_row = select_rows_by_exact_value(events_path, "event_id", event_id)
+            event_row = select_rows_by_exact_value(events_path, "event_id", event_id, columns=TSUNAMI_EVENT_COLUMNS)
             if len(event_row) > 0:
                 row = event_row.iloc[0]
                 source_event = {
@@ -246,7 +295,7 @@ async def get_tsunami_animation_data(event_id: str):
         if not parquet_available(events_path) or not parquet_available(runups_path):
             return msgpack_error("Tsunami data not available", 404)
 
-        event_row = select_rows_by_exact_value(events_path, "event_id", event_id)
+        event_row = select_rows_by_exact_value(events_path, "event_id", event_id, columns=TSUNAMI_EVENT_COLUMNS)
         if len(event_row) == 0:
             return msgpack_error(f"Event {event_id} not found", 404)
         row = event_row.iloc[0]
@@ -268,7 +317,7 @@ async def get_tsunami_animation_data(event_id: str):
             }
         ]
 
-        runups_df = select_rows_by_exact_value(runups_path, "event_id", event_id)
+        runups_df = select_rows_by_exact_value(runups_path, "event_id", event_id, columns=TSUNAMI_RUNUP_COLUMNS)
         for _, rrow in runups_df.iterrows():
             if pd.isna(rrow["latitude"]) or pd.isna(rrow["longitude"]):
                 continue
@@ -320,7 +369,7 @@ async def get_related_earthquakes_for_tsunami(event_id: str):
         if not parquet_available(tsunami_path) or not parquet_available(eq_path) or not parquet_available(links_path):
             return msgpack_error("Linked disaster data not available", 404)
 
-        tsunami_df = select_rows_by_exact_value(tsunami_path, "event_id", event_id)
+        tsunami_df = select_rows_by_exact_value(tsunami_path, "event_id", event_id, columns=TSUNAMI_LINK_COLUMNS)
         if tsunami_df.empty:
             return msgpack_error(f"Tsunami event {event_id} not found", 404)
 
@@ -354,6 +403,7 @@ async def get_related_earthquakes_for_tsunami(event_id: str):
 
         eq_df = select_filtered_event_rows(
             eq_path,
+            columns=EARTHQUAKE_LINK_SUMMARY_COLUMNS,
             in_filters={"event_id": target_event_ids} if target_event_ids else {"loc_id": target_loc_ids},
             order_by_desc="magnitude",
         )

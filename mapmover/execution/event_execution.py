@@ -8,6 +8,7 @@ from mapmover.runtime.filter_primitives import (
     resolve_exact_id_filter_field,
 )
 from mapmover.data_loading import source_data_version
+from mapmover.runtime.geometry_compatibility import FILE_SCHEMA
 
 
 def _format_event_timestamp_utc(value) -> str:
@@ -265,7 +266,7 @@ def _build_footprint_geometry_response(
             loc_ids_by_iso3[iso3].append(loc_id)
 
     for iso3, country_loc_ids in loc_ids_by_iso3.items():
-        geometry_df = load_geometry_rows_by_loc_ids_func(iso3, country_loc_ids)
+        geometry_df = load_geometry_rows_by_loc_ids_func(iso3, country_loc_ids, [FILE_SCHEMA])
         if geometry_df is None or geometry_df.empty:
             continue
         keep_cols = [col for col in ["loc_id", "name", "geometry"] if col in geometry_df.columns]

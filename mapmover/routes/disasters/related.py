@@ -25,11 +25,15 @@ from mapmover.storage_mode import get_runtime_mode
 from mapmover.execution.event_execution import _build_single_event_message
 from mapmover.execution.event_loading import resolve_event_parquet_path_for_source
 
-from .helpers import msgpack_error, msgpack_response
-from .earthquakes import get_earthquake_property_builders
-from .landslides import get_landslide_property_builders
-from .tsunamis import get_tsunami_property_builders
-from .volcanoes import get_eruption_property_builders
+from .helpers import DISPLAY_LIFECYCLE_FIELDS, msgpack_error, msgpack_response
+from .earthquakes import EARTHQUAKE_EVENT_COLUMNS, get_earthquake_property_builders
+from .floods import FLOOD_EVENT_COLUMNS
+from .hurricanes import HURRICANE_MAP_STORM_COLUMNS
+from .landslides import LANDSLIDE_EVENT_COLUMNS, get_landslide_property_builders
+from .tornadoes import TORNADO_EVENT_COLUMNS
+from .tsunamis import TSUNAMI_EVENT_COLUMNS, get_tsunami_property_builders
+from .volcanoes import VOLCANO_EVENT_COLUMNS, get_eruption_property_builders
+from .wildfires import WILDFIRE_EVENT_COLUMNS
 
 
 router = APIRouter()
@@ -62,6 +66,28 @@ EVENT_SUMMARY_COLUMNS = [
     "source", "source_url", "data_quality",
 ]
 EVENT_GEOMETRY_COLUMNS = ["perimeter", "track_coords", "bbox"]
+
+# Row-passthrough reads (exact event lookup by id, linked event by loc_id) copy
+# every selected column into feature properties, so the projection is the union
+# of the per-hazard event column lists plus the summary, coordinate, time and
+# display fields. Columns a given file lacks are dropped by select_rows.
+_EVENT_ROW_PASSTHROUGH_COLUMNS = tuple(dict.fromkeys(
+    tuple(EVENT_SUMMARY_COLUMNS)
+    + EARTHQUAKE_EVENT_COLUMNS
+    + TSUNAMI_EVENT_COLUMNS
+    + VOLCANO_EVENT_COLUMNS
+    + LANDSLIDE_EVENT_COLUMNS
+    + TORNADO_EVENT_COLUMNS
+    + FLOOD_EVENT_COLUMNS
+    + HURRICANE_MAP_STORM_COLUMNS
+    + WILDFIRE_EVENT_COLUMNS
+    + ("lat", "lon", "centroid_lat", "centroid_lon", "vei")
+    + ("observed_at", "event_time", "start_time", "updated_at", "time", "date")
+    + tuple(DISPLAY_LIFECYCLE_FIELDS)
+))
+# Exact lookups also carry the shape columns the geometry builder can use.
+EXACT_EVENT_ROW_COLUMNS = tuple(dict.fromkeys(_EVENT_ROW_PASSTHROUGH_COLUMNS + tuple(EVENT_GEOMETRY_COLUMNS)))
+LINKED_EVENT_ROW_COLUMNS = _EVENT_ROW_PASSTHROUGH_COLUMNS
 EVENT_DETAIL_LIMIT = 500
 
 
@@ -536,6 +562,7 @@ def _query_exact_event(candidate: dict, identifier_field: str, identifier_value:
     for variant in variants:
         df = select_rows(
             parquet_path,
+            columns=list(dict.fromkeys(EXACT_EVENT_ROW_COLUMNS + (identifier_field,))),
             exact_filters={identifier_field: variant},
         )
         if not df.empty:
@@ -1314,7 +1341,7 @@ def _load_earthquake_exact_event_row(event_id: str) -> pd.DataFrame:
     events_path = GLOBAL_DIR / "disasters/earthquakes/events.parquet"
     if not parquet_available(events_path):
         return pd.DataFrame()
-    return select_rows(events_path, exact_filters={"event_id": event_id}, limit=1)
+    return select_rows(events_path, columns=EXACT_EVENT_ROW_COLUMNS, exact_filters={"event_id": event_id}, limit=1)
 
 
 def _read_link_rows(links_path, column: str, loc_id: str) -> pd.DataFrame:
@@ -1566,6 +1593,7 @@ def _discover_disaster_link_chains(
             return _normalize_link_rows(
                 select_filtered_event_rows(
                     links_path,
+                    columns=LINK_COLUMNS,
                     like_filters={
                         "parent_loc_id": parent_pattern,
                         "child_loc_id": child_pattern,
@@ -1756,7 +1784,7 @@ def _load_linked_event_rows(loc_id: str) -> tuple[str | None, dict, pd.DataFrame
         if not parquet_available(parquet_path):
             continue
         try:
-            df = select_rows(parquet_path, exact_filters={"loc_id": loc_id})
+            df = select_rows(parquet_path, columns=LINKED_EVENT_ROW_COLUMNS, exact_filters={"loc_id": loc_id})
         except Exception as exc:
             logger.warning("Failed resolving linked event %s from %s: %s", loc_id, parquet_path, exc)
             continue

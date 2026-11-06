@@ -216,7 +216,9 @@ def _load_disaster_aggregate_data(source_id: str, item: dict) -> tuple[Optional[
     )
 
 
-def load_event_data(source_id: str, event_file_key: str = "events") -> tuple[pd.DataFrame, dict]:
+def load_event_data(
+    source_id: str, event_file_key: str = "events", columns: list[str] | None = None,
+) -> tuple[pd.DataFrame, dict]:
     return load_event_data_impl(
         source_id,
         event_file_key,
@@ -224,6 +226,8 @@ def load_event_data(source_id: str, event_file_key: str = "events") -> tuple[pd.
         load_source_metadata_func=load_source_metadata,
         is_cloud_mode_func=is_cloud_mode,
         select_rows_func=select_rows,
+        parquet_columns_func=parquet_columns,
+        columns=columns,
     )
 
 
@@ -498,6 +502,7 @@ def execute_order(order: dict) -> dict:
                     load_source_metadata_func=load_source_metadata,
                     is_cloud_mode_func=is_cloud_mode,
                     select_rows_func=select_rows,
+                    parquet_columns_func=parquet_columns,
                 ),
                 get_source_from_catalog_func=lambda source_id: get_source_from_catalog_impl(
                     source_id,

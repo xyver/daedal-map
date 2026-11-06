@@ -22,6 +22,14 @@ HURRICANE_MAP_STORM_COLUMNS = (
     "display_animation_kind",
 )
 HURRICANE_TRACK_POSITION_COLUMNS = ("storm_id", "timestamp", "latitude", "longitude")
+HURRICANE_POSITION_COLUMNS = (
+    "storm_id", "timestamp", "latitude", "longitude", "wind_kt", "pressure_mb",
+    "category", "status",
+    "r34_ne", "r34_se", "r34_sw", "r34_nw",
+    "r50_ne", "r50_se", "r50_sw", "r50_nw",
+    "r64_ne", "r64_se", "r64_sw", "r64_nw",
+)
+HURRICANE_STORM_NAME_COLUMNS = ("storm_id", "name")
 
 
 def _apply_storm_filters_pandas(storms_df, *, year=None, start=None, end=None, min_year=None, basin=None, min_category=None):
@@ -194,11 +202,11 @@ async def get_storm_track(storm_id: str):
         if not parquet_available(positions_path):
             return msgpack_error("Storm data not available", 404)
 
-        storm_positions = select_rows_by_exact_value(positions_path, "storm_id", storm_id, order_by="timestamp")
+        storm_positions = select_rows_by_exact_value(positions_path, "storm_id", storm_id, columns=HURRICANE_POSITION_COLUMNS, order_by="timestamp")
         if len(storm_positions) == 0:
             return msgpack_error(f"Storm {storm_id} not found", 404)
 
-        storm_meta = select_rows_by_exact_value(storms_path, "storm_id", storm_id)
+        storm_meta = select_rows_by_exact_value(storms_path, "storm_id", storm_id, columns=HURRICANE_STORM_NAME_COLUMNS)
         storm_name = storm_meta.iloc[0]["name"] if len(storm_meta) > 0 and pd.notna(storm_meta.iloc[0]["name"]) else storm_id
 
         positions = []

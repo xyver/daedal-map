@@ -127,7 +127,9 @@ def derive_event_metric_aggregate_data(
     load_event_data_func,
 ) -> tuple[pd.DataFrame | None, dict | None]:
     """Fallback: derive a yearly country-level aggregate metric from raw events."""
-    event_df, metadata = load_event_data_func(source_id)
+    event_df, metadata = load_event_data_func(
+        source_id, columns=["loc_id", "timestamp", requested_metric],
+    )
     if event_df is None or event_df.empty:
         return None, None
     if requested_metric not in event_df.columns or "timestamp" not in event_df.columns:
@@ -245,6 +247,7 @@ def load_disaster_aggregate_data_impl(
                         else:
                             maybe_df = select_rows_func(
                                 candidate,
+                                columns=sorted(available_cols),
                                 exact_filters=exact_filters or None,
                                 in_filters={"loc_id": loc_id_values},
                                 compare_filters=compare_filters or None,
@@ -253,8 +256,11 @@ def load_disaster_aggregate_data_impl(
                             parquet_path = candidate
                             df = maybe_df
                             continue
+            # The aggregate frame (every metric column) is rolled up and returned
+            # whole, so the file's column set is read.
             maybe_df = select_rows_func(
                 candidate,
+                columns=sorted(available_cols),
                 exact_filters=exact_filters or None,
                 compare_filters=compare_filters or None,
                 starts_with_filters=starts_with_filters or None,

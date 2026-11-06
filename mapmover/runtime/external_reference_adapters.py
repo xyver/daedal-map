@@ -15,7 +15,7 @@ from functools import lru_cache
 from pathlib import Path
 from typing import Any
 
-from ..duckdb_helpers import is_cloud_mode, path_to_uri, quote_ident, run_df
+from ..duckdb_helpers import is_cloud_mode, parquet_columns, path_to_uri, quote_ident, run_df
 from ..paths import DATA_ROOT
 
 ADMITTED_STATES = frozenset({"admitted", "published", "active"})
@@ -479,8 +479,26 @@ def _query_edges(
         if value:
             clauses.append(f"{quote_ident(filter_column)} = ?")
             parameters.append(value)
+    # Edges reach the response whole, so read every edge column the adapter
+    # and _edge() know. A column absent from every partition is skipped, as a
+    # wildcard read would have left it out.
+    wanted = list(dict.fromkeys((
+        adapter.external_id_column, adapter.internal_id_column, adapter.relationship_column,
+        adapter.primary_column, adapter.source_release_column, adapter.internal_release_column,
+        adapter.country_column, adapter.source_level_column, adapter.external_subtype_column,
+        adapter.identity_confidence_column, adapter.geometry_confidence_column,
+        adapter.external_name_column, adapter.internal_name_column,
+        "edge_id", "partition_id", "bridge_generation_id", "edge_content_hash",
+    )))
+    available: set[str] = set()
+    for path in paths:
+        try:
+            available.update(parquet_columns(DATA_ROOT / path))
+        except Exception:
+            continue
+    selected = [quote_ident(name) for name in wanted if name in available] + ["filename"]
     sql = (
-        "SELECT * FROM read_parquet(?, union_by_name=true, filename=true) WHERE "
+        f"SELECT {', '.join(selected)} FROM read_parquet(?, union_by_name=true, filename=true) WHERE "
         + " AND ".join(clauses)
     )
     try:

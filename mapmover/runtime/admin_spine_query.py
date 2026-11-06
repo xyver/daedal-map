@@ -640,9 +640,9 @@ def load_rows_by_loc_ids(iso3: str, loc_ids: list[str], columns: list[str] | Non
     # DuckDB's spatial GEOMETRY logical type cannot be converted directly to
     # a pandas/NumPy column. Runtime geometry loaders use WKB, so normalize the
     # shape at the SQL boundary while preserving every other field.
+    # columns=None takes the Arrow full-row path below, so no SQL projection.
     select_clause = (
-        "* EXCLUDE (geometry), ST_AsWKB(geometry) AS geometry"
-        if columns is None
+        None if columns is None
         else ", ".join(f'"{name}"' for name in projection)
     )
     root = layout_root(iso3)
@@ -699,6 +699,8 @@ def load_rows_by_loc_ids(iso3: str, loc_ids: list[str], columns: list[str] | Non
                     # Full-fidelity Admin0 may be a single >256 MB WKB value.
                     # Arrow reads its Parquet row group directly instead of
                     # asking DuckDB to hold two copies under a 512 MB budget.
+                    # The full row is the response: get_selection_geometries ->
+                    # df_to_geojson sends every property to /geometry/selection.
                     frame = _read_exact_shape_rows_arrow(path, admin_level, path_loc_ids)
                 else:
                     placeholders = ",".join("?" for _ in path_loc_ids)
@@ -758,7 +760,10 @@ def admin0_inline_geometry_bytes(iso3: str) -> int:
 
 
 def _read_exact_shape_rows_arrow(path: Path, admin_level: int, loc_ids: list[str]) -> pd.DataFrame:
-    """Read exact WKB with Parquet predicate pushdown outside DuckDB's buffer cap."""
+    """Read exact WKB with Parquet predicate pushdown outside DuckDB's buffer cap.
+
+    No column list on purpose: the full row is the response (see load_rows_by_loc_ids).
+    """
     source = _open_layout_arrow_source(path)
     try:
         table = arrow_parquet.read_table(

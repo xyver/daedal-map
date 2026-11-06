@@ -245,7 +245,12 @@ async def get_overture_divisions_geojson(req: Request, admin_level: int = None, 
         if not source_path.exists():
             return msgpack_error(f"overture_divisions not built for {iso3}", 404)
 
-        df = pd.read_parquet(source_path)
+        # Exactly the fields the feature properties below read.
+        df = pd.read_parquet(source_path, columns=[
+            "loc_id", "overture_name", "daedalmap_name", "admin_level",
+            "overture_subtype", "gers_division_id", "our_area_share",
+            "their_area_share", "matched", "geometry",
+        ])
         if admin_level is not None:
             df = df[df["admin_level"] == admin_level]
 

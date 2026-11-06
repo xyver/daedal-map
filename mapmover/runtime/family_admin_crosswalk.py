@@ -13,8 +13,24 @@ from typing import Any
 
 import pandas as pd
 
-from ..duckdb_helpers import is_cloud_mode, select_rows
+from ..duckdb_helpers import is_cloud_mode, parquet_columns, select_rows
 from ..paths import DATA_ROOT
+
+
+#: Crosswalk columns that reach callers or drive filtering and ranking.
+CROSSWALK_COLUMNS = (
+    "source_family", "source_id", "source_loc_id", "source_name",
+    "target_family", "target_admin_level", "target_id", "target_loc_id", "target_name",
+    "intersection_area", "source_area_share", "target_area_share",
+    "rank_by_source_area", "rank_by_target_area", "is_primary", "primary_policy",
+    "relationship_vintage",
+)
+
+
+def crosswalk_columns(crosswalk_path: Path) -> list[str]:
+    """CROSSWALK_COLUMNS present in one crosswalk artifact, in schema order."""
+    available = parquet_columns(crosswalk_path)
+    return [column for column in CROSSWALK_COLUMNS if column in available]
 
 
 def admin_level_name(admin_level: int | str) -> str:
@@ -67,7 +83,10 @@ def _read_crosswalk_rows(
 ) -> pd.DataFrame:
     if not is_cloud_mode() and not crosswalk_path.exists():
         return pd.DataFrame()
-    return select_rows(crosswalk_path, exact_filters=exact_filters, in_filters=in_filters)
+    columns = crosswalk_columns(crosswalk_path)
+    if not columns:
+        return pd.DataFrame()
+    return select_rows(crosswalk_path, columns=columns, exact_filters=exact_filters, in_filters=in_filters)
 
 
 def _shape_overlap(row: pd.Series, *, direction: str) -> dict[str, Any]:

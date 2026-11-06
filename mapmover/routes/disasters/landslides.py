@@ -7,6 +7,7 @@ from mapmover.logging_analytics import logger
 from mapmover.paths import GLOBAL_DIR
 
 from .helpers import (
+    DISPLAY_LIFECYCLE_FIELDS,
     build_geojson_features,
     msgpack_error,
     msgpack_response,
@@ -17,6 +18,24 @@ from .helpers import (
 
 
 router = APIRouter()
+
+
+LANDSLIDE_EVENT_COLUMNS = (
+    "event_id",
+    "year",
+    "timestamp",
+    "event_name",
+    "deaths",
+    "injuries",
+    "missing",
+    "affected",
+    "houses_destroyed",
+    "damage_usd",
+    "source",
+    "loc_id",
+    "latitude",
+    "longitude",
+) + tuple(DISPLAY_LIFECYCLE_FIELDS)
 
 
 def get_landslide_property_builders():
@@ -61,6 +80,7 @@ async def get_landslides_geojson(
         min_filters = {"deaths": min_deaths} if min_deaths > 0 else None
         df = select_filtered_event_rows(
             events_path,
+            columns=LANDSLIDE_EVENT_COLUMNS,
             year=year,
             start=start,
             end=end,

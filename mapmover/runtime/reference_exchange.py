@@ -47,6 +47,7 @@ from .geography_relationships import resolve_historical_country_reference
 from .loc_id_resolution import resolve_admin_text_to_loc_id
 from .family_admin_crosswalk import (
     admin_level_name,
+    crosswalk_columns,
     resolve_admin_ids_to_family,
     resolve_admin_to_family,
     resolve_family_to_admin,
@@ -765,6 +766,7 @@ def _direct_crosswalk_matches(
         output_prefix = "target" if forward else "source"
         frame = select_rows(
             path,
+            columns=crosswalk_columns(path),
             exact_filters={f"{input_prefix}_loc_id": normalized},
             order_by=f"rank_by_{input_prefix}_area",
             limit=max(1, min(int(limit or 10), 100)),
@@ -772,6 +774,7 @@ def _direct_crosswalk_matches(
         if frame.empty:
             frame = select_rows(
                 path,
+                columns=crosswalk_columns(path),
                 exact_filters={f"{input_prefix}_id": text},
                 order_by=f"rank_by_{input_prefix}_area",
                 limit=max(1, min(int(limit or 10), 100)),
@@ -817,8 +820,11 @@ def _select_direct_crosswalk_rows(
     canonical_placeholders = ", ".join("?" for _ in canonical)
     raw_placeholders = ", ".join("?" for _ in raw)
     id_column = input_column.removesuffix("_loc_id") + "_id"
+    selected = ", ".join(quote_ident(column) for column in crosswalk_columns(path))
+    if not selected:
+        return None
     sql = (
-        f"SELECT * FROM read_parquet(?) WHERE "
+        f"SELECT {selected} FROM read_parquet(?) WHERE "
         f"{quote_ident(input_column)} IN ({canonical_placeholders}) "
         f"OR {quote_ident(id_column)} IN ({raw_placeholders}) "
         f"QUALIFY ROW_NUMBER() OVER (PARTITION BY {quote_ident(input_column)} "

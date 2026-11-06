@@ -10,7 +10,7 @@ from mapmover.duckdb_helpers import (
 from mapmover.logging_analytics import logger
 from mapmover.paths import GLOBAL_DIR
 
-from .helpers import add_display_lifecycle_properties, msgpack_error, msgpack_response
+from .helpers import DISPLAY_LIFECYCLE_FIELDS, add_display_lifecycle_properties, msgpack_error, msgpack_response
 
 
 router = APIRouter()
@@ -23,6 +23,16 @@ TORNADO_MAP_COLUMNS = (
     "latitude", "longitude", "end_latitude", "end_longitude", "sequence_id",
     "sequence_position", "sequence_count", "display_start_timestamp",
     "display_end_timestamp", "display_animation_kind",
+)
+
+# Detail and sequence routes: map columns plus indirect casualty/crop damage
+# fields and every display_* lifecycle field.
+TORNADO_EVENT_COLUMNS = tuple(
+    dict.fromkeys(
+        TORNADO_MAP_COLUMNS
+        + ("deaths_indirect", "injuries_indirect", "damage_crops")
+        + tuple(DISPLAY_LIFECYCLE_FIELDS)
+    )
 )
 
 
@@ -165,7 +175,7 @@ async def get_tornado_detail(event_id: str):
         if not parquet_available(events_path):
             return msgpack_error("Tornado data not available", 404)
 
-        tornado = select_rows_by_exact_value(events_path, "event_id", str(event_id))
+        tornado = select_rows_by_exact_value(events_path, "event_id", str(event_id), columns=TORNADO_EVENT_COLUMNS)
         if len(tornado) == 0:
             return msgpack_error("Tornado not found", 404)
 
@@ -243,7 +253,7 @@ async def get_tornado_sequence(event_id: str):
         if not parquet_available(events_path):
             return msgpack_error("Tornado data not available", 404)
 
-        seed = select_rows_by_exact_value(events_path, "event_id", str(event_id))
+        seed = select_rows_by_exact_value(events_path, "event_id", str(event_id), columns=TORNADO_EVENT_COLUMNS)
         if len(seed) == 0:
             return msgpack_error("Tornado not found", 404)
 
@@ -252,7 +262,7 @@ async def get_tornado_sequence(event_id: str):
         if pd.isna(sequence_id) or sequence_id is None:
             sequence_df = seed.copy()
         else:
-            sequence_df = select_rows_by_exact_value(events_path, "sequence_id", sequence_id, order_by="sequence_position")
+            sequence_df = select_rows_by_exact_value(events_path, "sequence_id", sequence_id, columns=TORNADO_EVENT_COLUMNS, order_by="sequence_position")
 
         if "sequence_position" in sequence_df.columns and sequence_df["sequence_position"].notna().any():
             sequence_df = sequence_df.sort_values("sequence_position")

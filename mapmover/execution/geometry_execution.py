@@ -34,6 +34,7 @@ def execute_geometry_overlay_impl(
     logger.info(f"Loading geometry overlay from {parquet_path}")
 
     try:
+        # Overlay source is whatever the catalog published; its schema is the response.
         columns = parquet_columns_func(parquet_path) or ["loc_id", "name", "geometry", "parent_id"]
         df = select_columns_from_parquet_func(parquet_path, columns)
         if df.empty:

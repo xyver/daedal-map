@@ -80,8 +80,9 @@ def read_bbox_candidates_for_points(
     for position, lon, lat in point_rows:
         parameters.extend([position, lon, lat])
     projection = ", ".join(f"candidate.{quote_ident(column)}" for column in selected)
+    candidate_projection = ", ".join(quote_ident(column) for column in selected)
     return run_df(
-        "WITH candidate AS (SELECT * FROM read_parquet(?)), "
+        f"WITH candidate AS (SELECT {candidate_projection} FROM read_parquet(?)), "
         f"query_point(point_position, lon, lat) AS (VALUES {values_sql}) "
         f"SELECT query_point.point_position, {projection} "
         "FROM candidate JOIN query_point ON "
@@ -121,8 +122,12 @@ def read_geojson_containment_for_points(
     for position, lon, lat in point_rows:
         parameters.extend([position, lon, lat])
     projection = ", ".join(f"candidate.{quote_ident(column)}" for column in selected)
+    # The CTE carries the returned columns plus the geometry the predicate tests.
+    candidate_projection = ", ".join(
+        quote_ident(column) for column in dict.fromkeys([*selected, "geometry"])
+    )
     sql = (
-        "WITH candidate AS (SELECT * FROM read_parquet(?)), "
+        f"WITH candidate AS (SELECT {candidate_projection} FROM read_parquet(?)), "
         f"query_point(point_position, lon, lat) AS (VALUES {values_sql}) "
         f"SELECT query_point.point_position, {projection} "
         "FROM candidate JOIN query_point ON "

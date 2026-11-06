@@ -56,7 +56,7 @@ def get_event_ids_by_region(
             logger.info(f"Found {len(event_ids)} event_ids matching regions {regions} in {source_id} via DuckDB")
             return event_ids
 
-        columns = ["loc_id", "parent_id"]
+        columns = ["event_id", "loc_id"]
         df = select_columns_from_parquet_func(parquet_files[0], columns)
 
         if "event_id" not in df.columns:

@@ -58,6 +58,22 @@ EARTHQUAKE_MAP_COLUMNS = (
     "sequence_id",
 )
 
+# Map columns plus source_event_id (used to resolve aftershock anchors).
+# Sequence, aftershock, and nearby reads keep the event lifecycle fields the
+# point-radius display reads when the file carries them.
+EARTHQUAKE_EVENT_COLUMNS = EARTHQUAKE_MAP_COLUMNS + (
+    "source_event_id", "display_start_timestamp", "display_end_timestamp",
+    "display_animation_kind", "display_wave_speed_km_per_ms", "display_max_radius_km",
+)
+
+TSUNAMI_LINK_SUMMARY_COLUMNS = (
+    "event_id",
+    "loc_id",
+    "year",
+    "cause",
+    "max_water_height_m",
+)
+
 
 def _earthquake_events_path():
     """Use the active catalog's source layout, with legacy data as fallback."""
@@ -145,8 +161,8 @@ def _load_earthquakes_duckdb(
         params.extend(affected_ids)
 
     available_cols = parquet_columns(events_path)
-    selected = [str(column) for column in (columns or []) if str(column) in available_cols]
-    select_expr = ", ".join(f'"{column}"' for column in dict.fromkeys(selected)) or "*"
+    selected = [str(column) for column in (columns or EARTHQUAKE_EVENT_COLUMNS) if str(column) in available_cols]
+    select_expr = ", ".join(f'"{column}"' for column in dict.fromkeys(selected))
     sql = f"SELECT {select_expr} FROM read_parquet(?)"
     if where:
         sql += " WHERE " + " AND ".join(where)
@@ -411,6 +427,7 @@ async def get_related_tsunamis_for_earthquake(event_id: str):
 
         ts_df = select_filtered_event_rows(
             tsunami_path,
+            columns=TSUNAMI_LINK_SUMMARY_COLUMNS,
             in_filters={"event_id": target_event_ids} if target_event_ids else {"loc_id": target_loc_ids},
             order_by_desc="year",
         )
@@ -457,7 +474,11 @@ async def get_nearby_earthquakes(
         if not parquet_available(events_path):
             return msgpack_error("Earthquake data not available", 404)
 
-        df = pd.read_parquet(events_path)
+        available_cols = parquet_columns(events_path)
+        df = pd.read_parquet(
+            events_path,
+            columns=[column for column in EARTHQUAKE_EVENT_COLUMNS if column in available_cols],
+        )
         df = filter_by_proximity(df, lat, lon, radius_km)
 
         if timestamp:

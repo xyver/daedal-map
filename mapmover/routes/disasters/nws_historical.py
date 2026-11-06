@@ -8,7 +8,16 @@ from fastapi import APIRouter, Request
 
 from mapmover.auth_context import get_authenticated_user
 from mapmover.catalog_surface import request_can_use_wip_catalog
-from mapmover.duckdb_helpers import is_cloud_mode, parquet_available, path_to_uri, run_df, run_rows, select_rows
+from mapmover.duckdb_helpers import (
+    is_cloud_mode,
+    parquet_available,
+    parquet_columns,
+    path_to_uri,
+    quote_ident,
+    run_df,
+    run_rows,
+    select_rows,
+)
 from mapmover.geometry_handlers import get_selection_geometries
 from mapmover.paths import GLOBAL_DIR
 from .helpers import msgpack_error, msgpack_response
@@ -23,6 +32,19 @@ _history_payloads: dict[tuple[int, int], dict] = {}
 _v2_history_payloads: dict[tuple[int, int], dict] = {}
 _PRODUCT_ID_RE = re.compile(r"^(?P<year>\d{4})\d{8}-[A-Z0-9-]+$")
 _TEXT_COVERAGE_YEARS = list(range(1986, 2026))
+
+# Fields that reach popup properties (see _event_properties), plus the frame
+# fields the route code reads directly.
+NWS_EVENT_COLUMNS = (
+    "event_id", "product_id", "event", "headline", "description", "instruction", "area",
+    "expires", "certainty", "status", "message_type", "sender_name",
+    "urgency", "severity", "is_emergency", "start_time", "end_time",
+    "affected_area_names", "source_product_url", "phenomenon_code",
+    "affected_loc_ids", "latitude", "longitude",
+)
+# Heavy per-event polygon string; only frame and history payloads draw it.
+NWS_EVENT_GEOMETRY_COLUMNS = NWS_EVENT_COLUMNS + ("native_geometry_geojson",)
+NWS_YEARLY_TEXT_COLUMNS = ("product_id", "headline", "description", "instruction", "area", "fetch_status")
 
 
 def _available_years() -> list[int]:
@@ -62,9 +84,13 @@ def _load_events() -> pd.DataFrame:
     """Keep the compact event index resident; bulletin text remains on disk."""
     global _events_df
     if _events_df is None:
-        _events_df = select_rows(EVENTS)
+        _events_df = select_rows(EVENTS, columns=NWS_EVENT_GEOMETRY_COLUMNS)
         if _events_df.empty and not is_cloud_mode():
-            _events_df = pd.read_parquet(EVENTS)
+            available = parquet_columns(EVENTS)
+            _events_df = pd.read_parquet(
+                EVENTS,
+                columns=[column for column in NWS_EVENT_GEOMETRY_COLUMNS if column in available],
+            )
         _events_df["_start_at"] = pd.to_datetime(_events_df["start_time"], utc=True, errors="coerce")
         _events_df["_end_at"] = pd.to_datetime(_events_df["end_time"], utc=True, errors="coerce")
     return _events_df
@@ -86,19 +112,23 @@ def _prepare_events_frame(frame: pd.DataFrame) -> pd.DataFrame:
     return frame
 
 
-def _query_cloud_events(where_sql: str, params: list) -> pd.DataFrame:
+def _query_cloud_events(where_sql: str, params: list, *, include_geometry: bool = True) -> pd.DataFrame:
     uri = path_to_uri(EVENTS)
-    frame = run_df(f"SELECT * FROM read_parquet(?) WHERE {where_sql}", [uri] + params)
+    wanted = NWS_EVENT_GEOMETRY_COLUMNS if include_geometry else NWS_EVENT_COLUMNS
+    available = parquet_columns(EVENTS)
+    select_expr = ", ".join(quote_ident(column) for column in wanted if column in available)
+    frame = run_df(f"SELECT {select_expr} FROM read_parquet(?) WHERE {where_sql}", [uri] + params)
     return _prepare_events_frame(frame)
 
 
-def _events_for_range(start_year: int, end_year: int) -> pd.DataFrame:
+def _events_for_range(start_year: int, end_year: int, *, include_geometry: bool = True) -> pd.DataFrame:
     range_start = pd.Timestamp(f"{start_year}-01-01T00:00:00Z")
     range_end = pd.Timestamp(f"{end_year + 1}-01-01T00:00:00Z")
     if is_cloud_mode():
         return _query_cloud_events(
             "start_time < ? AND end_time >= ? AND end_time > start_time",
             [_timestamp_utc_text(range_end), _timestamp_utc_text(range_start)],
+            include_geometry=include_geometry,
         )
     df = _load_events()
     return df[
@@ -159,7 +189,7 @@ def _load_yearly_text(product_id: str) -> dict:
     path = YEARLY_TEXT_ROOT / f"{year}_finished.parquet"
     if year not in _available_years() or (not is_cloud_mode() and not path.exists()):
         return {"product_id": product_id, "fetch_status": "not_materialized"}
-    columns = ["product_id", "headline", "description", "instruction", "area", "fetch_status"]
+    columns = list(NWS_YEARLY_TEXT_COLUMNS)
     frame = select_rows(path, columns=columns, exact_filters={"product_id": product_id})
     if frame.empty and not is_cloud_mode():
         frame = pd.read_parquet(path, columns=columns, filters=[("product_id", "=", product_id)])
@@ -261,7 +291,7 @@ async def _historical_nws_alerts(
         # before their start and leave them permanently active.  Exclude them
         # at the source boundary so summary counts, geometry, and animation
         # all describe the same valid event set.
-        frame = _events_for_range(start_year, end_year)
+        frame = _events_for_range(start_year, end_year, include_geometry=not summary_only)
         if summary_only:
             return msgpack_response({
                 "event_count": int(len(frame)),

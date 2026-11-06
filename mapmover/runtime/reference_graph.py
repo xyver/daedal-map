@@ -110,6 +110,23 @@ IDENTITY_COLUMNS = (
     "source_area_sq_km", "assignment_method",
 )
 
+#: Alias columns returned to callers. resolve_alias hands whole rows to the
+#: reference API, so this is the full published alias schema; only columns
+#: present in the selected partitions are read.
+ALIAS_COLUMNS = (
+    "loc_id", "reference_system", "external_id", "alias_type", "source_system",
+    "source_vintage", "country_scope", "namespace_release", "valid_from", "valid_to",
+    "family", "geography_family", "language",
+)
+
+#: Relationship edge columns returned to callers (full edge schema).
+RELATIONSHIP_COLUMNS = (
+    "relationship_id", "source_loc_id", "target_loc_id", "source_family", "target_family",
+    "relationship_type", "relationship_subtype", "relationship_vintage", "valid_from",
+    "valid_to", "authority", "source_name", "target_name", "source_area_share",
+    "target_area_share", "is_primary", "method",
+)
+
 #: Index file naming the partitions for each logical table.
 PARTITION_INDEXES = {
     "identities": "identity_partitions.parquet",
@@ -609,21 +626,20 @@ def _relationship_route_paths(root: Path, family: str, endpoint_column: str) -> 
     return [row["resolved_path"] for row in _relationship_route_records(root, family, endpoint_column)]
 
 
-def _table_source(table: str, *, loc_id: str | None = None) -> str:
-    """Build the DuckDB read_parquet argument spanning the relevant graphs.
+def _table_roots(loc_id: str | None = None) -> list[Path]:
+    """Graph roots relevant to a lookup.
 
     A loc_id narrows to its owning country; without one every discovered graph
     is searched, so a lookup still works before the country is known.
     """
-    roots = (
+    return (
         graph_roots_for_loc_id(loc_id)
         if loc_id else
         [*reference_graph_roots().values(), *([global_reference_graph_root()] if global_reference_graph_root() else [])]
     )
-    return _table_source_for_roots(table, roots)
 
 
-def _table_source_for_roots(
+def _table_paths_for_roots(
     table: str,
     roots: list[Path],
     *,
@@ -632,10 +648,10 @@ def _table_source_for_roots(
     relationship_family: str | None = None,
     relationship_endpoint: str | None = None,
     selected_paths: list[Path] | None = None,
-) -> str:
+) -> list[Path]:
     if selected_paths is not None and len(roots) != 1:
         raise ValueError("selected_paths requires one graph root")
-    paths: list[str] = []
+    paths: list[Path] = []
     for root in roots:
         routed: list[Path] | None = None
         if selected_paths is not None:
@@ -654,14 +670,37 @@ def _table_source_for_roots(
             )
         selected = routed if routed is not None else _partition_paths(root, table)
         paths.extend(
-            _sql_path(path)
+            path
             for path in selected
             if is_cloud_mode() or path.is_file()
         )
+    return paths
+
+
+def _table_source_for_roots(table: str, roots: list[Path], **kwargs: Any) -> str:
+    paths = _table_paths_for_roots(table, roots, **kwargs)
     if not paths:
         return ""
-    joined = ", ".join(f"'{path}'" for path in paths)
+    joined = ", ".join(f"'{_sql_path(path)}'" for path in paths)
     return f"[{joined}]"
+
+
+def _present_columns(paths: list[Path], wanted: tuple[str, ...] | list[str]) -> str:
+    """Quoted, comma-joined subset of ``wanted`` present in any of ``paths``.
+
+    ``union_by_name`` exposes a column when any file carries it, so the
+    intersection matches what a wildcard read would have returned.
+    """
+    available: set[str] = set()
+    for path in paths:
+        try:
+            available.update(parquet_columns(path))
+        except Exception:
+            continue
+    return ", ".join(f'"{column}"' for column in wanted if column in available)
+
+
+_IDENTITY_OUTER_COLUMNS = ", ".join(f'"{column}"' for column in IDENTITY_COLUMNS)
 
 
 def _identity_columns_for_roots(
@@ -850,7 +889,7 @@ def identity(loc_id: str) -> dict[str, Any] | None:
             if connection is None:
                 connection = _connection()
             cursor = connection.execute(
-                f"SELECT * FROM (SELECT {_identity_columns_for_roots([root], partition_paths)} "
+                f"SELECT {_IDENTITY_OUTER_COLUMNS} FROM (SELECT {_identity_columns_for_roots([root], partition_paths)} "
                 f"FROM read_parquet({source}, union_by_name=True)) AS candidates "
                 f"WHERE loc_id = ? ORDER BY {IDENTITY_RECENCY_ORDER} LIMIT 1",
                 [str(loc_id)],
@@ -957,7 +996,7 @@ def identity_at(loc_id: str, as_of: date | None = None) -> dict[str, Any] | None
                 connection = _connection()
             selected = _identity_columns_for_roots([root], partition_paths)
             cursor = connection.execute(
-                f"""SELECT * FROM (
+                f"""SELECT {_IDENTITY_OUTER_COLUMNS} FROM (
                         SELECT {selected}
                         FROM read_parquet({source}, union_by_name=True)
                     ) AS candidates
@@ -1027,7 +1066,7 @@ def identities(loc_ids: list[str], *, require_route: bool = False) -> list[dict[
                         FROM read_parquet({source}, union_by_name=True)
                         WHERE loc_id IN ({placeholders})
                     ), ranked AS (
-                        SELECT *, row_number() OVER (
+                        SELECT {_IDENTITY_OUTER_COLUMNS}, row_number() OVER (
                             PARTITION BY loc_id ORDER BY {IDENTITY_RECENCY_ORDER}
                         ) AS __identity_rank
                         FROM candidates
@@ -1050,10 +1089,17 @@ def aliases_for_loc_id(loc_id: str, *, limit: int = 100) -> list[dict[str, Any]]
     if not reference_graph_available():
         return []
     root = active_reference_graph_root()
+    alias_paths = _table_paths_for_roots("aliases", _table_roots())
+    selected = _present_columns(alias_paths, (
+        "loc_id", "reference_system", "external_id", "alias_type", "source_system", "source_vintage",
+    ))
+    if not selected:
+        return []
+    source = "[" + ", ".join(f"'{_sql_path(path)}'" for path in alias_paths) + "]"
     connection = _connection()
     try:
         cursor = connection.execute(
-            f"""SELECT * FROM read_parquet({_table_source('aliases')}, union_by_name=True)
+            f"""SELECT {selected} FROM read_parquet({source}, union_by_name=True)
                 WHERE loc_id = ? ORDER BY reference_system, external_id LIMIT ?""",
             [str(loc_id), max(1, int(limit))],
         )
@@ -1078,15 +1124,17 @@ def resolve_alias(
     global_root = global_reference_graph_root()
     if global_root and not country:
         selected_roots.append(global_root)
-    source = _table_source_for_roots(
+    alias_paths = _table_paths_for_roots(
         "aliases", selected_roots, reference_system=str(reference_system),
     )
-    if not source:
+    selected = _present_columns(alias_paths, ALIAS_COLUMNS)
+    if not selected:
         return []
+    source = "[" + ", ".join(f"'{_sql_path(path)}'" for path in alias_paths) + "]"
     connection = _connection()
     try:
         cursor = connection.execute(
-            f"""SELECT * FROM read_parquet({source}, union_by_name=True)
+            f"""SELECT {selected} FROM read_parquet({source}, union_by_name=True)
                 WHERE lower(reference_system) = lower(?) AND external_id = ?
                 ORDER BY loc_id LIMIT ?""",
             [str(reference_system), str(external_id), max(1, int(limit))],
@@ -1118,13 +1166,15 @@ def resolve_public_loc_id(loc_id: str) -> dict[str, Any]:
         return {"ok": True, "status": "canonical", **base}
 
     roots = graph_roots_for_loc_id(requested)
-    source = _table_source_for_roots("aliases", roots)
-    if not source:
+    alias_paths = _table_paths_for_roots("aliases", roots)
+    selected = _present_columns(alias_paths, ("loc_id", "reference_system", "external_id"))
+    if not alias_paths or not selected:
         return {"ok": True, "status": "unchanged", **base}
+    source = "[" + ", ".join(f"'{_sql_path(path)}'" for path in alias_paths) + "]"
     connection = _connection()
     try:
         cursor = connection.execute(
-            f"""SELECT * FROM read_parquet({source}, union_by_name=True)
+            f"""SELECT {selected} FROM read_parquet({source}, union_by_name=True)
                 WHERE upper(external_id) = ?
                   AND lower(alias_type) = ?
                   AND (lower(reference_system) LIKE ? OR lower(reference_system) LIKE ?)
@@ -1235,12 +1285,14 @@ def resolve_public_loc_ids(loc_ids: list[str]) -> list[dict[str, Any]]:
     connection = _connection()
     try:
         for roots, values in groups.items():
-            source = _table_source_for_roots("aliases", list(roots))
-            if not source:
+            alias_paths = _table_paths_for_roots("aliases", list(roots))
+            selected = _present_columns(alias_paths, ("loc_id", "reference_system", "external_id"))
+            if not alias_paths or not selected:
                 continue
+            source = "[" + ", ".join(f"'{_sql_path(path)}'" for path in alias_paths) + "]"
             placeholders = ", ".join("?" for _ in values)
             cursor = connection.execute(
-                f"""SELECT * FROM read_parquet({source}, union_by_name=True)
+                f"""SELECT {selected} FROM read_parquet({source}, union_by_name=True)
                     WHERE upper(external_id) IN ({placeholders})
                       AND lower(alias_type) = ?
                       AND (lower(reference_system) LIKE ? OR lower(reference_system) LIKE ?)
@@ -1460,7 +1512,8 @@ def identify_aliases(
                 parameters.append(str(reference_system))
             parameters.append(maximum)
             cursor = connection.execute(
-                f"""SELECT * FROM read_parquet(?)
+                f"""SELECT external_id, reference_system, loc_id, country_scope
+                    FROM read_parquet(?)
                     WHERE external_id IN ({placeholders}) AND country_scope = ?{system_filter}
                     ORDER BY reference_system, external_id, loc_id LIMIT ?""",
                 parameters,
@@ -1505,8 +1558,11 @@ def relationships_for_loc_id(
                     spine_parent = route.get("strict_parent") is True and route.get("evidence_class") == "admin_spine_parent_column"
                     if not spine_parent and {"source_loc_id", "target_loc_id"} <= columns:
                         self_filter = " AND source_loc_id IS DISTINCT FROM ?" if exclude_self else ""
+                        edge_columns = ", ".join(
+                            f'"{name}"' for name in RELATIONSHIP_COLUMNS if name in columns
+                        )
                         cursor = connection.execute(
-                            f"SELECT * FROM read_parquet({source}) WHERE {column} = ?{self_filter} LIMIT ?",
+                            f"SELECT {edge_columns} FROM read_parquet({source}) WHERE {column} = ?{self_filter} LIMIT ?",
                             [str(loc_id), *([str(loc_id)] if exclude_self else []), requested_limit],
                         )
                         names = [item[0] for item in cursor.description]

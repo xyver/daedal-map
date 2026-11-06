@@ -32,6 +32,39 @@ WILDFIRE_SUMMARY_SOURCES = (
 )
 
 
+WILDFIRE_EVENT_COLUMNS = (
+    "event_id",
+    "fire_name",
+    "timestamp",
+    "latitude",
+    "longitude",
+    "area_km2",
+    "burned_acres",
+    "duration_days",
+    "source",
+    "has_progression",
+    "loc_id",
+    "parent_loc_id",
+    "sibling_level",
+    "iso3",
+    "loc_confidence",
+    "display_start_timestamp",
+    "display_end_timestamp",
+    "display_animation_kind",
+    "land_cover",
+)
+WILDFIRE_EVENT_RECORD_COLUMNS = (
+    "event_id",
+    "year",
+    "timestamp",
+    "has_progression",
+    "fire_name",
+    "source",
+    "loc_id",
+)
+WILDFIRE_PROGRESSION_COLUMNS = ("event_id", "day_num", "date", "area_km2", "perimeter")
+
+
 def _resolve_first_existing(*paths):
     """Return the first existing path from a set of data-layout candidates."""
     if is_cloud_mode():
@@ -90,8 +123,11 @@ def wildfire_year_from_path(path) -> int | None:
         return None
 
 
-def _load_wildfire_event_record(event_id: str):
-    """Return the first matching wildfire event row across all event sources."""
+def _load_wildfire_event_record(event_id: str, include_perimeter: bool = True):
+    """Return the first matching wildfire event row across all event sources.
+
+    The heavy perimeter string is read only when include_perimeter is true.
+    """
     normalized_event_id = str(event_id or "").strip()
     if not normalized_event_id:
         return None
@@ -102,6 +138,7 @@ def _load_wildfire_event_record(event_id: str):
         try:
             df = select_rows(
                 summary_path,
+                columns=WILDFIRE_EVENT_RECORD_COLUMNS + (("perimeter",) if include_perimeter else ()),
                 exact_filters={"event_id": normalized_event_id},
             )
         except Exception:
@@ -178,7 +215,7 @@ def _resolve_wildfire_event_year(event_id: str, year: int | None = None) -> int 
     if year is not None:
         return year
 
-    event_row = _load_wildfire_event_record(event_id)
+    event_row = _load_wildfire_event_record(event_id, include_perimeter=False)
     resolved_from_event = _extract_wildfire_event_year(event_row)
     if resolved_from_event is not None:
         return resolved_from_event
@@ -312,6 +349,8 @@ async def get_wildfires_geojson(
                             "iso3": row.get("iso3", ""),
                         },
                     })
+                    if row.get("fire_name") and pd.notna(row.get("fire_name")):
+                        features[-1]["properties"]["fire_name"] = str(row["fire_name"])
                     add_display_lifecycle_properties(row, features[-1]["properties"])
                 return msgpack_response({
                     "type": "FeatureCollection",
@@ -332,26 +371,7 @@ async def get_wildfires_geojson(
         if not is_cloud_mode() and not global_by_year_path.exists():
             global_by_year_path = GLOBAL_DIR / "disasters/wildfires/by_year"
 
-        base_columns = [
-            "event_id",
-            "timestamp",
-            "latitude",
-            "longitude",
-            "area_km2",
-            "burned_acres",
-            "duration_days",
-            "source",
-            "has_progression",
-            "loc_id",
-            "parent_loc_id",
-            "sibling_level",
-            "iso3",
-            "loc_confidence",
-            "display_start_timestamp",
-            "display_end_timestamp",
-            "display_animation_kind",
-        ]
-        query_columns = base_columns + ["land_cover"]
+        query_columns = list(WILDFIRE_EVENT_COLUMNS)
         if include_perimeter:
             query_columns.append("perimeter")
 
@@ -599,6 +619,8 @@ async def get_wildfires_geojson(
                     },
                 }
             )
+            if row.get("fire_name") and pd.notna(row.get("fire_name")):
+                features[-1]["properties"]["fire_name"] = str(row["fire_name"])
             add_display_lifecycle_properties(row, features[-1]["properties"])
 
         return msgpack_response(
@@ -724,7 +746,7 @@ async def get_wildfire_progression(event_id: str, year: int = None):
     import json as json_lib
 
     try:
-        event_row = _load_wildfire_event_record(event_id)
+        event_row = _load_wildfire_event_record(event_id, include_perimeter=False)
         if event_row is not None:
             source_id = str(event_row.get("source_id") or "").strip()
             if not _wildfire_source_supports_progression(source_id, event_row):
@@ -779,6 +801,7 @@ async def get_wildfire_progression(event_id: str, year: int = None):
                     continue
                 current_df = select_rows(
                     prog_file,
+                    columns=WILDFIRE_PROGRESSION_COLUMNS,
                     exact_filters={"event_id": str(event_id)},
                 )
                 if not current_df.empty:

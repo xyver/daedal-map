@@ -16,12 +16,34 @@ COMPATIBILITY_ROOT = GEOMETRY_DIR / "crosswalks" / COMPATIBILITY_RELEASE_ID
 ALIASES_PATH = COMPATIBILITY_ROOT / "aliases.parquet"
 LEGACY_AREAS_PATH = COMPATIBILITY_ROOT / "legacy_areas.parquet"
 
+# Marker for "every column the published file has". It is expanded to the
+# file's own schema (parquet_columns) before any read, so no read is unnamed.
+# Use it only where the file row itself is the response.
+FILE_SCHEMA = "*"
 
-def _read_parquet(path: Path, *, columns: list[str] | None = None) -> pd.DataFrame:
+
+def physical_columns(path: Path, columns: list[str]) -> list[str]:
+    """Return an explicit column list for ``path``.
+
+    Requested columns the file lacks are dropped; the FILE_SCHEMA marker is
+    replaced by the file's full schema. ``loc_id`` is always kept first.
+    """
+    available = sorted(parquet_columns(path))
+    if FILE_SCHEMA in columns:
+        selected = list(available)
+    else:
+        selected = [column for column in columns if column in available]
+    if "loc_id" in available and "loc_id" not in selected:
+        selected.insert(0, "loc_id")
+    return selected
+
+
+def _read_parquet(path: Path, *, columns: list[str]) -> pd.DataFrame:
     if path.exists():
-        available = parquet_columns(path)
-        selected = [column for column in (columns or available) if column in available]
-        return pd.read_parquet(path, columns=selected or None)
+        selected = physical_columns(path, columns)
+        if not selected:
+            return pd.DataFrame()
+        return pd.read_parquet(path, columns=selected)
     if not is_cloud_mode():
         return pd.DataFrame()
     try:
@@ -71,20 +93,15 @@ def requested_aliases(loc_ids: Iterable[str]) -> dict[str, str]:
 def load_legacy_geometry_rows(
     loc_ids: Iterable[str],
     *,
-    columns: list[str] | None = None,
+    columns: list[str],
 ) -> pd.DataFrame:
     requested = sorted({str(value or "").strip().upper() for value in loc_ids if str(value or "").strip()})
     if not requested:
         return pd.DataFrame()
-    read_columns = columns
-    if read_columns and "loc_id" not in read_columns:
-        read_columns = ["loc_id", *read_columns]
     if LEGACY_AREAS_PATH.exists():
-        available = parquet_columns(LEGACY_AREAS_PATH)
-        selected = [column for column in (read_columns or available) if column in available]
         return pd.read_parquet(
             LEGACY_AREAS_PATH,
-            columns=selected or None,
+            columns=physical_columns(LEGACY_AREAS_PATH, columns),
             filters=[("loc_id", "in", requested)],
         )
     if not is_cloud_mode():
@@ -92,7 +109,7 @@ def load_legacy_geometry_rows(
     try:
         return select_rows(
             LEGACY_AREAS_PATH,
-            columns=read_columns,
+            columns=physical_columns(LEGACY_AREAS_PATH, columns),
             in_filters={"loc_id": requested},
         )
     except Exception:
@@ -102,7 +119,7 @@ def load_legacy_geometry_rows(
 def load_current_alias_target_rows(
     target_loc_ids: Iterable[str],
     *,
-    columns: list[str] | None = None,
+    columns: list[str],
 ) -> pd.DataFrame:
     """Read alias targets from the global bank, bypassing national overrides."""
     requested = sorted({str(value or "").strip().upper() for value in target_loc_ids if str(value or "").strip()})
@@ -114,20 +131,19 @@ def load_current_alias_target_rows(
     frames: list[pd.DataFrame] = []
     for iso3, iso_ids in grouped.items():
         path = GEOMETRY_DIR / f"{iso3}.parquet"
-        read_columns = columns
-        if read_columns and "loc_id" not in read_columns:
-            read_columns = ["loc_id", *read_columns]
         if path.exists():
-            available = parquet_columns(path)
-            selected = [column for column in (read_columns or available) if column in available]
             frame = pd.read_parquet(
                 path,
-                columns=selected or None,
+                columns=physical_columns(path, columns),
                 filters=[("loc_id", "in", iso_ids)],
             )
         elif is_cloud_mode():
             try:
-                frame = select_rows(path, columns=read_columns, in_filters={"loc_id": iso_ids})
+                frame = select_rows(
+                    path,
+                    columns=physical_columns(path, columns),
+                    in_filters={"loc_id": iso_ids},
+                )
             except Exception:
                 frame = pd.DataFrame()
         else:

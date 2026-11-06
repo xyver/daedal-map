@@ -64,6 +64,7 @@ from .runtime.geometry_loader import (
     resolve_country_geometry_source,
 )
 from .runtime.geometry_compatibility import (
+    FILE_SCHEMA,
     load_current_alias_target_rows,
     load_legacy_geometry_rows,
     requested_aliases,
@@ -148,31 +149,71 @@ GEOMETRY_METADATA_COLUMNS.extend([
     "lineage",
 ])
 
+# Rows that feed point-stack entries (_compact_point_stack_entry reads the
+# lineage fields) and the point-in-polygon index (geometry).
+POINT_STACK_COLUMNS = list(dict.fromkeys([
+    *GEOMETRY_METADATA_COLUMNS,
+    "geometry",
+    "material_id",
+    "source_release",
+    "identity_only",
+]))
 
-def _project_frame(df, columns: list[str] | None):
-    if df is None or not columns:
+# get_location_info reads the metadata row and falls back to ``geometry`` for
+# has_polygon when the bank does not declare it.
+LOCATION_INFO_COLUMNS = [*GEOMETRY_METADATA_COLUMNS, "geometry"]
+
+# calculate_coverage_from_parquet counts non-empty geometry per admin level.
+COVERAGE_COLUMNS = ["admin_level", "geometry"]
+
+# get_regions_in_bbox shortlists admin_1 rows by bbox, else centroid.
+REGION_SHORTLIST_COLUMNS = [
+    "loc_id",
+    "bbox_min_lon", "bbox_min_lat", "bbox_max_lon", "bbox_max_lat",
+    "centroid_lon", "centroid_lat",
+]
+
+# Used only when a file's schema cannot be probed and the caller asked for the
+# whole file row (FILE_SCHEMA).
+_SCHEMA_FALLBACK_COLUMNS = [*GEOMETRY_METADATA_COLUMNS, "geometry"]
+
+
+def _project_frame(df, columns: list[str]):
+    if df is None or not columns or FILE_SCHEMA in columns:
         return df
     available = [column for column in columns if column in df.columns]
     return df[available].copy() if available else pd.DataFrame(columns=columns)
 
 
-def _ensure_loc_id_projection(columns: list[str] | None) -> list[str] | None:
+def _ensure_loc_id_projection(columns: list[str]) -> list[str]:
+    """Return the caller's explicit projection with ``loc_id`` guaranteed.
+
+    ``FILE_SCHEMA`` is kept as is: it is expanded to the file's own column list
+    at read time (see ``_select_available``).
+    """
     if not columns:
-        return None
+        raise ValueError("geometry reads require explicit columns (or [FILE_SCHEMA])")
     selected = list(dict.fromkeys(columns))
-    if "loc_id" not in selected:
+    if FILE_SCHEMA not in selected and "loc_id" not in selected:
         selected.insert(0, "loc_id")
     return selected
 
 
-def _physical_parquet_columns(path: Path, columns: list[str] | None) -> list[str] | None:
-    if not columns:
-        return None
+def _select_available(available, columns: list[str]) -> list[str]:
+    """Explicit read list: requested columns the file has, or its whole schema."""
+    if FILE_SCHEMA in columns:
+        selected = sorted(available)
+    else:
+        selected = [column for column in columns if column in available]
+    return selected or ["loc_id"]
+
+
+def _physical_parquet_columns(path: Path, columns: list[str], *, raw_geoparquet: bool = False) -> list[str]:
     try:
-        available_columns = parquet_columns(path)
+        available_columns = parquet_columns(path, raw_geoparquet=raw_geoparquet)
     except Exception:
-        return columns
-    return [column for column in columns if column in available_columns]
+        return list(_SCHEMA_FALLBACK_COLUMNS) if FILE_SCHEMA in columns else list(columns)
+    return _select_available(available_columns, columns)
 
 
 def _frame_bytes(df) -> int:
@@ -230,7 +271,7 @@ def _parquet_accessible(path: Path) -> bool:
         return False
 
 
-def load_country_parquet(iso3: str, admin_level: int = None, columns: list[str] | None = None):
+def load_country_parquet(iso3: str, admin_level: int = None, *, columns: list[str]):
     """
     Load country geometry parquet file into cache.
     Returns DataFrame or None if file doesn't exist.
@@ -244,14 +285,14 @@ def load_country_parquet(iso3: str, admin_level: int = None, columns: list[str] 
     If admin_level is specified, uses predicate pushdown for efficiency.
     """
     columns = _ensure_loc_id_projection(columns)
-    projected_read = bool(columns)
+    projected_read = FILE_SCHEMA not in columns
 
     # Check cache - if admin_level specified, cache by (iso3, level). Projected
     # reads get their own cache key so they never masquerade as full geometry.
     full_cache_key = (iso3, admin_level) if admin_level is not None else iso3
     cache_key = (
         (full_cache_key, tuple(columns))
-        if projected_read and columns
+        if projected_read
         else full_cache_key
     )
     wait_event = None
@@ -315,13 +356,7 @@ def load_country_parquet(iso3: str, admin_level: int = None, columns: list[str] 
             waiter.set()
         return None
     logger.debug(f"Using {resolved['source_kind']} geometry: {parquet_file}")
-    read_columns = None
-    if columns:
-        try:
-            available_columns = parquet_columns(parquet_file)
-            read_columns = [column for column in columns if column in available_columns]
-        except Exception:
-            read_columns = columns
+    read_columns = _physical_parquet_columns(parquet_file, columns)
 
     try:
         # Use predicate pushdown if admin_level specified
@@ -387,7 +422,7 @@ def load_country_parquet(iso3: str, admin_level: int = None, columns: list[str] 
         return None
 
 
-def load_country_parquet_viewport(iso3: str, admin_level: int | None, bbox: tuple, columns: list[str] | None = None):
+def load_country_parquet_viewport(iso3: str, admin_level: int | None, bbox: tuple, *, columns: list[str]):
     """
     Load only geometry rows that intersect a viewport bbox.
 
@@ -410,7 +445,7 @@ def load_country_parquet_viewport(iso3: str, admin_level: int | None, bbox: tupl
 
     try:
         available_cols = parquet_columns(parquet_file)
-        read_columns = [column for column in (columns or []) if column in available_cols] or None
+        read_columns = _select_available(available_cols, columns)
         has_bbox = all(
             col in available_cols
             for col in ("bbox_min_lon", "bbox_max_lon", "bbox_min_lat", "bbox_max_lat")
@@ -537,7 +572,7 @@ def load_country_display_rows(
     parent_ids: set[str] | None = None,
     loc_ids: list[str] | None = None,
     bbox: tuple | None = None,
-    columns: list[str] | None = None,
+    columns: list[str],
 ):
     """Read simplified rows for a browser/display payload only.
 
@@ -581,7 +616,7 @@ def load_country_display_rows(
     for parquet_file in paths:
         try:
             available = parquet_columns(parquet_file, raw_geoparquet=True)
-            read_columns = [column for column in (columns or []) if column in available] or None
+            read_columns = _select_available(available, columns)
             in_filters = {}
             if parent_ids:
                 query_parents = sorted(parent_ids)
@@ -722,7 +757,13 @@ _UNSET_GEOMETRY_COLUMNS = object()
 
 
 def _load_marine_or_reference_geometry(loc_ids: list[str], columns=_UNSET_GEOMETRY_COLUMNS) -> pd.DataFrame:
-    """Load established marine banks, then graph-owned banks for unresolved ids."""
+    """Load established marine banks, then graph-owned banks for unresolved ids.
+
+    ``FILE_SCHEMA`` means the whole bank row; both banks then use their own
+    default projections (marine default list / normalized reference schema).
+    """
+    if columns is not _UNSET_GEOMETRY_COLUMNS and FILE_SCHEMA in columns:
+        columns = _UNSET_GEOMETRY_COLUMNS
     marine = (
         load_marine_geometry(loc_ids, columns=columns)
         if columns is not _UNSET_GEOMETRY_COLUMNS
@@ -735,7 +776,7 @@ def _load_marine_or_reference_geometry(loc_ids: list[str], columns=_UNSET_GEOMET
     return _concat_geometry_frames([marine, reference], loc_ids)
 
 
-def load_geometry_rows_by_loc_ids(iso3: str, loc_ids: list[str], columns: list[str] | None = None):
+def load_geometry_rows_by_loc_ids(iso3: str, loc_ids: list[str], columns: list[str]):
     """
     Load exact geometry rows for a country by loc_id list.
 
@@ -800,7 +841,7 @@ def load_geometry_rows_by_loc_ids(iso3: str, loc_ids: list[str], columns: list[s
             frames.append(load_geometry_rows_by_loc_ids(iso3, family_ids, columns=columns))
         return _concat_geometry_frames(frames, requested_ids)
 
-    def _load_direct_family_bank(parquet_file: Path) -> pd.DataFrame:
+    def _load_direct_family_bank(parquet_file: Path, columns: list[str]) -> pd.DataFrame:
         read_columns = _physical_parquet_columns(parquet_file, columns)
         try:
             # Keep local and cloud execution on the same DuckDB planner. A
@@ -820,7 +861,7 @@ def load_geometry_rows_by_loc_ids(iso3: str, loc_ids: list[str], columns: list[s
     direct_family_bank = _direct_family_bank_path(direct_family, iso3)
     if direct_family_bank is not None:
         if (prefer_local and direct_family_bank.exists()) or _parquet_accessible(direct_family_bank):
-            return _load_direct_family_bank(direct_family_bank)
+            return _load_direct_family_bank(direct_family_bank, columns)
         return pd.DataFrame()
 
     if _is_marine_family(direct_family):
@@ -830,7 +871,9 @@ def load_geometry_rows_by_loc_ids(iso3: str, loc_ids: list[str], columns: list[s
     # that explicit identity -> bank -> partition contract before falling back
     # to the country's administrative geometry. This keeps new semantic
     # families data-driven instead of extending a country/family allowlist.
-    reference = load_reference_graph_geometry(requested_ids, columns=columns)
+    reference = load_reference_graph_geometry(
+        requested_ids, columns=None if FILE_SCHEMA in columns else columns,
+    )
     if reference is not None and not reference.empty:
         is_admin_request = all(
             classify_loc_id_family(loc_id) in {"admin_geometry", "admin_local"}
@@ -1050,7 +1093,7 @@ def load_geometry_rows_by_loc_ids(iso3: str, loc_ids: list[str], columns: list[s
         return pd.DataFrame()
 
 
-def _load_subcounty_rows_by_loc_ids(iso3: str, loc_ids: list[str], columns: list[str] | None = None):
+def _load_subcounty_rows_by_loc_ids(iso3: str, loc_ids: list[str], columns: list[str]):
     """
     Load exact deep-admin geometry rows for canonical local loc_ids.
 
@@ -1360,7 +1403,7 @@ def _find_containing_country_with_fallback(country_df, lon: float, lat: float):
         iso3 = _row_text(row, "loc_id")
         if not iso3:
             continue
-        admin0_df = load_country_parquet(iso3, admin_level=0)
+        admin0_df = load_country_parquet(iso3, admin_level=0, columns=POINT_STACK_COLUMNS)
         admin0_match = _find_containing_row(admin0_df, lon, lat)
         if admin0_match is not None:
             return admin0_match
@@ -1404,11 +1447,13 @@ def _resolve_deepest_point_match(
                 df = load_subcounty_geometry(
                     iso3, admin_level=admin_level,
                     bbox=(lon, lat, lon, lat),
+                    columns=POINT_STACK_COLUMNS,
                 )
             else:
                 df = load_subcounty_geometry(
                     iso3, admin_level=admin_level, state_abbrev=state_abbrev,
                     bbox=(lon, lat, lon, lat),
+                    columns=POINT_STACK_COLUMNS,
                 )
                 if (df is None or df.empty) and not state_abbrev:
                     regions = get_regions_in_bbox(iso3, lon, lat, lon, lat)
@@ -1417,6 +1462,7 @@ def _resolve_deepest_point_match(
                         region_df = load_subcounty_geometry(
                             iso3, admin_level=admin_level, state_abbrev=region_code,
                             bbox=(lon, lat, lon, lat),
+                            columns=POINT_STACK_COLUMNS,
                         )
                         if region_df is not None and not region_df.empty:
                             frames.append(region_df)
@@ -1963,18 +2009,26 @@ def resolve_points_to_locations(
             stage_started = time.perf_counter()
             admin1_df = _cached_country_admin_frame(iso3, 1)
             if admin1_df is None:
-                admin1_df = load_country_parquet_viewport(iso3, 1, bbox)
+                admin1_df = load_country_parquet_viewport(
+                    iso3, 1, bbox, columns=POINT_STACK_COLUMNS,
+                )
             if admin1_df is None or admin1_df.empty:
-                admin1_df = load_country_parquet(iso3, admin_level=1)
+                admin1_df = load_country_parquet(
+                    iso3, admin_level=1, columns=POINT_STACK_COLUMNS,
+                )
             _add_timing_ms(timing_ms, f"{iso3}_admin1_load_ms", stage_started)
 
         if io_admin_level is None or io_admin_level >= 2:
             stage_started = time.perf_counter()
             admin2_df = _cached_country_admin_frame(iso3, 2)
             if admin2_df is None:
-                admin2_df = load_country_parquet_viewport(iso3, 2, bbox)
+                admin2_df = load_country_parquet_viewport(
+                    iso3, 2, bbox, columns=POINT_STACK_COLUMNS,
+                )
             if admin2_df is None or admin2_df.empty:
-                admin2_df = load_country_parquet(iso3, admin_level=2)
+                admin2_df = load_country_parquet(
+                    iso3, admin_level=2, columns=POINT_STACK_COLUMNS,
+                )
             _add_timing_ms(timing_ms, f"{iso3}_admin2_load_ms", stage_started)
 
         stage_started = time.perf_counter()
@@ -2049,7 +2103,10 @@ def resolve_points_to_locations(
                     max(float(item["lat"]) for item in grouped_items),
                 )
                 stage_started = time.perf_counter()
-                df = load_subcounty_geometry(iso3, admin_level=admin_level, state_abbrev=state_abbrev, bbox=group_bbox)
+                df = load_subcounty_geometry(
+                    iso3, admin_level=admin_level, state_abbrev=state_abbrev, bbox=group_bbox,
+                    columns=POINT_STACK_COLUMNS,
+                )
                 _add_timing_ms(timing_ms, f"{iso3}_admin{admin_level}_load_ms", stage_started)
                 if df is None or df.empty:
                     continue
@@ -2269,8 +2326,8 @@ def calculate_coverage_from_parquet(iso3: str, from_level: int = 1):
     Returns:
         dict with level_counts, geometry_counts, coverage, actual_depth, drillable_depth
     """
-    # Load full parquet for the country
-    df = load_country_parquet(iso3)
+    # Only admin_level and the geometry-present count are needed per level.
+    df = load_country_parquet(iso3, columns=COVERAGE_COLUMNS)
     if df is None or len(df) == 0:
         return {
             "level_counts": {},
@@ -2496,7 +2553,10 @@ def get_location_children(loc_id: str):
 
     for _ in range(max_depth):
         # Get all direct children of current parent set
-        children = load_country_display_rows(iso3, parent_ids=current_parents)
+        # The display row is the response (df_to_geojson emits every column).
+        children = load_country_display_rows(
+            iso3, parent_ids=current_parents, columns=[FILE_SCHEMA],
+        )
 
         if len(children) == 0:
             return {
@@ -2557,7 +2617,8 @@ def get_location_places(loc_id: str):
 
     # This is a visual endpoint; use the admitted Display family (or the
     # GeoBoundaries display fallback), never a Full/query spine.
-    df = load_country_display_rows(iso3)
+    # The display row is the response (df_to_geojson emits every column).
+    df = load_country_display_rows(iso3, columns=[FILE_SCHEMA])
     if df is None:
         return {
             "geojson": {"type": "FeatureCollection", "features": []},
@@ -2752,7 +2813,7 @@ def get_location_info(loc_id: str, *, include_memberships: bool = True):
                 result["admin_level"] = 0
 
                 # Get children info from country parquet
-                country_df = load_country_parquet(iso3)
+                country_df = load_country_parquet(iso3, columns=LOCATION_INFO_COLUMNS)
                 if country_df is not None and len(country_df) > 0:
                     country_row = country_df[country_df["loc_id"] == loc_id]
                     if len(country_row) > 0:
@@ -2805,7 +2866,7 @@ def get_location_info(loc_id: str, *, include_memberships: bool = True):
                 return _append_location_version_metadata(result, row)
 
     # For sub-national, check country parquet
-    df = load_country_parquet(iso3)
+    df = load_country_parquet(iso3, columns=LOCATION_INFO_COLUMNS)
     if df is None:
         metadata = _get_selection_metadata_for_loc_id(loc_id)
         if metadata:
@@ -3040,7 +3101,7 @@ def _read_subcounty_geometry(
     loc_ids: list[str] | None = None,
     parent_loc_id: str | None = None,
     bbox: tuple[float, float, float, float] | None = None,
-    columns: list[str] | None = None,
+    columns: list[str],
 ) -> pd.DataFrame:
     """Read only the deep-geometry rows needed by the current request.
 
@@ -3091,7 +3152,7 @@ def _apply_subcounty_filters(
     columns: list[str] | None = None,
 ) -> pd.DataFrame:
     if df is None or df.empty:
-        return pd.DataFrame(columns=columns or None)
+        return pd.DataFrame(columns=[c for c in (columns or []) if c != FILE_SCHEMA] or None)
 
     filtered = df
     if loc_ids and "loc_id" in filtered.columns:
@@ -3202,7 +3263,9 @@ def load_subcounty_geometry(
                 columns=columns or POINT_RESOLUTION_COLUMNS,
             )
         else:
-            df = load_country_parquet(iso3, admin_level=admin_level, columns=columns)
+            df = load_country_parquet(
+                iso3, admin_level=admin_level, columns=columns or [FILE_SCHEMA],
+            )
         return _apply_subcounty_filters(
             df,
             loc_ids=loc_ids,
@@ -3228,7 +3291,7 @@ def load_subcounty_geometry(
         try:
             df = _read_subcounty_geometry(
                 file_path, loc_ids=loc_ids, parent_loc_id=parent_loc_id,
-                bbox=bbox, columns=columns,
+                bbox=bbox, columns=columns or [FILE_SCHEMA],
             )
             if not filtered_request:
                 _subcounty_geometry_cache[cache_key] = df
@@ -3253,7 +3316,7 @@ def load_subcounty_geometry(
         try:
             df = _read_subcounty_geometry(
                 file_path, loc_ids=loc_ids, parent_loc_id=parent_loc_id,
-                bbox=bbox, columns=columns,
+                bbox=bbox, columns=columns or [FILE_SCHEMA],
             )
             logger.debug(f"Loaded {len(df)} requested features for {state_abbrev} level {admin_level}")
             return df
@@ -3388,7 +3451,7 @@ def get_regions_in_bbox(iso3: str, min_lon: float, min_lat: float, max_lon: floa
     Uses the country's active Display family to find admin_level=1 regions, then
     resolves geo loc_ids back to local codes via the crosswalk reverse map.
     """
-    df = load_country_display_rows(iso3, admin_level=1)
+    df = load_country_display_rows(iso3, admin_level=1, columns=REGION_SHORTLIST_COLUMNS)
     if df is None or len(df) == 0:
         logger.debug(f"No admin_level=1 data found for {iso3}")
         return []
@@ -3536,12 +3599,17 @@ def get_viewport_geometry(admin_level: int, bbox: tuple, debug: bool = False):
     for iso3 in countries:
         # Browser rendering always follows the active simplified Display
         # release; countries without one retain the GeoBoundaries display bank.
-        df = load_country_display_rows(iso3, admin_level=admin_level, bbox=buffered_bbox)
+        # The display row is the response (df_to_geojson emits every column).
+        df = load_country_display_rows(
+            iso3, admin_level=admin_level, bbox=buffered_bbox, columns=[FILE_SCHEMA],
+        )
 
         if df is None or len(df) == 0:
             # Fallback: try one level up if no data at this level
             if admin_level > 0:
-                df = load_country_display_rows(iso3, admin_level=admin_level - 1, bbox=buffered_bbox)
+                df = load_country_display_rows(
+                    iso3, admin_level=admin_level - 1, bbox=buffered_bbox, columns=[FILE_SCHEMA],
+                )
             if df is None or len(df) == 0:
                 continue
 
@@ -3668,6 +3736,9 @@ def prewarm_geometry() -> None:
         if cached is None and county_geom_file is not None:
             counties = select_rows(
                 county_geom_file,
+                columns=_physical_parquet_columns(
+                    county_geom_file, [FILE_SCHEMA], raw_geoparquet=True,
+                ),
                 exact_filters={"admin_level": 2},
                 raw_geoparquet=True,
             )
@@ -3740,7 +3811,8 @@ def get_selection_geometries(loc_ids: list):
         if _direct_family_bank_path(family, iso3) is not None:
             direct_groups.setdefault((iso3, str(family)), []).append(loc_id)
     for (iso3, _family), family_ids in direct_groups.items():
-        frame = load_geometry_rows_by_loc_ids(iso3, family_ids)
+        # The bank row is the response (df_to_geojson emits every column).
+        frame = load_geometry_rows_by_loc_ids(iso3, family_ids, columns=[FILE_SCHEMA])
         if frame is not None and not frame.empty:
             direct_family_ids.update(frame["loc_id"].astype(str))
             features.extend(df_to_geojson(frame, polygon_only=True).get("features", []))
@@ -3820,14 +3892,16 @@ def get_selection_geometries(loc_ids: list):
 
         # Fetch canonical deep sub-country levels from the existing subcounty geometry system.
         if deep_level_ids:
-            deep_df = _load_subcounty_rows_by_loc_ids(iso3, deep_level_ids)
+            deep_df = _load_subcounty_rows_by_loc_ids(iso3, deep_level_ids, columns=[FILE_SCHEMA])
             if deep_df is not None and len(deep_df) > 0:
                 deep_geojson = df_to_geojson(deep_df, polygon_only=True)
                 features.extend(deep_geojson.get("features", []))
 
         # Fetch remaining sub-country levels from the standard country/crosswalk path.
         if regular_sub_level_ids:
-            country_df = load_geometry_rows_by_loc_ids(iso3, regular_sub_level_ids)
+            country_df = load_geometry_rows_by_loc_ids(
+                iso3, regular_sub_level_ids, columns=[FILE_SCHEMA],
+            )
             if country_df is not None and len(country_df) > 0:
                 sub_geojson = df_to_geojson(country_df, polygon_only=True)
                 features.extend(sub_geojson.get("features", []))
@@ -3876,7 +3950,7 @@ def get_display_geometries(loc_ids: list):
             by_country.setdefault(loc_id.split("-", 1)[0].upper(), []).append(loc_id)
 
     for iso3, country_ids in by_country.items():
-        rows = load_country_display_rows(iso3, loc_ids=country_ids)
+        rows = load_country_display_rows(iso3, loc_ids=country_ids, columns=[FILE_SCHEMA])
         if rows is not None and not rows.empty:
             features.extend(df_to_geojson(rows, polygon_only=True).get("features", []))
             found.update(rows["loc_id"].astype(str))
@@ -3891,7 +3965,7 @@ def get_display_geometries(loc_ids: list):
     for loc_id in sidechain_ids:
         sidechains_by_country.setdefault(loc_id.split("-", 1)[0].upper(), []).append(loc_id)
     for iso3, family_ids in sidechains_by_country.items():
-        rows = load_geometry_rows_by_loc_ids(iso3, family_ids)
+        rows = load_geometry_rows_by_loc_ids(iso3, family_ids, columns=[FILE_SCHEMA])
         if rows is not None and not rows.empty:
             features.extend(df_to_geojson(rows, polygon_only=True).get("features", []))
 

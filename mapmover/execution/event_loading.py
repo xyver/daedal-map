@@ -96,8 +96,15 @@ def load_event_data(
     load_source_metadata_func,
     is_cloud_mode_func,
     select_rows_func,
+    parquet_columns_func,
+    columns: list[str] | None = None,
 ) -> tuple[pd.DataFrame, dict]:
-    """Load event-level parquet data for a source."""
+    """Load event-level parquet data for a source.
+
+    With ``columns`` only those (that exist in the file) are read. Without it
+    the file's full column set is read, because the map payload is the file's
+    column set until a display-field list exists.
+    """
     parquet_path, metadata = resolve_event_parquet_path_for_source(
         source_id,
         event_file_key,
@@ -105,7 +112,8 @@ def load_event_data(
         load_source_metadata_func=load_source_metadata_func,
         is_cloud_mode_func=is_cloud_mode_func,
     )
-    df = select_rows_func(parquet_path)
+    selected = list(columns) if columns else sorted(parquet_columns_func(parquet_path))
+    df = select_rows_func(parquet_path, columns=selected)
     return df, metadata
 
 
@@ -216,7 +224,10 @@ def load_event_data_duckdb(
         )
         append_duckdb_filter_clause_func(where_clauses, params, available_cols, resolved_field, value)
 
-    sql = "SELECT * FROM read_parquet(?)"
+    # Every column becomes a GeoJSON feature property on the map, so the
+    # payload is the file's column set until a display-field list exists.
+    select_columns = ", ".join(quote_ident_func(col) for col in sorted(available_cols))
+    sql = f"SELECT {select_columns} FROM read_parquet(?)"
     if where_clauses:
         sql += " WHERE " + " AND ".join(where_clauses)
 

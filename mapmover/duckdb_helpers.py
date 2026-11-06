@@ -679,7 +679,7 @@ def select_event_ids_by_regions(parquet_path: Path, regions: Iterable[str]) -> l
 def select_filtered_event_rows(
     parquet_path: Path,
     *,
-    columns: Iterable[str] | None = None,
+    columns: Iterable[str],
     year: int | None = None,
     start: str | None = None,
     end: str | None = None,
@@ -739,28 +739,25 @@ def select_filtered_event_rows(
             where.append(f"{quote_ident(col)} IN ({placeholders})")
             params.extend(values)
 
-    # Projection is optional for backwards compatibility, but callers reading
-    # large event artifacts should name the fields they actually need. Keep
-    # predicate/order fields in the projection so existing post-processing
-    # remains valid even when a caller only requests a narrow payload.
-    if columns is None:
-        select_expr = "*"
-    else:
-        required = [
-            *(str(col) for col in columns),
-            *(str(col) for col in (exact_filters or {})),
-            *(str(col) for col in (in_filters or {})),
-            *(str(col) for col in (like_filters or {})),
-            *(str(col) for col in (min_value_filters or {})),
-        ]
-        if year is not None:
-            required.append("year")
-        if start is not None or end is not None:
-            required.append("timestamp")
-        if order_by_desc:
-            required.append(order_by_desc)
-        selected = list(dict.fromkeys(col for col in required if col in available_cols))
-        select_expr = ", ".join(quote_ident(col) for col in selected) or "*"
+    # Predicate and order fields join the projection so post-processing that
+    # reads them stays valid when a caller requests a narrow payload.
+    required = [
+        *(str(col) for col in columns),
+        *(str(col) for col in (exact_filters or {})),
+        *(str(col) for col in (in_filters or {})),
+        *(str(col) for col in (like_filters or {})),
+        *(str(col) for col in (min_value_filters or {})),
+    ]
+    if year is not None:
+        required.append("year")
+    if start is not None or end is not None:
+        required.append("timestamp")
+    if order_by_desc:
+        required.append(order_by_desc)
+    selected = list(dict.fromkeys(col for col in required if col in available_cols))
+    if not selected:
+        raise ValueError(f"None of the requested columns exist in {parquet_path}: {list(columns)}")
+    select_expr = ", ".join(quote_ident(col) for col in selected)
     sql = f"SELECT {select_expr} FROM read_parquet(?)"
     if where:
         sql += " WHERE " + " AND ".join(where)
@@ -778,7 +775,7 @@ def select_rows_by_exact_value(
     column: str,
     value,
     *,
-    columns: Iterable[str] | None = None,
+    columns: Iterable[str],
     limit: int | None = None,
     order_by: str | None = None,
 ) -> pd.DataFrame:
@@ -790,14 +787,11 @@ def select_rows_by_exact_value(
     if column not in available_cols:
         return pd.DataFrame()
 
-    if columns is None:
-        select_expr = "*"
-    else:
-        selected = list(dict.fromkeys(
-            [str(value) for value in columns] + [column] + ([order_by] if order_by else [])
-        ))
-        selected = [name for name in selected if name in available_cols]
-        select_expr = ", ".join(quote_ident(name) for name in selected) or "*"
+    selected = list(dict.fromkeys(
+        [str(value) for value in columns] + [column] + ([order_by] if order_by else [])
+    ))
+    selected = [name for name in selected if name in available_cols]
+    select_expr = ", ".join(quote_ident(name) for name in selected)
     sql = f"SELECT {select_expr} FROM read_parquet(?) WHERE {quote_ident(column)} = ?"
     params: list = [uri, value]
     if order_by and order_by in available_cols:
@@ -811,7 +805,7 @@ def select_rows_by_exact_value(
 def select_rows(
     parquet_path: Path,
     *,
-    columns: Iterable[str] | None = None,
+    columns: Iterable[str],
     exact_filters: dict | None = None,
     in_filters: dict | None = None,
     compare_filters: list[tuple[str, str, object]] | None = None,
@@ -825,8 +819,11 @@ def select_rows(
 
     uri = path_to_uri(parquet_path)
     available_cols = parquet_columns(parquet_path, raw_geoparquet=raw_geoparquet)
-    selected = [c for c in (columns or []) if c in available_cols]
-    select_expr = ", ".join(quote_ident(c) for c in selected) if selected else "*"
+    columns = list(columns)
+    selected = [c for c in columns if c in available_cols]
+    if not selected:
+        raise ValueError(f"None of the requested columns exist in {parquet_path}: {list(columns)}")
+    select_expr = ", ".join(quote_ident(c) for c in selected)
 
     requested_filter_columns = {
         *(exact_filters or {}).keys(),
@@ -1015,7 +1012,7 @@ def select_peak_positions_by_storm_ids(positions_path: Path, storm_ids: Iterable
 def select_filtered_partitioned_rows(
     parquet_paths: Iterable[Path],
     *,
-    columns: Iterable[str] | None = None,
+    columns: Iterable[str],
     year: int | None = None,
     start: str | None = None,
     end: str | None = None,
@@ -1047,25 +1044,21 @@ def select_filtered_partitioned_rows(
         available_cols = parquet_columns(Path(uris[0]))
 
     # Resolve the shared schema before building the projection. Previously
-    # ``available_cols`` was referenced above its assignment whenever callers
-    # supplied ``columns``, so partitioned datasets could only be read with
-    # SELECT * in practice.
-    if columns is None:
-        select_expr = "*"
-    else:
-        required = [
-            *(str(col) for col in columns),
-            *(str(col) for col in (exact_filters or {})),
-            *(str(col) for col in (in_filters or {})),
-            *(str(col) for col in (like_filters or {})),
-            *(str(col) for col in (min_value_filters or {})),
-        ]
-        if year is not None:
-            required.append("year")
-        if start is not None or end is not None:
-            required.append("timestamp")
-        selected = list(dict.fromkeys(col for col in required if col in available_cols))
-        select_expr = ", ".join(quote_ident(col) for col in selected) or "*"
+    required = [
+        *(str(col) for col in columns),
+        *(str(col) for col in (exact_filters or {})),
+        *(str(col) for col in (in_filters or {})),
+        *(str(col) for col in (like_filters or {})),
+        *(str(col) for col in (min_value_filters or {})),
+    ]
+    if year is not None:
+        required.append("year")
+    if start is not None or end is not None:
+        required.append("timestamp")
+    selected = list(dict.fromkeys(col for col in required if col in available_cols))
+    if not selected:
+        raise ValueError(f"None of the requested columns exist in {list(parquet_paths)}: {list(columns)}")
+    select_expr = ", ".join(quote_ident(col) for col in selected)
 
     # Build WHERE clause and filter params (not including the URI placeholder)
     where: list[str] = []
@@ -1381,32 +1374,17 @@ def prewarm_disaster_sources(global_dir: Path) -> None:
     preload_start = f"{preload_start_year:04d}-01-01 00:00:00"
     preload_end = f"{preload_end_year:04d}-12-31 23:59:59"
 
-    earthquake_columns = (
-        "event_id", "magnitude", "depth_km", "felt_radius_km", "damage_radius_km",
-        "place", "timestamp", "year", "loc_id", "latitude", "longitude",
-        "mainshock_id", "sequence_id",
-    )
-    tornado_columns = (
-        "event_id", "tornado_scale", "tornado_length_mi", "tornado_width_yd",
-        "felt_radius_km", "damage_radius_km", "timestamp", "time", "year",
-        "deaths_direct", "injuries_direct", "damage_property", "location", "loc_id",
-        "latitude", "longitude", "end_latitude", "end_longitude", "sequence_id",
-        "sequence_position", "sequence_count", "display_start_timestamp",
-        "display_end_timestamp", "display_animation_kind",
-    )
-    hurricane_storm_columns = (
-        "storm_id", "name", "year", "basin", "max_wind_kt", "min_pressure_mb",
-        "max_category", "num_positions", "start_date", "end_date", "made_landfall",
-        "loc_id", "display_start_timestamp", "display_end_timestamp",
-        "display_animation_kind",
-    )
-    hurricane_position_columns = ("storm_id", "timestamp", "latitude", "longitude")
-    wildfire_columns = (
-        "event_id", "timestamp", "latitude", "longitude", "area_km2", "burned_acres",
-        "duration_days", "source", "has_progression", "loc_id", "parent_loc_id",
-        "sibling_level", "iso3", "loc_confidence", "land_cover",
-        "display_start_timestamp", "display_end_timestamp", "display_animation_kind",
-    )
+    # The preload frames are served by the routes under the same cache keys,
+    # so they read the routes' own column lists. Imported here: the routes
+    # import this module.
+    from mapmover.routes.disasters.earthquakes import EARTHQUAKE_MAP_COLUMNS as earthquake_columns
+    from mapmover.routes.disasters.floods import FLOOD_EVENT_GEOMETRY_COLUMNS as flood_columns
+    from mapmover.routes.disasters.hurricanes import HURRICANE_MAP_STORM_COLUMNS as hurricane_storm_columns
+    from mapmover.routes.disasters.tornadoes import TORNADO_MAP_COLUMNS as tornado_columns
+    from mapmover.routes.disasters.tsunamis import TSUNAMI_EVENT_COLUMNS as tsunami_columns
+    from mapmover.routes.disasters.volcanoes import VOLCANO_EVENT_COLUMNS as volcano_columns
+    from mapmover.routes.disasters.wildfires import WILDFIRE_EVENT_COLUMNS as wildfire_columns
+    from mapmover.routes.disasters.hurricanes import HURRICANE_TRACK_POSITION_COLUMNS as hurricane_position_columns
 
     # --- earthquakes (min_magnitude 5.5 from overlay-controller.js) ----------
     eq_path = global_dir / "disasters/earthquakes/events.parquet"
@@ -1439,6 +1417,7 @@ def prewarm_disaster_sources(global_dir: Path) -> None:
             t0 = time.monotonic()
             df = select_filtered_event_rows(
                 ts_path,
+                columns=tsunami_columns,
                 start=preload_start,
                 end=preload_end,
             )
@@ -1461,6 +1440,7 @@ def prewarm_disaster_sources(global_dir: Path) -> None:
                 flood_preload_end = f"{flood_preload_end_year:04d}-12-31 23:59:59"
                 df = select_filtered_event_rows(
                     fl_path,
+                    columns=flood_columns,
                     start=flood_preload_start,
                     end=flood_preload_end,
                     min_value_filters={"severity": 2},
@@ -1480,6 +1460,7 @@ def prewarm_disaster_sources(global_dir: Path) -> None:
             t0 = time.monotonic()
             df = select_filtered_event_rows(
                 vol_path,
+                columns=volcano_columns,
                 start=preload_start,
                 end=preload_end,
                 min_value_filters={"VEI": 3},

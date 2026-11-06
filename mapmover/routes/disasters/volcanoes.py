@@ -17,6 +17,7 @@ from mapmover.logging_analytics import logger
 from mapmover.paths import GLOBAL_DIR
 
 from .helpers import (
+    DISPLAY_LIFECYCLE_FIELDS,
     build_geojson_features,
     ensure_year_column,
     filter_by_proximity,
@@ -31,6 +32,32 @@ from .helpers import (
 
 
 router = APIRouter()
+
+
+# VEI casing differs between pack builds, so both spellings are listed; the
+# helpers drop whichever one the file does not have.
+VOLCANO_EVENT_COLUMNS = (
+    "event_id",
+    "eruption_id",
+    "volcano_name",
+    "vei",
+    "VEI",
+    "felt_radius_km",
+    "damage_radius_km",
+    "activity_type",
+    "activity_area",
+    "year",
+    "end_year",
+    "timestamp",
+    "end_timestamp",
+    "duration_days",
+    "is_ongoing",
+    "loc_id",
+    "latitude",
+    "longitude",
+) + tuple(DISPLAY_LIFECYCLE_FIELDS)
+
+VOLCANO_RELATED_EARTHQUAKE_COLUMNS = ("event_id", "volcano_name", "earthquake_event_ids")
 
 
 def _eruption_events_path():
@@ -84,6 +111,7 @@ async def get_eruptions_geojson(
         if year is not None and start is None and end is None and min_vei is None and loc_prefix is None:
             df = select_filtered_event_rows_cached(
                 eruptions_path,
+                columns=VOLCANO_EVENT_COLUMNS,
                 cache_key=make_cache_key("volcanoes", year=year),
                 year=year,
             )
@@ -95,6 +123,7 @@ async def get_eruptions_geojson(
                 eruptions_path,
                 cache_key=make_preload_cache_key("volcanoes", min_vei=min_vei, exclude_ongoing=exclude_ongoing),
                 permanent=True,
+                columns=VOLCANO_EVENT_COLUMNS,
                 start=start,
                 end=end,
                 min_value_filters={"VEI": min_vei} if min_vei is not None else None,
@@ -102,6 +131,7 @@ async def get_eruptions_geojson(
         else:
             df = select_filtered_event_rows(
                 eruptions_path,
+                columns=VOLCANO_EVENT_COLUMNS,
                 year=year,
                 start=start,
                 end=end,
@@ -145,11 +175,11 @@ async def get_nearby_volcanoes(
             return msgpack_error("Volcano data not available", 404)
 
         if timestamp:
-            df = select_filtered_event_rows(eruptions_path, start=timestamp)
+            df = select_filtered_event_rows(eruptions_path, columns=VOLCANO_EVENT_COLUMNS, start=timestamp)
         elif year:
-            df = select_filtered_event_rows(eruptions_path, year=year)
+            df = select_filtered_event_rows(eruptions_path, columns=VOLCANO_EVENT_COLUMNS, year=year)
         else:
-            df = select_filtered_event_rows(eruptions_path)
+            df = select_filtered_event_rows(eruptions_path, columns=VOLCANO_EVENT_COLUMNS)
         df = filter_by_proximity(df, lat, lon, radius_km)
 
         if timestamp:
@@ -206,6 +236,7 @@ async def get_related_earthquakes_for_volcano(event_id: str):
 
         df = select_filtered_event_rows(
             eruptions_path,
+            columns=VOLCANO_RELATED_EARTHQUAKE_COLUMNS,
             exact_filters={"event_id": event_id},
             limit=1,
         )
