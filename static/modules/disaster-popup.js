@@ -1734,69 +1734,6 @@ const DisasterPopup = {
   },
 
   /**
-   * Build sequence view popup HTML
-   */
-  buildSequencePopup(props, eventType, sequenceData) {
-    const icon = this.icons[eventType] || this.icons.generic;
-    const color = this.colors[eventType] || this.colors.generic;
-    const title = this.getTitle(props, eventType);
-    const tutorialHelp = this.buildPopupTutorialHelp(props, eventType);
-
-    let sequenceList = '';
-    let summary = '';
-
-    if (sequenceData && sequenceData.events && sequenceData.events.length > 0) {
-      summary = `${sequenceData.events.length} events`;
-      sequenceList = sequenceData.events.slice(0, 20).map((evt, idx) => {
-        const label = evt.label || `Event ${idx + 1}`;
-        const sublabel = evt.timestamp ? new Date(evt.timestamp).toLocaleString() : '';
-        return `<div class="sequence-item" data-id="${evt.event_id || idx}">
-          <span class="seq-marker">${idx === 0 ? '*' : 'o'}</span>
-          <span class="seq-label">${label}</span>
-          <span class="seq-sublabel">${sublabel}</span>
-        </div>`;
-      }).join('\n');
-
-      if (sequenceData.events.length > 20) {
-        sequenceList += `<div class="sequence-more">... and ${sequenceData.events.length - 20} more</div>`;
-      }
-    } else {
-      summary = 'Loading...';
-      sequenceList = '<div class="sequence-loading">Loading sequence data...</div>';
-    }
-
-    let html = `
-      <div class="disaster-popup popup-sequence" data-type="${eventType}" data-id="${props.event_id || ''}">
-        <div class="popup-header-detail" style="border-left: 4px solid ${color}">
-          <button class="popup-back" data-action="back">&lt; Back</button>
-          <span class="popup-title-detail">${this.getSequenceText(props, eventType)}</span>
-          <div class="popup-tutorial-wrap">
-            <button class="popup-tutorial-tip" type="button" aria-label="Disaster popup help">?</button>
-            <div class="popup-tutorial-tooltip">${tutorialHelp}</div>
-          </div>
-        </div>
-
-        <div class="sequence-summary">
-          <strong>${title}</strong>
-          <div class="seq-count">${summary}</div>
-        </div>
-
-        <div class="sequence-list">
-          ${sequenceList}
-        </div>
-
-        <div class="popup-actions">
-          <button class="popup-btn btn-related" data-action="related">
-            View Cross-Disaster Links
-          </button>
-        </div>
-      </div>
-    `;
-
-    return html;
-  },
-
-  /**
    * Build related view popup HTML
    */
   buildRelatedPopup(props, eventType, relatedData) {

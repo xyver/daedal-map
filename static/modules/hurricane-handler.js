@@ -195,15 +195,4 @@ export const HurricaneHandler = {
     };
   },
 
-  /**
-   * Clear cache for a specific storm or all storms.
-   * @param {string|null} stormId - Storm ID or null for all
-   */
-  clearCache(stormId = null) {
-    if (stormId) {
-      delete this.trackCache[stormId];
-    } else {
-      this.trackCache = {};
-    }
-  }
 };

@@ -446,18 +446,6 @@ export const NwsAlertsOverlay = {
     await this._render(fc, { historicalRenderToken });
   },
 
-  getActiveAlertCount() {
-    const features = this.lastData?.features;
-    if (!Array.isArray(features) || !features.length) return 0;
-    const alertIds = new Set();
-    for (const feature of features) {
-      const props = feature?.properties;
-      const alertId = String(props?.alert_id || '').trim();
-      if (alertId) alertIds.add(alertId);
-    }
-    return alertIds.size;
-  },
-
   getDisplayStats() {
     const features = Array.isArray(this.lastData?.features) ? this.lastData.features : [];
     const alertIds = new Set();
@@ -534,16 +522,6 @@ export const NwsAlertsOverlay = {
     this.lastData = frame;
     await this._render(frame, { timelineRenderToken });
     return true;
-  },
-
-  clearOpsTimelineFrame() {
-    this.opsTimelineRenderToken = (this.opsTimelineRenderToken || 0) + 1;
-    this.opsTimelineLocked = false;
-    this.opsTimelineFrameAt = this.currentDetailAt;
-    if (this.currentData) {
-      this.lastData = this.currentData;
-      void this._render(this.currentData);
-    }
   },
 
   async _render(fc, options = {}) {

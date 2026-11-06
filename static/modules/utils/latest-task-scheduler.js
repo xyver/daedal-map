@@ -46,13 +46,6 @@ export class LatestTaskScheduler {
     this.states.delete(normalizedKey);
   }
 
-  cancelPrefix(prefix) {
-    const normalizedPrefix = String(prefix || '');
-    for (const key of [...this.states.keys()]) {
-      if (key.startsWith(normalizedPrefix)) this.cancel(key);
-    }
-  }
-
   cancelAll() {
     for (const key of [...this.states.keys()]) this.cancel(key);
   }

@@ -272,22 +272,6 @@ export const ViewportLoader = {
   },
 
   /**
-   * Set lock state directly
-   * @param {boolean} locked - Whether to lock
-   * @param {number} level - Level to lock at (optional, uses current if not provided)
-   */
-  setLock(locked, level = null) {
-    this.levelLocked = locked;
-    if (locked) {
-      this.lockedLevel = level !== null ? level : this.currentAdminLevel;
-      console.log(`Admin level locked at ${this.lockedLevel}`);
-    } else {
-      this.lockedLevel = null;
-      console.log('Admin level unlocked');
-    }
-  },
-
-  /**
    * Load geometry for current viewport
    * Uses short debounce (300ms) to batch rapid viewport changes
    */

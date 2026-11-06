@@ -43,37 +43,6 @@ export const PopupBuilder = {
     this.adminLevelsLoading = false;
   },
 
-  /**
-   * Get singular suffix for an admin level (e.g., "counties" -> "County")
-   * @param {string} iso3 - Country ISO3 code
-   * @param {number} level - Admin level number
-   * @returns {string|null} Singular suffix or null
-   */
-  getAdminSuffix(iso3, level) {
-    if (!this.adminLevels) return null;
-
-    const countryLevels = this.adminLevels[iso3] || this.adminLevels["_default"];
-    if (!countryLevels) return null;
-
-    const levelNames = countryLevels[String(level)];
-    if (!levelNames || !levelNames[0]) return null;
-
-    // Get first name (display name) and convert to singular title case
-    let name = levelNames[0];
-
-    // Common plural -> singular conversions
-    if (name.endsWith('ies')) {
-      name = name.slice(0, -3) + 'y';  // counties -> county
-    } else if (name.endsWith('es') && !name.endsWith('ches') && !name.endsWith('shes')) {
-      name = name.slice(0, -2);  // places -> place (but not matches)
-    } else if (name.endsWith('s') && !name.endsWith('ss')) {
-      name = name.slice(0, -1);  // states -> state
-    }
-
-    // Title case
-    return name.charAt(0).toUpperCase() + name.slice(1);
-  },
-
   // Fields to skip in popup display (technical/internal fields)
   skipFields: [
     // Identity fields

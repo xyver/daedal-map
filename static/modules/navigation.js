@@ -153,23 +153,6 @@ export const NavigationManager = {
   },
 
   /**
-   * Get zoom level based on current navigation depth
-   * @returns {number} Recommended zoom level
-   */
-  getZoomForLevel() {
-    switch (this.currentLevel) {
-      case 'world': return 2;
-      case 'country': return 4;
-      case 'us_state': return 6;
-      case 'state': return 6;
-      case 'us_county': return 8;
-      case 'county': return 8;
-      case 'city': return 10;
-      default: return 4;
-    }
-  },
-
-  /**
    * Zoom to a specific admin level (for level buttons)
    * @param {number} adminLevel - Target admin level (0=world, 1=states, 2=counties, 3=local)
    */

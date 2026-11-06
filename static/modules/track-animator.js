@@ -386,15 +386,6 @@ class TrackAnimationInstance {
   }
 
   /**
-   * Check if timestamp is within this storm's active period.
-   * @param {number} timestamp - Unix timestamp in ms
-   * @returns {boolean}
-   */
-  isActiveAt(timestamp) {
-    return timestamp >= this.startTime && timestamp <= this.endTime;
-  }
-
-  /**
    * Clear all layers for this instance.
    */
   clearLayers() {
@@ -454,64 +445,6 @@ export const MultiTrackAnimator = {
   pendingFetches: new Map(),
 
   /**
-   * Start animation for a storm.
-   * @param {string} stormId - Storm identifier
-   * @param {Array} positions - Array of position objects
-   * @param {Object} options - {stormName}
-   */
-  startStorm(stormId, positions, options = {}) {
-    if (!MapAdapter?.map) {
-      console.warn('MultiTrackAnimator: MapAdapter not available');
-      return;
-    }
-
-    if (!positions || positions.length === 0) {
-      console.warn(`MultiTrackAnimator: No positions provided for ${stormId}`);
-      return;
-    }
-
-    // Already animating this storm
-    if (this.activeAnimations.has(stormId)) {
-      return;
-    }
-
-    // Create new instance
-    const instance = new TrackAnimationInstance(stormId, positions, options);
-    instance.initializeLayers();
-
-    // Set initial position based on current time
-    if (TimeSlider?.currentTime) {
-      instance.setTimestamp(TimeSlider.currentTime);
-    } else {
-      instance.setPosition(0);
-    }
-
-    this.activeAnimations.set(stormId, instance);
-    console.log(`MultiTrackAnimator: Started ${options.stormName || stormId} (${this.activeAnimations.size} active)`);
-  },
-
-  /**
-   * Stop animation for a specific storm.
-   * @param {string} stormId - Storm identifier
-   */
-  stopStorm(stormId) {
-    // Cancel any pending fetch
-    const abortController = this.pendingFetches.get(stormId);
-    if (abortController) {
-      abortController.abort();
-      this.pendingFetches.delete(stormId);
-    }
-
-    // Clear animation
-    const instance = this.activeAnimations.get(stormId);
-    if (instance) {
-      instance.clearLayers();
-      this.activeAnimations.delete(stormId);
-      console.log(`MultiTrackAnimator: Stopped ${instance.stormName} (${this.activeAnimations.size} active)`);
-    }
-  },
-
-  /**
    * Stop all active animations.
    */
   stopAll() {
@@ -529,57 +462,6 @@ export const MultiTrackAnimator = {
     console.log('MultiTrackAnimator: Stopped all animations');
   },
 
-  /**
-   * Update all active animations to a timestamp.
-   * @param {number} timestamp - Unix timestamp in ms
-   */
-  updateTime(timestamp) {
-    for (const [stormId, instance] of this.activeAnimations) {
-      instance.setTimestamp(timestamp);
-    }
-  },
-
-  /**
-   * Get list of currently animating storm IDs.
-   * @returns {Array<string>}
-   */
-  getActiveStormIds() {
-    return Array.from(this.activeAnimations.keys());
-  },
-
-  /**
-   * Check if a storm is currently animating.
-   * @param {string} stormId - Storm identifier
-   * @returns {boolean}
-   */
-  isAnimating(stormId) {
-    return this.activeAnimations.has(stormId);
-  },
-
-  /**
-   * Get count of active animations.
-   * @returns {number}
-   */
-  getActiveCount() {
-    return this.activeAnimations.size;
-  },
-
-  /**
-   * Register a pending fetch for a storm.
-   * @param {string} stormId - Storm identifier
-   * @param {AbortController} controller - Abort controller
-   */
-  registerFetch(stormId, controller) {
-    this.pendingFetches.set(stormId, controller);
-  },
-
-  /**
-   * Clear pending fetch registration for a storm.
-   * @param {string} stormId - Storm identifier
-   */
-  clearFetch(stormId) {
-    this.pendingFetches.delete(stormId);
-  }
 };
 
 // ============================================================================

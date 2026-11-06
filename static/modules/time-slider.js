@@ -534,19 +534,6 @@ export const TimeSlider = {
   },
 
   /**
-   * Get display value for time (year for yearly granularity, timestamp otherwise).
-   * Used for display labels but NOT for internal calculations.
-   * @param {number} timestamp - Internal timestamp
-   * @returns {number} Year or timestamp depending on granularity
-   */
-  getDisplayTime(timestamp) {
-    if (!this.useTimestamps) {
-      return this.timestampToYear(timestamp);
-    }
-    return timestamp;
-  },
-
-  /**
    * Get the key for looking up data in timeData/timeDataFilled.
    * For yearly data, converts timestamp to year (since data uses year keys).
    * For sub-yearly data, snaps to the most recent available data time at or
@@ -750,20 +737,6 @@ export const TimeSlider = {
   },
 
   /**
-   * Set speed to a preset value.
-   * @param {string} presetName - Key from SPEED_PRESETS (DETAIL, DAILY, WEEKLY, etc.)
-   */
-  setSpeedPreset(presetName) {
-    const presetValue = SPEED_PRESETS[presetName];
-    if (presetValue !== undefined) {
-      this.setSpeedFromSlider(presetValue);
-      if (this.speedSlider) {
-        this.speedSlider.value = presetValue;
-      }
-    }
-  },
-
-  /**
    * Calculate optimal speed for animating a specific event in ~5 seconds.
    * @param {number} eventDurationMs - Event lifespan in milliseconds
    * @returns {number} Slider position (0-1)
@@ -932,23 +905,6 @@ export const TimeSlider = {
    */
   getVisibilityWindow() {
     return TIME_SYSTEM.getWindowDuration(this.stepsPerFrame);
-  },
-
-  /**
-   * Calculate opacity for an event based on its age within the visibility window.
-   * @param {number} eventTime - Event timestamp
-   * @param {number} currentTime - Current animation time
-   * @returns {number} Opacity from 0 to 1
-   */
-  getEventOpacity(eventTime, currentTime) {
-    const windowDuration = this.getVisibilityWindow();
-    const age = currentTime - eventTime;
-
-    if (age < 0) return 0;  // Future event
-    if (age > windowDuration) return 0;  // Too old
-
-    // Linear fade from 1.0 (new) to 0.2 (about to disappear)
-    return 1.0 - (age / windowDuration) * 0.8;
   },
 
   /**
@@ -1473,17 +1429,6 @@ export const TimeSlider = {
    */
   setAdminLevelFilter(level) {
     ChoroplethModel.setAdminLevelFilter(this, level);
-  },
-
-  hasActiveTrimBounds() {
-    return this.boundMinTime !== null || this.boundMaxTime !== null;
-  },
-
-  getEffectiveBounds() {
-    return {
-      min: this.boundMinTime !== null ? this.boundMinTime : this.minTime,
-      max: this.boundMaxTime !== null ? this.boundMaxTime : this.maxTime
-    };
   },
 
   /**
@@ -2096,22 +2041,6 @@ export const TimeSlider = {
   // ============================================================================
 
   /**
-   * Check if current time is at or near the maximum (present time).
-   * Returns true if within 1 hour of the data max time.
-   */
-  checkIsLiveMode() {
-    if (!this.maxTime) return false;
-
-    // Get the effective max time (considering bounds)
-    const effectiveMax = this.boundMaxTime !== null ? this.boundMaxTime : this.maxTime;
-
-    // Check if current time is at or very close to max
-    // For hourly data, within 1 hour is "live"
-    const threshold = 60 * 60 * 1000; // 1 hour in ms
-    return this.currentTime >= effectiveMax - threshold;
-  },
-
-  /**
    * Enter live mode - start clock updates
    */
   enterLiveMode() {
@@ -2206,24 +2135,6 @@ export const TimeSlider = {
     }
 
     this.yearLabel.textContent = timeStr;
-  },
-
-  /**
-   * Set the timezone for live clock display
-   * @param {string} tz - 'local', 'UTC', or IANA timezone string
-   */
-  setLiveTimezone(tz) {
-    this.liveTimezone = tz;
-    // Save to localStorage
-    try {
-      localStorage.setItem('liveTimezone', tz);
-    } catch (e) {
-      // localStorage not available
-    }
-    // Update display if in live mode
-    if (this.isLiveMode) {
-      this.updateLiveClock();
-    }
   },
 
   /**

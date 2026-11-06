@@ -2851,14 +2851,6 @@ export const OverlayController = {
   },
 
   /**
-   * Generic exit button helper.
-   * @private
-   */
-  _addGenericExitButton(id, text, color, onExit) {
-    addGenericExitButton(id, text, color, onExit);
-  },
-
-  /**
    * Exit flood animation and cleanup.
    * @private
    */
@@ -2933,14 +2925,6 @@ export const OverlayController = {
    */
   stopHurricaneRollingAnimation() {
     stopRollingHurricanes();
-  },
-
-  /**
-   * Exit track drill-down and restore hurricane overlay.
-   * @private
-   */
-  _exitTrackDrillDown() {
-    exitTrackDrillDown(this, { modelRegistry: ModelRegistry, timeSlider: TimeSlider, dataCache });
   },
 
   /**
@@ -4652,7 +4636,6 @@ export const OverlayController = {
         modelRegistry: ModelRegistry,
         onAddAnimateTrackButton: (nextStormId, nextStormName, positions) => this._addAnimateTrackButton(nextStormId, nextStormName, positions),
         onSetCurrentTrackData: (trackData) => {
-          this._currentTrackData = trackData;
         },
         onSetupTrackPositionClickHandler: (trackModel) => this._setupTrackPositionClickHandler(trackModel)
       });
@@ -4682,7 +4665,6 @@ export const OverlayController = {
       modelRegistry: ModelRegistry,
       onRestoreHurricaneOverlay: () => this._restoreHurricaneOverlay(),
       onSetCurrentTrackData: (trackData) => {
-        this._currentTrackData = trackData;
       }
     });
   },
@@ -4711,19 +4693,6 @@ export const OverlayController = {
         this._trackPositionClickHandler = handler;
       }
     });
-  },
-
-  /**
-   * Refresh all active overlays (e.g., when time changes).
-   */
-  async refreshActive() {
-    const activeOverlays = OverlaySelector?.getActiveOverlays() || [];
-
-    for (const overlayId of activeOverlays) {
-      if (overlayId !== 'demographics' && !isAdminLayersOverlay(overlayId) && OVERLAY_ENDPOINTS[overlayId]) {
-        await this.loadOverlay(overlayId);
-      }
-    }
   },
 
   /**
@@ -4815,13 +4784,6 @@ export const OverlayController = {
     }
 
     console.log('OverlayController: Re-rendered overlays from cache');
-  },
-
-  /**
-   * Clear all overlay caches.
-   */
-  clearCache() {
-    clearAllOverlayCaches();
   },
 
   /**
@@ -5089,14 +5051,6 @@ export const OverlayController = {
     return getOverlayCachedMetricData(sourceId);
   },
 
-  /**
-   * Clear metric data for a source from cache.
-   * @param {string} sourceId - Source ID to clear
-   */
-  clearMetricCache(sourceId) {
-    clearMetricCacheEntry(sourceId);
-  },
-
   // -------------------------------------------------------------------------
   // Geometry Cache (for geometry orders - ZCTA, tribal, watersheds, etc.)
   // Deduplicates by loc_id, similar to event_id dedup for events.
@@ -5201,15 +5155,6 @@ export const OverlayController = {
    */
   removeMetricData(sourceId, criteria) {
     return removeOverlayMetricData(sourceId, criteria);
-  },
-
-  /**
-   * Clear geometry display for a specific type.
-   * @param {string} geometryType - Geometry type for layer cleanup (zcta, tribal, etc.)
-   */
-  clearGeometryDisplay(geometryType = 'zcta') {
-    GeometryModel.clearType(geometryType);
-    console.log(`OverlayController: Cleared ${geometryType} geometry display`);
   },
 
   handleVolcanoHistory(data) {

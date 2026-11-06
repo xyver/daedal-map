@@ -55,50 +55,6 @@ export function setLaneTitle(lane, entityId) {
   document.title = id ? `${id} - ${base}` : base;
 }
 
-function encodeFocusQueryParam(focus = null) {
-  const normalized = normalizeFocusState(focus);
-  if (!normalized) return '';
-  if (normalized.type === 'point') {
-    const encoded = encodeNumberList([normalized.lat, normalized.lon], 5);
-    return encoded ? `point:${encoded}` : '';
-  }
-  if (normalized.type === 'loc_id') {
-    return normalized.loc_id ? `loc_id:${normalized.loc_id}` : '';
-  }
-  return '';
-}
-
-/**
- * Reflect the loaded pack/source in the URL so GA sees a distinct pageview
- * (`/?pack=earthquakes`) and the link is shareable. Uses replaceState so
- * loading a pack does not spam browser history; the history change still fires a
- * GA page_view that captures the new path + title. Source wins over pack when
- * both are given (the more specific intent). No-op when the URL already matches
- * (e.g. a deep-link entry that already carries the param).
- * @param {string} lane
- * @param {{packId?: string, sourceId?: string, feedId?: string, eventId?: string, focus?: object}} [entity]
- */
-export function writeEntityParam(lane, { packId = '', sourceId = '', feedId = '', eventId = '', focus = null } = {}) {
-  if (typeof window === 'undefined') return;
-  const target = lanePath(lane);
-  const pack = String(packId || '').trim();
-  const source = String(sourceId || '').trim();
-  const feed = String(feedId || '').trim();
-  const event = String(eventId || '').trim();
-  const params = new URLSearchParams();
-  if (source) params.set('source', source);
-  else if (feed) params.set('feed', feed);
-  else if (pack) params.set('pack', pack);
-  if (event) params.set('event_id', event);
-  const encodedFocus = encodeFocusQueryParam(focus);
-  if (encodedFocus) params.set('focus', encodedFocus);
-  const qs = params.toString();
-  const nextSearch = qs ? `?${qs}` : '';
-  const currentPath = (window.location.pathname || '/').replace(/\/+$/, '') || '/';
-  if (currentPath === target && (window.location.search || '') === nextSearch) return;
-  window.history.replaceState({ lane }, '', target + nextSearch + (window.location.hash || ''));
-}
-
 function bytesToBase64(bytes) {
   let binary = '';
   for (const byte of bytes) {

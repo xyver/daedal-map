@@ -999,33 +999,6 @@ export const TrackModel = {
   },
 
   /**
-   * Update the current position marker on a track (for animation).
-   * @param {number} longitude
-   * @param {number} latitude
-   * @param {string} category - Storm category for color
-   */
-  updatePosition(longitude, latitude, category) {
-    if (!MapAdapter?.map) return;
-
-    const map = MapAdapter.map;
-    const posSource = map.getSource(CONFIG.layers.hurricaneSource + '-current');
-
-    if (posSource) {
-      posSource.setData({
-        type: 'FeatureCollection',
-        features: [{
-          type: 'Feature',
-          geometry: {
-            type: 'Point',
-            coordinates: [longitude, latitude]
-          },
-          properties: { category }
-        }]
-      });
-    }
-  },
-
-  /**
    * Update track data (for time-based filtering).
    * @param {Object} geojson - Filtered GeoJSON FeatureCollection
    */
@@ -1206,14 +1179,6 @@ export const TrackModel = {
    */
   isActive() {
     return this.activeTrackId !== null || this.clickHandler !== null;
-  },
-
-  /**
-   * Get the currently active track ID.
-   * @returns {string|null}
-   */
-  getActiveTrackId() {
-    return this.activeTrackId;
   },
 
   /**

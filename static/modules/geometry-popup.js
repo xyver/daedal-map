@@ -338,15 +338,6 @@ export const GeometryPopup = {
     return true;
   },
 
-  removePins() {
-    const map = MapAdapter?.map;
-    if (!map) return;
-    for (const layerId of [PIN_HIT_LAYER_ID, PIN_LAYER_ID]) {
-      if (map.getLayer(layerId)) map.removeLayer(layerId);
-    }
-    if (map.getSource(PIN_SOURCE_ID)) map.removeSource(PIN_SOURCE_ID);
-  },
-
   show(lngLat, properties = {}) {
     const html = this.build(properties);
     if (!MapAdapter) return;

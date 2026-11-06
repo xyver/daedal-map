@@ -705,14 +705,6 @@ export const PolygonModel = {
     return this.activeTypes.has(eventType);
   },
 
-  /**
-   * Get all currently active event types.
-   * @returns {string[]} Array of active event types
-   */
-  getActiveTypes() {
-    return [...this.activeTypes];
-  },
-
   // Legacy getter for backwards compatibility
   get activeType() {
     return this.activeTypes.size > 0 ? [...this.activeTypes][0] : null;

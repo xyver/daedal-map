@@ -493,11 +493,4 @@ export const GeometryModel = {
     return this.activeTypes.has(geometryType);
   },
 
-  /**
-   * Get all currently active geometry types.
-   * @returns {string[]} Array of active geometry types
-   */
-  getActiveTypes() {
-    return [...this.activeTypes];
-  }
 };

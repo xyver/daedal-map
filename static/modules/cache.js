@@ -184,22 +184,6 @@ export const GeometryCache = {
     }
   },
 
-  /**
-   * Get cached features for a given admin level
-   */
-  getForLevel(level) {
-    const result = [];
-    const now = Date.now();
-
-    for (const [id, entry] of this.features) {
-      if (entry.level === level) {
-        result.push(entry.feature);
-        entry.lastSeen = now;  // Touch on access
-      }
-    }
-    return result;
-  },
-
   getForViewport(level, bbox) {
     const normalized = this._normalizeBbox(bbox);
     const result = [];
@@ -348,18 +332,6 @@ export const GeometryCache = {
     if (inflight.size === 0) {
       this.inFlightByLevel.delete(level);
     }
-  },
-
-  isInFlight(level, bbox) {
-    const normalized = this._normalizeBbox(bbox);
-    const inflight = this.inFlightByLevel.get(level);
-    if (!inflight) return false;
-    for (const [, range] of inflight.entries()) {
-      if (this._contains(range, normalized)) {
-        return true;
-      }
-    }
-    return false;
   },
 
   /**

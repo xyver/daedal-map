@@ -73,9 +73,3 @@ export async function loadPublicPackCatalog({
   }
 }
 
-export async function findPublicPackCatalogEntry(packId, options = {}) {
-  const normalizedPackId = String(packId || '').trim();
-  if (!normalizedPackId) return null;
-  const result = await loadPublicPackCatalog(options);
-  return result.packs.find((pack) => pack && pack.pack_id === normalizedPackId) || null;
-}

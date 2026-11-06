@@ -203,14 +203,3 @@ export async function postMsgpack(url, data, options = {}) {
   });
 }
 
-/**
- * GET request with query params and MessagePack response.
- * @param {string} url - Base URL
- * @param {object} params - Query parameters
- * @returns {Promise<any>} Decoded response data
- */
-export async function getMsgpack(url, params = {}) {
-  const queryString = new URLSearchParams(params).toString();
-  const fullUrl = queryString ? `${url}?${queryString}` : url;
-  return fetchMsgpack(fullUrl);
-}

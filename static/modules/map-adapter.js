@@ -273,7 +273,6 @@ export const MapAdapter = {
     }
 
     // Temporarily disable zoom navigation to prevent loops
-    this.zoomNavigationEnabled = false;
 
     const targetIndex = NavigationManager.path.length - 2;
     console.log(`Navigating up to index ${targetIndex}: ${NavigationManager.path[targetIndex].name}`);
@@ -281,7 +280,6 @@ export const MapAdapter = {
 
     // Re-enable after navigation completes
     setTimeout(() => {
-      this.zoomNavigationEnabled = true;
       this.lastZoom = this.map.getZoom();
     }, 1500);
   },
@@ -308,13 +306,11 @@ export const MapAdapter = {
 
       if (locId) {
         // Temporarily disable zoom navigation
-        this.zoomNavigationEnabled = false;
 
         App?.drillDown(locId, name);
 
         // Re-enable after navigation completes
         setTimeout(() => {
-          this.zoomNavigationEnabled = true;
           this.lastZoom = this.map.getZoom();
         }, 1500);
       }
@@ -1549,25 +1545,6 @@ export const MapAdapter = {
         ${overlapsHtml}
       </div>
     `;
-  },
-
-  /**
-   * Register an address-search provider for the point inspector.
-   *
-   * Provider contract:
-   *   search(query, context) -> [{ label, lat?, lng?, ...providerFields }]
-   *   resolve(candidate) -> { label?, lat, lng } (optional when search results
-   *   already contain coordinates)
-   *
-   * context includes the clicked point and current viewport. Providers should
-   * use them as ranking hints, not as geographic restrictions.
-   */
-  setPointAddressSearchProvider(provider = null) {
-    if (provider !== null && typeof provider?.search !== 'function') {
-      throw new TypeError('Point address search provider must expose search(query).');
-    }
-    this.pointAddressSearchProvider = provider;
-    this.pointAddressSearchResults = [];
   },
 
   getPointAddressSearchContext(lng, lat) {
@@ -3177,17 +3154,6 @@ export const MapAdapter = {
   },
 
   /**
-   * Update the current position marker on a track (for animation).
-   * Delegates to TrackModel.
-   * @param {number} longitude
-   * @param {number} latitude
-   * @param {string} category - Storm category for color
-   */
-  updateTrackPosition(longitude, latitude, category) {
-    TrackModel.updatePosition(longitude, latitude, category);
-  },
-
-  /**
    * Clear hurricane track layers.
    * Delegates to TrackModel.
    */
@@ -3211,15 +3177,6 @@ export const MapAdapter = {
   loadEventLayer(geojson, eventType = 'earthquake', options = {}) {
     // Delegate to PointRadiusModel for point-based events
     PointRadiusModel.render(geojson, eventType, options);
-  },
-
-  /**
-   * Update event layer data (for time-based filtering).
-   * Delegates to PointRadiusModel.
-   * @param {Object} geojson - Filtered GeoJSON FeatureCollection
-   */
-  updateEventLayer(geojson) {
-    PointRadiusModel.update(geojson);
   },
 
   /**

@@ -12,7 +12,6 @@
 
 // Shared camera defaults for focus moves.
 export const FOCUS_DURATION_MS = 1000;
-export const FOCUS_PADDING = 50;
 
 export function parseTrackCoords(value) {
   if (!value) return [];

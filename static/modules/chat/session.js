@@ -66,13 +66,6 @@ export function saveChatState() {
 }
 
 /**
- * Browser-persistent chat UI restore is intentionally disabled.
- */
-export function restoreChatState() {
-  return null;
-}
-
-/**
  * Clear all persisted chat UI state.
  */
 export function clearChatStorage() {

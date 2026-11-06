@@ -35,7 +35,6 @@ export class OrderPanel {
     this.addMessage = config.addMessage || (() => {});
 
     this.currentOrder = null;
-    this.activeTab = 'order';
   }
 
   /**
@@ -84,7 +83,6 @@ export class OrderPanel {
    * @param {string} tab - 'order' or 'loaded'
    */
   switchTab(tab) {
-    this.activeTab = tab;
     const { orderTabBtn, loadedTabBtn, orderTabContent, loadedTabContent } = this.elements;
 
     if (tab === 'order') {

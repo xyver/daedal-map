@@ -226,14 +226,6 @@ export function setOpsEffectiveFeeds(feeds = []) {
   window.TickerController?.refreshVisibility?.();
 }
 
-export function hasExplicitOpsFeedSelection() {
-  if (opsEffectiveFeeds.length > 0) {
-    return true;
-  }
-  const profile = getCurrentProfile();
-  return Array.isArray(profile?.ops_feeds) && profile.ops_feeds.length > 0;
-}
-
 function getAccountOpsFeedSelection(profile = getCurrentProfile()) {
   return normalizeFeedNames(
     Array.isArray(profile?.ops_feeds) ? profile.ops_feeds : []
@@ -326,16 +318,6 @@ export function isOpsFeedAllowed(feedId) {
   if (!overlayIds.length) return false;
   const allowedOverlayIds = getAllowedOpsOverlayIds();
   return overlayIds.some((overlayId) => allowedOverlayIds.has(overlayId));
-}
-
-export function getAllOpsManagedOverlayIds() {
-  const overlayIds = new Set();
-  for (const ids of Object.values(OPS_FEED_TO_OVERLAY_IDS)) {
-    for (const overlayId of ids || []) {
-      overlayIds.add(overlayId);
-    }
-  }
-  return Array.from(overlayIds);
 }
 
 export function resolveOverlayIdFromSourceId(sourceId) {
@@ -1968,10 +1950,6 @@ export const OverlaySelector = {
     return !hadOverlay;
   },
 
-  promoteOverlay(overlayId, mode = this.currentLaneMode) {
-    return this.showOverlay(overlayId, mode);
-  },
-
   applyAccountOverlayPolicy(mode = this.currentLaneMode) {
     accountOverlayPolicyEnabled = true;
     const normalizedMode = String(mode || this.currentLaneMode || 'explore').trim().toLowerCase() || 'explore';
@@ -1983,17 +1961,6 @@ export const OverlaySelector = {
     }
     this._rememberCurrentLaneState();
     this.refreshVisibility();
-  },
-
-  /**
-   * Remove a listener.
-   * @param {Function} callback
-   */
-  removeListener(callback) {
-    const index = this.listeners.indexOf(callback);
-    if (index >= 0) {
-      this.listeners.splice(index, 1);
-    }
   },
 
   /**
@@ -2100,41 +2067,6 @@ export const OverlaySelector = {
     return false;
   },
 
-  /**
-   * Clear current-session lane state and reset to defaults.
-   * Called by New Chat button.
-   */
-  clearState() {
-    this.laneOverlayStates.clear();
-    laneShownAdjustments.clear();
-
-    // Clear current state
-    const previousOverlays = Array.from(this.activeOverlays);
-    this.activeOverlays.clear();
-
-    // Reset to defaults
-    this.applyLaneDefaults(this.currentLaneMode);
-
-    // Rebuild UI to reflect reset state
-    if (this.list) {
-      this._buildUI();
-      this._setupEvents();
-    }
-
-    // Notify listeners of changes
-    for (const id of previousOverlays) {
-      if (!this.activeOverlays.has(id)) {
-        this._notifyListeners(id, false);
-      }
-    }
-    for (const id of this.activeOverlays) {
-      if (!previousOverlays.includes(id)) {
-        this._notifyListeners(id, true);
-      }
-    }
-
-    console.log('OverlaySelector: State cleared, reset to defaults');
-  }
 };
 
 // Expose globally for ViewportLoader to check active overlays

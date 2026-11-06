@@ -326,18 +326,6 @@ export function releaseTimeSliderScale(TimeSlider, session, hooks = {}) {
 }
 
 /**
- * Whether any focused animation session (EventAnimator or TrackAnimator) is
- * currently active. Single gate replacing separate isActive checks.
- *
- * @param {Object} EventAnimator
- * @param {Object} TrackAnimator
- * @returns {boolean}
- */
-export function isFocusAnimationActive(EventAnimator, TrackAnimator) {
-  return Boolean(EventAnimator?.getIsActive?.()) || Boolean(TrackAnimator?.isActive);
-}
-
-/**
  * Route a TimeSlider time change to whichever focused animation session is
  * active, if any.
  *
@@ -377,16 +365,6 @@ export function createCircleFeature(centerLon, centerLat, radiusKm, steps = 64) 
     properties: {},
     geometry: { type: 'Polygon', coordinates: [coords] }
   };
-}
-
-export function collectGeometryCoords(geom) {
-  const coords = [];
-  if (!geom || !geom.coordinates) return coords;
-  if (geom.type === 'Polygon') coords.push(...geom.coordinates[0]);
-  if (geom.type === 'MultiPolygon') {
-    for (const poly of geom.coordinates) coords.push(...poly[0]);
-  }
-  return coords;
 }
 
 export function computeGeometryCenter(geometry) {

@@ -150,14 +150,6 @@ export function createLivePointOverlay(config) {
       return true;
     },
 
-    clearOpsTimelineFrame() {
-      this.opsTimelineLocked = false;
-      if (this.currentData) {
-        this.lastData = this.currentData;
-        void this._render(this.currentData);
-      }
-    },
-
     async _render(fc) {
       const map = this.MapAdapter?.map;
       if (!map) return;

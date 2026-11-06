@@ -443,7 +443,6 @@ export const EventAnimator = {
     this._tornadoAllFeatures = [];
     this._tornadoSortedEvents = [];
     this._tornadoDrawProgress = {};
-    this._tornadoConnectionProgress = {};
     this._tornadoActiveIndex = 0;
     this._stopTornadoAnimation();
   },
@@ -681,7 +680,6 @@ export const EventAnimator = {
     // Store source time for radial calculations
     this._radialSourceTime = sourceTime;
     this._radialPropagationDurationMs = propagationDurationMs;
-    this._radialHoldDurationMs = holdDurationMs;
     // Store the evidence-backed maximum wave radius for rendering/diagnostics.
     this._radialMaxDistance = maxDistanceKm;
 
@@ -2788,45 +2786,6 @@ export const EventAnimator = {
     }
 
     return result;
-  },
-
-  /**
-   * Interpolate position along track based on progress.
-   * @private
-   */
-  _interpolateTrackPosition(coordinates, progress) {
-    if (!coordinates || coordinates.length < 2) return coordinates?.[0] || [0, 0];
-    if (progress <= 0) return coordinates[0];
-    if (progress >= 1) return coordinates[coordinates.length - 1];
-
-    // Calculate total length
-    let totalLength = 0;
-    const segmentLengths = [];
-    for (let i = 1; i < coordinates.length; i++) {
-      const dx = coordinates[i][0] - coordinates[i-1][0];
-      const dy = coordinates[i][1] - coordinates[i-1][1];
-      const len = Math.sqrt(dx * dx + dy * dy);
-      segmentLengths.push(len);
-      totalLength += len;
-    }
-
-    // Find position at target length
-    const targetLength = totalLength * progress;
-    let accumulatedLength = 0;
-
-    for (let i = 0; i < segmentLengths.length; i++) {
-      const segLen = segmentLengths[i];
-      if (accumulatedLength + segLen >= targetLength) {
-        const remaining = targetLength - accumulatedLength;
-        const t = remaining / segLen;
-        const interpX = coordinates[i][0] + (coordinates[i+1][0] - coordinates[i][0]) * t;
-        const interpY = coordinates[i][1] + (coordinates[i+1][1] - coordinates[i][1]) * t;
-        return [interpX, interpY];
-      }
-      accumulatedLength += segLen;
-    }
-
-    return coordinates[coordinates.length - 1];
   },
 
   /**

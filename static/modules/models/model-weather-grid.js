@@ -580,20 +580,6 @@ export const WeatherGridModel = {
   },
 
   /**
-   * Render at timestamp for ALL active overlays.
-   * Called by TimeSlider during animation.
-   * @param {number} timestamp - Milliseconds since epoch
-   */
-  renderAllAtTimestamp(timestamp) {
-    for (const overlayId of Object.keys(this.instances)) {
-      const instance = this.instances[overlayId];
-      if (instance?.isInitialized && instance.data) {
-        instance.renderAtTimestamp(timestamp);
-      }
-    }
-  },
-
-  /**
    * Hide and remove a specific overlay.
    * @param {string} overlayId - Overlay ID
    */
@@ -603,15 +589,6 @@ export const WeatherGridModel = {
       instance.cleanup();
       delete this.instances[overlayId];
       console.log(`WeatherGridModel: Hidden ${overlayId}`);
-    }
-  },
-
-  /**
-   * Hide and remove all overlays.
-   */
-  hideAll() {
-    for (const overlayId of Object.keys(this.instances)) {
-      this.hide(overlayId);
     }
   },
 

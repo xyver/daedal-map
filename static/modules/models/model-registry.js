@@ -129,15 +129,6 @@ export const ModelRegistry = {
   },
 
   /**
-   * Get model ID for a given event type
-   * @param {string} eventType - Event type (e.g., 'earthquake')
-   * @returns {string|null} Model ID or null
-   */
-  getModelIdForType(eventType) {
-    return TYPE_TO_MODEL[eventType] || null;
-  },
-
-  /**
    * Get model for a given event type
    * @param {string} eventType - Event type
    * @returns {Object|null} Model object or null
@@ -166,15 +157,6 @@ export const ModelRegistry = {
    */
   getModel(modelId) {
     return models[modelId] || null;
-  },
-
-  /**
-   * Check if an event type is supported
-   * @param {string} eventType - Event type
-   * @returns {boolean}
-   */
-  isSupported(eventType) {
-    return eventType in TYPE_TO_MODEL;
   },
 
   /**
@@ -259,43 +241,4 @@ export const ModelRegistry = {
     return false;
   },
 
-  /**
-   * Clear all active model layers
-   */
-  clearActive() {
-    for (const model of Object.values(models)) {
-      if (model && model.clear) {
-        model.clear();
-      }
-    }
-  },
-
-  /**
-   * Get currently active model (one with activeType set)
-   * @returns {Object|null} Active model or null
-   */
-  getActiveModel() {
-    for (const model of Object.values(models)) {
-      if (model && (model.activeType || model.activeTrackId)) {
-        return model;
-      }
-    }
-    return null;
-  },
-
-  /**
-   * List all registered event types
-   * @returns {string[]} Array of event types
-   */
-  getEventTypes() {
-    return Object.keys(TYPE_TO_MODEL);
-  },
-
-  /**
-   * List all model IDs
-   * @returns {string[]} Array of model IDs
-   */
-  getModelIds() {
-    return Object.keys(models);
-  }
 };

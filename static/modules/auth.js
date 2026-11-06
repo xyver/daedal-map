@@ -712,31 +712,6 @@ export function isAuthBootPending() {
   return authBootPending;
 }
 
-export async function waitForAuthBoot(timeoutMs = 2500) {
-  if (authBootSettled || !authBootPending) {
-    return currentSession;
-  }
-  return await new Promise((resolve) => {
-    let timer = null;
-    const done = (session) => {
-      if (timer != null) {
-        window.clearTimeout(timer);
-      }
-      resolve(session);
-    };
-    authBootWaiters.push(done);
-    if (timeoutMs > 0) {
-      timer = window.setTimeout(() => {
-        const index = authBootWaiters.indexOf(done);
-        if (index >= 0) {
-          authBootWaiters.splice(index, 1);
-        }
-        resolve(currentSession);
-      }, timeoutMs);
-    }
-  });
-}
-
 export function getCurrentUser() {
   return currentSession?.user || null;
 }
@@ -784,14 +759,6 @@ export async function refreshRuntimeSession({ forceSessionRefresh = false, force
   return await runtimeSessionRefreshPromise;
 }
 
-export async function ensureRuntimeAccessToken() {
-  if (currentSession?.access_token) {
-    return currentSession.access_token;
-  }
-  const session = await refreshRuntimeSession();
-  return session?.access_token || null;
-}
-
 export function getStorageNamespace() {
   const user = getCurrentUser();
   return user?.id ? `user:${user.id}` : 'guest';
@@ -803,10 +770,6 @@ export function getSessionMaxAgeMs() {
 
 export function getCurrentProfile() {
   return currentProfile;
-}
-
-export function getSupabaseClient() {
-  return authClient;
 }
 
 export function getSiteBaseUrl() {

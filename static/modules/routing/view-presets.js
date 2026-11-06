@@ -49,9 +49,3 @@ export function resolveRouteViewPreset(lane, viewId) {
   };
 }
 
-export function listRouteViewPresets(lane) {
-  const normalizedLane = String(lane || '').trim().toLowerCase();
-  return Object.keys(VIEW_PRESETS[normalizedLane] || {}).map((viewId) =>
-    resolveRouteViewPreset(normalizedLane, viewId)
-  ).filter(Boolean);
-}

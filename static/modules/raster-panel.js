@@ -98,14 +98,6 @@ export const RasterPanel = {
     SceneRasterModel.show();
   },
 
-  getActivePeriod() {
-    return _activePeriod;
-  },
-
-  getActiveSourceId() {
-    return _activeSourceId || SceneRasterModel.sourceId || null;
-  },
-
   getState() {
     const panel = document.getElementById(PANEL_ID);
     return {

@@ -53,6 +53,3 @@ export async function writeAccountContextCache(context) {
   return value;
 }
 
-export async function removeAccountContextCache(userId) {
-  await removeSharedCache(getAccountContextCacheKey(userId));
-}

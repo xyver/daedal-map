@@ -165,14 +165,3 @@ export async function cancelOrder(queueId, sessionId) {
   });
 }
 
-/**
- * Clear a session on the backend (fire and forget).
- * @param {string} sessionId - Session ID to clear
- */
-export async function clearBackendSession(sessionId) {
-  try {
-    await postMsgpack('/api/session/clear', { sessionId });
-  } catch (e) {
-    console.log('[Session] Backend clear skipped:', e.message);
-  }
-}

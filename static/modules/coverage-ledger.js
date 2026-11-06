@@ -601,29 +601,6 @@ class CoverageLedger {
     this._inFlight.delete(token);
   }
 
-  timeUnion(sources) {
-    const list = Array.isArray(sources) ? sources : [sources];
-    let min = null;
-    let max = null;
-    for (const source of list) {
-      for (const claim of this._held.get(source) || []) {
-        if (claim.time.kind === 'range') {
-          min = min === null ? claim.time.min : Math.min(min, claim.time.min);
-          max = max === null ? claim.time.max : Math.max(max, claim.time.max);
-        } else if (claim.time.kind === 'years') {
-          for (const y of claim.time.years) {
-            const { start, end } = yearRangeMs(y);
-            min = min === null ? start : Math.min(min, start);
-            max = max === null ? end : Math.max(max, end);
-          }
-        }
-        // 'all' kind claims have no numeric bound to contribute; skipped.
-      }
-    }
-    if (min === null || max === null) return null;
-    return { min, max };
-  }
-
   // Sorted union of: Jan-1 timestamps for every year held as an explicit
   // 'years' claim, PLUS stamps held directly as an explicit 'stamps' claim
   // (v1.1 addendum -- closes the L1 gap for raster frame timelines).

@@ -233,23 +233,10 @@ export const MetricDisplayRegistry = {
     this.selectedByLane[normalizedLane] = mostRecent.display_id;
   },
 
-  findDisplay(lane, displayId) {
-    const normalizedLane = normalizeLane(lane);
-    const laneDisplays = this.displaysByLane[normalizedLane] || [];
-    return laneDisplays.find((entry) => entry.display_id === displayId) || null;
-  },
-
   clearLane(lane) {
     const normalizedLane = normalizeLane(lane);
     this.displaysByLane[normalizedLane] = [];
     this.selectedByLane[normalizedLane] = null;
-  },
-
-  clearAll() {
-    for (const lane of LANES) {
-      this.displaysByLane[lane] = [];
-      this.selectedByLane[lane] = null;
-    }
   },
 
   getLaneDisplays(lane) {

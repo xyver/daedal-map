@@ -13,7 +13,7 @@ import { ViewportLoader, setDependencies as setViewportDeps } from './viewport-l
 import { MapAdapter, setDependencies as setMapDeps } from './map-adapter.js';
 import { NavigationManager, setDependencies as setNavDeps } from './navigation.js';
 import { PopupBuilder, setDependencies as setPopupDeps } from './popup-builder.js';
-import { ChatManager, OrderManager, setDependencies as setChatDeps } from './chat-panel.js';
+import { ChatManager, setDependencies as setChatDeps } from './chat-panel.js';
 import { TimeSlider, setDependencies as setTimeDeps } from './time-slider.js';
 import { ChoroplethManager, setDependencies as setChoroDeps } from './choropleth.js';
 import { ResizeManager, SidebarResizer } from './sidebar.js';
@@ -185,19 +185,6 @@ export const App = {
   startupComplete: false,
   pendingReadyCallbacks: [],
 
-  isStartupComplete() {
-    return this.startupComplete === true;
-  },
-
-  runAfterStartup(callback) {
-    if (typeof callback !== 'function') return;
-    if (this.startupComplete) {
-      callback();
-      return;
-    }
-    this.pendingReadyCallbacks.push(callback);
-  },
-
   markStartupComplete() {
     this.startupComplete = true;
     const callbacks = Array.isArray(this.pendingReadyCallbacks)
@@ -236,76 +223,6 @@ export const App = {
           }
         }))
       }
-    };
-  },
-
-  /**
-   * Merge new multi-year data into existing data (same source).
-   * Combines geojson features, year_data, and expands year_range.
-   */
-  mergeMultiYearData(existing, incoming) {
-    if (!existing || !incoming) return incoming;
-
-    // Merge GeoJSON features (by loc_id to avoid duplicates)
-    const existingLocIds = new Set(
-      existing.geojson?.features?.map(f => f.properties?.loc_id || f.id) || []
-    );
-    const newFeatures = incoming.geojson?.features?.filter(
-      f => !existingLocIds.has(f.properties?.loc_id || f.id)
-    ) || [];
-    const mergedFeatures = [
-      ...(existing.geojson?.features || []),
-      ...newFeatures
-    ];
-
-    // Merge year_data: {year: {loc_id: {metric: value}}}
-    const mergedYearData = { ...(existing.year_data || {}) };
-    for (const [year, locData] of Object.entries(incoming.year_data || {})) {
-      if (!mergedYearData[year]) {
-        mergedYearData[year] = {};
-      }
-      for (const [locId, metrics] of Object.entries(locData)) {
-        if (!mergedYearData[year][locId]) {
-          mergedYearData[year][locId] = {};
-        }
-        Object.assign(mergedYearData[year][locId], metrics);
-      }
-    }
-
-    // Expand year_range
-    const mergedYearRange = {
-      min: Math.min(existing.year_range?.min || Infinity, incoming.year_range?.min || Infinity),
-      max: Math.max(existing.year_range?.max || -Infinity, incoming.year_range?.max || -Infinity),
-      available_years: [
-        ...new Set([
-          ...(existing.year_range?.available_years || []),
-          ...(incoming.year_range?.available_years || [])
-        ])
-      ].sort((a, b) => a - b)
-    };
-
-    // Merge available_metrics
-    const mergedMetrics = [
-      ...new Set([
-        ...(existing.available_metrics || []),
-        ...(incoming.available_metrics || [])
-      ])
-    ];
-
-    // Merge metric_year_ranges
-    const mergedMetricYearRanges = {
-      ...(existing.metric_year_ranges || {}),
-      ...(incoming.metric_year_ranges || {})
-    };
-
-    return {
-      ...incoming,
-      geojson: { type: 'FeatureCollection', features: mergedFeatures },
-      year_data: mergedYearData,
-      year_range: mergedYearRange,
-      available_metrics: mergedMetrics,
-      metric_year_ranges: mergedMetricYearRanges,
-      count: mergedFeatures.length
     };
   },
 
@@ -891,7 +808,6 @@ export const App = {
         OverlayController?.setOpsSnapshotPayloads?.(displayPayloads, options);
       }
     });
-    OrderManager.init();
     ResizeManager.init();
     SidebarResizer.init();
     TutorialMode.init();
@@ -1249,39 +1165,8 @@ export const App = {
     this.ensureMapView('view-ops-watch', { canvasMode: 'ops' });
   },
 
-  listMapViews() {
-    return Array.from(this.mapViews.values()).map((view) => ({
-      id: view.id,
-      state: cloneSerializable(view.state)
-    }));
-  },
-
   getLaneMapBinding(lane) {
     return this.laneMapBindings[normalizeChatMapLane(lane)] || this.laneMapBindings.explore;
-  },
-
-  bindLaneToMapView(lane, viewId, options = {}) {
-    const normalizedLane = normalizeChatMapLane(lane);
-    const resolvedViewId = String(viewId || '').trim();
-    if (!resolvedViewId) return null;
-    this.ensureMapView(resolvedViewId, {
-      canvasMode: normalizedLane === 'ops' ? 'ops' : 'explore'
-    });
-    this.laneMapBindings[normalizedLane] = resolvedViewId;
-    if (options.activate && ChatManager?.mode === normalizedLane) {
-      this.activateLaneMapView(normalizedLane, { force: true });
-    }
-    return resolvedViewId;
-  },
-
-  configureLaneMapBindings(bindings = {}, options = {}) {
-    for (const lane of CHAT_MAP_LANES) {
-      if (!bindings[lane]) continue;
-      this.bindLaneToMapView(lane, bindings[lane], { activate: false });
-    }
-    if (options.activateCurrent !== false && ChatManager?.mode) {
-      this.activateLaneMapView(ChatManager.mode, { force: true });
-    }
   },
 
   captureCurrentMapViewState() {
@@ -2330,16 +2215,6 @@ export const App = {
     }
   },
 
-  getPublicPackCatalog() {
-    return Array.isArray(this.publicPackCatalog) ? this.publicPackCatalog : [];
-  },
-
-  getPublicPackCatalogEntry(packId) {
-    const normalizedPackId = String(packId || '').trim();
-    if (!normalizedPackId) return null;
-    return this.getPublicPackCatalog().find((pack) => pack && pack.pack_id === normalizedPackId) || null;
-  },
-
   setupMobileExperienceNotice() {
     const noticeEl = document.getElementById('mobileMapNotice');
     if (!noticeEl) return;
@@ -2432,27 +2307,6 @@ export const App = {
           localStorage.setItem('countymap_satellite_enabled', e.target.checked ? 'true' : 'false');
         } catch (err) {}
       });
-    }
-  },
-
-  /**
-   * Clear map view settings (called by New Chat)
-   */
-  clearMapViewSettings() {
-    try {
-      localStorage.removeItem('countymap_globe_enabled');
-      localStorage.removeItem('countymap_satellite_enabled');
-    } catch (e) {}
-    // Reset checkboxes
-    const globeCheckbox = document.getElementById('globeCheckbox');
-    const satCheckbox = document.getElementById('satCheckbox');
-    if (globeCheckbox) {
-      globeCheckbox.checked = false;
-      MapAdapter.toggleGlobe(false);
-    }
-    if (satCheckbox) {
-      satCheckbox.checked = false;
-      MapAdapter.toggleSatellite(false);
     }
   },
 
@@ -2579,26 +2433,6 @@ export const App = {
   },
 
   /**
-   * Handle single click on a feature - fly to location
-   */
-  handleFeatureClick(feature, lngLat) {
-    const properties = feature.properties;
-
-    // Get coordinates for fly-to
-    let coords = null;
-    if (properties.coordinates) {
-      try {
-        coords = JSON.parse(properties.coordinates);
-      } catch (e) {}
-    }
-
-    if (coords && coords.length === 2) {
-      const zoom = NavigationManager.getZoomForLevel() + 1;
-      MapAdapter.flyTo(coords, zoom);
-    }
-  },
-
-  /**
    * Handle double-click drill-down
    */
   async handleFeatureDrillDown(feature) {
@@ -2716,23 +2550,6 @@ export const App = {
   displayMapPayload(payload, options = {}) {
     if (!payload || typeof payload !== 'object') return;
     this.renderStandardDataPayload(payload, options);
-  },
-
-  clearOpsDirectDisplayState(options = {}) {
-    const resetMetrics = options.resetMetrics !== false;
-    MapAdapter.clearHurricaneLayer?.();
-    MapAdapter.clearHurricaneTrack?.();
-    MapAdapter.clearEventLayer?.();
-    MapAdapter.clearNavigationLayer?.();
-    MapAdapter.clearDisplayLayers?.();
-    this.clearDisplayInteractions?.();
-    if (resetMetrics) {
-      TimeSlider.reset?.();
-      ChoroplethManager.reset?.();
-      this.currentData = null;
-      this.activeMetricOrderContext = null;
-      this.clearMetricPrefetch?.();
-    }
   },
 
   renderStandardDataPayload(data, options = {}) {
@@ -3431,7 +3248,7 @@ export const App = {
     ChatManager.addMessage(`Selected: ${displayName}. What data would you like to see for this location?`, 'assistant');
 
     // Update order panel to show just this location
-    OrderManager.setNavigationLocations([location]);
+    ChatManager.setNavigationLocations([location]);
 
     // Clear the navigation layer and show just the selected location
     MapAdapter.clearNavigationLayer();

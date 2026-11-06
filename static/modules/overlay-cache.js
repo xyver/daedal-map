@@ -357,18 +357,6 @@ export const CLIMATE_VARIABLES = [
   'solar_radiation', 'soil_temp_c', 'soil_moisture'
 ];
 
-export const CLIMATE_OVERLAY_MAP = {
-  'temperature': 'temp_c',
-  'humidity': 'humidity',
-  'snow-depth': 'snow_depth_m',
-  'precipitation': 'precipitation_mm',
-  'cloud-cover': 'cloud_cover_pct',
-  'pressure': 'pressure_hpa',
-  'solar-radiation': 'solar_radiation',
-  'soil-temp': 'soil_temp_c',
-  'soil-moisture': 'soil_moisture'
-};
-
 export const VARIABLE_OVERLAY_MAP = {
   'temp_c': 'temperature',
   'humidity': 'humidity',

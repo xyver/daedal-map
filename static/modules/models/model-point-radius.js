@@ -2705,7 +2705,6 @@ export const PointRadiusModel = {
     }
     if (eventType === 'tornado') {
       this._clearTornadoTrack();
-      this._inTrackMode = false;
       this._hideTrackExitControl();
     }
   },
@@ -2909,20 +2908,6 @@ export const PointRadiusModel = {
     }
   },
 
-  _notifyVolcanoHistory(features, volcanoName, lat, lon, radiusKm = 20) {
-    console.log(`PointRadiusModel: Found ${features.length} historical eruptions near ${volcanoName}`);
-
-    if (this.volcanoHistoryCallback) {
-      this.volcanoHistoryCallback({
-        features,
-        volcanoName,
-        volcanoLat: lat,
-        volcanoLon: lon,
-        radiusKm
-      });
-    }
-  },
-
   /**
    * Register callback for volcano-triggered earthquakes.
    * @param {Function} callback - Callback function
@@ -2940,7 +2925,6 @@ export const PointRadiusModel = {
   },
 
   onVolcanoHistory(callback) {
-    this.volcanoHistoryCallback = callback;
   },
 
   onRelatedChain(callback) {
@@ -3213,7 +3197,6 @@ export const PointRadiusModel = {
 
     // Show exit control
     this._showTrackExitControl();
-    this._inTrackMode = true;
 
     console.log(`PointRadiusModel: Displaying tornado track for ${data.event_id}`);
   },
@@ -3287,7 +3270,6 @@ export const PointRadiusModel = {
   exitTrackMode() {
     this._clearTornadoTrack();
     this._hideTrackExitControl();
-    this._inTrackMode = false;
     MapAdapter?.hidePopup?.();
     MapAdapter.popupLocked = false;
     console.log('PointRadiusModel: Exited track mode');
@@ -3978,24 +3960,6 @@ export const PointRadiusModel = {
   },
 
   /**
-   * Get events in a sequence.
-   * @param {string} sequenceId - Sequence ID
-   * @param {string} eventType - Event type (defaults to 'earthquake' since sequences are earthquake-specific)
-   * @returns {Array} Array of features in the sequence
-   */
-  getSequenceEvents(sequenceId, eventType = 'earthquake') {
-    if (!MapAdapter?.map) return [];
-
-    const sourceId = this._layerId('source', eventType);
-    const source = MapAdapter.map.getSource(sourceId);
-    if (!source || !source._data) return [];
-
-    return source._data.features.filter(f =>
-      f.properties.sequence_id === sequenceId
-    );
-  },
-
-  /**
    * Collect [lon, lat] pairs from sequence features (start point plus
    * optional end point) for shared bounds union.
    * @private
@@ -4394,110 +4358,11 @@ export const PointRadiusModel = {
   },
 
   /**
-   * Build simplified hover preview HTML.
-   * Shows just essential info - click for full popup.
-   * @param {Object} props - Feature properties
-   * @param {string} eventType - Event type
-   * @returns {string} HTML string
-   */
-  buildHoverPreview(props, eventType) {
-    let title = '';
-    let subtitle = '';
-    let stat = '';
-
-    switch (eventType) {
-      case 'earthquake':
-        const mag = props.magnitude?.toFixed(1) || 'N/A';
-        title = `M${mag} Earthquake`;
-        subtitle = props.place || '';
-        if (props.depth_km != null) {
-          stat = `Depth: ${props.depth_km.toFixed(1)} km`;
-        }
-        break;
-
-      case 'volcano':
-        title = props.volcano_name || 'Volcanic Eruption';
-        stat = props.VEI != null ? `VEI ${props.VEI}` : '';
-        subtitle = props.year ? (props.year < 0 ? `${Math.abs(props.year)} BCE` : `${props.year}`) : '';
-        break;
-
-      case 'tsunami':
-        if (props.is_source || props._isSource) {
-          title = 'Tsunami Source';
-          stat = props.eq_magnitude ? `M${props.eq_magnitude.toFixed(1)}` : '';
-        } else {
-          title = 'Coastal Runup';
-          stat = props.water_height_m != null ? `${props.water_height_m.toFixed(1)}m` : '';
-        }
-        subtitle = props.cause || '';
-        break;
-
-      case 'wildfire':
-        title = 'Wildfire';
-        if (props.area_km2 != null) {
-          stat = `${props.area_km2.toLocaleString(undefined, {maximumFractionDigits: 0})} km2`;
-        }
-        if (props.timestamp) {
-          subtitle = new Date(props.timestamp).toLocaleDateString();
-        }
-        break;
-
-      case 'flood':
-        title = props.event_name || 'Flood Event';
-        subtitle = props.country || '';
-        if (props.duration_days != null) {
-          stat = `${props.duration_days} days`;
-        }
-        break;
-
-      case 'tornado':
-        const scale = props.tornado_scale || 'Unknown';
-        title = `${scale} Tornado`;
-        if (props.timestamp) {
-          subtitle = new Date(props.timestamp).toLocaleDateString();
-        }
-        if (props.path_length_miles != null) {
-          stat = `${props.path_length_miles.toFixed(1)} mi path`;
-        }
-        break;
-
-      case 'landslide':
-        title = props.event_name || 'Landslide';
-        if (props.timestamp) {
-          subtitle = new Date(props.timestamp).toLocaleDateString();
-        }
-        if (props.deaths != null && props.deaths > 0) {
-          stat = `${props.deaths} deaths`;
-        }
-        break;
-
-      default:
-        title = `${eventType} Event`;
-        if (props.event_id) subtitle = props.event_id;
-    }
-
-    let html = `<strong>${title}</strong>`;
-    if (subtitle) html += `<br><span style="color:#666">${subtitle}</span>`;
-    if (stat) html += `<br>${stat}`;
-    html += `<br><span style="color:#0f4c75;font-size:11px">Click for details</span>`;
-
-    return html;
-  },
-
-  /**
    * Check if this model is currently active.
    * @returns {boolean}
    */
   isActive() {
     return this.activeType !== null;
-  },
-
-  /**
-   * Get the currently active event type.
-   * @returns {string|null}
-   */
-  getActiveType() {
-    return this.activeType;
   },
 
   /**

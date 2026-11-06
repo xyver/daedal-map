@@ -365,15 +365,6 @@ export const ChoroplethModel = {
   },
 
   /**
-   * Look up the year range registered for a specific metric (used by
-   * TimeSlider.setActiveMetric to decide whether to narrow the slider
-   * range or restore the full range).
-   */
-  getMetricRange(metric) {
-    return this.metricYearRanges?.[metric] || null;
-  },
-
-  /**
    * Re-render for a metric switch. TimeSlider.setActiveMetric already set
    * this.metricKey (via the TimeSlider.metricKey setter) and adjusted its
    * own range/DOM before calling this -- this only reinitializes the

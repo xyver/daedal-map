@@ -34,8 +34,7 @@ import {
   seedEmptyConversation as seedEmptyConversationImpl,
   switchChatMode as switchChatModeImpl,
   syncSidebarToggleVisibility as syncSidebarToggleVisibilityImpl,
-  updateComposerState as updateComposerStateImpl,
-  updateSidebarModeLayout as updateSidebarModeLayoutImpl
+  updateComposerState as updateComposerStateImpl
 } from './chat/chat-lane-controller.js';
 import { getInitialLane, setLaneTitle } from './routing/app-route-state.js';
 import {
@@ -70,8 +69,6 @@ import {
   parseDisplayStyleCommand as parseDisplayStyleCommandImpl
 } from './chat/chat-display-commands.js';
 import { MetricDisplayRegistry } from './metric-display-registry.js';
-import { buildExploreWelcomeMessage, buildExploreWelcomeStatusMessage } from './explore/welcome.js';
-import { buildOpsFriendlyWelcomeMessage, buildOpsWelcomeMessage } from './ops/welcome.js';
 import {
   resolveDefaultLoadAction,
   resolveOverlayIdForEntityParams,
@@ -385,14 +382,6 @@ function parseExactEventPackReply(query) {
     }
   }
   return '';
-}
-
-/**
- * Clear all loaded data (on session reset).
- */
-export function clearLoadedDataList() {
-  loadedDataList = [];
-  console.log('[LoadedData] Cleared');
 }
 
 /**
@@ -1284,7 +1273,7 @@ export const ChatManager = {
       });
     }
     this.syncSidebarToggleVisibility();
-    this.updateSidebarModeLayout();
+    this.enforceLaneUiBoundaries();
     this.updateComposerState();
 
     // Setup UI event listeners
@@ -1327,16 +1316,11 @@ export const ChatManager = {
   },
 
   async switchChatMode(mode) {
-    return switchChatModeImpl(this, mode, { App, CHAT_MODES, OverlaySelector });
+    return switchChatModeImpl(this, mode, { App, OverlaySelector, OverlayController });
   },
 
   async seedEmptyConversation(mode = this.mode) {
-    return seedEmptyConversationImpl(this, mode, {
-      buildExploreWelcomeMessage,
-      buildExploreWelcomeStatusMessage,
-      buildOpsFriendlyWelcomeMessage,
-      buildOpsWelcomeMessage
-    });
+    return seedEmptyConversationImpl(this, mode);
   },
 
   async executeDefaultLoadAction(action, options = {}) {
@@ -1956,24 +1940,6 @@ export const ChatManager = {
     return `${base}:${mode}`;
   },
 
-  bindModeToMapView(mode, mapViewId, options = {}) {
-    const normalizedMode = normalizeChatMode(mode);
-    const boundViewId = App?.bindLaneToMapView?.(normalizedMode, mapViewId, {
-      activate: options.activate !== false
-    });
-    if (boundViewId && options.saveState !== false) {
-      this.saveState();
-    }
-    return boundViewId;
-  },
-
-  getModeMapViewBindings() {
-    return CHAT_MODES.reduce((acc, mode) => {
-      acc[mode] = App?.getLaneMapBinding?.(mode) || null;
-      return acc;
-    }, {});
-  },
-
   routeMapResponse(response, options = {}) {
     return routeMapResponseImpl(this, response, options, {
       App,
@@ -1982,7 +1948,7 @@ export const ChatManager = {
   },
 
   applyModeUiState() {
-    return applyModeUiStateImpl(this, { OverlaySelector });
+    return applyModeUiStateImpl(this, { App, OverlaySelector, OverlayController });
   },
 
   updateComposerState() {
@@ -1993,12 +1959,12 @@ export const ChatManager = {
     return syncSidebarToggleVisibilityImpl(this);
   },
 
-  updateSidebarModeLayout() {
-    return updateSidebarModeLayoutImpl(this);
-  },
-
   enforceLaneUiBoundaries() {
     return enforceLaneUiBoundariesImpl(this);
+  },
+
+  setNavigationLocations(locations) {
+    orderPanel.setNavigationLocations(locations);
   },
 
   isOpsRefreshCommand(query) {
@@ -2184,7 +2150,6 @@ export const ChatManager = {
       addMessage: (text, type) => this.addMessage(text, type)
     });
     orderPanel.init();
-    this.updateSidebarModeLayout();
     this.enforceLaneUiBoundaries();
 
     orderTracker = new OrderTrackerClass({
@@ -2472,52 +2437,6 @@ export const ChatManager = {
     if (allowedSurface === this.catalogSurface) return;
     this.catalogSurface = allowedSurface;
     this.saveState();
-  },
-
-  /**
-   * Clear current session and start fresh.
-   */
-  async clearSession() {
-    const oldSessionIds = CHAT_MODES.map(mode => this.getSessionIdForMode(mode));
-    const preservedMode = normalizeChatMode(this.mode);
-
-    // Clear state
-    this.history = [];
-    this.mode = preservedMode;
-    this.modeHistories = { explore: [], ops: [] };
-    this.modeMessagesHtml = { explore: '', ops: '' };
-    this.modeRequestInFlight = { explore: false, ops: false };
-    this.lastDisambiguationOptions = null;
-    if (this.elements.messages) {
-      this.syncAllMessagePanes();
-      this.setActiveMessagePane(preservedMode);
-    }
-
-    // Clear order panel
-    if (orderPanel) orderPanel.clearOrder();
-
-    // Clear map-specific state
-    if (window.OverlaySelector?.clearState) window.OverlaySelector.clearState();
-    if (window.App?.clearMapViewSettings) window.App.clearMapViewSettings();
-    clearLoadedDataList();  // Clear loaded data tracker
-
-    // Reset session
-    this.sessionId = resetSessionId();
-    clearChatStorage();
-
-    // Notify backend (fire and forget)
-    for (const oldSessionId of oldSessionIds) {
-      if (!oldSessionId) continue;
-      try {
-        await postMsgpack('/api/session/clear', { sessionId: oldSessionId });
-      } catch (e) {
-        console.log('[Session] Backend clear skipped:', e.message);
-      }
-    }
-
-    console.log('[Session] Session cleared, new session:', this.sessionId);
-    await this.seedEmptyConversation(this.mode);
-    return this.sessionId;
   },
 
   /**
@@ -3599,16 +3518,4 @@ export const ChatManager = {
 };
 
 // Backward-compatible exports
-export const OrderManager = {
-  init() { /* handled by ChatManager.initOrderPanel() */ },
-  get currentOrder() { return orderPanel?.currentOrder; },
-  set currentOrder(val) { if (orderPanel) orderPanel.currentOrder = val; },
-  setOrder(order, summary) { orderPanel?.setOrder(order, summary); },
-  setNavigationLocations(locs) { orderPanel?.setNavigationLocations(locs); },
-  clearOrder() { orderPanel?.clearOrder(); },
-  removeItem(idx) { orderPanel?.removeItem(idx); },
-  render(summary) { orderPanel?.render(summary); },
-  switchTab(tab) { orderPanel?.switchTab(tab); },
-  renderLoadedTab() { orderPanel?.renderLoadedTab(); }
-};
 
