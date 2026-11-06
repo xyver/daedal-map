@@ -12,7 +12,8 @@
 
 import { fetchMsgpack } from './utils/fetch.js';
 import { MapAdapter } from './map-adapter.js';
-import { getOpsOverlayIdsForFeeds, getShownOverlayIdsForMode } from './overlay-selector.js';
+import { getOpsOverlayIdsForFeeds, getShownOverlayIdsForMode, OverlaySelector } from './overlay-selector.js';
+import { OverlayController } from './overlay-controller.js';
 
 const POLL_INTERVAL_MS = 60_000;
 
@@ -122,7 +123,7 @@ export const TickerController = {
     }
     const lon = parseFloat(el.dataset.lon);
     const lat = parseFloat(el.dataset.lat);
-    const map = MapAdapter?.map;
+    const map = MapAdapter.map;
     if (map && Number.isFinite(lon) && Number.isFinite(lat)) {
       // Located feed: focus the event. Zoom in to a regional view when the
       // user is zoomed way out, but never zoom out below their current zoom.
@@ -233,9 +234,5 @@ export const TickerController = {
     return div.innerHTML;
   }
 };
-
-// Expose globally so chat / other control code can show/hide this surface,
-// the same way window.OverlaySelector and window.OverlayController are exposed.
-window.TickerController = TickerController;
 
 export default TickerController;

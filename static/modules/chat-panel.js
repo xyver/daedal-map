@@ -52,13 +52,7 @@ import { OrderTracker as OrderTrackerClass } from './order/tracker.js';
 import * as SavedOrders from './order/saved.js';
 import { getCurrentProfile, isAuthBootPending, isAuthenticated, onAuthChanged, refreshRuntimeSession } from './auth.js';
 import { TutorialMode, parseTutorialCommand } from './tutorial-mode.js';
-import {
-  focusActiveOpsOverlays,
-  getOpsFeedIdForOverlay,
-  getOpsOverlayIdsForFeeds,
-  resolvePackIdFromSourceId,
-  setOpsEffectiveFeeds as setOverlaySelectorOpsEffectiveFeeds
-} from './overlay-selector.js';
+import { focusActiveOpsOverlays, getOpsFeedIdForOverlay, getOpsOverlayIdsForFeeds, resolvePackIdFromSourceId, setOpsEffectiveFeeds as setOverlaySelectorOpsEffectiveFeeds, OverlaySelector } from './overlay-selector.js';
 import { getOpsPublicDefaultOverlayIds } from './ops/default-overlays.js';
 import { OpsTimeline } from './ops-timeline.js';
 import { ModelRegistry } from './models/model-registry.js';
@@ -74,21 +68,13 @@ import {
   resolveOverlayIdForEntityParams,
   resolveOverlayIdForOrderResult
 } from './overlay-default-loads.js';
+import { MapAdapter } from './map-adapter.js';
+import { App } from './app.js';
+import { SelectionManager } from './selection-manager.js';
+import { OverlayController } from './overlay-controller.js';
+import { TimeSlider } from './time-slider.js';
 
-// Dependencies set via setDependencies to avoid circular imports
-let MapAdapter = null;
-let App = null;
-let SelectionManager = null;
-let OverlayController = null;
-let OverlaySelector = null;
 
-export function setDependencies(deps) {
-  MapAdapter = deps.MapAdapter;
-  App = deps.App;
-  SelectionManager = deps.SelectionManager;
-  OverlayController = deps.OverlayController;
-  OverlaySelector = deps.OverlaySelector;
-}
 
 // Map event_type from API responses to overlay IDs
 const CHAT_MODES = ['explore', 'ops'];
@@ -389,7 +375,7 @@ function parseExactEventPackReply(query) {
  * @param {Object} response - API response with data_type 'events'
  */
 function ingestEventsToOverlay(response, order = null) {
-  if (!OverlayController?.ingestOrderResult) return;
+  if (!OverlayController.ingestOrderResult) return;
   if (!response?.geojson?.features) return;
 
   const overlayId = resolveOverlayIdForOrderResult(response, order);
@@ -398,12 +384,12 @@ function ingestEventsToOverlay(response, order = null) {
     return '';
   }
 
-  if (OverlayController?.clearExactEventFilter && !isExactEventOrder(order)) {
+  if (OverlayController.clearExactEventFilter && !isExactEventOrder(order)) {
     OverlayController.clearExactEventFilter(overlayId);
   }
 
-  OverlaySelector?.showOverlay?.(overlayId);
-  if (OverlaySelector && !OverlaySelector.isActive(overlayId)) {
+  OverlaySelector.showOverlay(overlayId);
+  if (!OverlaySelector.isActive(overlayId)) {
     OverlaySelector.setActive(overlayId, true);
   }
 
@@ -440,7 +426,7 @@ function renderUnifiedOverlayEventResult(response, order = null) {
   const overlayId = ingestEventsToOverlay(response, order);
   if (overlayId && response?.geojson?.features?.length) {
     if (!focusSingleEventResult(response, { order, overlayId, allowSingleFeature: true })) {
-      MapAdapter?.fitToBounds?.(response.geojson);
+      MapAdapter.fitToBounds(response.geojson);
     }
     focusEventResultTime(response, overlayId, order);
   }
@@ -477,9 +463,9 @@ function applyExactEventFocusState(order = null, response = null) {
     return false;
   }
 
-  OverlayController?.setExactEventFilter?.(overlayId, featureTargetId);
+  OverlayController.setExactEventFilter(overlayId, featureTargetId);
 
-  const cached = window.OverlayController?.getCachedData?.(overlayId);
+  const cached = OverlayController.getCachedData(overlayId);
   const cachedFeatures = Array.isArray(cached?.features) ? cached.features : [];
   const exactFeature = cachedFeatures.find((feature) => {
     const props = feature?.properties || {};
@@ -502,7 +488,7 @@ function applyExactEventFocusState(order = null, response = null) {
     || exactFeature?.properties?.event_type
     || ''
   ).trim();
-  const model = eventType ? ModelRegistry?.getModelForType?.(eventType) : null;
+  const model = eventType ? ModelRegistry.getModelForType(eventType) : null;
   if (model && typeof model._selectEvent === 'function') {
     model._selectEvent(featureTargetId, eventType);
   }
@@ -614,8 +600,8 @@ function getOrderEventTimestamp(order = null) {
 }
 
 function focusEventResultTime(response, overlayId, order = null) {
-  const timeSlider = window.TimeSlider || null;
-  const overlayController = window.OverlayController || null;
+  const timeSlider = TimeSlider || null;
+  const overlayController = OverlayController || null;
   if (!overlayId || !timeSlider?.setTime) return;
   const features = Array.isArray(response?.geojson?.features) ? response.geojson.features : [];
   if (!features.length || features.length > 25) return;
@@ -687,15 +673,15 @@ function restoreSingleEntityDisplay(order = null, response = null, mode = 'explo
   const entityParams = inferSingleEntityRouteParams(order, response);
   const overlayId = resolveOverlayIdForEntityParams(entityParams || {});
   if (overlayId) {
-    OverlaySelector?.showOverlay?.(overlayId, mode);
-    if (OverlaySelector && !OverlaySelector.isActive(overlayId)) {
+    OverlaySelector.showOverlay(overlayId, mode);
+    if (!OverlaySelector.isActive(overlayId)) {
       OverlaySelector.setActive(overlayId, true);
     }
-    window.App?.syncMetricOverlayVisibility?.();
+    App.syncMetricOverlayVisibility();
   }
 
-  window.OverlayController?.rerenderFromCache?.();
-  window.App?.syncMetricOverlayVisibility?.();
+  OverlayController.rerenderFromCache();
+  App.syncMetricOverlayVisibility();
 
   if (isExactEventOrder(order)) {
     applyExactEventFocusState(order, response);
@@ -713,7 +699,7 @@ function restoreSingleEntityDisplay(order = null, response = null, mode = 'explo
  *   region/parent loc_id onto the recorded ledger claim (Task L3).
  */
 function ingestMetricsToCache(response, order = null) {
-  if (!OverlayController?.ingestMetricData) return;
+  if (!OverlayController.ingestMetricData) return;
   if (!response?.geojson?.features) return;
 
   const sourceId = response.source_id;
@@ -746,7 +732,7 @@ function ingestMetricsToCache(response, order = null) {
  * @param {Object} response - API response with data_type 'geometry'
  */
 function renderGeometryOrder(response) {
-  if (!OverlayController?.renderGeometryData) return;
+  if (!OverlayController.renderGeometryData) return;
   if (!response?.geojson?.features) return;
 
   const sourceId = response.source_id || 'geometry_zcta';
@@ -874,11 +860,11 @@ export const ChatManager = {
         // but render just one requested layer (or none when the feed owns its
         // display locally, as Ocean SST and NDBC buoys do).
         for (const overlayId of getOpsOverlayIdsForFeeds(feedIds)) {
-          OverlaySelector?.showOverlay?.(overlayId, 'ops');
-          if (OverlaySelector && !OverlaySelector.isActive(overlayId)) {
+          OverlaySelector.showOverlay(overlayId, 'ops');
+          if (!OverlaySelector.isActive(overlayId)) {
             OverlaySelector.setActive(overlayId, true);
           }
-          await OverlayController?.handleOverlayChange?.(overlayId, true, {
+          await OverlayController.handleOverlayChange(overlayId, true, {
             allowDefaultLoad: false,
             suppressStatusMessage: true
           });
@@ -1008,7 +994,7 @@ export const ChatManager = {
     if (options.preserveWatchUniverse !== true) {
       setOverlaySelectorOpsEffectiveFeeds(Array.isArray(payload?.effective_feeds) ? payload.effective_feeds : normalizedFeedIds);
     }
-    OverlayController?.setOpsSnapshotPayloads?.(
+    OverlayController.setOpsSnapshotPayloads(
       Array.isArray(payload?.display_payloads)
         ? payload.display_payloads
         : (Array.isArray(this.latestOpsReport?.display_payloads) ? this.latestOpsReport.display_payloads : [])
@@ -1017,7 +1003,7 @@ export const ChatManager = {
       force: options.forceDisplayReplay === true
     });
     this.saveState();
-    OverlaySelector?.refreshVisibility?.();
+    OverlaySelector.refreshVisibility();
     return payload || null;
   },
 
@@ -1266,7 +1252,7 @@ export const ChatManager = {
       this.updateCatalogSurfaceAccess();
       this.setCatalogSurface(event?.detail?.catalogSurface);
     });
-    App?.activateLaneMapView?.(this.mode, { force: true });
+    App.activateLaneMapView(this.mode, { force: true });
     if (this.mode === 'explore') {
       Promise.resolve(this.seedEmptyConversation(this.mode)).catch((error) => {
         console.warn('Could not seed initial conversation:', error);
@@ -1281,7 +1267,7 @@ export const ChatManager = {
 
     // Initialize order panel and tracker
     this.initOrderPanel();
-    OverlayController?.setDefaultLoadExecutor?.(async (overlayId, context = {}) => {
+    OverlayController.setDefaultLoadExecutor(async (overlayId, context = {}) => {
       return this.runDefaultLoad(
         { overlayId },
         {
@@ -1307,7 +1293,7 @@ export const ChatManager = {
           }
           this.updateCatalogSurfaceAccess();
           this.updateComposerState();
-          OverlaySelector?.refreshVisibility?.();
+          OverlaySelector.refreshVisibility();
         } catch (error) {
           console.warn('Could not refresh chat state after auth change:', error);
         }
@@ -1469,7 +1455,7 @@ export const ChatManager = {
       // only after every child range has contributed its cache coverage;
       // otherwise each child recalculate can resurrect older timeline bounds.
       const timeline = action.timeline;
-      const timeSlider = window.TimeSlider;
+      const timeSlider = TimeSlider;
       if (successCount > 0 && timeline && timeSlider?.setTimeRange) {
         // Range loads run concurrently. Re-assert the authored overlay set
         // after the batch so a catalog/list refresh during one child request
@@ -1479,8 +1465,8 @@ export const ChatManager = {
               .filter((value) => value && loadedOverlayIds.includes(value))
           : [];
         for (const overlayId of timelineOverlayIds) {
-          OverlaySelector?.showOverlay?.(overlayId, options.mode || this.mode);
-          OverlaySelector?.setActive?.(overlayId, true);
+          OverlaySelector.showOverlay(overlayId, options.mode || this.mode);
+          OverlaySelector.setActive(overlayId, true);
         }
         timeSlider.setTimeRange({
           min: timeline.min,
@@ -1497,7 +1483,7 @@ export const ChatManager = {
         // this is the first frame of a preset and should not depend on the
         // timestamp-throttle state left by an earlier conversation.
         for (const overlayId of timelineOverlayIds) {
-          OverlayController?.renderCurrentData?.(overlayId);
+          OverlayController.renderCurrentData(overlayId);
         }
       }
 
@@ -1553,11 +1539,11 @@ export const ChatManager = {
 
       const ensureResolvedOverlayVisible = () => {
         if (!resolvedOverlayId) return;
-        OverlaySelector?.showOverlay?.(resolvedOverlayId, requestMode);
-        if (OverlaySelector && !OverlaySelector.isActive(resolvedOverlayId)) {
+        OverlaySelector.showOverlay(resolvedOverlayId, requestMode);
+        if (!OverlaySelector.isActive(resolvedOverlayId)) {
           OverlaySelector.setActive(resolvedOverlayId, true);
         }
-        window.App?.syncMetricOverlayVisibility?.();
+        App.syncMetricOverlayVisibility();
       };
 
       if (!shouldRunSequentially) {
@@ -1625,12 +1611,12 @@ export const ChatManager = {
       const overlayId = String(action.overlayId || '').trim();
       if (!overlayId) return false;
 
-      OverlaySelector?.showOverlay?.(overlayId, options.mode || this.mode);
-      if (OverlaySelector && !OverlaySelector.isActive(overlayId)) {
+      OverlaySelector.showOverlay(overlayId, options.mode || this.mode);
+      if (!OverlaySelector.isActive(overlayId)) {
         OverlaySelector.setActive(overlayId, true);
       }
 
-      const loaded = await OverlayController?.loadOverlayRange?.(
+      const loaded = await OverlayController.loadOverlayRange(
         overlayId,
         action.startMs,
         action.endMs,
@@ -1649,17 +1635,17 @@ export const ChatManager = {
 
     if (action.type === 'overlay_activation' && Array.isArray(action.overlayIds)) {
       for (const overlayId of action.overlayIds) {
-        OverlaySelector?.showOverlay?.(overlayId, options.mode || this.mode);
-        if (OverlaySelector && !OverlaySelector.isActive(overlayId)) {
+        OverlaySelector.showOverlay(overlayId, options.mode || this.mode);
+        if (!OverlaySelector.isActive(overlayId)) {
           OverlaySelector.setActive(overlayId, true);
         }
-        await OverlayController?.handleOverlayChange?.(overlayId, true, {
+        await OverlayController.handleOverlayChange(overlayId, true, {
           allowDefaultLoad: false,
           suppressStatusMessage: true
         });
       }
       const summaryMessage = options.message
-        || OverlayController?.buildOpsFeedSummaryMessage?.(
+        || OverlayController.buildOpsFeedSummaryMessage(
           action.entity?.feedId || action.feedId || options.feedId || '',
           action.overlayIds
         );
@@ -2018,15 +2004,15 @@ export const ChatManager = {
     this.latestOpsPayload = payload || null;
     this.latestOpsReport = payload?.ops_report || null;
     setOverlaySelectorOpsEffectiveFeeds(Array.isArray(payload?.effective_feeds) ? payload.effective_feeds : []);
-    OverlayController?.setOpsSnapshotPayloads?.(
+    OverlayController.setOpsSnapshotPayloads(
       Array.isArray(payload?.display_payloads)
         ? payload.display_payloads
         : (Array.isArray(this.latestOpsReport?.display_payloads) ? this.latestOpsReport.display_payloads : [])
     );
     this.renderOpsDisplayPayloads(payload);
     this.saveState();
-    OverlaySelector?.refreshVisibility?.();
-    await OverlayController?.hydrateActiveOpsRuntimeOverlays?.();
+    OverlaySelector.refreshVisibility();
+    await OverlayController.hydrateActiveOpsRuntimeOverlays();
     return payload || null;
   },
 
@@ -2076,9 +2062,9 @@ export const ChatManager = {
       return;
     }
     this._lastOpsDisplaySig = signature;
-    OverlayController?.setOpsSnapshotPayloads?.(displayPayloads);
+    OverlayController.setOpsSnapshotPayloads(displayPayloads);
     document.getElementById('tutorialTimelineRegion')?.classList?.remove('timeline-region-active');
-    window.TimeSlider?.hide?.();
+    TimeSlider.hide();
   },
 
   getOpsEmptyStateMessage() {
@@ -2123,17 +2109,16 @@ export const ChatManager = {
         await this.queueOrder(order);
       },
       onClear: () => {
-        App?.clearNavigationMode();
+        App.clearNavigationMode();
         // Turn off demographics overlay - user can re-enable to see countries
-        if (OverlaySelector?.isActive('demographics')) {
+        if (OverlaySelector.isActive('demographics')) {
           OverlaySelector.toggle('demographics');
         }
       },
       onClearSource: (overlayId) => {
-        if (!OverlayController) return;
         OverlayController.clearOverlay(overlayId);
         // Uncheck the overlay if it's active
-        if (OverlaySelector?.isActive(overlayId)) {
+        if (OverlaySelector.isActive(overlayId)) {
           OverlaySelector.toggle(overlayId);
         }
         // Clear backend session cache for this source (keeps caches in sync)
@@ -2239,7 +2224,7 @@ export const ChatManager = {
       if (!options.suppressResultMessage) {
         this.addMessage(message, 'assistant');
       }
-      App?.displayMapPayload(data, { order });
+      App.displayMapPayload(data, { order });
       unregisterLoadedData(order);  // Track removal for LLM context
       if (orderPanel.switchTab) orderPanel.switchTab('loaded');
     } else if (data.type === 'mixed_order' && data.results) {
@@ -2252,7 +2237,7 @@ export const ChatManager = {
         if (!routed && result?.data_type === 'metrics') {
           const requestedColor = inferRequestedMetricColor(order, result);
           if (requestedColor) {
-            App?.applyMetricChoroplethStyle?.(requestedColor);
+            App.applyMetricChoroplethStyle(requestedColor);
           }
         }
         if (result?.action === 'remove') {
@@ -2319,11 +2304,11 @@ export const ChatManager = {
       }
 
       if (dataType !== 'events') {
-        App?.displayMapPayload(data, { order });
+        App.displayMapPayload(data, { order });
         if (dataType === 'metrics') {
           const requestedColor = inferRequestedMetricColor(order, data);
           if (requestedColor) {
-            App?.applyMetricChoroplethStyle?.(requestedColor);
+            App.applyMetricChoroplethStyle(requestedColor);
           }
         }
       }
@@ -2532,7 +2517,7 @@ export const ChatManager = {
       input.style.height = 'auto';
       this.history.push({ role: 'user', content: query });
       this.modeHistories[requestMode] = this.history;
-      const result = await App?.shareCurrentMap?.({
+      const result = await App.shareCurrentMap({
         lane: requestMode,
         copyToClipboard: true
       });
@@ -2605,11 +2590,11 @@ export const ChatManager = {
       this.history.push({ role: 'user', content: query });
       this.modeHistories[requestMode] = this.history;
       if (lifecycleCommand.action === 'remove') {
-        App?.removeMetricDisplay?.(lifecycleCommand.lane, lifecycleCommand.displayId);
+        App.removeMetricDisplay(lifecycleCommand.lane, lifecycleCommand.displayId);
       } else if (lifecycleCommand.action === 'hide') {
-        App?.setMetricDisplayVisibility?.(lifecycleCommand.lane, lifecycleCommand.displayId, false);
+        App.setMetricDisplayVisibility(lifecycleCommand.lane, lifecycleCommand.displayId, false);
       } else if (lifecycleCommand.action === 'show') {
-        App?.setMetricDisplayVisibility?.(lifecycleCommand.lane, lifecycleCommand.displayId, true);
+        App.setMetricDisplayVisibility(lifecycleCommand.lane, lifecycleCommand.displayId, true);
       }
       this.history.push({ role: 'assistant', content: lifecycleCommand.reply });
       this.modeHistories[requestMode] = this.history;
@@ -2623,7 +2608,7 @@ export const ChatManager = {
       this.history.push({ role: 'user', content: query });
       this.modeHistories[requestMode] = this.history;
       if (styleCommand.choroplethStyleUpdates?.paletteBaseColor) {
-        App?.applyMetricChoroplethStyle?.(styleCommand.choroplethStyleUpdates.paletteBaseColor);
+        App.applyMetricChoroplethStyle(styleCommand.choroplethStyleUpdates.paletteBaseColor);
       }
       this.history.push({ role: 'assistant', content: styleCommand.reply });
       this.modeHistories[requestMode] = this.history;
@@ -2781,16 +2766,7 @@ export const ChatManager = {
    * @param {Object} response - The API response
    */
   handleResponse(response) {
-    return handleResponseImpl(this, response, {
-      App,
-      OverlayController,
-      OverlaySelector,
-      SelectionManager,
-      TutorialMode,
-      SavedOrders,
-      orderPanel,
-      renderUnifiedOverlayEventResult
-    });
+    return handleResponseImpl(this, response, { App, orderPanel, renderUnifiedOverlayEventResult });
   },
 
   applySupplementalChatActions(response) {
@@ -2906,7 +2882,7 @@ export const ChatManager = {
         _requestMode: requestMode,
         _suppressAssistantMessage: true
       });
-      App?.applyMetricChoroplethStyle?.(clause.colorHex);
+      App.applyMetricChoroplethStyle(clause.colorHex);
       summaries.push(`${clause.query} in ${clause.colorName}`);
     }
 
@@ -3174,7 +3150,7 @@ export const ChatManager = {
   },
 
   showResolvedAddressOnMap(parsed, resolution) {
-    if (!MapAdapter?.map) return;
+    if (!MapAdapter.map) return;
 
     const matched = resolution.matched || {};
     const location = {
@@ -3186,7 +3162,7 @@ export const ChatManager = {
     };
 
     if (resolution.geojson?.features?.length) {
-      App?.displayNavigationLocations(resolution.geojson, [location]);
+      App.displayNavigationLocations(resolution.geojson, [location]);
     }
     this.placeAddressMarker(parsed.lng, parsed.lat);
 
@@ -3220,7 +3196,7 @@ export const ChatManager = {
   },
 
   placeAddressMarker(lng, lat) {
-    if (!MapAdapter?.map || typeof maplibregl === 'undefined') return;
+    if (!MapAdapter.map || typeof maplibregl === 'undefined') return;
     if (this.addressMarker) {
       this.addressMarker.remove();
       this.addressMarker = null;
@@ -3342,7 +3318,7 @@ export const ChatManager = {
 
         // Display the geometry overlay via the geometry pipeline
         // displayData will handle fitToBounds internally
-        App?.displayMapPayload({
+        App.displayMapPayload({
           data_type: 'geometry',
           geojson: overlayGeojson,
           source_id: geometryOverlay.source_id,
@@ -3385,14 +3361,14 @@ export const ChatManager = {
             }
           };
         });
-        MapAdapter?.focusOnFeatures?.(focusFeatures, {
+        MapAdapter.focusOnFeatures(focusFeatures, {
           padding: 50,
           duration: 1000,
           maxZoom: 16
         });
 
         // Display locations as highlight layer
-        App?.displayNavigationLocations(geojson, locations);
+        App.displayNavigationLocations(geojson, locations);
 
         // Set up order with these locations
         orderPanel?.setNavigationLocations(locations);
@@ -3410,17 +3386,7 @@ export const ChatManager = {
    * @returns {Object} Full request payload
    */
   buildPayload(query, resolvedLocation = null, extraOptions = {}, modeOverride = this.mode) {
-    return buildPayloadImpl(this, query, resolvedLocation, extraOptions, modeOverride, {
-      MapAdapter,
-      orderPanel,
-      CONFIG,
-      OverlayController,
-      OverlaySelector,
-      getOpsFeedIdForOverlay,
-      SavedOrders,
-      TutorialMode,
-      getLoadedDataList
-    });
+    return buildPayloadImpl(this, query, resolvedLocation, extraOptions, modeOverride, orderPanel);
   },
 
   /**
@@ -3489,7 +3455,7 @@ export const ChatManager = {
    * @returns {Object} Active overlay info
    */
   getActiveOverlays() {
-    return getActiveOverlaysImpl(this, { OverlayController, OverlaySelector });
+    return getActiveOverlaysImpl();
   },
 
   /**
@@ -3497,7 +3463,7 @@ export const ChatManager = {
    * @returns {Object} Cache stats per overlay
    */
   getCacheStats() {
-    return getCacheStatsImpl(this, { OverlayController, OverlaySelector });
+    return getCacheStatsImpl();
   },
 
   /**
@@ -3513,7 +3479,7 @@ export const ChatManager = {
    * @param {Object} response - { overlay, filters }
    */
   applyFilterUpdate(response) {
-    return applyFilterUpdateImpl(this, response, { OverlayController });
+    return applyFilterUpdateImpl(this, response);
   }
 };
 

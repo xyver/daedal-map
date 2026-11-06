@@ -213,7 +213,7 @@ let _origSetPaintProperty = null;
 let _selectionFillPatched = false;
 
 function _hideFillOpacity() {
-  const map = MapAdapter?.map;
+  const map = MapAdapter.map;
   if (!map) return;
 
   if (!_origSetPaintProperty) {
@@ -241,7 +241,7 @@ function _hideFillOpacity() {
 }
 
 function _restoreFillOpacity() {
-  const map = MapAdapter?.map;
+  const map = MapAdapter.map;
   if (!map) return;
 
   if (_origSetPaintProperty) {
@@ -254,7 +254,7 @@ function _restoreFillOpacity() {
     _selectionFillPatched = false;
   }
 
-  MapAdapter?.updateFocalColors?.();
+  MapAdapter.updateFocalColors();
 }
 
 function _makeDraggable(panel, handle) {

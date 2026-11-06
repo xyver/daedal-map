@@ -1,3 +1,5 @@
+import { MapAdapter } from '../map-adapter.js';
+import { ChoroplethManager } from '../choropleth.js';
 /**
  * Choropleth Model - owns metric/time-data storage and rendering for the
  * choropleth display family (admin-boundary polygons colored by a metric
@@ -19,13 +21,7 @@
  * of duplicating time-scale state in this model.
  */
 
-let MapAdapter = null;
-let ChoroplethManager = null;
 
-export function setDependencies(deps) {
-  MapAdapter = deps.MapAdapter;
-  ChoroplethManager = deps.ChoroplethManager;
-}
 
 export const ChoroplethModel = {
   // Data state
@@ -269,10 +265,10 @@ export const ChoroplethModel = {
    * inline block at the end of TimeSlider.init).
    */
   renderInitial(slider) {
-    ChoroplethManager?.init(this.metricKey, this.timeData, slider.availableTimes);
+    ChoroplethManager.init(this.metricKey, this.timeData, slider.availableTimes);
     const geojson = this.buildTimeGeojson(slider, slider.currentTime);
-    MapAdapter?.loadGeoJSON(geojson);
-    ChoroplethManager?.update(geojson, this.metricKey);
+    MapAdapter.loadGeoJSON(geojson);
+    ChoroplethManager.update(geojson, this.metricKey);
   },
 
   /**
@@ -309,10 +305,10 @@ export const ChoroplethModel = {
    * Render after mergeData (mirrors the tail of the original updateData).
    */
   renderMerged(slider) {
-    ChoroplethManager?.init(this.metricKey, this.timeData, slider.availableTimes);
+    ChoroplethManager.init(this.metricKey, this.timeData, slider.availableTimes);
     const geojson = this.buildTimeGeojson(slider, slider.currentTime);
-    MapAdapter?.loadGeoJSON(geojson);
-    ChoroplethManager?.update(geojson, this.metricKey);
+    MapAdapter.loadGeoJSON(geojson);
+    ChoroplethManager.update(geojson, this.metricKey);
   },
 
   /**
@@ -329,7 +325,7 @@ export const ChoroplethModel = {
     if (dataKey === this._lastDataKey) return;
     this._lastDataKey = dataKey;
     const geojson = this.buildTimeGeojson(slider, time);
-    MapAdapter?.updateSourceData(geojson);
+    MapAdapter.updateSourceData(geojson);
   },
 
   /**
@@ -347,14 +343,14 @@ export const ChoroplethModel = {
 
     if (slider.currentTime != null && this.baseGeojson) {
       const geojson = this.buildTimeGeojson(slider, slider.currentTime);
-      MapAdapter?.loadGeoJSON(geojson);
+      MapAdapter.loadGeoJSON(geojson);
 
       const countEl = document.getElementById('totalAreas');
       if (countEl) {
         countEl.textContent = geojson.features.length;
       }
 
-      if (ChoroplethManager && this.metricKey) {
+      if (this.metricKey) {
         const values = geojson.features
           .map(f => f.properties[this.metricKey])
           .filter(v => v != null && !isNaN(v));
@@ -373,12 +369,12 @@ export const ChoroplethModel = {
    * @param {string} metric - Metric now active
    */
   renderMetric(slider, metric) {
-    ChoroplethManager?.init(metric, this.timeData, slider.availableTimes);
+    ChoroplethManager.init(metric, this.timeData, slider.availableTimes);
 
     if (slider.currentTime != null && this.baseGeojson) {
       const geojson = this.buildTimeGeojson(slider, slider.currentTime);
-      MapAdapter?.updateSourceData(geojson);
-      ChoroplethManager?.update(geojson, metric);
+      MapAdapter.updateSourceData(geojson);
+      ChoroplethManager.update(geojson, metric);
     }
   },
 
@@ -407,7 +403,7 @@ export const ChoroplethModel = {
   renderForScale(slider) {
     if (this.baseGeojson && this.baseGeojson.features) {
       const geojson = this.buildTimeGeojson(slider, slider.currentTime);
-      MapAdapter?.updateSourceData(geojson);
+      MapAdapter.updateSourceData(geojson);
     }
   }
 };

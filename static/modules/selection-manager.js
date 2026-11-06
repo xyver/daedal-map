@@ -6,15 +6,10 @@
 
 import { CONFIG } from './config.js';
 import { postMsgpack } from './utils/fetch.js';
+import { MapAdapter } from './map-adapter.js';
+import { ChatManager } from './chat-panel.js';
 
-// Dependencies set via setDependencies to avoid circular imports
-let MapAdapter = null;
-let ChatManager = null;
 
-export function setDependencies(deps) {
-  MapAdapter = deps.MapAdapter;
-  ChatManager = deps.ChatManager;
-}
 
 // ============================================================================
 // SELECTION MANAGER - Disambiguation selection mode
@@ -75,7 +70,7 @@ export const SelectionManager = {
     this.active = false;
 
     // Clear any hover state before removing layers
-    if (this.hoveredOptionIndex !== null && MapAdapter?.map) {
+    if (this.hoveredOptionIndex !== null && MapAdapter.map) {
       try {
         MapAdapter.map.setFeatureState(
           { source: CONFIG.layers.selectionSource, id: this.hoveredOptionIndex },
@@ -88,7 +83,7 @@ export const SelectionManager = {
     }
 
     // Reset cursor
-    if (MapAdapter?.map) {
+    if (MapAdapter.map) {
       MapAdapter.map.getCanvas().style.cursor = '';
     }
 
@@ -126,7 +121,7 @@ export const SelectionManager = {
    * Freeze map - disable all pan/zoom interactions
    */
   freezeMap() {
-    if (!MapAdapter?.map) return;
+    if (!MapAdapter.map) return;
 
     const map = MapAdapter.map;
     map.scrollZoom.disable();
@@ -145,7 +140,7 @@ export const SelectionManager = {
    * Unfreeze map - restore all interactions
    */
   unfreezeMap() {
-    if (!MapAdapter?.map) return;
+    if (!MapAdapter.map) return;
 
     const map = MapAdapter.map;
     map.scrollZoom.enable();
@@ -164,7 +159,7 @@ export const SelectionManager = {
    * Dim existing map layers to make selection stand out
    */
   dimMapLayers() {
-    if (!MapAdapter?.map) return;
+    if (!MapAdapter.map) return;
 
     const map = MapAdapter.map;
     const fillLayer = CONFIG.layers.fill;
@@ -179,7 +174,7 @@ export const SelectionManager = {
    * Restore map layer opacity
    */
   restoreMapLayers() {
-    if (!MapAdapter?.map) return;
+    if (!MapAdapter.map) return;
 
     const map = MapAdapter.map;
     const fillLayer = CONFIG.layers.fill;
@@ -199,7 +194,7 @@ export const SelectionManager = {
    * Fetch geometry for candidate locations and add to map
    */
   async loadCandidateGeometries() {
-    if (!MapAdapter?.map || this.options.length === 0) return;
+    if (!MapAdapter.map || this.options.length === 0) return;
 
     const map = MapAdapter.map;
     const locIds = this.options.map(opt => opt.loc_id).filter(Boolean);
@@ -296,7 +291,7 @@ export const SelectionManager = {
    * Zoom map to fit all candidate geometries
    */
   zoomToCandidates(geojson) {
-    if (!MapAdapter?.map || !geojson.features?.length) return;
+    if (!MapAdapter.map || !geojson.features?.length) return;
 
     const map = MapAdapter.map;
 
@@ -341,7 +336,7 @@ export const SelectionManager = {
    * Add numbered markers at the centroid of each candidate
    */
   addCandidateMarkers(geojson) {
-    if (!MapAdapter?.map || !geojson.features?.length) return;
+    if (!MapAdapter.map || !geojson.features?.length) return;
 
     // Remove any existing markers
     this.removeCandidateMarkers();
@@ -410,7 +405,7 @@ export const SelectionManager = {
    * Remove selection layers from map
    */
   removeSelectionLayers() {
-    if (!MapAdapter?.map) return;
+    if (!MapAdapter.map) return;
 
     const map = MapAdapter.map;
 
@@ -447,7 +442,7 @@ export const SelectionManager = {
    * Setup click and hover handlers for selection
    */
   setupClickHandlers() {
-    if (!MapAdapter?.map) return;
+    if (!MapAdapter.map) return;
 
     const map = MapAdapter.map;
     const selectionFill = CONFIG.layers.selectionFill;
@@ -473,7 +468,7 @@ export const SelectionManager = {
    * Remove click handlers
    */
   removeClickHandlers() {
-    if (!MapAdapter?.map) return;
+    if (!MapAdapter.map) return;
 
     const map = MapAdapter.map;
     const selectionFill = CONFIG.layers.selectionFill;
@@ -559,7 +554,7 @@ export const SelectionManager = {
    * Handle hover on selection feature
    */
   handleSelectionHover(e) {
-    if (!MapAdapter?.map) return;
+    if (!MapAdapter.map) return;
 
     const map = MapAdapter.map;
     map.getCanvas().style.cursor = 'pointer';
@@ -588,7 +583,7 @@ export const SelectionManager = {
    * Handle mouse leave from selection features
    */
   handleSelectionLeave() {
-    if (!MapAdapter?.map) return;
+    if (!MapAdapter.map) return;
 
     const map = MapAdapter.map;
     map.getCanvas().style.cursor = '';
@@ -648,7 +643,3 @@ export const SelectionManager = {
   }
 };
 
-// Make SelectionManager available globally for debugging
-if (typeof window !== 'undefined') {
-  window.SelectionManager = SelectionManager;
-}

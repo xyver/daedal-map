@@ -5,27 +5,27 @@
 import { getSiteBaseUrl } from '../auth.js';
 import { AuroraOverlay } from '../overlay-aurora.js';
 import { routeMapPayloadContract } from './chat-response-routing-contract.mjs';
+import { App } from '../app.js';
+import { OverlayController } from '../overlay-controller.js';
+import { OverlaySelector } from '../overlay-selector.js';
+import { SelectionManager } from '../selection-manager.js';
+import * as SavedOrders from '../order/saved.js';
+import { TutorialMode } from '../tutorial-mode.js';
 
 export function routeMapResponse(ctx, response, options = {}, deps = {}) {
   return routeMapPayloadContract(ctx, response, options, deps);
 }
 
-export function applyFilterUpdate(ctx, response, deps = {}) {
-  const OverlayController = deps.OverlayController || null;
+export function applyFilterUpdate(ctx, response) {
   const { overlay, filters } = response;
 
-  if (!OverlayController) {
-    console.warn('OverlayController not available for filter update');
-    return;
-  }
-
   if (filters.clear) {
-    OverlayController.clearFilters?.(overlay);
+    OverlayController.clearFilters(overlay);
   } else {
-    OverlayController.updateFilters?.(overlay, filters);
+    OverlayController.updateFilters(overlay, filters);
   }
 
-  OverlayController.reloadOverlay?.(overlay);
+  OverlayController.reloadOverlay(overlay);
 }
 
 function formatChatError(response) {
@@ -80,15 +80,7 @@ function appendErrorCta(messageEl, response) {
 }
 
 export function handleResponse(ctx, response, deps = {}) {
-  const {
-    App = null,
-    OverlayController = null,
-    OverlaySelector = null,
-    SelectionManager = null,
-    TutorialMode = null,
-    SavedOrders = null,
-    orderPanel = null
-  } = deps;
+  const { orderPanel } = deps;
 
   const targetMode = response?._requestMode || ctx.mode;
   const suppressAssistantMessage = response?._suppressAssistantMessage === true;
@@ -240,7 +232,7 @@ export function handleResponse(ctx, response, deps = {}) {
 
     case 'drilldown':
       add(response.message || 'Loading...', 'assistant');
-      if (App && response.loc_id) {
+      if (response.loc_id) {
         App.drillDown(response.loc_id, response.name || response.loc_id);
       }
       break;
@@ -284,14 +276,14 @@ export function handleResponse(ctx, response, deps = {}) {
 
     case 'filter_update':
       add(response.message || 'Updating filters.', 'assistant');
-      applyFilterUpdate(ctx, response, deps);
+      applyFilterUpdate(ctx, response);
       break;
 
     case 'filter_existing':
       add(response.message || 'Filtering cached data.', 'assistant');
       if (response.overlay && response.filters && OverlayController) {
         OverlayController.updateFilters(response.overlay, response.filters);
-        OverlayController.rerenderFromCache?.();
+        OverlayController.rerenderFromCache();
       }
       break;
 

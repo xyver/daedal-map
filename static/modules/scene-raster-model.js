@@ -16,12 +16,9 @@ import {
   placeImageLayer,
   setLayerVisibility,
 } from './models/raster-core.js';
+import { MapAdapter } from './map-adapter.js';
 
-let MapAdapter = null;
 
-export function setDependencies(deps) {
-  MapAdapter = deps.MapAdapter;
-}
 
 const SOURCE_ID = 'scene-raster-source';
 const LAYER_ID = 'scene-raster-layer';
@@ -125,18 +122,18 @@ export const SceneRasterModel = {
 
   setOpacity(opacity) {
     this.opacity = opacity;
-    if (MapAdapter?.map?.getLayer(LAYER_ID)) {
+    if (MapAdapter.map?.getLayer(LAYER_ID)) {
       MapAdapter.map.setPaintProperty(LAYER_ID, 'raster-opacity', opacity);
     }
     for (const entry of this.clipEntries || []) {
-      if (MapAdapter?.map?.getLayer(entry.layerId)) {
+      if (MapAdapter.map?.getLayer(entry.layerId)) {
         MapAdapter.map.setPaintProperty(entry.layerId, 'raster-opacity', opacity);
       }
     }
   },
 
   show() {
-    const map = MapAdapter?.map;
+    const map = MapAdapter.map;
     if (this.displayMode === 'clips') {
       for (const entry of this.clipEntries || []) {
         setLayerVisibility(map, entry.layerId, true);
@@ -150,7 +147,7 @@ export const SceneRasterModel = {
   },
 
   hide() {
-    const map = MapAdapter?.map;
+    const map = MapAdapter.map;
     setLayerVisibility(map, LAYER_ID, false);
     for (const entry of this.clipEntries || []) {
       setLayerVisibility(map, entry.layerId, false);
@@ -166,7 +163,7 @@ export const SceneRasterModel = {
     this.period = payload?.period || this.period;
     this.sourceId = payload?.source_id || sourceId;
     this._clearClipLayers();
-    setLayerVisibility(MapAdapter?.map, LAYER_ID, false);
+    setLayerVisibility(MapAdapter.map, LAYER_ID, false);
 
     this._rebuildLUT();
     this.clipEntries = clips.map((clip, index) => {
@@ -226,7 +223,7 @@ export const SceneRasterModel = {
   },
 
   cleanup() {
-    const map = MapAdapter?.map;
+    const map = MapAdapter.map;
     if (map) {
       if (map.getLayer(LAYER_ID)) map.removeLayer(LAYER_ID);
       if (map.getSource(SOURCE_ID)) map.removeSource(SOURCE_ID);
@@ -267,7 +264,7 @@ export const SceneRasterModel = {
   },
 
   _updateMapSource() {
-    const map = MapAdapter?.map;
+    const map = MapAdapter.map;
     if (!map || !this.bounds || !this.canvas) return;
 
     const result = placeImageLayer(map, {
@@ -283,7 +280,7 @@ export const SceneRasterModel = {
   },
 
   _updateClipLayers() {
-    const map = MapAdapter?.map;
+    const map = MapAdapter.map;
     if (!map) return;
 
     for (const entry of this.clipEntries || []) {
@@ -300,7 +297,7 @@ export const SceneRasterModel = {
   },
 
   _clearClipLayers() {
-    const map = MapAdapter?.map;
+    const map = MapAdapter.map;
     if (map) {
       for (const entry of this.clipEntries || []) {
         if (map.getLayer(entry.layerId)) map.removeLayer(entry.layerId);

@@ -2,17 +2,19 @@ import {
   addGenericExitButton,
   createCircleFeature
 } from './overlay-disaster-common.js';
+import { MapAdapter } from './map-adapter.js';
+import { TimeSlider } from './time-slider.js';
+import { ModelRegistry } from './models/model-registry.js';
 
 function pointFeature(lon, lat) {
   return { type: 'Feature', geometry: { type: 'Point', coordinates: [lon, lat] }, properties: {} };
 }
 
 function hideFloodOverlay(deps) {
-  const { ModelRegistry } = deps;
-  const model = ModelRegistry?.getModelForType('flood');
+  const model = ModelRegistry.getModelForType('flood');
   if (model?.clearType) model.clearType('flood');
   else if (model?.clear) model.clear();
-  const polygonModel = ModelRegistry?.getModel('polygon');
+  const polygonModel = ModelRegistry.getModel('polygon');
   polygonModel?.clearType?.('flood');
   console.log('OverlayController: Hid flood overlay for animation');
 }
@@ -23,7 +25,6 @@ function restoreFloodOverlay(controller, deps, viewState = null) {
 }
 
 export function handleFloodAnimation(controller, data, deps) {
-  const { MapAdapter, TimeSlider } = deps;
   const { geometry, eventId, durationDays, startTime, endTime, latitude, longitude, eventName } = data;
   const returnViewState = controller.captureViewState?.();
   console.log(`OverlayController: Starting flood animation for ${eventId} (${durationDays} days)`);
@@ -34,7 +35,7 @@ export function handleFloodAnimation(controller, data, deps) {
 
   const startMs = new Date(startTime).getTime();
   const endMs = new Date(endTime).getTime();
-  MapAdapter?.hidePopup?.();
+  MapAdapter.hidePopup();
   MapAdapter.popupLocked = false;
   hideFloodOverlay(deps);
 
@@ -71,7 +72,7 @@ export function handleFloodAnimation(controller, data, deps) {
     if (added) {
       controller.activeFloodScaleId = scaleId;
       TimeSlider.setActiveScale(scaleId);
-      TimeSlider.enterEventAnimation?.(startMs, endMs);
+      TimeSlider.enterEventAnimation(startMs, endMs);
     }
   }
 
@@ -81,20 +82,19 @@ export function handleFloodAnimation(controller, data, deps) {
     const progress = Math.max(0, Math.min(1, (time - controller._floodAnimState.startMs) / (controller._floodAnimState.endMs - controller._floodAnimState.startMs)));
     if (MapAdapter.map.getLayer(layerId)) MapAdapter.map.setPaintProperty(layerId, 'fill-opacity', progress * 0.6);
   };
-  TimeSlider?.addChangeListener(controller._floodTimeHandler);
+  TimeSlider.addChangeListener(controller._floodTimeHandler);
   addGenericExitButton('flood-exit-btn', 'Exit Flood View', '#0066cc', () => exitFloodAnimation(controller, deps));
 }
 
 export function exitFloodAnimation(controller, deps, skipRestore = false) {
-  const { MapAdapter, TimeSlider } = deps;
   if (controller._floodAnimState) {
     const { sourceId, layerId, strokeId, scaleId, returnViewState } = controller._floodAnimState;
     if (MapAdapter.map.getLayer(layerId)) MapAdapter.map.removeLayer(layerId);
     if (MapAdapter.map.getLayer(strokeId)) MapAdapter.map.removeLayer(strokeId);
     if (MapAdapter.map.getSource(sourceId)) MapAdapter.map.removeSource(sourceId);
-    if (TimeSlider && scaleId) {
+    if (scaleId) {
       TimeSlider.removeScale(scaleId);
-      TimeSlider.exitEventAnimation?.();
+      TimeSlider.exitEventAnimation();
     }
     controller._floodAnimState = null;
     if (!skipRestore) restoreFloodOverlay(controller, deps, returnViewState);
@@ -107,7 +107,6 @@ export function exitFloodAnimation(controller, deps, skipRestore = false) {
 }
 
 export function handleFloodImpact(controller, data, deps) {
-  const { MapAdapter } = deps;
   const { eventName, latitude, longitude, areaKm2, radiusKm } = data;
   const returnViewState = controller.captureViewState?.();
   const hasArea = Number.isFinite(Number(radiusKm)) && Number(radiusKm) > 0;
@@ -115,7 +114,7 @@ export function handleFloodImpact(controller, data, deps) {
   if (latitude == null || longitude == null || !Number.isFinite(Number(latitude)) || !Number.isFinite(Number(longitude))) {
     return console.warn('OverlayController: No coordinates for flood impact view');
   }
-  MapAdapter?.hidePopup?.();
+  MapAdapter.hidePopup();
   MapAdapter.popupLocked = false;
   hideFloodOverlay(deps);
   MapAdapter.focusOnFeatures([pointFeature(longitude, latitude)], { singlePointZoom: 8 });
@@ -153,7 +152,6 @@ export function handleFloodImpact(controller, data, deps) {
 }
 
 export function exitFloodImpact(controller, deps, skipRestore = false) {
-  const { MapAdapter } = deps;
   if (controller._floodImpactState) {
     const { sourceId, fillId, strokeId, markerSourceId, markerLayerId, returnViewState } = controller._floodImpactState;
     if (MapAdapter.map.getLayer(fillId)) MapAdapter.map.removeLayer(fillId);

@@ -13,6 +13,7 @@
  */
 
 import { fetchMsgpack } from './utils/fetch.js';
+import { MapAdapter } from './map-adapter.js';
 
 const POLL_INTERVAL_MS = 5 * 60_000;
 const SRC_ID = 'aurora-src';
@@ -22,7 +23,6 @@ const SHIMMER_CYCLE_MS = 2_400;
 const SHIMMER_FRAME_INTERVAL_MS = 80;
 const HISTORY_FRAME_MS = 1000 / 30;
 
-let MapAdapter = null;
 
 export const AuroraOverlay = {
   initialized: false,
@@ -38,11 +38,10 @@ export const AuroraOverlay = {
   lastPayload: null,
   forecastFrame: null,
 
-  init(deps = {}) {
+  init() {
     if (this.initialized) return;
-    MapAdapter = deps.MapAdapter || MapAdapter;
     // A style reload (globe/satellite switch) drops custom layers; re-add ours.
-    if (MapAdapter?.map) {
+    if (MapAdapter.map) {
       MapAdapter.map.on('style.load', () => {
         if (this.enabled && this.lastDisplayCells) this._render(this.lastDisplayCells);
       });
@@ -104,7 +103,7 @@ export const AuroraOverlay = {
       }
       if (timestamp - this.shimmerLastUpdatedAt >= SHIMMER_FRAME_INTERVAL_MS) {
         this.shimmerLastUpdatedAt = timestamp;
-        const map = MapAdapter?.map;
+        const map = MapAdapter.map;
         if (map?.getLayer(LAYER_ID)) {
           const phase = (timestamp % SHIMMER_CYCLE_MS) / SHIMMER_CYCLE_MS;
           const pulse = (Math.sin(phase * Math.PI * 2) + 1) / 2;
@@ -194,7 +193,7 @@ export const AuroraOverlay = {
   },
 
   _render(cells) {
-    const map = MapAdapter?.map;
+    const map = MapAdapter.map;
     if (!map) return;
     if (!map.isStyleLoaded()) {
       map.once('load', () => this._render(cells));
@@ -231,7 +230,7 @@ export const AuroraOverlay = {
   },
 
   _removeLayer() {
-    const map = MapAdapter?.map;
+    const map = MapAdapter.map;
     if (!map) return;
     try {
       if (map.getLayer(LAYER_ID)) map.removeLayer(LAYER_ID);

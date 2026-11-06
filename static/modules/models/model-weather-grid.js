@@ -1,3 +1,4 @@
+import { MapAdapter } from '../map-adapter.js';
 /**
  * Weather Grid Model - Renders weather data as image layer overlays.
  *
@@ -13,12 +14,7 @@
  * Animation is achieved by swapping image data on each frame.
  */
 
-// Dependencies (set via setDependencies)
-let MapAdapter = null;
 
-export function setDependencies(deps) {
-  MapAdapter = deps.MapAdapter;
-}
 
 // 1-degree display grid dimensions
 // Latitude: 89.9 to -89.9 (near poles for globe display, avoids Mercator infinity at exactly 90)
@@ -360,7 +356,7 @@ class WeatherGridInstance {
    * Update the Maplibre image source with current canvas content.
    */
   updateMapSource() {
-    if (!MapAdapter?.map) return;
+    if (!MapAdapter.map) return;
 
     const map = MapAdapter.map;
     const dataUrl = this.imageCanvas.toDataURL('image/png');
@@ -426,7 +422,7 @@ class WeatherGridInstance {
    * Remove this overlay's layers and sources from the map.
    */
   cleanup() {
-    if (!MapAdapter?.map) return;
+    if (!MapAdapter.map) return;
 
     const map = MapAdapter.map;
 
@@ -451,7 +447,7 @@ class WeatherGridInstance {
    * @param {number} opacity - 0 to 1
    */
   setOpacity(opacity) {
-    if (!MapAdapter?.map) return;
+    if (!MapAdapter.map) return;
 
     const map = MapAdapter.map;
     if (map.getLayer(this.ids.layer)) {

@@ -12,15 +12,8 @@
  *   - init() with {granularity: 'yearly'} or omit for default
  */
 
-import { ChoroplethModel, setDependencies as setChoroplethModelDeps } from './models/model-choropleth.js';
+import { ChoroplethModel } from './models/model-choropleth.js';
 import { PRECISIONS, format as formatTime, parse as parseTime, periodYear } from './shared/time.mjs';
-
-// Dependencies (MapAdapter, ChoroplethManager) are forwarded straight to
-// ChoroplethModel -- TimeSlider itself no longer touches either directly
-// (see models/model-choropleth.js, display_unification_2026-07.md Task F).
-export function setDependencies(deps) {
-  setChoroplethModelDeps(deps);
-}
 
 export const TIMESTAMP_GRANULARITIES = new Set([
   'timestamp',

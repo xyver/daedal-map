@@ -4,17 +4,11 @@
  */
 
 import { CONFIG } from './config.js';
+import { MapAdapter } from './map-adapter.js';
+import { ViewportLoader } from './viewport-loader.js';
+import { App } from './app.js';
 
-// Dependencies set via setDependencies to avoid circular imports
-let MapAdapter = null;
-let ViewportLoader = null;
-let App = null;
 
-export function setDependencies(deps) {
-  MapAdapter = deps.MapAdapter;
-  ViewportLoader = deps.ViewportLoader;
-  App = deps.App;
-}
 
 // ============================================================================
 // NAVIGATION MANAGER - Hierarchical navigation state
@@ -73,15 +67,15 @@ export const NavigationManager = {
     this.updateBreadcrumb();
 
     // Clear all overlays when navigating back (memory cleanup)
-    MapAdapter?.clearParentOutline();
-    MapAdapter?.clearCityOverlay();
+    MapAdapter.clearParentOutline();
+    MapAdapter.clearCityOverlay();
 
     try {
       if (target.loc_id === 'world') {
-        await App?.loadCountries();
+        await App.loadCountries();
       } else {
         // Navigate to target's children (no parent outline when going back)
-        await App?.drillDown(target.loc_id, target.name, true);
+        await App.drillDown(target.loc_id, target.name, true);
       }
     } finally {
       this.isNavigating = false;
@@ -115,7 +109,7 @@ export const NavigationManager = {
   updateLevelDisplay(adminLevel) {
     const levelNames = ['World', 'States', 'Counties', 'Tracts', 'Block Groups', 'Blocks'];
 
-    if (ViewportLoader?.enabled) {
+    if (ViewportLoader.enabled) {
       this.path = [];
       for (let i = 0; i <= adminLevel; i++) {
         const name = levelNames[i] || `Level ${i}`;
@@ -139,12 +133,12 @@ export const NavigationManager = {
     const target = this.path[index];
 
     // If using viewport-based navigation, just zoom to the target level
-    if (ViewportLoader?.enabled) {
+    if (ViewportLoader.enabled) {
       const adminLevel = index;  // World=0, States=1, etc.
       const targetZoom = ViewportLoader.getZoomForAdminLevel(adminLevel);
-      const center = MapAdapter?.map.getCenter();
+      const center = MapAdapter.map.getCenter();
 
-      MapAdapter?.map.flyTo({ center, zoom: targetZoom });
+      MapAdapter.map.flyTo({ center, zoom: targetZoom });
       return;
     }
 
@@ -157,18 +151,18 @@ export const NavigationManager = {
    * @param {number} adminLevel - Target admin level (0=world, 1=states, 2=counties, 3=local)
    */
   zoomToAdminLevel(adminLevel) {
-    if (!MapAdapter?.map) return;
+    if (!MapAdapter.map) return;
 
     // Get target zoom calculated from viewport area thresholds
-    const targetArea = ViewportLoader?.getTargetAreaForAdminLevel(adminLevel);
-    const targetZoom = ViewportLoader?.getZoomForAdminLevel(adminLevel) || [2, 5, 8, 11][adminLevel];
+    const targetArea = ViewportLoader.getTargetAreaForAdminLevel(adminLevel);
+    const targetZoom = ViewportLoader.getZoomForAdminLevel(adminLevel) || [2, 5, 8, 11][adminLevel];
     const center = MapAdapter.map.getCenter();
 
     console.log(`Zooming to admin level ${adminLevel} (target area: ${targetArea} sq deg, zoom: ${targetZoom.toFixed(1)})`);
     MapAdapter.map.flyTo({ center, zoom: targetZoom, duration: 1000 });
 
     // If locked, update the locked level to match the clicked button
-    if (ViewportLoader?.levelLocked) {
+    if (ViewportLoader.levelLocked) {
       ViewportLoader.lockedLevel = adminLevel;
       ViewportLoader.currentAdminLevel = adminLevel;
       console.log(`Lock updated to level ${adminLevel}`);
@@ -214,12 +208,12 @@ export const NavigationManager = {
     }
 
     // Update active button on zoom changes
-    if (MapAdapter?.map) {
+    if (MapAdapter.map) {
       MapAdapter.map.on('zoomend', () => {
         const bounds = MapAdapter.map.getBounds();
-        const currentLevel = ViewportLoader?.getAdminLevelForViewport(bounds) || 0;
+        const currentLevel = ViewportLoader.getAdminLevelForViewport(bounds) || 0;
         // Only update buttons if not locked
-        if (!ViewportLoader?.levelLocked) {
+        if (!ViewportLoader.levelLocked) {
           this.updateLevelButtons(currentLevel);
         }
       });
@@ -230,7 +224,7 @@ export const NavigationManager = {
    * Toggle the admin level lock
    */
   toggleLevelLock() {
-    const isLocked = ViewportLoader?.toggleLock();
+    const isLocked = ViewportLoader.toggleLock();
     this.updateLockButton(isLocked);
 
     // When locking, also update the level buttons to show locked level
@@ -252,7 +246,3 @@ export const NavigationManager = {
   }
 };
 
-// Make navigateTo available globally for onclick handlers
-if (typeof window !== 'undefined') {
-  window.NavigationManager = NavigationManager;
-}

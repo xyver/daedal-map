@@ -1,8 +1,11 @@
 import EventAnimator, { AnimationMode } from './event-animator.js';
 import { beginFocusedAnimationSession, selectEarthquakeSequenceFeatures } from './overlay-disaster-common.js';
+import { TimeSlider } from './time-slider.js';
+import { ModelRegistry } from './models/model-registry.js';
+import { OverlaySelector } from './overlay-selector.js';
 
 export async function handleSequenceChange(controller, sequenceId, eventId, deps) {
-  const { ModelRegistry, OverlaySelector, OVERLAY_ENDPOINTS, TimeSlider, dataCache, yearRangeCache, gardnerKnopoffTimeWindow, fetchMsgpack } = deps;
+  const { OVERLAY_ENDPOINTS, dataCache, yearRangeCache, gardnerKnopoffTimeWindow, fetchMsgpack } = deps;
   const VIEWPORT_DURATION_MS = 1500;
   if (EventAnimator.getIsActive()) EventAnimator.stop();
   if (!sequenceId && !eventId) {
@@ -61,12 +64,12 @@ export async function handleSequenceChange(controller, sequenceId, eventId, deps
   else if (stepHours < 36) granularityLabel = 'daily';
   else granularityLabel = '2d';
   const label = `M${mainMag.toFixed(1)} ${new Date(mainTime).toLocaleDateString('en-US', { month: 'short', day: 'numeric' })}`;
-  const activeOverlays = OverlaySelector?.getActiveOverlays() || [];
+  const activeOverlays = OverlaySelector.getActiveOverlays() || [];
   const overlaysToRestore = activeOverlays.filter(id => id !== 'demographics' && OVERLAY_ENDPOINTS[id]);
   const session = beginFocusedAnimationSession(controller, overlaysToRestore, {
     entryDurationMs: VIEWPORT_DURATION_MS
   });
-  const model = ModelRegistry?.getModelForType('earthquake');
+  const model = ModelRegistry.getModelForType('earthquake');
   if (model?.clear) model.clear();
   const started = EventAnimator.start({
     id: `seq-${String(cacheKey || 'earthquake').replace(/[^a-zA-Z0-9_-]/g, '').slice(0, 12)}`,

@@ -9,36 +9,33 @@ import './local-catalog-notice.js';
 import { GeometryCache, LocationInfoCache } from './cache.js';
 import { DisplayRuntime } from './display-runtime.js';
 import { cancelActiveRequests, fetchMsgpack, postMsgpack } from './utils/fetch.js';
-import { ViewportLoader, setDependencies as setViewportDeps } from './viewport-loader.js';
-import { MapAdapter, setDependencies as setMapDeps } from './map-adapter.js';
-import { NavigationManager, setDependencies as setNavDeps } from './navigation.js';
-import { PopupBuilder, setDependencies as setPopupDeps } from './popup-builder.js';
-import { ChatManager, setDependencies as setChatDeps } from './chat-panel.js';
-import { TimeSlider, setDependencies as setTimeDeps } from './time-slider.js';
-import { ChoroplethManager, setDependencies as setChoroDeps } from './choropleth.js';
+import { ViewportLoader } from './viewport-loader.js';
+import { MapAdapter } from './map-adapter.js';
+import { NavigationManager } from './navigation.js';
+import { PopupBuilder } from './popup-builder.js';
+import { ChatManager } from './chat-panel.js';
+import { TimeSlider } from './time-slider.js';
+import { ChoroplethManager } from './choropleth.js';
 import { ResizeManager, SidebarResizer } from './sidebar.js';
-import { SelectionManager, setDependencies as setSelectionDeps } from './selection-manager.js';
-import { HurricaneHandler, setDependencies as setHurricaneDeps } from './hurricane-handler.js';
+import { SelectionManager } from './selection-manager.js';
+import { HurricaneHandler } from './hurricane-handler.js';
 import {
   OverlaySelector,
   resolveOverlayIdFromPackId,
-  resolveOverlayIdFromSourceId,
-  setDependencies as setOverlayDeps
+  resolveOverlayIdFromSourceId
 } from './overlay-selector.js';
 import { ModelRegistry } from './models/model-registry.js';
-import { PointCollectionModel, setDependencies as setPointCollectionDeps } from './models/model-point-collection.js';
-import { OverlayController, setDependencies as setOverlayControllerDeps } from './overlay-controller.js';
+import { PointCollectionModel } from './models/model-point-collection.js';
+import { OverlayController } from './overlay-controller.js';
 import { TickerController } from './ticker-controller.js';
 import { AuroraOverlay } from './overlay-aurora.js';
 import { NwsAlertsOverlay } from './overlay-nws-alerts.js';
 import { initLivePointOverlays } from './live-point-overlay.js';
-import { DisasterPopup, setDependencies as setDisasterPopupDeps } from './disaster-popup.js';
-import { setDependencies as setGeometryPopupDeps } from './geometry-popup.js';
-import { GeometryModel, setDependencies as setGeometryDeps } from './models/model-geometry.js';
+import { DisasterPopup } from './disaster-popup.js';
+import { GeometryModel } from './models/model-geometry.js';
 import { AuthManager } from './auth.js';
 import { TutorialMode } from './tutorial-mode.js';
 import { RasterPanel } from './raster-panel.js';
-import { setDependencies as setSceneRasterDeps } from './scene-raster-model.js';
 import { loadPublicPackCatalog } from './shared/catalog-cache.js';
 import { buildShareStateUrl, getInitialLane, normalizeBootUrl, onRouteChange, parseRouteIntent, setLaneTitle } from './routing/app-route-state.js';
 import { getTemporalMetricPayload, hasTemporalMetricPayload, mergeTemporalMetricPayload } from './temporal-payload.js';
@@ -146,9 +143,9 @@ function resolveRollingShareState(shareState = null) {
 }
 
 function hideStartupChrome() {
-  TimeSlider?.hide?.();
-  TickerController?.hide?.();
-  ChoroplethManager?.hide?.();
+  TimeSlider.hide();
+  TickerController.hide();
+  ChoroplethManager.hide();
   RasterPanel?.hide?.();
 }
 
@@ -322,8 +319,8 @@ export const App = {
     // A mixed-level metric payload is retained so zoom changes do not need
     // another request. Its last response level is therefore not necessarily
     // the level currently being viewed while idle prefetches complete.
-    const viewportLevel = ViewportLoader?.currentAdminLevel;
-    if (payload?.data_type === 'metrics' && ViewportLoader?.orderMode && Number.isInteger(viewportLevel)) {
+    const viewportLevel = ViewportLoader.currentAdminLevel;
+    if (payload?.data_type === 'metrics' && ViewportLoader.orderMode && Number.isInteger(viewportLevel)) {
       return viewportLevel;
     }
     const explicitLevel = this.getNumericAdminLevel(payload?.geographic_level);
@@ -421,7 +418,7 @@ export const App = {
     // that first response arrives. onViewportChange only reacts to a level
     // *change*, so request the visible aggregate explicitly here instead of
     // leaving the initial county response on screen until the user zooms.
-    const visibleLevel = ViewportLoader?.currentAdminLevel;
+    const visibleLevel = ViewportLoader.currentAdminLevel;
     if (
       Number.isInteger(visibleLevel)
       && availableGeoLevels.includes(visibleLevel)
@@ -459,7 +456,7 @@ export const App = {
 
     const currentLevel = fromLevel != null
       ? fromLevel
-      : (ViewportLoader?.currentAdminLevel ?? null);
+      : (ViewportLoader.currentAdminLevel ?? null);
     if (currentLevel == null) return;
 
     const nextLevel = context.availableGeoLevels.find((level) =>
@@ -510,14 +507,14 @@ export const App = {
       level = fixedGeoLevel;
     }
 
-    if (hasTemporalMetricPayload(this.currentData) && TimeSlider?.baseGeojson) {
+    if (hasTemporalMetricPayload(this.currentData) && TimeSlider.baseGeojson) {
       TimeSlider.setAdminLevelFilter(level);
       return;
     }
 
     if (this.currentData.geojson?.features) {
       const filtered = this.filterGeojsonByAdminLevel(this.currentData.geojson, level);
-      MapAdapter?.updateSourceData(filtered);
+      MapAdapter.updateSourceData(filtered);
       // Aggregate levels are cached, but only the current level may remain a
       // visible metric display. This removes a stale child-level overlay.
       this.syncMetricDisplayRegistryForCurrentState();
@@ -529,7 +526,7 @@ export const App = {
   },
 
   syncMetricOverlayVisibility() {
-    const overlaySelector = window.OverlaySelector || null;
+    const overlaySelector = OverlaySelector || null;
     const activeOverlays = overlaySelector?.getActiveOverlays?.() || [];
     const anyMetricActive = activeOverlays.some((overlayId) => {
       const config = overlaySelector?.getOverlayConfig?.(overlayId);
@@ -540,7 +537,7 @@ export const App = {
       && Array.isArray(this.currentData?.geojson?.features)
       && this.currentData.geojson.features.length
     );
-    MapAdapter?.setChoroplethVisible?.(anyMetricActive || hasCurrentMetricData);
+    MapAdapter.setChoroplethVisible(anyMetricActive || hasCurrentMetricData);
   },
 
   async ensureMetricLevelLoaded(level, options = {}) {
@@ -592,7 +589,7 @@ export const App = {
       if (this.activeMetricOrderContext?.sourceId === context.sourceId) {
         this.activeMetricOrderContext.loadedLevels.add(level);
       }
-      if (ViewportLoader?.currentAdminLevel === level) {
+      if (ViewportLoader.currentAdminLevel === level) {
         this.applyOrderModeLevelFilter(level);
       }
       if (!options.prefetch) {
@@ -628,7 +625,7 @@ export const App = {
         // the initial WIP order has already loaded; use the same durable
         // preference for lazy viewport follow-ups.  The server still rejects
         // WIP if the requester is not an authorized local master/admin.
-        const localLane = ChatManager?.mode || 'explore';
+        const localLane = ChatManager.mode || 'explore';
         const localCatalogSurface = isLocalHost && window.localStorage.getItem(`useWipCatalog:${localLane}`) === '1'
           ? 'wip'
           : null;
@@ -639,7 +636,7 @@ export const App = {
           // as the initial order. Without this, a WIP-only source loads at
           // admin_2 but becomes "unknown" when the viewport asks for its
           // materialized admin_1/admin_0 rows.
-          catalog_surface: localCatalogSurface || ChatManager?.getEffectiveCatalogSurface?.() || 'published'
+          catalog_surface: localCatalogSurface || ChatManager.getEffectiveCatalogSurface() || 'published'
         });
 
         console.log(`Lazy metric response for ${geoLevel}:`, {
@@ -688,7 +685,7 @@ export const App = {
             // made the map visibly bounce from admin_0 to admin_1.
             cacheOnly: options.prefetch === true
           });
-          if (ViewportLoader?.currentAdminLevel === level) {
+          if (ViewportLoader.currentAdminLevel === level) {
             this.applyOrderModeLevelFilter(level);
           }
           if (!options.prefetch) {
@@ -718,7 +715,7 @@ export const App = {
     if (data?.source_id) {
       const temporalPayload = getTemporalMetricPayload(data);
       const region = order?.items?.[0]?.region;
-      OverlayController?.ingestMetricData(
+      OverlayController.ingestMetricData(
         data.source_id,
         data.geojson,
         temporalPayload?.timeData || null,
@@ -747,24 +744,7 @@ export const App = {
   async init() {
     console.log('Initializing Map Explorer...');
 
-    // Wire up circular dependencies
-    setViewportDeps({ MapAdapter, NavigationManager, App, TimeSlider });
-    setMapDeps({ ViewportLoader, NavigationManager, App, PopupBuilder, OverlayController, ChoroplethManager });
-    setNavDeps({ MapAdapter, ViewportLoader, App });
-    setPopupDeps({ App, ChoroplethManager });
-    setChatDeps({ MapAdapter, App, SelectionManager, OverlayController, OverlaySelector });
-    setTimeDeps({ MapAdapter, ChoroplethManager });
-    setChoroDeps({ MapAdapter });
-    setSelectionDeps({ MapAdapter, ChatManager });
-    setHurricaneDeps({ TimeSlider, MapAdapter });
-    setOverlayDeps({ MapAdapter, ModelRegistry });
-    ModelRegistry.setDependencies({ MapAdapter, TimeSlider });
-    setPointCollectionDeps({ MapAdapter });
-    setOverlayControllerDeps({ MapAdapter, ModelRegistry, OverlaySelector, TimeSlider, ChatManager });
-    setDisasterPopupDeps({ MapAdapter });
-    setGeometryPopupDeps({ MapAdapter });
-    setGeometryDeps({ MapAdapter });
-    setSceneRasterDeps({ MapAdapter });
+    ModelRegistry.init();
 
     await AuthManager.init();
     const displaySnapshot = DisplayRuntime.init({
@@ -804,15 +784,15 @@ export const App = {
     ChatManager.init();
     OpsTimeline.init({
       onFrame: (displayPayloads, options = {}) => {
-        if (ChatManager?.mode !== 'ops') return;
-        OverlayController?.setOpsSnapshotPayloads?.(displayPayloads, options);
+        if (ChatManager.mode !== 'ops') return;
+        OverlayController.setOpsSnapshotPayloads(displayPayloads, options);
       }
     });
     ResizeManager.init();
     SidebarResizer.init();
     TutorialMode.init();
     TickerController.init();
-    TickerController.setEnabled(ChatManager?.mode === 'ops');
+    TickerController.setEnabled(ChatManager.mode === 'ops');
 
     // Initialize TimeSlider early (UI setup only, no data)
     // This ensures the slider listener system is ready before overlays are
@@ -821,7 +801,7 @@ export const App = {
     if (!this._popupTimeChangeListener) {
       this._popupTimeChangeListener = () => {
         this.syncMetricDisplayRegistryForCurrentState();
-        MapAdapter.refreshLockedPopup?.();
+        MapAdapter.refreshLockedPopup();
       };
       TimeSlider.addChangeListener(this._popupTimeChangeListener);
     }
@@ -885,18 +865,18 @@ export const App = {
     }
 
     // Live overlays (toggleable, all modes; need the map to exist).
-    AuroraOverlay.init({ MapAdapter });
-    NwsAlertsOverlay.init({ MapAdapter });
-    initLivePointOverlays({ MapAdapter });
+    AuroraOverlay.init();
+    NwsAlertsOverlay.init();
+    initLivePointOverlays();
 
     this.activateLaneMapView(startupMode, { force: true });
     hideStartupChrome();
-    ChatManager.applyModeUiState?.();
+    ChatManager.applyModeUiState();
 
     const applyRouteIntentLoad = async (lane, routeIntent) => {
       const routeMessage = String(routeIntent?.route_message || '').trim();
       const emitRouteMessage = () => {
-        if (!routeMessage || !ChatManager?.addMessage) return;
+        if (!routeMessage || !ChatManager.addMessage) return;
         ChatManager.addMessage(routeMessage, 'assistant', { mode: lane });
       };
       const focusToken = routeIntent?.focus ? (this.pendingRouteFocusCameraToken + 1) : 0;
@@ -905,11 +885,11 @@ export const App = {
         try {
           const handledShareState = await this.applyShareState(routeIntent.share_state, { lane });
           if (!handledShareState && routeIntent.share_state.loads?.length) {
-            ChatManager.addMessage?.('Could not load the source in this shared map view. Check that its pack is installed locally.', 'assistant', { mode: lane });
+            ChatManager.addMessage('Could not load the source in this shared map view. Check that its pack is installed locally.', 'assistant', { mode: lane });
           }
         } catch (error) {
           console.warn('[ShareState] Route share state load failed:', error);
-          ChatManager.addMessage?.(`Could not load the shared map view: ${error.message || 'Unknown error'}`, 'assistant', { mode: lane });
+          ChatManager.addMessage(`Could not load the shared map view: ${error.message || 'Unknown error'}`, 'assistant', { mode: lane });
         }
         const hasAdditionalRouteLoad = Boolean(
           routeIntent?.view_id
@@ -925,7 +905,7 @@ export const App = {
           return;
         }
       }
-      const handled = await ChatManager.applyRouteIntent?.(routeIntent || {}, {
+      const handled = await ChatManager.applyRouteIntent(routeIntent || {}, {
         mode: lane,
         syntheticSource: 'route_deep_link'
       });
@@ -942,7 +922,7 @@ export const App = {
             this.applyRouteFocus(focusSnapshot, {
               feedId: routeIntent?.feed_id || null,
               sourceId: routeIntent?.source_id || null,
-              zoom: Number.isFinite(Number(MapAdapter?.map?.getZoom?.()))
+              zoom: Number.isFinite(Number(MapAdapter.map?.getZoom?.()))
                 ? Number(MapAdapter.map.getZoom())
                 : undefined
             });
@@ -987,7 +967,7 @@ export const App = {
       this._routeListenerBound = true;
       onRouteChange((lane, routeIntent) => {
         Promise.resolve((async () => {
-          await ChatManager.switchChatMode?.(lane);
+          await ChatManager.switchChatMode(lane);
           await new Promise((resolve) => window.requestAnimationFrame(() => resolve()));
           await applyRouteIntentLoad(lane, routeIntent || {});
         })()).catch((error) => {
@@ -998,13 +978,13 @@ export const App = {
 
     if (startupMode === 'ops') {
       try {
-        await ChatManager.refreshOpsReport?.({ loadWatch: true });
+        await ChatManager.refreshOpsReport({ loadWatch: true });
       } catch (error) {
         console.warn('Could not refresh Ops state after map init:', error);
       }
     }
     try {
-      await ChatManager.seedEmptyConversation?.(startupMode);
+      await ChatManager.seedEmptyConversation(startupMode);
     } catch (error) {
       console.warn(`Could not seed ${startupMode} conversation after map init:`, error);
     }
@@ -1053,8 +1033,8 @@ export const App = {
       }
       addSource(intent?.source_id);
       for (const overlayId of overlayIds) {
-        OverlaySelector?.showOverlay?.(overlayId, lane);
-        if (OverlaySelector && !OverlaySelector.isActive(overlayId)) {
+        OverlaySelector.showOverlay(overlayId, lane);
+        if (!OverlaySelector.isActive(overlayId)) {
           OverlaySelector.setActive(overlayId, true);
         }
       }
@@ -1065,8 +1045,8 @@ export const App = {
     // public tray first, promote explicit URL targets second, apply account
     // policy third, and only then touch the data loaders.
     const routePromotedOverlayIds = primeExplicitRouteOverlays(startupMode, routeIntent);
-    OverlaySelector.applyAccountOverlayPolicy?.(startupMode);
-    ChatManager.applyModeUiState?.();
+    OverlaySelector.applyAccountOverlayPolicy(startupMode);
+    ChatManager.applyModeUiState();
 
     // Replay any overlays that are active after URL + account policy. This is
     // the first boot-time data touch for selector-driven overlays.
@@ -1083,7 +1063,7 @@ export const App = {
 
     await applyRouteIntentLoad(startupMode, routeIntent);
 
-    ChatManager.applyModeUiState?.();
+    ChatManager.applyModeUiState();
     this.syncMetricOverlayVisibility();
 
     // Load reference data for popups (non-blocking)
@@ -1170,9 +1150,9 @@ export const App = {
   },
 
   captureCurrentMapViewState() {
-    const camera = MapAdapter?.map
+    const camera = MapAdapter.map
       ? (() => {
-          const view = MapAdapter.getView?.();
+          const view = MapAdapter.getView();
           if (!view?.center) return null;
           return {
             center: {
@@ -1192,8 +1172,8 @@ export const App = {
   },
 
   captureCurrentCameraForShareState() {
-    if (!MapAdapter?.map) return null;
-    const view = MapAdapter.getView?.();
+    if (!MapAdapter.map) return null;
+    const view = MapAdapter.getView();
     const bounds = MapAdapter.map.getBounds?.();
     const camera = {};
     if (view?.center) {
@@ -1221,9 +1201,9 @@ export const App = {
   },
 
   captureCurrentLoadsForShareState(lane) {
-    const normalizedLane = normalizeChatMapLane(lane || ChatManager?.mode || this.currentCanvasMode);
+    const normalizedLane = normalizeChatMapLane(lane || ChatManager.mode || this.currentCanvasMode);
     if (normalizedLane === 'ops') {
-      const effectiveFeeds = Array.isArray(ChatManager?.latestOpsReport?.effective_feeds)
+      const effectiveFeeds = Array.isArray(ChatManager.latestOpsReport?.effective_feeds)
         ? ChatManager.latestOpsReport.effective_feeds
         : [];
       return uniqueStrings(effectiveFeeds).map((feedId) => ({
@@ -1258,7 +1238,7 @@ export const App = {
   },
 
   captureCurrentTimeForShareState(lane, options = {}) {
-    const normalizedLane = normalizeChatMapLane(lane || ChatManager?.mode || this.currentCanvasMode);
+    const normalizedLane = normalizeChatMapLane(lane || ChatManager.mode || this.currentCanvasMode);
     if (normalizedLane !== 'explore') return null;
     const timeSliderState = this.captureTimeSliderState();
     if (!timeSliderState) return null;
@@ -1301,7 +1281,7 @@ export const App = {
 
   clearRouteFocus() {
     this.currentRouteFocus = null;
-    MapAdapter.clearRouteFocusPoint?.();
+    MapAdapter.clearRouteFocusPoint();
   },
 
   applyRouteFocus(focus = null, options = {}) {
@@ -1357,11 +1337,11 @@ export const App = {
       normalizedFocus.event_id = eventId;
     }
     this.currentRouteFocus = normalizedFocus;
-    MapAdapter.showRouteFocusPoint?.(normalizedFocus);
+    MapAdapter.showRouteFocusPoint(normalizedFocus);
 
     if (!options.preserveCamera) {
       const zoom = Number.isFinite(Number(options.zoom)) ? Number(options.zoom) : 7.5;
-      MapAdapter.flyToRouteFocusPoint?.([lon, lat], {
+      MapAdapter.flyToRouteFocusPoint([lon, lat], {
         zoom,
         focus: normalizedFocus
       });
@@ -1370,8 +1350,8 @@ export const App = {
   },
 
   buildCurrentShareState(options = {}) {
-    const lane = normalizeChatMapLane(options.lane || ChatManager?.mode || this.currentCanvasMode);
-    const activeOverlays = uniqueStrings(OverlaySelector?.getActiveOverlays?.() || []);
+    const lane = normalizeChatMapLane(options.lane || ChatManager.mode || this.currentCanvasMode);
+    const activeOverlays = uniqueStrings(OverlaySelector.getActiveOverlays() || []);
     const shareState = {
       v: 1,
       lane,
@@ -1426,7 +1406,7 @@ export const App = {
   },
 
   formatShareResponseMessage(result = {}) {
-    const lane = normalizeChatMapLane(result.lane || ChatManager?.mode || this.currentCanvasMode);
+    const lane = normalizeChatMapLane(result.lane || ChatManager.mode || this.currentCanvasMode);
     const laneLabel = lane.charAt(0).toUpperCase() + lane.slice(1);
     if (!result.url) {
       return `Could not build a share link for the current ${laneLabel} view.`;
@@ -1438,7 +1418,7 @@ export const App = {
   },
 
   async shareCurrentMap(options = {}) {
-    const lane = normalizeChatMapLane(options.lane || ChatManager?.mode || this.currentCanvasMode);
+    const lane = normalizeChatMapLane(options.lane || ChatManager.mode || this.currentCanvasMode);
     const url = this.getCurrentShareUrl({ ...options, lane, absolute: true });
     const copied = options.copyToClipboard === false ? false : await this.copyTextToClipboard(url);
     const result = { lane, url, copied };
@@ -1448,10 +1428,10 @@ export const App = {
 
   async handleShareMapButtonClick() {
     const result = await this.shareCurrentMap({
-      lane: ChatManager?.mode || this.currentCanvasMode,
+      lane: ChatManager.mode || this.currentCanvasMode,
       copyToClipboard: true
     });
-    if (result?.message && ChatManager?.addMessage) {
+    if (result?.message && ChatManager.addMessage) {
       ChatManager.addMessage(result.message, 'assistant', { mode: result.lane });
     }
   },
@@ -1463,22 +1443,22 @@ export const App = {
     const startMs = timeState.start ? Date.parse(timeState.start) : null;
     const endMs = timeState.end ? Date.parse(timeState.end) : null;
     if (Number.isFinite(startMs) || Number.isFinite(endMs)) {
-      TimeSlider.setTrimBounds?.(
+      TimeSlider.setTrimBounds(
         Number.isFinite(startMs) ? startMs : null,
         Number.isFinite(endMs) ? endMs : null
       );
-      TimeSlider.show?.();
-      TimeSlider.refreshDisplay?.();
+      TimeSlider.show();
+      TimeSlider.refreshDisplay();
     }
     if (timeMode === 'instant' && Number.isFinite(atMs)) {
-      TimeSlider.setTime?.(atMs, 'api');
-      TimeSlider.show?.();
-      TimeSlider.refreshDisplay?.();
+      TimeSlider.setTime(atMs, 'api');
+      TimeSlider.show();
+      TimeSlider.refreshDisplay();
     }
   },
 
   applyShareStateCamera(camera = null) {
-    if (!camera || !MapAdapter?.map) return;
+    if (!camera || !MapAdapter.map) return;
     if (Array.isArray(camera.bbox) && camera.bbox.length === 4) {
       MapAdapter.map.fitBounds(
         [
@@ -1487,7 +1467,7 @@ export const App = {
         ],
         {
           animate: false,
-          padding: MapAdapter.getFitBoundsPadding?.() || { top: 0, right: 0, bottom: 0, left: 0 },
+          padding: MapAdapter.getFitBoundsPadding() || { top: 0, right: 0, bottom: 0, left: 0 },
           maxZoom: Number.isFinite(Number(camera.zoom)) ? Number(camera.zoom) : undefined
         }
       );
@@ -1533,14 +1513,14 @@ export const App = {
 
     let handled = false;
     for (const overlayId of overlayIds) {
-      if (OverlayController?.hasCachedOverlayData?.(overlayId)) {
+      if (OverlayController.hasCachedOverlayData(overlayId)) {
         handled = true;
         continue;
       }
 
       let loaded = false;
 
-      if (hasExplicitTemporalIntent && OverlayController?.loadOverlayRange) {
+      if (hasExplicitTemporalIntent && OverlayController.loadOverlayRange) {
         let resolvedStartMs = Number.isFinite(startMs) ? startMs : null;
         let resolvedEndMs = Number.isFinite(endMs) ? endMs : null;
 
@@ -1565,15 +1545,15 @@ export const App = {
         }
       }
 
-      if (!loaded && OverlayController?.handleOverlayChange) {
-        const overlayConfig = OverlaySelector?.getOverlayConfig?.(overlayId) || null;
+      if (!loaded && OverlayController.handleOverlayChange) {
+        const overlayConfig = OverlaySelector.getOverlayConfig(overlayId) || null;
         const allowDefaultLoad = overlayConfig?.model === 'choropleth';
         await OverlayController.handleOverlayChange(overlayId, true, {
           allowDefaultLoad,
           suppressStatusMessage: true,
           systemTransition: true
         });
-        loaded = Boolean(OverlayController?.hasCachedOverlayData?.(overlayId));
+        loaded = Boolean(OverlayController.hasCachedOverlayData(overlayId));
       }
 
       handled = Boolean(loaded) || handled;
@@ -1585,22 +1565,22 @@ export const App = {
   async reconcileShareStateOverlays(targetOverlayIds = [], lane = 'explore') {
     const normalizedLane = normalizeChatMapLane(lane);
     const targetSet = new Set(uniqueStrings(targetOverlayIds));
-    const active = uniqueStrings(OverlaySelector?.getActiveOverlays?.() || []);
+    const active = uniqueStrings(OverlaySelector.getActiveOverlays() || []);
     for (const overlayId of active) {
       if (targetSet.has(overlayId)) continue;
-      OverlaySelector?.setActive?.(overlayId, false);
-      await OverlayController?.handleOverlayChange?.(overlayId, false, {
+      OverlaySelector.setActive(overlayId, false);
+      await OverlayController.handleOverlayChange(overlayId, false, {
         allowDefaultLoad: false,
         suppressStatusMessage: true,
         systemTransition: true
       });
     }
     for (const overlayId of targetSet) {
-      OverlaySelector?.showOverlay?.(overlayId, normalizedLane);
-      if (OverlaySelector && !OverlaySelector.isActive(overlayId)) {
+      OverlaySelector.showOverlay(overlayId, normalizedLane);
+      if (!OverlaySelector.isActive(overlayId)) {
         OverlaySelector.setActive(overlayId, true);
       }
-      await OverlayController?.handleOverlayChange?.(overlayId, true, {
+      await OverlayController.handleOverlayChange(overlayId, true, {
         allowDefaultLoad: false,
         suppressStatusMessage: true,
         systemTransition: true
@@ -1612,8 +1592,8 @@ export const App = {
   async applyShareState(shareState = null, options = {}) {
     if (!shareState || typeof shareState !== 'object') return false;
     const resolvedShareState = resolveRollingShareState(shareState);
-    const lane = normalizeChatMapLane(options.lane || resolvedShareState.lane || ChatManager?.mode || this.currentCanvasMode);
-    const handledLoads = await ChatManager.applyShareStateLoads?.(resolvedShareState, {
+    const lane = normalizeChatMapLane(options.lane || resolvedShareState.lane || ChatManager.mode || this.currentCanvasMode);
+    const handledLoads = await ChatManager.applyShareStateLoads(resolvedShareState, {
       mode: lane,
       syntheticSource: 'share_state'
     });
@@ -1637,7 +1617,6 @@ export const App = {
   },
 
   captureTimeSliderState() {
-    if (!TimeSlider) return null;
     const isVisible = Boolean(TimeSlider.container?.classList?.contains('visible'));
     if (TimeSlider.currentTime == null && !isVisible) return null;
     return {
@@ -1661,21 +1640,21 @@ export const App = {
       }
     }
     if (timeSliderState.boundMinTime != null || timeSliderState.boundMaxTime != null) {
-      TimeSlider.setTrimBounds?.(timeSliderState.boundMinTime ?? null, timeSliderState.boundMaxTime ?? null);
+      TimeSlider.setTrimBounds(timeSliderState.boundMinTime ?? null, timeSliderState.boundMaxTime ?? null);
     } else {
-      TimeSlider.resetTrimBounds?.();
+      TimeSlider.resetTrimBounds();
     }
     if (timeSliderState.activeScaleId && TimeSlider.activeScaleId !== timeSliderState.activeScaleId) {
-      TimeSlider.setActiveScale?.(timeSliderState.activeScaleId);
+      TimeSlider.setActiveScale(timeSliderState.activeScaleId);
     }
     if (timeSliderState.currentTime != null) {
-      TimeSlider.setTime?.(timeSliderState.currentTime, 'api');
+      TimeSlider.setTime(timeSliderState.currentTime, 'api');
     }
     if (timeSliderState.visible) {
-      TimeSlider.show?.();
-      TimeSlider.refreshDisplay?.();
+      TimeSlider.show();
+      TimeSlider.refreshDisplay();
     } else {
-      TimeSlider.hide?.();
+      TimeSlider.hide();
     }
   },
 
@@ -1706,7 +1685,7 @@ export const App = {
 
     RasterPanel.hide?.();
     if (lane !== 'explore') {
-      TimeSlider.hide?.();
+      TimeSlider.hide();
     }
 
     if (lane === 'explore') {
@@ -1719,9 +1698,9 @@ export const App = {
       if (restored.timeSlider) {
         this.applyTimeSliderState(restored.timeSlider);
       } else if (!dataPayload) {
-        TimeSlider.show?.();
+        TimeSlider.show();
       }
-      if (!dataPayload && restored.timeSlider && OverlayController?.rerenderFromCache) {
+      if (!dataPayload && restored.timeSlider && OverlayController.rerenderFromCache) {
         OverlayController.rerenderFromCache();
       }
     }
@@ -1739,7 +1718,7 @@ export const App = {
   clearVisibleMapSurface(options = {}) {
     const preserveOverlayState = options.preserveOverlayState !== false;
 
-    if (preserveOverlayState && OverlaySelector?.getActiveOverlays && OverlayController?.hideOverlay) {
+    if (preserveOverlayState && OverlaySelector.getActiveOverlays && OverlayController.hideOverlay) {
       const activeOverlays = OverlaySelector.getActiveOverlays() || [];
       for (const overlayId of activeOverlays) {
         if (!overlayId || overlayId === 'demographics' || overlayId === 'admin_layers') continue;
@@ -1751,15 +1730,15 @@ export const App = {
       }
     }
 
-    TimeSlider.hide?.();
+    TimeSlider.hide();
     RasterPanel.hide?.();
-    ChoroplethManager.reset?.();
-    MapAdapter.setChoroplethVisible?.(false);
-    MapAdapter.cleanup?.();
+    ChoroplethManager.reset();
+    MapAdapter.setChoroplethVisible(false);
+    MapAdapter.cleanup();
     this.clearDisplayInteractions();
     this.navigationLocations = null;
     this.currentData = null;
-    MetricDisplayRegistry.clearLane(ChatManager?.mode || this.currentCanvasMode || 'explore');
+    MetricDisplayRegistry.clearLane(ChatManager.mode || this.currentCanvasMode || 'explore');
   },
 
   saveActiveMapViewState() {
@@ -1783,7 +1762,7 @@ export const App = {
     const state = cloneSerializable(mapViewState) || {};
     this.applyCanvasMode(state.canvasMode || 'explore');
 
-    if (state.camera && MapAdapter?.map) {
+    if (state.camera && MapAdapter.map) {
       MapAdapter.map.jumpTo({
         center: [state.camera.center.lng, state.camera.center.lat],
         zoom: state.camera.zoom
@@ -1800,7 +1779,7 @@ export const App = {
       canvasMode: normalizedLane === 'ops' ? 'ops' : 'explore'
     });
 
-    if (!MapAdapter?.map) {
+    if (!MapAdapter.map) {
       this.pendingCanvasMode = targetView?.state?.canvasMode || normalizedLane;
       this.activeMapViewId = targetViewId;
       this.activeMapLane = normalizedLane;
@@ -1825,7 +1804,7 @@ export const App = {
   },
 
   getActiveMetricKey() {
-    if (TimeSlider?.metricKey) {
+    if (TimeSlider.metricKey) {
       return TimeSlider.metricKey;
     }
     if (this.currentData?.metric_key) {
@@ -1853,7 +1832,7 @@ export const App = {
     };
   },
 
-  getMetricDisplayColor(sourceId, metricKey, geographicLevel, lane = ChatManager?.mode || this.currentCanvasMode || 'explore') {
+  getMetricDisplayColor(sourceId, metricKey, geographicLevel, lane = ChatManager.mode || this.currentCanvasMode || 'explore') {
     const displays = MetricDisplayRegistry.getLaneDisplays(lane);
     const match = displays.find((display) =>
       String(display.source_id || '') === String(sourceId || '') &&
@@ -1867,7 +1846,7 @@ export const App = {
     if (!payload || payload.data_type !== 'metrics' || !payload.geojson?.features?.length) {
       return null;
     }
-    const lane = normalizeChatMapLane(options.lane || options.origin || ChatManager?.mode || this.currentCanvasMode || 'explore');
+    const lane = normalizeChatMapLane(options.lane || options.origin || ChatManager.mode || this.currentCanvasMode || 'explore');
     const metricKey = options.metricKey || payload.metric_key || (Array.isArray(payload.available_metrics) ? payload.available_metrics[0] : null);
     const geographicLevel = payload.geographic_level || null;
     const color = options.color != null
@@ -1896,10 +1875,10 @@ export const App = {
     ].join('|');
   },
 
-  renderMetricDisplayRegistryLayers(lane = ChatManager?.mode || this.currentCanvasMode || 'explore') {
+  renderMetricDisplayRegistryLayers(lane = ChatManager.mode || this.currentCanvasMode || 'explore') {
     const normalizedLane = normalizeChatMapLane(lane);
     const displays = MetricDisplayRegistry.getLaneDisplays(normalizedLane);
-    MapAdapter?.renderMetricDisplayLayers?.(displays, {
+    MapAdapter.renderMetricDisplayLayers(displays, {
       currentDisplayId: this.getCurrentMetricDisplayId()
     });
     this.refreshSelectedDisplayLegend(normalizedLane);
@@ -1911,7 +1890,7 @@ export const App = {
    * untouched -- this only swaps legend content once a lane genuinely has
    * more than one active display.
    */
-  refreshSelectedDisplayLegend(lane = ChatManager?.mode || this.currentCanvasMode || 'explore') {
+  refreshSelectedDisplayLegend(lane = ChatManager.mode || this.currentCanvasMode || 'explore') {
     const normalizedLane = normalizeChatMapLane(lane);
     const laneDisplays = MetricDisplayRegistry.getLaneDisplays(normalizedLane);
     if (!laneDisplays.length) {
@@ -1929,10 +1908,10 @@ export const App = {
     }
     const selected = MetricDisplayRegistry.getSelectedDisplay(normalizedLane);
     if (!selected) {
-      ChoroplethManager?.hide?.();
+      ChoroplethManager.hide();
       return;
     }
-    ChoroplethManager?.renderLegendForDisplay?.(selected);
+    ChoroplethManager.renderLegendForDisplay(selected);
   },
 
   /**
@@ -1940,7 +1919,7 @@ export const App = {
    * future legend selector UI). Swaps which display owns the legend without
    * touching the underlying fill layers.
    */
-  selectMetricDisplay(lane = ChatManager?.mode || this.currentCanvasMode || 'explore', displayId) {
+  selectMetricDisplay(lane = ChatManager.mode || this.currentCanvasMode || 'explore', displayId) {
     const normalizedLane = normalizeChatMapLane(lane);
     const selected = MetricDisplayRegistry.setSelectedDisplay(normalizedLane, displayId);
     if (selected) {
@@ -1954,19 +1933,19 @@ export const App = {
    * layer/source/handlers are torn down (see MapAdapter.renderMetricDisplayLayers
    * / removeMetricDisplayEntry) -- sibling displays keep rendering untouched.
    */
-  removeMetricDisplay(lane = ChatManager?.mode || this.currentCanvasMode || 'explore', displayId) {
+  removeMetricDisplay(lane = ChatManager.mode || this.currentCanvasMode || 'explore', displayId) {
     const normalizedLane = normalizeChatMapLane(lane);
     if (displayId && displayId === this.getCurrentMetricDisplayId()) {
       // Targeted display owns the shared base fill layer, not an additive
       // overlay. First pass: hide the base fill so remaining overlays stay
       // rendered; the base layer machinery itself is untouched.
-      MapAdapter?.setBaseFillVisible?.(false);
+      MapAdapter.setBaseFillVisible(false);
     }
     MetricDisplayRegistry.removeDisplay(normalizedLane, displayId);
     this.renderMetricDisplayRegistryLayers(normalizedLane);
   },
 
-  removeMetricDisplaysForSources(lane = ChatManager?.mode || this.currentCanvasMode || 'explore', sourceIds = []) {
+  removeMetricDisplaysForSources(lane = ChatManager.mode || this.currentCanvasMode || 'explore', sourceIds = []) {
     const normalizedLane = normalizeChatMapLane(lane);
     const wanted = new Set((Array.isArray(sourceIds) ? sourceIds : [sourceIds])
       .map((sourceId) => String(sourceId || '').trim())
@@ -1982,14 +1961,14 @@ export const App = {
       // The primary metric uses the shared regions source, not an additive
       // registry layer. Removing only its registry entry left the old fill on
       // screen whenever Demographics kept that shared layer visible.
-      MapAdapter?.updateSourceData?.({ type: 'FeatureCollection', features: [] });
-      MapAdapter?.setBaseFillVisible?.(false);
-      ChoroplethManager?.hide?.();
+      MapAdapter.updateSourceData({ type: 'FeatureCollection', features: [] });
+      MapAdapter.setBaseFillVisible(false);
+      ChoroplethManager.hide();
       this.currentData = null;
       this.activeMetricOrderContext = null;
       this.clearMetricPrefetch();
     }
-    MapAdapter?.renderMetricDisplayLayers?.(MetricDisplayRegistry.getLaneDisplays(normalizedLane), {
+    MapAdapter.renderMetricDisplayLayers(MetricDisplayRegistry.getLaneDisplays(normalizedLane), {
       currentDisplayId: this.getCurrentMetricDisplayId()
     });
     this.refreshSelectedDisplayLegend(normalizedLane);
@@ -2002,16 +1981,16 @@ export const App = {
     }
   },
 
-  setMetricDisplayVisibility(lane = ChatManager?.mode || this.currentCanvasMode || 'explore', displayId, visible) {
+  setMetricDisplayVisibility(lane = ChatManager.mode || this.currentCanvasMode || 'explore', displayId, visible) {
     const normalizedLane = normalizeChatMapLane(lane);
     if (displayId && displayId === this.getCurrentMetricDisplayId()) {
-      MapAdapter?.setBaseFillVisible?.(visible !== false);
+      MapAdapter.setBaseFillVisible(visible !== false);
     }
     MetricDisplayRegistry.setDisplayVisibility(normalizedLane, displayId, visible);
     this.renderMetricDisplayRegistryLayers(normalizedLane);
   },
 
-  syncMetricDisplayRegistryForCurrentState(lane = ChatManager?.mode || this.currentCanvasMode || 'explore') {
+  syncMetricDisplayRegistryForCurrentState(lane = ChatManager.mode || this.currentCanvasMode || 'explore') {
     if (this.currentData?.data_type !== 'metrics') {
       return null;
     }
@@ -2022,7 +2001,7 @@ export const App = {
       return null;
     }
 
-    if (hasTemporalMetricPayload(this.currentData) && TimeSlider?.baseGeojson && TimeSlider?.buildTimeGeojson) {
+    if (hasTemporalMetricPayload(this.currentData) && TimeSlider.baseGeojson && TimeSlider.buildTimeGeojson) {
       const geojson = TimeSlider.buildTimeGeojson(TimeSlider.currentTime);
       const loadedAdminLevel = this.getMetricDisplayAdminLevel(this.currentData);
       const levelGeojson = this.filterGeojsonByAdminLevel(geojson, loadedAdminLevel);
@@ -2070,11 +2049,11 @@ export const App = {
     return display;
   },
 
-  resolveMetricPopupSections(locId, lane = ChatManager?.mode || this.currentCanvasMode || 'explore') {
+  resolveMetricPopupSections(locId, lane = ChatManager.mode || this.currentCanvasMode || 'explore') {
     return MetricDisplayRegistry.resolvePopupSections(lane, locId);
   },
 
-  buildCombinedMetricPopupData(featureProps = {}, lane = ChatManager?.mode || this.currentCanvasMode || 'explore') {
+  buildCombinedMetricPopupData(featureProps = {}, lane = ChatManager.mode || this.currentCanvasMode || 'explore') {
     const locId = String(featureProps?.loc_id || '').trim();
     if (!locId) {
       return null;
@@ -2108,7 +2087,7 @@ export const App = {
       return false;
     }
 
-    const isTemporalMetric = Boolean(TimeSlider?.metricKey && TimeSlider?.baseGeojson);
+    const isTemporalMetric = Boolean(TimeSlider.metricKey && TimeSlider.baseGeojson);
     ChoroplethManager.setPaletteBaseColor(baseColor);
 
     if (isTemporalMetric) {
@@ -2127,7 +2106,7 @@ export const App = {
     const nextGeojson = displayGeojson?.features?.length ? displayGeojson : this.currentData.geojson;
     ChoroplethManager.initFromGeojson(metricKey, nextGeojson);
     ChoroplethManager.update(nextGeojson, metricKey);
-    const normalizedLane = normalizeChatMapLane(ChatManager?.mode || this.currentCanvasMode || 'explore');
+    const normalizedLane = normalizeChatMapLane(ChatManager.mode || this.currentCanvasMode || 'explore');
     MetricDisplayRegistry.setDisplayColor(
       normalizedLane,
       this.currentData?.source_id,
@@ -2140,7 +2119,7 @@ export const App = {
   },
 
   applySidebarPadding() {
-    if (!MapAdapter?.map) return;
+    if (!MapAdapter.map) return;
     // Keep the geographic focal point anchored to the true screen center.
     // The sidebar overlays the map rather than redefining the map's logical center.
     // Any easeTo cancels an in-flight camera animation (e.g. the feed-entry
@@ -2189,7 +2168,7 @@ export const App = {
     btn.addEventListener('click', () => {
       cancelActiveRequests();
       ViewportLoader.abortController?.abort?.();
-      for (const controller of OverlayController?.abortControllers?.values?.() || []) {
+      for (const controller of OverlayController.abortControllers?.values?.() || []) {
         controller.abort();
       }
     });
@@ -2336,7 +2315,7 @@ export const App = {
       console.log('Loading countries...');
 
       // Only reset time slider if NO active overlay needs it (OR gate logic)
-      const activeOverlays = OverlaySelector?.getActiveOverlays() || [];
+      const activeOverlays = OverlaySelector.getActiveOverlays() || [];
       const anyOverlayNeedsSlider = activeOverlays.some(id => {
         const config = OverlaySelector.getOverlayConfig(id);
         return config?.hasYearFilter === true;
@@ -2357,7 +2336,7 @@ export const App = {
       const result = await fetchMsgpack(url);
 
       if (result.geojson && result.geojson.features.length > 0) {
-        MetricDisplayRegistry.clearLane(ChatManager?.mode || this.currentCanvasMode || 'explore');
+        MetricDisplayRegistry.clearLane(ChatManager.mode || this.currentCanvasMode || 'explore');
         this.currentData = {
           geojson: result.geojson,
           dataset_name: 'World Countries',
@@ -2581,7 +2560,7 @@ export const App = {
     // to call TimeSlider.updateData() below and repaint the prefetched level.
     if (options.cacheOnly === true && data.data_type === 'metrics') {
       const temporalPayload = getTemporalMetricPayload(data);
-      if (temporalPayload && TimeSlider?.baseGeojson) {
+      if (temporalPayload && TimeSlider.baseGeojson) {
         TimeSlider.updateData(
           temporalPayload.timeRange,
           temporalPayload.timeData,
@@ -2616,7 +2595,7 @@ export const App = {
       MapAdapter.clearEventLayer();
       // A navigation layer is a focus context. Any new data payload
       // supersedes it, so clear it before rendering.
-      MapAdapter.clearNavigationLayer?.();
+      MapAdapter.clearNavigationLayer();
     }
 
     // Handle removal orders first (works for all data types)
@@ -2682,8 +2661,8 @@ export const App = {
     if (data.data_type !== 'metrics') {
       this.activeMetricOrderContext = null;
       this.clearMetricPrefetch();
-      MetricDisplayRegistry.clearLane(ChatManager?.mode || this.currentCanvasMode || 'explore');
-      MapAdapter.clearMetricDisplayLayers?.();
+      MetricDisplayRegistry.clearLane(ChatManager.mode || this.currentCanvasMode || 'explore');
+      MapAdapter.clearMetricDisplayLayers();
     }
 
     // Check if this is geometry overlay data (ZCTA, tribal, watersheds, etc.)
@@ -2761,7 +2740,7 @@ export const App = {
             sourceId: data.source_id,
             options: { showLabels: false }
           };
-          if (OverlaySelector && !OverlaySelector.isActive(knownOverlayId)) {
+          if (!OverlaySelector.isActive(knownOverlayId)) {
             OverlaySelector.setActive(knownOverlayId, true);
           }
           OverlayController.handleOverlayChange(knownOverlayId, true, {
@@ -2778,7 +2757,7 @@ export const App = {
             options: {},
             label: data.source_id || geometryType || 'Geometry layer'
           };
-          MapAdapter.loadDisplayLayers?.([layer]);
+          MapAdapter.loadDisplayLayers([layer]);
           this.setupDisplayInteractions?.();
           if (data.fit !== false && !skipFit) {
             MapAdapter.fitToBounds(data.geojson);
@@ -2804,15 +2783,15 @@ export const App = {
       // chat results get the same lifecycle animation and timeline as a
       // toggled overlay (one display path, not two). Ops snapshots and
       // unknown event families keep the static event layer below.
-      const laneMode = ChatManager?.mode || this.currentCanvasMode || 'explore';
+      const laneMode = ChatManager.mode || this.currentCanvasMode || 'explore';
       if (laneMode !== 'ops') {
         const overlayId = resolveOverlayIdForOrderResult(data, options.order || null);
         const handledByOverlay = overlayId
-          && OverlayController?.applyEventOrderResult?.(overlayId, data.geojson, data.time_range);
+          && OverlayController.applyEventOrderResult(overlayId, data.geojson, data.time_range);
         if (handledByOverlay) {
           // Drop any stale static event layer from an earlier direct render
           // so the lifecycle-rendered overlay is the only copy on screen.
-          MapAdapter.clearEventLayer?.();
+          MapAdapter.clearEventLayer();
           if (!skipFit) MapAdapter.fitToEventBounds(data.geojson);
           const summaryEl = document.getElementById('queryStatus');
           if (summaryEl) {
@@ -2870,17 +2849,17 @@ export const App = {
       // system (same pattern as the events branch above) so chat storm
       // results get the hurricanes overlay's lifecycle animation, timeline,
       // and popup/track drill-down instead of a static marker layer.
-      const hurricaneLaneMode = ChatManager?.mode || this.currentCanvasMode || 'explore';
+      const hurricaneLaneMode = ChatManager.mode || this.currentCanvasMode || 'explore';
       if (hurricaneLaneMode !== 'ops') {
         const hurricaneOverlayId = resolveOverlayIdForOrderResult(data, options.order || null) || 'hurricanes';
-        const handledByOverlay = OverlayController?.applyEventOrderResult?.(
+        const handledByOverlay = OverlayController.applyEventOrderResult(
           hurricaneOverlayId,
           data.geojson,
           data.time_range || null
         );
         if (handledByOverlay) {
           // Drop any stale static storm layer from an earlier direct render.
-          MapAdapter.clearHurricaneLayer?.();
+          MapAdapter.clearHurricaneLayer();
           if (!skipFit) MapAdapter.fitToBounds(data.geojson);
           const summaryEl = document.getElementById('queryStatus');
           if (summaryEl && data.summary) {
@@ -2915,8 +2894,7 @@ export const App = {
       // Auto-enable Admin Layers for metric data from chat orders. This keeps
       // viewport-based admin level filtering available without coupling the
       // geometry viewer to the demographics metric overlay.
-      const OverlaySelector = window.OverlaySelector;
-      if (ChatManager?.mode === 'explore' && OverlaySelector && !OverlaySelector.isActive('admin_layers')) {
+      if (ChatManager.mode === 'explore' && !OverlaySelector.isActive('admin_layers')) {
         console.log('Auto-enabling Admin Layers overlay for chat order data');
         OverlaySelector.setActive('admin_layers', true);
       }
@@ -2960,7 +2938,7 @@ export const App = {
           const displayLevel = loadedAdminLevel !== null
             ? loadedAdminLevel
             : viewportLevel;
-          ViewportLoader.holdOrderModeLevel?.(displayLevel, 1400);
+          ViewportLoader.holdOrderModeLevel(displayLevel, 1400);
           TimeSlider.setAdminLevelFilter(displayLevel);
         }
       }, 100);
@@ -2985,11 +2963,11 @@ export const App = {
           MapAdapter.loadGeoJSON(displayGeojson);
           if (!skipFit) MapAdapter.fitToBounds(data.geojson);
           if (!options.skipOrderModeLevelHold) {
-            ViewportLoader.holdOrderModeLevel?.(loadedAdminLevel, 1400);
+            ViewportLoader.holdOrderModeLevel(loadedAdminLevel, 1400);
           }
         }
 
-        if (ChatManager?.mode === 'explore' && data.data_type === 'metrics' && OverlaySelector && !OverlaySelector.isActive('admin_layers')) {
+        if (ChatManager.mode === 'explore' && data.data_type === 'metrics' && !OverlaySelector.isActive('admin_layers')) {
           console.log('Auto-enabling Admin Layers overlay for chat order data');
           OverlaySelector.setActive('admin_layers', true);
         }
@@ -3030,7 +3008,7 @@ export const App = {
     // Collapse sidebar on mobile
     if (window.innerWidth < 500) {
       ChatManager.elements.sidebar.classList.add('collapsed');
-      ChatManager.syncSidebarToggleVisibility?.();
+      ChatManager.syncSidebarToggleVisibility();
     }
   },
 
@@ -3076,22 +3054,22 @@ export const App = {
 
   enterExploreCanvasMode() {
     this.pendingCanvasMode = 'explore';
-    if (!MapAdapter?.map) return;
+    if (!MapAdapter.map) return;
     ViewportLoader.orderMode = false;
-    MapAdapter.setChoroplethVisible?.(
-      OverlaySelector?.isActive?.('admin_layers') === true
-      || OverlaySelector?.isActive?.('demographics') === true
+    MapAdapter.setChoroplethVisible(
+      OverlaySelector.isActive('admin_layers') === true
+      || OverlaySelector.isActive('demographics') === true
     );
     this.clearDisplayInteractions();
-    MapAdapter.clearDisplayLayers?.();
+    MapAdapter.clearDisplayLayers();
     this.clearRouteFocus();
   },
 
   enterOpsCanvasMode() {
     this.currentCanvasMode = 'ops';
     this.pendingCanvasMode = 'ops';
-    if (!MapAdapter?.map) return;
-    TimeSlider.hide?.();
+    if (!MapAdapter.map) return;
+    TimeSlider.hide();
     RasterPanel.hide?.();
     this.navigationLocations = null;
     this.currentData = null;
@@ -3099,10 +3077,10 @@ export const App = {
     this.clearMetricPrefetch();
     MetricDisplayRegistry.clearLane('ops');
 
-    MapAdapter.clearParentOutline?.();
-    MapAdapter.clearCityOverlay?.();
-    MapAdapter.clearNavigationLayer?.();
-    MapAdapter.clearDisplayLayers?.();
+    MapAdapter.clearParentOutline();
+    MapAdapter.clearCityOverlay();
+    MapAdapter.clearNavigationLayer();
+    MapAdapter.clearDisplayLayers();
     this.clearRouteFocus();
     this.clearDisplayInteractions();
     ViewportLoader.orderMode = true;
@@ -3115,19 +3093,19 @@ export const App = {
     if (this.pendingCanvasMode === 'ops') {
       this.pendingCanvasMode = 'explore';
     }
-    if (!MapAdapter?.map) return;
+    if (!MapAdapter.map) return;
     if (ViewportLoader.orderMode) {
       ViewportLoader.orderMode = false;
     }
     this.clearDisplayInteractions();
-    MapAdapter.clearDisplayLayers?.();
+    MapAdapter.clearDisplayLayers();
     this.clearRouteFocus();
   },
 
   setupDisplayInteractions() {
-    if (!MapAdapter?.map) return;
+    if (!MapAdapter.map) return;
     this.clearDisplayInteractions();
-    const interactiveLayerIds = MapAdapter.getDisplayFillLayerIds?.() || [CONFIG.layers.selectionFill];
+    const interactiveLayerIds = MapAdapter.getDisplayFillLayerIds() || [CONFIG.layers.selectionFill];
 
     this._displayHoverHandler = (e) => {
       if (!e.features?.length || MapAdapter.popupLocked) return;
@@ -3137,10 +3115,10 @@ export const App = {
     };
 
     this._displayLeaveHandler = () => {
-      if (!MapAdapter?.map) return;
+      if (!MapAdapter.map) return;
       MapAdapter.map.getCanvas().style.cursor = '';
       if (!MapAdapter.popupLocked) {
-        MapAdapter.hidePopup?.();
+        MapAdapter.hidePopup();
       }
     };
 
@@ -3149,18 +3127,18 @@ export const App = {
       const feature = e.features[0];
       const popupProperties = this.getPopupProperties(feature);
       MapAdapter.popupLocked = true;
-      MapAdapter.setPopupFocusOverride?.(popupProperties);
-      MapAdapter.setSelectedPopupContext?.({
+      MapAdapter.setPopupFocusOverride(popupProperties);
+      MapAdapter.setSelectedPopupContext({
         kind: 'geometry',
         properties: popupProperties
       });
       this.handleFeatureHover(feature, e.lngLat);
       const locationInfo = popupProperties?.loc_id ? await LocationInfoCache.fetch(popupProperties.loc_id) : null;
       if (MapAdapter.popupLocked) {
-        MapAdapter.updateSelectedPopupLocationInfo?.(locationInfo || {});
+        MapAdapter.updateSelectedPopupLocationInfo(locationInfo || {});
         const popupHtml = PopupBuilder.build(popupProperties, this.getPopupSourceData(feature), locationInfo || {});
         MapAdapter.showPopup([e.lngLat.lng, e.lngLat.lat], popupHtml);
-        MapAdapter.setupPopupTabHandlers?.();
+        MapAdapter.setupPopupTabHandlers();
       }
     };
 
@@ -3174,7 +3152,7 @@ export const App = {
   },
 
   clearDisplayInteractions() {
-    if (!MapAdapter?.map) return;
+    if (!MapAdapter.map) return;
     const layerIds = this._displayInteractiveLayerIds || [CONFIG.layers.selectionFill];
     for (const layerId of layerIds) {
       if (this._displayHoverHandler) {
@@ -3198,7 +3176,7 @@ export const App = {
    * Allows user to select one location from multiple candidates
    */
   setupNavigationClickHandler() {
-    if (!MapAdapter?.map) return;
+    if (!MapAdapter.map) return;
 
     // Remove any existing handler
     if (this._navigationClickHandler) {
@@ -3279,7 +3257,7 @@ export const App = {
     this.activeMetricOrderContext = null;
     this.clearMetricPrefetch();
 
-    if (this._navigationClickHandler && MapAdapter?.map) {
+    if (this._navigationClickHandler && MapAdapter.map) {
       MapAdapter.map.off('click', CONFIG.layers.selectionFill, this._navigationClickHandler);
       this._navigationClickHandler = null;
     }
@@ -3309,11 +3287,3 @@ if (document.readyState === 'loading') {
   App.init();
 }
 
-// Export for global access if needed
-if (typeof window !== 'undefined') {
-  window.App = App;
-  window.OverlayController = OverlayController;  // For debugging: OverlayController.getCacheStats()
-  window.ViewportLoader = ViewportLoader;
-  window.TimeSlider = TimeSlider;  // For settings to update live timezone
-  window.DisplayRuntime = DisplayRuntime;  // Diagnostics: profile, tab state, long tasks, heap where supported
-}

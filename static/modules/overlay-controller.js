@@ -9,10 +9,15 @@
  * 4. When TimeSlider changes -> filter cached data and update display
  */
 
-import { TrackAnimator, MultiTrackAnimator, setDependencies as setTrackAnimatorDeps } from './track-animator.js';
-import EventAnimator, { AnimationMode, setDependencies as setEventAnimatorDeps } from './event-animator.js';
-import { getSourceDefaultOverride, resolveOverlayIdFromPackId, resolveOverlayIdFromSourceId } from './overlay-selector.js';
-import { TIME_SYSTEM } from './time-slider.js';
+import { TrackAnimator, MultiTrackAnimator } from './track-animator.js';
+import EventAnimator, { AnimationMode } from './event-animator.js';
+import {
+  OverlaySelector,
+  getSourceDefaultOverride,
+  resolveOverlayIdFromPackId,
+  resolveOverlayIdFromSourceId
+} from './overlay-selector.js';
+import { TIME_SYSTEM, TimeSlider } from './time-slider.js';
 import { parse as parseTime, periodYear, yearRangeMs } from './shared/time.mjs';
 import { OpsTimeline } from './ops-timeline.js';
 import { GeometryPopup } from './geometry-popup.js';
@@ -97,9 +102,9 @@ import {
   handleVolcanoImpact as runVolcanoImpact
 } from './overlay-volcano.js';
 import { fetchMsgpack } from './utils/fetch.js';
-import { WeatherGridModel, setDependencies as setWeatherGridDeps } from './models/model-weather-grid.js';
-import { OceanRasterModel, setDependencies as setOceanRasterDeps } from './models/model-ocean-raster.js';
-import { OceanRasterPanel, setDependencies as setOceanRasterPanelDeps } from './ocean-raster-panel.js';
+import { WeatherGridModel } from './models/model-weather-grid.js';
+import { OceanRasterModel } from './models/model-ocean-raster.js';
+import { OceanRasterPanel } from './ocean-raster-panel.js';
 import { GeometryModel } from './models/model-geometry.js';
 import { AuroraOverlay } from './overlay-aurora.js';
 import { NwsAlertsOverlay } from './overlay-nws-alerts.js';
@@ -108,52 +113,11 @@ import {
   buildOverlayStatusMessage as buildSurfaceOverlayStatusMessage,
   formatSurfaceLabel
 } from './shared/surface-messaging.js';
-
-// Dependencies set via setDependencies
-let MapAdapter = null;
-let ModelRegistry = null;
-let OverlaySelector = null;
-let TimeSlider = null;
-let ChatManager = null;
-
-export function setDependencies(deps) {
-  MapAdapter = deps.MapAdapter;
-  ModelRegistry = deps.ModelRegistry;
-  OverlaySelector = deps.OverlaySelector;
-  TimeSlider = deps.TimeSlider;
-  ChatManager = deps.ChatManager || null;
-
-  // Wire dependencies to TrackAnimator
-  setTrackAnimatorDeps({
-    MapAdapter: deps.MapAdapter,
-    TimeSlider: deps.TimeSlider,
-    TrackModel: deps.ModelRegistry?.getModel?.('track')
-  });
-
-  // Wire dependencies to EventAnimator
-  setEventAnimatorDeps({
-    MapAdapter: deps.MapAdapter,
-    TimeSlider: deps.TimeSlider,
-    ModelRegistry: deps.ModelRegistry,
-    TIME_SYSTEM: TIME_SYSTEM
-  });
-
-  // Wire dependencies to WeatherGridModel
-  setWeatherGridDeps({
-    MapAdapter: deps.MapAdapter
-  });
-
-  // Wire dependencies to OceanRasterModel (animated SST basin rasters)
-  setOceanRasterDeps({
-    MapAdapter: deps.MapAdapter
-  });
-
-  // Wire the Ocean Temp Grid control panel
-  setOceanRasterPanelDeps({
-    OceanRasterModel,
-    getCurrentTime: () => TimeSlider?.currentTime,
-  });
-}
+import { MapAdapter } from './map-adapter.js';
+import { ModelRegistry } from './models/model-registry.js';
+import { ChatManager } from './chat-panel.js';
+import { App } from './app.js';
+import { TickerController } from './ticker-controller.js';
 
 function getLoadedOverlayCount(overlayId) {
   if (overlayId === 'admin_layers') {
@@ -172,7 +136,7 @@ function getLoadedOverlayCount(overlayId) {
     return directMetricCount;
   }
 
-  const config = OverlaySelector?.getOverlayConfig?.(overlayId);
+  const config = OverlaySelector.getOverlayConfig(overlayId);
   const sourceIds = Array.isArray(config?.sourceIds)
     ? config.sourceIds
     : [];
@@ -197,7 +161,7 @@ function getLoadedOverlayCount(overlayId) {
 
 function buildOverlayStatusMessage(overlayId, isActive) {
   const loadedCount = getLoadedOverlayCount(overlayId);
-  const mode = OverlaySelector?.currentLaneMode || 'explore';
+  const mode = OverlaySelector.currentLaneMode || 'explore';
   return buildSurfaceOverlayStatusMessage(overlayId, isActive, {
     loadedCount,
     mode
@@ -269,19 +233,19 @@ function shouldSuppressDuplicateStatusMessage(mode, text) {
 function emitOverlayStatusMessage(overlayId, isActive, options = {}) {
   if (options.suppressStatusMessage) return;
   if (options.categoryBatch) return;
-  const mode = OverlaySelector?.currentLaneMode || 'explore';
+  const mode = OverlaySelector.currentLaneMode || 'explore';
   let text = null;
   if (
     isActive &&
     mode === 'ops' &&
-    typeof OverlayController?.buildOpsFeedSummaryMessage === 'function'
+    typeof OverlayController.buildOpsFeedSummaryMessage === 'function'
   ) {
     text = OverlayController.buildOpsFeedSummaryMessage(overlayId, [overlayId]);
   }
   if (!text) {
     text = buildOverlayStatusMessage(overlayId, isActive);
   }
-  if (!text || !ChatManager?.addMessage) return;
+  if (!text || !ChatManager.addMessage) return;
   if (shouldSuppressDuplicateStatusMessage(mode, text)) return;
   ChatManager.addMessage(text, 'assistant', {
     mode
@@ -292,8 +256,8 @@ function emitSourceDefaultStatusMessage(sourceId, isActive, options = {}) {
   if (!isActive || options.suppressStatusMessage || options.categoryBatch) return;
   const source = getSourceDefaultOverride(sourceId);
   const text = String(source?.default_response || source?.default_load?.summary || '').trim();
-  if (!text || !ChatManager?.addMessage) return;
-  const mode = OverlaySelector?.currentLaneMode || 'explore';
+  if (!text || !ChatManager.addMessage) return;
+  const mode = OverlaySelector.currentLaneMode || 'explore';
   if (shouldSuppressDuplicateStatusMessage(mode, text)) return;
   ChatManager.addMessage(text, 'assistant', { mode });
 }
@@ -302,12 +266,12 @@ function emitCategoryBatchStatusMessage(categoryBatch = {}) {
   const overlayIds = (Array.isArray(categoryBatch.overlayIds) ? categoryBatch.overlayIds : [])
     .map((value) => String(value || '').trim())
     .filter(Boolean);
-  if (!overlayIds.length || !ChatManager?.addMessage) return;
-  const mode = OverlaySelector?.currentLaneMode || 'explore';
+  if (!overlayIds.length || !ChatManager.addMessage) return;
+  const mode = OverlaySelector.currentLaneMode || 'explore';
   if (
     categoryBatch.active
     && mode === 'ops'
-    && typeof OverlayController?.buildOpsCategorySummaryMessage === 'function'
+    && typeof OverlayController.buildOpsCategorySummaryMessage === 'function'
   ) {
     const summary = OverlayController.buildOpsCategorySummaryMessage(
       categoryBatch.categoryId,
@@ -319,7 +283,7 @@ function emitCategoryBatchStatusMessage(categoryBatch = {}) {
     return;
   }
   const messages = overlayIds.map((overlayId) => {
-    if (categoryBatch.active && mode === 'ops' && typeof OverlayController?.buildOpsFeedSummaryMessage === 'function') {
+    if (categoryBatch.active && mode === 'ops' && typeof OverlayController.buildOpsFeedSummaryMessage === 'function') {
       return OverlayController.buildOpsFeedSummaryMessage(overlayId, [overlayId]);
     }
     return buildOverlayStatusMessage(overlayId, Boolean(categoryBatch.active));
@@ -333,11 +297,11 @@ function emitCategoryBatchStatusMessage(categoryBatch = {}) {
 }
 
 function refreshTickerForOverlayState() {
-  window.TickerController?.refreshVisibility?.();
+  TickerController.refreshVisibility();
 }
 
 function isSharedMetricOverlay(overlayId) {
-  const config = OverlaySelector?.getOverlayConfig?.(overlayId);
+  const config = OverlaySelector.getOverlayConfig(overlayId);
   return config?.model === 'choropleth';
 }
 
@@ -433,7 +397,7 @@ function renderGeometryInventoryLegend(visible) {
 }
 
 function getOverlayDisplayContract(overlayId) {
-  const contract = OverlaySelector?.getOverlayConfig?.(overlayId)?.displayContract;
+  const contract = OverlaySelector.getOverlayConfig(overlayId)?.displayContract;
   return contract && typeof contract === 'object' ? contract : null;
 }
 
@@ -980,7 +944,7 @@ function filterByLifecycle(features, currentMs, eventType) {
     // `getVisibilityWindow()` is four real playback frames at the selected
     // speed, so every event family gets the same bounded, speed-aware policy
     // without storing a presentation fade in raw data.
-    const playbackVisibilityMs = Number(TimeSlider?.getVisibilityWindow?.());
+    const playbackVisibilityMs = Number(TimeSlider.getVisibilityWindow());
     const effectiveFadeDuration = Number.isFinite(playbackVisibilityMs)
       ? Math.max(fadeDuration, playbackVisibilityMs)
       : fadeDuration;
@@ -1173,7 +1137,7 @@ export const OverlayController = {
 
   setTimelineAutoShowSuppressed(suppressed, options = {}) {
     this.suppressTimelineAutoShow = Boolean(suppressed);
-    if (this.suppressTimelineAutoShow && options.hide && TimeSlider?.hide) {
+    if (this.suppressTimelineAutoShow && options.hide && TimeSlider.hide) {
       TimeSlider.hide();
     }
   },
@@ -1182,7 +1146,7 @@ export const OverlayController = {
     if (this.suppressTimelineAutoShow) {
       return;
     }
-    TimeSlider?.show?.();
+    TimeSlider.show();
   },
 
   setDefaultLoadExecutor(executor) {
@@ -1389,7 +1353,7 @@ export const OverlayController = {
 
   _activeOpsTimelineFeedIds() {
     return Array.from(new Set(
-      (OverlaySelector?.getActiveOverlays?.() || [])
+      (OverlaySelector.getActiveOverlays() || [])
         .map((overlayId) => this._opsFeedIdForOverlay(overlayId))
         .filter(Boolean)
     ));
@@ -1400,7 +1364,7 @@ export const OverlayController = {
     // The shared cursor is a coordinator, never a single-overlay timeline.
     // Replacing its feed set with the toggled layer makes every other active
     // provider absent during a scrub and can incorrectly clear its renderer.
-    void ChatManager?.refreshLocalOpsTimeline?.({
+    void ChatManager.refreshLocalOpsTimeline({
       feedIds: this._activeOpsTimelineFeedIds(),
       label,
     });
@@ -1427,7 +1391,7 @@ export const OverlayController = {
         this._refreshOpsTimelineForActiveOverlays(`${formatSurfaceLabel(categoryId)} Ops timeline`);
         if (snapshotReady) {
           emitCategoryBatchStatusMessage(categoryBatch);
-        } else if (ChatManager?.addMessage) {
+        } else if (ChatManager.addMessage) {
           ChatManager.addMessage(
             `${formatSurfaceLabel(categoryId)} feeds are active, but current counts are still unavailable. Try Refresh feeds or ask chat to retry.`,
             'assistant',
@@ -1493,7 +1457,7 @@ export const OverlayController = {
   },
 
   async _hydrateActiveOpsFeedSet(label = 'Ops snapshot') {
-    if (!this._isOpsMode() || typeof ChatManager?.loadOpsFeedSet !== 'function') return false;
+    if (!this._isOpsMode() || typeof ChatManager.loadOpsFeedSet !== 'function') return false;
     const feedIds = this._activeOpsTimelineFeedIds();
     if (!feedIds.length) return false;
     try {
@@ -1510,7 +1474,7 @@ export const OverlayController = {
 
   _getOpsReportFeedSnapshot(overlayId) {
     const feedId = this._opsFeedIdForOverlay(overlayId);
-    const feedSnapshots = Array.isArray(ChatManager?.latestOpsReport?.feed_snapshots)
+    const feedSnapshots = Array.isArray(ChatManager.latestOpsReport?.feed_snapshots)
       ? ChatManager.latestOpsReport.feed_snapshots
       : [];
     return feedSnapshots.find((item) => String(item?.feed || '').trim() === feedId) || null;
@@ -1554,7 +1518,7 @@ export const OverlayController = {
 
   _opsWatchHasOverlay(overlayId) {
     const feedId = this._opsFeedIdForOverlay(overlayId);
-    const effectiveFeeds = Array.isArray(ChatManager?.latestOpsReport?.effective_feeds)
+    const effectiveFeeds = Array.isArray(ChatManager.latestOpsReport?.effective_feeds)
       ? ChatManager.latestOpsReport.effective_feeds
       : [];
     return effectiveFeeds.some((value) => String(value || '').trim() === feedId);
@@ -1929,13 +1893,13 @@ export const OverlayController = {
       }
     }
 
-    MapAdapter?.refreshRouteFocusPopupFromSnapshot?.();
+    MapAdapter.refreshRouteFocusPopupFromSnapshot();
 
     if (!this._isOpsMode()) {
       return;
     }
 
-    const activeOverlays = OverlaySelector?.getActiveOverlays?.() || [];
+    const activeOverlays = OverlaySelector.getActiveOverlays() || [];
     const managedOverlayIds = new Set([
       ...previousOverlayIds,
       ...this.opsSnapshotPayloads.keys(),
@@ -1979,7 +1943,7 @@ export const OverlayController = {
     // selector. Re-run only the runtime-owned overlays once the watch is
     // available so their retained-frame providers exist without requiring a
     // user to toggle them off and on first.
-    const activeOverlayIds = OverlaySelector?.getActiveOverlays?.() || [];
+    const activeOverlayIds = OverlaySelector.getActiveOverlays() || [];
     for (const overlayId of activeOverlayIds) {
       if (overlayId === 'aurora' || overlayId === 'nws_alerts' || getLivePointOverlay(overlayId)) {
         await this.handleOverlayChange(overlayId, true, {
@@ -2007,15 +1971,14 @@ export const OverlayController = {
     }
 
     if (displayPayload?.data_type === 'metrics' || overlayId === 'currency') {
-      const App = window.App || null;
-      if (!App?.displayMapPayload) {
+      if (!App.displayMapPayload) {
         return false;
       }
       App.displayMapPayload(displayPayload, {
         origin: 'ops',
         preserveExistingRuntimeLayers: true
       });
-      App.syncMetricOverlayVisibility?.();
+      App.syncMetricOverlayVisibility();
       console.log(`OverlayController: Rendered Ops snapshot overlay ${overlayId} (${displayPayload.geojson.features.length} features)`);
       return true;
     }
@@ -2024,12 +1987,12 @@ export const OverlayController = {
       return false;
     }
 
-    TimeSlider?.hide?.();
+    TimeSlider.hide();
     if (options.opsTimelineUpdate !== true) {
       this._cleanupOverlayAnimations(overlayId);
     }
 
-    const rendered = ModelRegistry?.render(displayPayload.geojson, endpoint.eventType, {
+    const rendered = ModelRegistry.render(displayPayload.geojson, endpoint.eventType, {
       displayContract: getOverlayDisplayContract(overlayId),
       onEventClick: (props) => this.handleEventClick(overlayId, props)
     });
@@ -2073,14 +2036,14 @@ export const OverlayController = {
   },
 
   _bindOpsWildfireViewportDetails() {
-    const map = MapAdapter?.map;
+    const map = MapAdapter.map;
     if (!map || this.opsWildfireViewportMoveHandler) return;
     this.opsWildfireViewportMoveHandler = () => this._scheduleOpsWildfireViewportDetails();
     map.on('moveend', this.opsWildfireViewportMoveHandler);
   },
 
   _scheduleOpsWildfireViewportDetails() {
-    if (!this._isOpsMode() || !OverlaySelector?.isActive?.('wildfires')) return;
+    if (!this._isOpsMode() || !OverlaySelector.isActive('wildfires')) return;
     if (this.opsWildfireViewportTimer) clearTimeout(this.opsWildfireViewportTimer);
     this.opsWildfireViewportTimer = setTimeout(() => {
       this.opsWildfireViewportTimer = null;
@@ -2089,7 +2052,7 @@ export const OverlayController = {
   },
 
   async _loadOpsWildfireViewportPerimeters() {
-    const map = MapAdapter?.map;
+    const map = MapAdapter.map;
     if (!map || map.getZoom() < 6) return;
     // Perimeters describe the latest physical incident footprint. Historical
     // cursor replay deliberately stays compact point state.
@@ -2111,7 +2074,7 @@ export const OverlayController = {
         if (key) this.opsWildfirePerimeters.set(key, feature);
       }
       const merged = this._mergeOpsWildfirePerimeters(prepared);
-      ModelRegistry?.render(merged.geojson, OVERLAY_ENDPOINTS.wildfires.eventType, {
+      ModelRegistry.render(merged.geojson, OVERLAY_ENDPOINTS.wildfires.eventType, {
         displayContract: getOverlayDisplayContract('wildfires'),
         onEventClick: (props) => this.handleEventClick('wildfires', props)
       });
@@ -2168,7 +2131,7 @@ export const OverlayController = {
       return false;
     }
 
-    TimeSlider?.hide?.();
+    TimeSlider.hide();
     this._cleanupOverlayAnimations(overlayId);
 
     const exactEventId = String(this.exactEventFilters.get(overlayId) || '').trim();
@@ -2186,7 +2149,7 @@ export const OverlayController = {
       features: displayFeatures
     };
 
-    const rendered = ModelRegistry?.render(displayGeojson, endpoint.eventType, {
+    const rendered = ModelRegistry.render(displayGeojson, endpoint.eventType, {
       displayContract: getOverlayDisplayContract(overlayId),
       onEventClick: (props) => this.handleEventClick(overlayId, props)
     });
@@ -2275,18 +2238,18 @@ export const OverlayController = {
     // Listen for overlay toggle events
     OverlaySelector.addListener((overlayId, isActive, options = {}) => {
       if (options.categoryPreset) {
-        if (ChatManager?.runDefaultLoad) {
-          ChatManager.addMessage?.('Loading the seven disaster layers...', 'assistant', { mode: 'explore' });
+        if (ChatManager.runDefaultLoad) {
+          ChatManager.addMessage('Loading the seven disaster layers...', 'assistant', { mode: 'explore' });
           void ChatManager.runDefaultLoad(
             { presetId: options.categoryPreset },
             { mode: 'explore', syntheticSource: 'overlay_category' }
           ).then((result) => {
             if (!result) {
-              ChatManager.addMessage?.('The disaster layers could not be loaded. Try the 10-year button again.', 'assistant', { mode: 'explore' });
+              ChatManager.addMessage('The disaster layers could not be loaded. Try the 10-year button again.', 'assistant', { mode: 'explore' });
             }
           }).catch((error) => {
             console.error('Disaster category preset failed:', error);
-            ChatManager.addMessage?.('The disaster layers could not be loaded. Try the 10-year button again.', 'assistant', { mode: 'explore' });
+            ChatManager.addMessage('The disaster layers could not be loaded. Try the 10-year button again.', 'assistant', { mode: 'explore' });
           });
         } else {
           // Keep category toggles usable if the chat module has not attached
@@ -2368,7 +2331,7 @@ export const OverlayController = {
    * When user clicks "View sequence" on an earthquake, adds a 6h granularity tab.
    */
   setupSequenceListener() {
-    const model = ModelRegistry?.getModel('point-radius');
+    const model = ModelRegistry.getModel('point-radius');
     if (model?.onSequenceChange) {
       model.onSequenceChange((sequenceId, eventId) => {
         this.handleSequenceChange(sequenceId, eventId);
@@ -2381,7 +2344,7 @@ export const OverlayController = {
    * Setup listeners for cross-event linking (volcano<->earthquake).
    */
   setupCrossLinkListeners() {
-    const model = ModelRegistry?.getModel('point-radius');
+    const model = ModelRegistry.getModel('point-radius');
     if (!model) return;
 
     // Volcano -> Earthquakes: when user searches from a volcano popup
@@ -2536,7 +2499,7 @@ export const OverlayController = {
     if (minTime === Infinity || maxTime === -Infinity || minTime === maxTime) {
       // Just display statically without animation
       const geojson = { type: 'FeatureCollection', features: seqEvents };
-      const model = ModelRegistry?.getModel('point-radius');
+      const model = ModelRegistry.getModel('point-radius');
       if (model) {
         model.update(geojson);
         const volcanoPoint = {
@@ -2556,7 +2519,7 @@ export const OverlayController = {
     }
 
     // Clear normal earthquake display
-    const model = ModelRegistry?.getModelForType('earthquake');
+    const model = ModelRegistry.getModelForType('earthquake');
     if (model?.clear) {
       model.clear();
     }
@@ -2641,7 +2604,7 @@ export const OverlayController = {
    * @param {Object} data - { geojson, eventId, runupCount }
    */
   handleTsunamiRunups(data) {
-    runTsunamiRunups(this, data, { EventAnimator, MapAdapter, TimeSlider, dataCache, yearRangeCache });
+    runTsunamiRunups(this, data, { EventAnimator, dataCache, yearRangeCache });
   },
 
   handleRelatedChain(data) {
@@ -2653,7 +2616,7 @@ export const OverlayController = {
       return;
     }
 
-    const overlaysToRestore = (OverlaySelector?.getActiveOverlays?.() || []).filter(id => id !== 'demographics' && OVERLAY_ENDPOINTS[id]);
+    const overlaysToRestore = (OverlaySelector.getActiveOverlays() || []).filter(id => id !== 'demographics' && OVERLAY_ENDPOINTS[id]);
     const session = beginFocusedAnimationSession(this, overlaysToRestore, {
       entryDurationMs: 1500
     });
@@ -2778,7 +2741,7 @@ export const OverlayController = {
    * @param {Object} data - { eventId, latitude, longitude, scale, timestamp }
    */
   handleTornadoPointAnimation(data) {
-    runTornadoPointAnimation(this, data, { MapAdapter, TimeSlider });
+    runTornadoPointAnimation(this, data);
   },
 
   /**
@@ -2786,7 +2749,7 @@ export const OverlayController = {
    * @private
    */
   _exitTornadoPointAnimation() {
-    exitTornadoPointAnimation(this, { MapAdapter, TimeSlider });
+    exitTornadoPointAnimation(this);
   },
 
   /**
@@ -2795,7 +2758,7 @@ export const OverlayController = {
    * @param {Object} data - { geometry, eventId, durationDays, startTime, endTime, latitude, longitude, eventName }
    */
   handleFloodAnimation(data) {
-    runFloodAnimation(this, data, { MapAdapter, TimeSlider, ModelRegistry, dataCache });
+    runFloodAnimation(this, data, { dataCache });
   },
 
   /**
@@ -2803,7 +2766,7 @@ export const OverlayController = {
    * Shows felt and damage radii expanding from the volcano center.
    */
   handleVolcanoImpact(data) {
-    runVolcanoImpact(this, data, { MapAdapter });
+    runVolcanoImpact(this, data);
   },
 
   /**
@@ -2811,7 +2774,7 @@ export const OverlayController = {
    * @private
    */
   _exitVolcanoImpact() {
-    exitVolcanoImpact(this, { MapAdapter });
+    exitVolcanoImpact(this);
   },
 
   /**
@@ -2819,11 +2782,11 @@ export const OverlayController = {
    * Shows a circle representing the burned area.
    */
   handleWildfireImpact(data) {
-    runWildfireImpact(this, data, { MapAdapter, ModelRegistry, dataCache });
+    runWildfireImpact(this, data, { dataCache });
   },
 
   _exitWildfireImpact(skipRestore = false) {
-    exitWildfireImpact(this, { MapAdapter, ModelRegistry, dataCache }, skipRestore);
+    exitWildfireImpact(this, { dataCache }, skipRestore);
   },
 
   /**
@@ -2831,11 +2794,11 @@ export const OverlayController = {
    * Shows the fire perimeter polygon fading in.
    */
   handleWildfirePerimeter(data) {
-    runWildfirePerimeter(this, data, { MapAdapter, ModelRegistry, dataCache });
+    runWildfirePerimeter(this, data, { dataCache });
   },
 
   _exitWildfirePerimeter(skipRestore = false) {
-    exitWildfirePerimeter(this, { MapAdapter, ModelRegistry, dataCache }, skipRestore);
+    exitWildfirePerimeter(this, { dataCache }, skipRestore);
   },
 
   /**
@@ -2843,11 +2806,11 @@ export const OverlayController = {
    * Shows a circle representing the flooded area.
    */
   handleFloodImpact(data) {
-    runFloodImpact(this, data, { MapAdapter, ModelRegistry, dataCache });
+    runFloodImpact(this, data, { dataCache });
   },
 
   _exitFloodImpact(skipRestore = false) {
-    exitFloodImpact(this, { MapAdapter, ModelRegistry, dataCache }, skipRestore);
+    exitFloodImpact(this, { dataCache }, skipRestore);
   },
 
   /**
@@ -2855,7 +2818,7 @@ export const OverlayController = {
    * @private
    */
   _exitFloodAnimation(skipRestore = false) {
-    exitFloodAnimation(this, { MapAdapter, TimeSlider, ModelRegistry, dataCache }, skipRestore);
+    exitFloodAnimation(this, { dataCache }, skipRestore);
   },
 
   /**
@@ -2863,7 +2826,7 @@ export const OverlayController = {
    * Simple Option A: Fade in final perimeter from 0% to 100% over duration_days.
    */
   handleFireAnimation(data) {
-    runFireAnimation(this, data, { MapAdapter, TimeSlider, ModelRegistry, dataCache });
+    runFireAnimation(this, data, { dataCache });
   },
 
   /**
@@ -2872,7 +2835,7 @@ export const OverlayController = {
    * @param {Object} data - {snapshots, eventId, totalDays, startTime, latitude, longitude}
    */
   handleFireProgression(data) {
-    runFireProgression(this, data, { MapAdapter, TimeSlider, ModelRegistry, dataCache });
+    runFireProgression(this, data, { dataCache });
   },
 
   /**
@@ -2880,7 +2843,7 @@ export const OverlayController = {
    * @private
    */
   _exitFireAnimation(skipRestore = false) {
-    exitFireAnimation(this, { MapAdapter, TimeSlider, ModelRegistry, dataCache }, skipRestore);
+    exitFireAnimation(this, { dataCache }, skipRestore);
   },
 
   /**
@@ -2889,7 +2852,7 @@ export const OverlayController = {
    * @private
    */
   _hideHurricaneOverlay() {
-    hideHurricaneOverlay({ modelRegistry: ModelRegistry });
+    hideHurricaneOverlay();
   },
 
   /**
@@ -2908,15 +2871,7 @@ export const OverlayController = {
    * @param {Object} props - Storm properties
    */
   async handleHurricaneDrillDown(stormId, stormName, props) {
-    await runHurricaneDrillDown(this, stormId, stormName, {
-      mapAdapter: MapAdapter,
-      overlayEndpoints: OVERLAY_ENDPOINTS,
-      fetcher: fetchMsgpack,
-      modelRegistry: ModelRegistry,
-      timeSlider: TimeSlider,
-      dataCache,
-      addExitButton: addGenericExitButton
-    });
+    await runHurricaneDrillDown(this, stormId, stormName, { overlayEndpoints: OVERLAY_ENDPOINTS, fetcher: fetchMsgpack, dataCache, addExitButton: addGenericExitButton });
   },
 
   /**
@@ -2935,17 +2890,7 @@ export const OverlayController = {
    * @param {string|null} eventId - Optional mainshock event_id for accurate aftershock query
    */
   async handleSequenceChange(sequenceId, eventId = null) {
-    await runSequenceChange(this, sequenceId, eventId, {
-      EventAnimator,
-      ModelRegistry,
-      OverlaySelector,
-      OVERLAY_ENDPOINTS,
-      TimeSlider,
-      dataCache,
-      yearRangeCache,
-      gardnerKnopoffTimeWindow,
-      fetchMsgpack
-    });
+    await runSequenceChange(this, sequenceId, eventId, { EventAnimator, OVERLAY_ENDPOINTS, dataCache, yearRangeCache, gardnerKnopoffTimeWindow, fetchMsgpack });
   },
 
   // Track last timestamp for lifecycle filtering (to avoid redundant renders)
@@ -2980,9 +2925,9 @@ export const OverlayController = {
       // inside OceanRasterModel. Do not hold them behind the broad six-hour
       // event lifecycle throttle below: a user can land directly on a new
       // daily/12-hourly frame while no event renderer is otherwise due yet.
-      const activeRasterOverlays = OverlaySelector?.getActiveOverlays?.() || [];
+      const activeRasterOverlays = OverlaySelector.getActiveOverlays() || [];
       for (const overlayId of activeRasterOverlays) {
-        const config = OverlaySelector?.getOverlayConfig?.(overlayId);
+        const config = OverlaySelector.getOverlayConfig(overlayId);
         if (config?.model === 'ocean-raster' && OceanRasterModel.hasInstance(overlayId)) {
           OceanRasterModel.renderAtTimestamp(overlayId, time);
         }
@@ -2991,7 +2936,7 @@ export const OverlayController = {
       // Feed it every slider tick; the overlay itself discards duplicate
       // buckets and incrementally updates active alerts. Other timestamp
       // overlays retain the broad six-hour lifecycle throttle below.
-      const activeOverlays = OverlaySelector?.getActiveOverlays?.() || [];
+      const activeOverlays = OverlaySelector.getActiveOverlays() || [];
       if (activeOverlays.some((overlayId) => nwsHistoricalVariant(overlayId))) {
         NwsAlertsOverlay.setHistoricalTime(time);
       }
@@ -3026,7 +2971,7 @@ export const OverlayController = {
    * @returns {number|null}
    */
   getCurrentYear() {
-    if (!TimeSlider?.currentTime) return null;
+    if (!TimeSlider.currentTime) return null;
 
     // currentTime is always a timestamp since Phase 8 unification
     // Use TimeSlider's helper if available, otherwise convert directly
@@ -3038,11 +2983,11 @@ export const OverlayController = {
    * @returns {number|null}
    */
   getCurrentTimestamp() {
-    return TimeSlider?.currentTime || null;
+    return TimeSlider.currentTime || null;
   },
 
   captureViewState() {
-    const camera = MapAdapter?.map
+    const camera = MapAdapter.map
       ? {
           center: {
             lng: Number(MapAdapter.map.getCenter().lng),
@@ -3071,7 +3016,7 @@ export const OverlayController = {
   },
 
   captureFocusedOverlayIds(preferredOverlayIds = []) {
-    const current = Array.isArray(OverlaySelector?.getActiveOverlays?.())
+    const current = Array.isArray(OverlaySelector.getActiveOverlays())
       ? OverlaySelector.getActiveOverlays().filter((id) => id !== 'demographics' && !isAdminLayersOverlay(id))
       : [];
     const merged = [...current];
@@ -3083,7 +3028,7 @@ export const OverlayController = {
   },
 
   enterFocusedOverlayMode(viewState = null, overlayIds = []) {
-    TimeSlider?.pause?.();
+    TimeSlider.pause();
     const restoreOverlayIds = Array.isArray(overlayIds)
       ? overlayIds.filter(Boolean)
       : [];
@@ -3117,7 +3062,7 @@ export const OverlayController = {
 
     if (TimeSlider) {
       if (this.suppressTimelineAutoShow) {
-        TimeSlider.hide?.();
+        TimeSlider.hide();
       } else if (TimeSlider.scales?.find(s => s.id === 'primary')) {
         TimeSlider.setActiveScale('primary');
         if (viewState?.timestamp != null && TimeSlider.setTime) {
@@ -3155,7 +3100,7 @@ export const OverlayController = {
       }
     }
 
-    if (viewState?.camera && MapAdapter?.map?.easeTo) {
+    if (viewState?.camera && MapAdapter.map?.easeTo) {
       const { center, zoom, bearing, pitch } = viewState.camera;
       if (Number.isFinite(center?.lng) && Number.isFinite(center?.lat)) {
         MapAdapter.map.easeTo({
@@ -3206,7 +3151,7 @@ export const OverlayController = {
    * @param {string} source - What triggered: 'slider' | 'playback' | 'api' | 'bounds'
    */
   onTimeChange(year, source = 'slider') {
-    const activeOverlays = OverlaySelector?.getActiveOverlays() || [];
+    const activeOverlays = OverlaySelector.getActiveOverlays() || [];
     const allowAutoFetch = source !== 'playback';
 
     for (const overlayId of activeOverlays) {
@@ -3217,7 +3162,7 @@ export const OverlayController = {
       }
 
       // Handle weather grid overlays
-      const overlayConfig = OverlaySelector?.getOverlayConfig(overlayId);
+      const overlayConfig = OverlaySelector.getOverlayConfig(overlayId);
       if (overlayConfig?.model === 'weather-grid') {
         if (allowAutoFetch || loadedYears[overlayId]?.has(year)) {
           this.reloadWeatherGridForYear(overlayId, overlayConfig, year);
@@ -3255,7 +3200,7 @@ export const OverlayController = {
 
     // Render the data for this year
     if (dataCache[overlayId]) {
-      if (useLifecycleFiltering && TimeSlider?.currentTime) {
+      if (useLifecycleFiltering && TimeSlider.currentTime) {
         this.renderFilteredData(overlayId, TimeSlider.currentTime, { useTimestamp: true });
       } else {
         this.renderFilteredData(overlayId, year);
@@ -3294,7 +3239,7 @@ export const OverlayController = {
       );
 
       // Render at current time slider position
-      if (TimeSlider?.currentTime) {
+      if (TimeSlider.currentTime) {
         WeatherGridModel.renderAtTimestamp(overlayId, TimeSlider.currentTime);
       }
 
@@ -3319,7 +3264,7 @@ export const OverlayController = {
    * @param {string} source - What triggered: 'slider' | 'playback' | 'api' | 'bounds'
    */
   onTimeChangeTimestamp(timestamp, source = 'slider') {
-    const activeOverlays = OverlaySelector?.getActiveOverlays() || [];
+    const activeOverlays = OverlaySelector.getActiveOverlays() || [];
     const year = this.getYearFromTime(timestamp);
     const allowAutoFetch = source !== 'playback';
 
@@ -3340,7 +3285,7 @@ export const OverlayController = {
 
       // Handle weather grid overlays (same fetch policy: playback renders
       // the loaded year only; a deliberate scrub outside it loads that year)
-      const overlayConfig = OverlaySelector?.getOverlayConfig(overlayId);
+      const overlayConfig = OverlaySelector.getOverlayConfig(overlayId);
       if (overlayConfig?.model === 'weather-grid') {
         if (WeatherGridModel.hasInstance(overlayId)) {
           const range = WeatherGridModel.getTimestampRange(overlayId);
@@ -3369,7 +3314,7 @@ export const OverlayController = {
           if (range && (timestamp < range.min || timestamp > range.max) && allowAutoFetch) {
             const nextTier = timestamp < range.min ? 'history' : 'recent';
             this.loadOceanRasterOverlay(overlayId, overlayConfig, { tier: nextTier, resetTimeRange: false })
-              .then(() => OceanRasterModel.renderAtTimestamp(overlayId, TimeSlider?.currentTime ?? timestamp));
+              .then(() => OceanRasterModel.renderAtTimestamp(overlayId, TimeSlider.currentTime ?? timestamp));
           } else {
             OceanRasterModel.renderAtTimestamp(overlayId, timestamp);
           }
@@ -3425,12 +3370,12 @@ export const OverlayController = {
     const loaded = await loadRangeData(overlayId, yearStart, yearEnd, OVERLAY_ENDPOINTS[overlayId]);
 
     // Check if overlay is still active
-    const activeOverlays = OverlaySelector?.getActiveOverlays() || [];
+    const activeOverlays = OverlaySelector.getActiveOverlays() || [];
     if (!activeOverlays.includes(overlayId)) return;
 
     // After loading, always render with CURRENT time (not the timestamp that triggered load)
     // This fixes gaps during fast playback where animation moves while data is loading
-    if (useLifecycleFiltering && TimeSlider?.currentTime) {
+    if (useLifecycleFiltering && TimeSlider.currentTime) {
       const currentTimestamp = TimeSlider.currentTime;
       this.renderFilteredData(overlayId, currentTimestamp, { useTimestamp: true });
 
@@ -3522,7 +3467,7 @@ export const OverlayController = {
     if (hasCachedData) {
       this.recalculateTimeRange();
       this.showTimelineIfAllowed();
-      if (OverlaySelector?.isActive?.(overlayId)) {
+      if (OverlaySelector.isActive(overlayId)) {
         this.renderCurrentData(overlayId);
       }
     }
@@ -3588,7 +3533,7 @@ export const OverlayController = {
       const end = yearRangeMs(endYear).end + 1 - 3600000;
       const history = await NwsAlertsOverlay.setHistoricalEnabled(
         isActive,
-        isActive ? start : (TimeSlider?.currentTime || start),
+        isActive ? start : (TimeSlider.currentTime || start),
         { startYear, endYear, apiBase: variant.apiBase }
       );
       if (isActive && history) {
@@ -3612,18 +3557,18 @@ export const OverlayController = {
         // naturally shows empty gaps between sparse requested periods.
         const timelineStart = Number(history?.start);
         const timelineEnd = Number(history?.end);
-        TimeSlider?.setTimeRange?.({
+        TimeSlider.setTimeRange({
           min: Number.isFinite(timelineStart) ? timelineStart : yearRangeMs(startYear).start,
           max: Number.isFinite(timelineEnd) ? timelineEnd : end,
           granularity: 'timestamp',
           available: [],
           replace: true
         });
-        TimeSlider?.resetTrimBounds?.();
+        TimeSlider.resetTrimBounds();
         // Source/pack defaults own their initial playback pace too.  Apply it
         // after range setup, which otherwise selects a generic overview speed.
-        TimeSlider?.setSourceAnimationSpeed?.(sourceDefault.animation_speed);
-        TimeSlider?.setTime?.(start, 'api');
+        TimeSlider.setSourceAnimationSpeed(sourceDefault.animation_speed);
+        TimeSlider.setTime(start, 'api');
       }
       refreshTickerForOverlayState();
       emitSourceDefaultStatusMessage(overlayId, isActive, options);
@@ -3685,9 +3630,7 @@ export const OverlayController = {
         options.allowDefaultLoad !== false &&
         !this.hasCachedOverlayData(overlayId)
       ) {
-        const handledByDefaultLoad = await this.defaultLoadExecutor(overlayId, {
-          lane: OverlaySelector?.currentLaneMode || 'explore'
-        });
+        const handledByDefaultLoad = await this.defaultLoadExecutor(overlayId, { lane: OverlaySelector.currentLaneMode || 'explore' });
         if (handledByDefaultLoad) {
           refreshTickerForOverlayState();
           emitOverlayStatusMessage(overlayId, true, options);
@@ -3707,18 +3650,16 @@ export const OverlayController = {
     // overlays remain data overlays, even when they use the same map layers.
     if (isAdminLayersOverlay(overlayId)) {
       if (isActive) {
-        const App = window.App;
-        const ViewportLoader = window.ViewportLoader;
-        if (ViewportLoader?.currentAdminLevel !== undefined) {
-          await ViewportLoader.load?.(ViewportLoader.currentAdminLevel);
-        } else if (App && typeof App.loadCountries === 'function') {
+        if (ViewportLoader.currentAdminLevel !== undefined) {
+          await ViewportLoader.load(ViewportLoader.currentAdminLevel);
+        } else if (typeof App.loadCountries === 'function') {
           await App.loadCountries();
         }
-        MapAdapter?.setChoroplethVisible?.(true);
+        MapAdapter.setChoroplethVisible(true);
       } else {
-        const activeOverlays = OverlaySelector?.getActiveOverlays?.() || [];
+        const activeOverlays = OverlaySelector.getActiveOverlays() || [];
         const anyMetricActive = activeOverlays.some((id) => isSharedMetricOverlay(id));
-        MapAdapter?.setChoroplethVisible?.(anyMetricActive);
+        MapAdapter.setChoroplethVisible(anyMetricActive);
       }
       refreshTickerForOverlayState();
       emitOverlayStatusMessage(overlayId, isActive, options);
@@ -3734,10 +3675,9 @@ export const OverlayController = {
       // Demographics loads the country geometry on first activate; currency
       // and other choropleth overlays ride the same shared choropleth layer.
       if (overlayId === 'demographics' && isActive) {
-        const choroplethLayerExists = MapAdapter?.map?.getLayer('regions-fill');
+        const choroplethLayerExists = MapAdapter.map?.getLayer('regions-fill');
         if (!choroplethLayerExists) {
-          const App = window.App;
-          if (App && typeof App.loadCountries === 'function') {
+          if (typeof App.loadCountries === 'function') {
             console.log('OverlayController: Loading countries for demographics overlay');
             await App.loadCountries();
           }
@@ -3751,16 +3691,11 @@ export const OverlayController = {
       ) {
         let handledByDefaultLoad = false;
         if (this.defaultLoadExecutor) {
-          handledByDefaultLoad = await this.defaultLoadExecutor(overlayId, {
-            lane: OverlaySelector?.currentLaneMode || 'explore'
-          });
-        } else if (ChatManager?.runDefaultLoad) {
+          handledByDefaultLoad = await this.defaultLoadExecutor(overlayId, { lane: OverlaySelector.currentLaneMode || 'explore' });
+        } else if (ChatManager.runDefaultLoad) {
           handledByDefaultLoad = await ChatManager.runDefaultLoad(
             { overlayId },
-            {
-              mode: OverlaySelector?.currentLaneMode || 'explore',
-              suppressResultMessage: true
-            }
+            { mode: OverlaySelector.currentLaneMode || 'explore', suppressResultMessage: true }
           );
         }
         if (handledByDefaultLoad) {
@@ -3769,7 +3704,7 @@ export const OverlayController = {
           return;
         }
       }
-      const activeOverlays = OverlaySelector?.getActiveOverlays?.() || [];
+      const activeOverlays = OverlaySelector.getActiveOverlays() || [];
       const anyMetricActive = activeOverlays.some((id) => isSharedMetricOverlay(id));
       const adminLayersActive = activeOverlays.some((id) => isAdminLayersOverlay(id));
       if (MapAdapter) {
@@ -3786,7 +3721,7 @@ export const OverlayController = {
     // Note: Can coexist with demographics (separate layer systems)
     const geometryOverlayIds = ['geography', 'zip_codes', 'tribal_areas', 'watersheds', 'parks'];
     if (geometryOverlayIds.includes(overlayId)) {
-      if (MapAdapter?.map) {
+      if (MapAdapter.map) {
         if (isActive) {
           // If there's pending geometry data, store it in cache first
           if (this.pendingGeometry) {
@@ -3840,7 +3775,7 @@ export const OverlayController = {
     }
 
     // Weather grid overlays (temperature, humidity, snow-depth)
-    const overlayConfig = OverlaySelector?.getOverlayConfig(overlayId);
+    const overlayConfig = OverlaySelector.getOverlayConfig(overlayId);
     if (overlayConfig?.model === 'weather-grid') {
       if (isActive) {
         await this.loadWeatherGridOverlay(overlayId, overlayConfig);
@@ -3870,9 +3805,7 @@ export const OverlayController = {
         options.allowDefaultLoad !== false &&
         !this.hasCachedOverlayData(overlayId)
       ) {
-        const handledByDefaultLoad = await this.defaultLoadExecutor(overlayId, {
-          lane: OverlaySelector?.currentLaneMode || 'explore'
-        });
+        const handledByDefaultLoad = await this.defaultLoadExecutor(overlayId, { lane: OverlaySelector.currentLaneMode || 'explore' });
         if (handledByDefaultLoad) {
           refreshTickerForOverlayState();
           emitOverlayStatusMessage(overlayId, true, options);
@@ -3915,7 +3848,7 @@ export const OverlayController = {
     // Determine year based on current time slider position
     let year = getCurrentUtcYear();
 
-    if (TimeSlider?.currentTime) {
+    if (TimeSlider.currentTime) {
       const currentDate = new Date(TimeSlider.currentTime);
       year = currentDate.getUTCFullYear();
     }
@@ -3937,7 +3870,7 @@ export const OverlayController = {
       );
 
       // Set TimeSlider to default range (2000-present, data exists back to 1940 via chat)
-      if (TimeSlider && !this._isOpsMode() && !this.suppressTimelineAutoShow) {
+      if (!this._isOpsMode() && !this.suppressTimelineAutoShow) {
         const minDate = new Date(Date.UTC(2000, 0, 1));  // Jan 1, 2000 (default view)
         const maxDate = new Date();  // Now
         TimeSlider.setTimeRange({
@@ -4000,7 +3933,7 @@ export const OverlayController = {
     const resetTimeRange = options.resetTimeRange !== undefined ? options.resetTimeRange : tier === 'recent';
 
     const sourceId = config?.rasterSource || 'ocean_sst';
-    const laneMode = OverlaySelector?.currentLaneMode || 'explore';
+    const laneMode = OverlaySelector.currentLaneMode || 'explore';
     const variable = config?.rasterVariable || 'sst_c';
 
     let basins;
@@ -4051,7 +3984,7 @@ export const OverlayController = {
     // Ops uses OpsTimeline as its one shared cursor.  A delayed raster must
     // render its nearest authoritative frame at that cursor, never move the
     // legacy Explore slider back to the raster's latest date.
-    if (TimeSlider && !this._isOpsMode() && range && !this.suppressTimelineAutoShow) {
+    if (!this._isOpsMode() && range && !this.suppressTimelineAutoShow) {
       if (resetTimeRange) {
         // Default view: the latest year of the prepared window; the full
         // prepared span stays available so chat can ask for more time.
@@ -4142,7 +4075,7 @@ export const OverlayController = {
         this.renderCurrentData(overlayId);
 
         // If live mode is active, immediately fetch delta to catch up
-        if (TimeSlider?.isLiveMode) {
+        if (TimeSlider.isLiveMode) {
           const FIVE_MIN = 5 * 60 * 1000;
           const now = Math.floor(Date.now() / FIVE_MIN) * FIVE_MIN;
           // TASK L6 item 3: max(range.end) read from range-kind ledger claims
@@ -4190,14 +4123,14 @@ export const OverlayController = {
       const loaded = await loadRangeData(overlayId, startMs, endMs, endpoint, abortController.signal);
 
       // Check if overlay was disabled while we were fetching
-      const activeOverlays = OverlaySelector?.getActiveOverlays() || [];
+      const activeOverlays = OverlaySelector.getActiveOverlays() || [];
       if (!activeOverlays.includes(overlayId)) {
         console.log(`OverlayController: ${overlayId} was disabled during fetch, discarding data`);
         return;
       }
 
       // Initialize TimeSlider for this overlay
-      if (endpoint.yearField && TimeSlider && !this.suppressTimelineAutoShow) {
+      if (endpoint.yearField && !this.suppressTimelineAutoShow) {
         const currentYear = getCurrentUtcYear();
         const minYear = 2000;
         const maxYear = currentYear;
@@ -4311,12 +4244,12 @@ export const OverlayController = {
     // ticks leave the active set unchanged; avoid rebuilding the same map
     // source and markers while the playhead moves between event boundaries.
     if (overlayId === 'wildfires') {
-      if (useTimestamp && TimeSlider?.isPlaying) {
+      if (useTimestamp && TimeSlider.isPlaying) {
         const keys = filteredGeojson.features.map((feature) =>
           String(feature.properties?.event_id || feature.id || '').trim());
         if (keys.every(Boolean)) {
           const signature = keys.join('\u0000');
-          if (signature === this._wildfirePlaybackSignature && MapAdapter?.map?.getSource?.('wildfire-source')) return;
+          if (signature === this._wildfirePlaybackSignature && MapAdapter.map?.getSource?.('wildfire-source')) return;
           this._wildfirePlaybackSignature = signature;
         } else {
           this._wildfirePlaybackSignature = null;
@@ -4327,7 +4260,7 @@ export const OverlayController = {
     }
 
     // Render using appropriate model
-    const rendered = ModelRegistry?.render(filteredGeojson, endpoint.eventType, {
+    const rendered = ModelRegistry.render(filteredGeojson, endpoint.eventType, {
       displayContract: getOverlayDisplayContract(overlayId),
       onEventClick: (props) => this.handleEventClick(overlayId, props)
     });
@@ -4361,22 +4294,22 @@ export const OverlayController = {
       renderGeometryInventoryLegend(false);
     }
 
-    const configuredSourceIds = OverlaySelector?.getOverlayConfig?.(overlayId)?.sourceIds || [];
+    const configuredSourceIds = OverlaySelector.getOverlayConfig(overlayId)?.sourceIds || [];
     // Point collections are rendered by their dedicated model rather than the
     // standard OverlayController model registry. Clear them explicitly when
     // the owning overlay is disabled, while leaving their data available for
     // a future cache-backed re-enable.
-    window.App?.clearPointCollectionsForSources?.(configuredSourceIds);
+    App.clearPointCollectionsForSources(configuredSourceIds);
 
     if (isSharedMetricOverlay(overlayId)) {
       // Additive metric-display layers are distinct from the shared base
       // choropleth visibility flag. Remove this overlay's instances so a
       // disabled FEMA/WDI layer cannot reappear when another metric turns the
       // shared choropleth back on.
-      window.App?.removeMetricDisplaysForSources?.('explore', configuredSourceIds);
-      const activeOverlays = OverlaySelector?.getActiveOverlays?.() || [];
+      App.removeMetricDisplaysForSources('explore', configuredSourceIds);
+      const activeOverlays = OverlaySelector.getActiveOverlays() || [];
       const anyMetricActive = activeOverlays.some((id) => isSharedMetricOverlay(id));
-      MapAdapter?.setChoroplethVisible?.(anyMetricActive);
+      MapAdapter.setChoroplethVisible(anyMetricActive);
       console.log(`OverlayController: Hidden ${overlayId} (choropleth visibility updated)`);
       return;
     }
@@ -4396,7 +4329,7 @@ export const OverlayController = {
     this._cleanupOverlayAnimations(overlayId);
 
     // Clear visual layers from map (but keep dataCache intact)
-    const model = ModelRegistry?.getModelForDisplayContract(
+    const model = ModelRegistry.getModelForDisplayContract(
       getOverlayDisplayContract(overlayId),
       endpoint.eventType
     );
@@ -4414,12 +4347,12 @@ export const OverlayController = {
     // (re-render fast path), and clearType is already existence-safe.
     const eventType = endpoint.eventType;
     if (isGeojsonFirstOverlay(overlayId)) {
-      const polygonModel = ModelRegistry?.getModel('polygon');
+      const polygonModel = ModelRegistry.getModel('polygon');
       polygonModel?.clearType?.(eventType);
     }
 
     // Hide popup if showing this overlay's data
-    if (MapAdapter?.popup?.isOpen?.()) {
+    if (MapAdapter.popup?.isOpen?.()) {
       MapAdapter.hidePopup();
       MapAdapter.popupLocked = false;
     }
@@ -4523,9 +4456,8 @@ export const OverlayController = {
    * Also called when an overlay is disabled, to contract the range.
    */
   recalculateTimeRange() {
-    if (!TimeSlider) return;
 
-    const activeOverlayIds = OverlaySelector?.getActiveOverlays?.() || [];
+    const activeOverlayIds = OverlaySelector.getActiveOverlays() || [];
     const timestamps = [];
     const years = new Set();
 
@@ -4617,7 +4549,7 @@ export const OverlayController = {
    */
   _showHurricanePopup(props, coords) {
     showHurricanePopup(props, coords, {
-      map: MapAdapter?.map,
+      map: MapAdapter.map,
       onViewTrack: (stormId, stormName) => this.drillDownHurricane(stormId, stormName)
     });
   },
@@ -4633,10 +4565,7 @@ export const OverlayController = {
       await showHurricaneTrackDetail(stormId, stormName, {
         fetcher: fetchMsgpack,
         hideHurricaneOverlay: () => this._hideHurricaneOverlay(),
-        modelRegistry: ModelRegistry,
         onAddAnimateTrackButton: (nextStormId, nextStormName, positions) => this._addAnimateTrackButton(nextStormId, nextStormName, positions),
-        onSetCurrentTrackData: (trackData) => {
-        },
         onSetupTrackPositionClickHandler: (trackModel) => this._setupTrackPositionClickHandler(trackModel)
       });
     } catch (error) {
@@ -4662,10 +4591,7 @@ export const OverlayController = {
    */
   _exitTrackView() {
     exitHurricaneTrackView({
-      modelRegistry: ModelRegistry,
-      onRestoreHurricaneOverlay: () => this._restoreHurricaneOverlay(),
-      onSetCurrentTrackData: (trackData) => {
-      }
+      onRestoreHurricaneOverlay: () => this._restoreHurricaneOverlay()
     });
   },
 
@@ -4675,7 +4601,6 @@ export const OverlayController = {
    */
   _startTrackAnimation(stormId, stormName, positions) {
     startHurricaneTrackAnimation(stormId, stormName, positions, {
-      modelRegistry: ModelRegistry,
       onReloadTrack: (nextStormId, nextStormName) => this.drillDownHurricane(nextStormId, nextStormName)
     });
   },
@@ -4687,7 +4612,7 @@ export const OverlayController = {
    */
   _setupTrackPositionClickHandler(trackModel) {
     bindTrackPositionClickHandler(trackModel, {
-      map: MapAdapter?.map,
+      map: MapAdapter.map,
       currentHandler: this._trackPositionClickHandler,
       onSetHandler: (handler) => {
         this._trackPositionClickHandler = handler;
@@ -4737,12 +4662,12 @@ export const OverlayController = {
    * Use after map style changes that clear layers but shouldn't reload data.
    */
   rerenderFromCache() {
-    const activeOverlays = OverlaySelector?.getActiveOverlays() || [];
+    const activeOverlays = OverlaySelector.getActiveOverlays() || [];
 
     for (const overlayId of activeOverlays) {
       if (overlayId === 'demographics' || isAdminLayersOverlay(overlayId)) continue;
       if (nwsHistoricalVariant(overlayId)) {
-        NwsAlertsOverlay.setHistoricalTime(TimeSlider?.currentTime);
+        NwsAlertsOverlay.setHistoricalTime(TimeSlider.currentTime);
         continue;
       }
       if (!dataCache[overlayId]) continue;
@@ -4753,7 +4678,7 @@ export const OverlayController = {
       // Projection/style switches can leave the map in an in-between state
       // where a source still exists but its custom layers were dropped. Force a
       // visual rebuild from cache instead of relying on model.update/setData.
-      const model = ModelRegistry?.getModelForDisplayContract(
+      const model = ModelRegistry.getModelForDisplayContract(
         getOverlayDisplayContract(overlayId),
         endpoint.eventType
       );
@@ -4768,17 +4693,17 @@ export const OverlayController = {
       // GeoJSON-first contracts own a secondary polygon model on top of the
       // point/event model. Clear that too so the cached render fully rebuilds.
       if (isGeojsonFirstOverlay(overlayId)) {
-        const polygonModel = ModelRegistry?.getModel('polygon');
+        const polygonModel = ModelRegistry.getModel('polygon');
         if (polygonModel?.clearType) {
           polygonModel.clearType(endpoint.eventType);
         }
       }
 
       // Use current time slider state to render
-      if (useLifecycleFiltering && TimeSlider?.currentTime) {
+      if (useLifecycleFiltering && TimeSlider.currentTime) {
         this.renderFilteredData(overlayId, TimeSlider.currentTime, { useTimestamp: true });
       } else {
-        const year = TimeSlider?.currentTime ? this.getYearFromTime(TimeSlider.currentTime) : getCurrentUtcYear();
+        const year = TimeSlider.currentTime ? this.getYearFromTime(TimeSlider.currentTime) : getCurrentUtcYear();
         this.renderFilteredData(overlayId, year);
       }
     }
@@ -4868,7 +4793,7 @@ export const OverlayController = {
     clearOverlayData(overlayId);
 
     // Check if overlay is currently active
-    const isActive = OverlaySelector?.getActiveOverlays()?.includes(overlayId);
+    const isActive = OverlaySelector.getActiveOverlays()?.includes(overlayId);
     if (!isActive) {
       console.log(`OverlayController: ${overlayId} not active, skipping reload`);
       return;
@@ -4893,7 +4818,7 @@ export const OverlayController = {
    * Only fetches the delta (from last loaded end to now), not the full 30 days.
    */
   async refreshLiveOverlays() {
-    const activeOverlays = OverlaySelector?.getActiveOverlays() || [];
+    const activeOverlays = OverlaySelector.getActiveOverlays() || [];
     if (activeOverlays.length === 0) return;
 
     const FIVE_MIN = 5 * 60 * 1000;
@@ -5022,7 +4947,7 @@ export const OverlayController = {
     window.dispatchEvent(new CustomEvent('overlayCacheUpdated', { detail: cacheSize }));
 
     // Re-render if overlay is active
-    const activeOverlays = OverlaySelector?.getActiveOverlays() || [];
+    const activeOverlays = OverlaySelector.getActiveOverlays() || [];
     if (activeOverlays.includes(overlayId)) {
       this.recalculateTimeRange();
       this.showTimelineIfAllowed();
@@ -5131,8 +5056,8 @@ export const OverlayController = {
     const seeded = seedOverlayEventData(normalizedOverlayId, geojson, timeRange);
     console.log(`OverlayController: Seeded ${seeded} ${normalizedOverlayId} features from chat order`);
 
-    if (OverlaySelector && !OverlaySelector.isActive(normalizedOverlayId)) {
-      OverlaySelector.showOverlay?.(normalizedOverlayId);
+    if (!OverlaySelector.isActive(normalizedOverlayId)) {
+      OverlaySelector.showOverlay(normalizedOverlayId);
       OverlaySelector.setActive(normalizedOverlayId, true);
     }
 
@@ -5178,7 +5103,7 @@ export const OverlayController = {
       }))
     };
 
-    const model = ModelRegistry?.getModel('point-radius');
+    const model = ModelRegistry.getModel('point-radius');
     if (model) {
       model.update(geojson, 'volcano');
     }

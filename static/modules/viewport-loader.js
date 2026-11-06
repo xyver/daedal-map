@@ -7,25 +7,18 @@
 import { CONFIG } from './config.js';
 import { GeometryCache } from './cache.js';
 import { fetchMsgpack, postMsgpack } from './utils/fetch.js';
+import { MapAdapter } from './map-adapter.js';
+import { NavigationManager } from './navigation.js';
+import { App } from './app.js';
+import { TimeSlider } from './time-slider.js';
 
 // These will be set by app.js to avoid circular dependencies
-let MapAdapter = null;
-let NavigationManager = null;
-let App = null;
-let TimeSlider = null;
 
 function isAdminLayersActive() {
-  const OverlaySelector = window.OverlaySelector;
-  const activeOverlays = OverlaySelector?.getActiveOverlays?.() || [];
+  const activeOverlays = OverlaySelector.getActiveOverlays() || [];
   return activeOverlays.includes('admin_layers') || activeOverlays.includes('demographics');
 }
 
-export function setDependencies(deps) {
-  MapAdapter = deps.MapAdapter;
-  NavigationManager = deps.NavigationManager;
-  App = deps.App;
-  TimeSlider = deps.TimeSlider;
-}
 
 // ============================================================================
 // VIEWPORT LOADER - Debounced viewport-based geometry loading
@@ -77,7 +70,7 @@ export const ViewportLoader = {
   },
 
   renderViewportFromCache(level = this.currentAdminLevel, bboxOverride = null) {
-    if (!MapAdapter?.map) return 0;
+    if (!MapAdapter.map) return 0;
     const bounds = MapAdapter.map.getBounds();
     const bboxObject = bboxOverride || {
       west: Number(bounds.getWest().toFixed(3)),
@@ -227,7 +220,7 @@ export const ViewportLoader = {
    * @returns {number} Zoom level to achieve that area
    */
   getZoomForTargetArea(targetArea) {
-    if (!MapAdapter?.map) return 2;
+    if (!MapAdapter.map) return 2;
 
     const bounds = MapAdapter.map.getBounds();
     const currentArea = this.getViewportArea(bounds);
@@ -309,7 +302,7 @@ export const ViewportLoader = {
    * Actually perform the load
    */
   async doLoad(adminLevel) {
-    if (!MapAdapter?.map || this.tabSuspended) return;
+    if (!MapAdapter.map || this.tabSuspended) return;
     let missingLocIds = [];
     let requestKey = null;
 
@@ -461,7 +454,7 @@ export const ViewportLoader = {
    * Handle zoom/move change - check if admin level should change based on viewport area
    */
   onViewportChange() {
-    if (!this.enabled || !MapAdapter?.map || this.tabSuspended) return;
+    if (!this.enabled || !MapAdapter.map || this.tabSuspended) return;
 
     const bounds = MapAdapter.map.getBounds();
     const area = this.getViewportArea(bounds);
@@ -479,19 +472,19 @@ export const ViewportLoader = {
         const lockInfo = this.levelLocked ? ' [LOCKED]' : '';
         console.log(`Order mode: Viewport area ${area.toFixed(0)} sq deg -> Admin level ${newLevel}${lockInfo}`);
         this.currentAdminLevel = newLevel;
-        if (App?.hasLazyMetricOrder?.()) {
+        if (App.hasLazyMetricOrder()) {
           App.ensureMetricLevelLoaded(newLevel).then((loaded) => {
             if (this.currentAdminLevel !== newLevel) return;
             if (loaded) {
-              App.applyOrderModeLevelFilter?.(newLevel);
+              App.applyOrderModeLevelFilter(newLevel);
             }
           }).catch((error) => {
             console.warn(`Lazy metric level load failed for admin_${newLevel}:`, error.message);
           });
-        } else if (App?.applyOrderModeLevelFilter) {
+        } else if (App.applyOrderModeLevelFilter) {
           App.applyOrderModeLevelFilter(newLevel);
         } else {
-          TimeSlider?.setAdminLevelFilter(newLevel);
+          TimeSlider.setAdminLevelFilter(newLevel);
         }
       }
       return;
@@ -506,7 +499,7 @@ export const ViewportLoader = {
       this.load(newLevel);
 
       // Update breadcrumb to show current level
-      NavigationManager?.updateLevelDisplay(newLevel);
+      NavigationManager.updateLevelDisplay(newLevel);
     }
     // Note: Same-level pan reloads are handled by onMoveEnd, not here
   },
@@ -516,7 +509,7 @@ export const ViewportLoader = {
    * Only triggers on actual panning, not zoom changes
    */
   onPanEnd() {
-    if (!this.enabled || !MapAdapter?.map || this.orderMode) return;
+    if (!this.enabled || !MapAdapter.map || this.orderMode) return;
 
     // Reload current level for the new viewport position
     this.load(this.currentAdminLevel);
@@ -536,7 +529,7 @@ export const ViewportLoader = {
    * moveend fires for both zoom and pan, so we check if zoom changed
    */
   onMoveEnd() {
-    if (!MapAdapter?.map) return;
+    if (!MapAdapter.map) return;
 
     // Admin Layers owns viewport-based spine loading/filtering. Keep
     // demographics as a legacy alias so older restored sessions still work.

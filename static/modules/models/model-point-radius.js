@@ -13,6 +13,8 @@ import { CONFIG } from '../config.js';
 import { DisasterPopup } from '../disaster-popup.js';
 import { fetchMsgpack } from '../utils/fetch.js';
 import { extendBoundsWithCoordinateList } from '../map-focus.mjs';
+import { MapAdapter } from '../map-adapter.js';
+import { TimeSlider } from '../time-slider.js';
 
 function hasEventLocation(props) {
   const lat = props?.latitude;
@@ -85,16 +87,7 @@ const DISASTER_ICON_TYPE_SCALE = {
   tsunami: 1.62
 };
 
-// Dependencies set via setDependencies
-let MapAdapter = null;
-let TimeSlider = null;
 
-export function setDependencies(deps) {
-  MapAdapter = deps.MapAdapter;
-  if (deps.TimeSlider) {
-    TimeSlider = deps.TimeSlider;
-  }
-}
 
 export const PointRadiusModel = {
   // Currently active event types (supports multiple overlays simultaneously)
@@ -346,7 +339,7 @@ export const PointRadiusModel = {
   },
 
   _ensureDisasterIcon(eventType) {
-    const map = MapAdapter?.map;
+    const map = MapAdapter.map;
     if (!map || !this._layerUsesDisasterIcon(eventType)) {
       return Promise.resolve(false);
     }
@@ -391,7 +384,7 @@ export const PointRadiusModel = {
   },
 
   _addDisasterIconLayer(eventType, iconSizeExpr, opacityExpr, filter = null) {
-    const map = MapAdapter?.map;
+    const map = MapAdapter.map;
     if (!map || !this._layerUsesDisasterIcon(eventType)) return;
     const sourceId = this._layerId('source', eventType);
     const layerId = this._iconLayerId(eventType);
@@ -434,7 +427,7 @@ export const PointRadiusModel = {
       map.getCanvas().style.cursor = '';
     });
     map.on('mousemove', layerId, (e) => {
-      if (TimeSlider?.isPlaying) return;
+      if (TimeSlider.isPlaying) return;
       if (e.features.length > 0 && !MapAdapter.popupLocked) {
         const props = e.features[0].properties;
         const html = DisasterPopup.buildHoverHtml(props, eventType);
@@ -478,7 +471,7 @@ export const PointRadiusModel = {
           break;
       }
 
-      const map = MapAdapter?.map;
+      const map = MapAdapter.map;
       const iconLayerId = this._iconLayerId(eventType);
       if (map?.getLayer(iconLayerId)) {
         map.setLayoutProperty(iconLayerId, 'visibility', 'visible');
@@ -489,7 +482,7 @@ export const PointRadiusModel = {
     return this._ensureDisasterIcon(eventType)
       .then(() => {
         if (!this.activeTypes.has(eventType)) return false;
-        const sourceStillExists = Boolean(MapAdapter?.map?.getSource(this._layerId('source', eventType)));
+        const sourceStillExists = Boolean(MapAdapter.map?.getSource(this._layerId('source', eventType)));
         if (!sourceStillExists) return false;
         return addLayerForType();
       })
@@ -524,7 +517,7 @@ export const PointRadiusModel = {
    * @param {Object} options - {showFeltRadius, showDamageRadius, onEventClick}
    */
   render(geojson, eventType = 'earthquake', options = {}) {
-    if (!MapAdapter?.map) {
+    if (!MapAdapter.map) {
       console.warn('PointRadiusModel: MapAdapter not available');
       return;
     }
@@ -585,7 +578,7 @@ export const PointRadiusModel = {
     const clickHandler = (e) => {
       if (e.features.length > 0) {
         // Keep the selected event in view while its popup or focused action opens.
-        if (TimeSlider?.isPlaying) TimeSlider.pause();
+        if (TimeSlider.isPlaying) TimeSlider.pause();
         const pickedFeature = this._pickBestFeatureCandidate(e.features, eventType) || e.features[0];
         const props = pickedFeature.properties;
 
@@ -1069,7 +1062,7 @@ export const PointRadiusModel = {
 
       // Hover popup (only when not locked and not playing animation)
       MapAdapter.map.on('mousemove', circleLayerId, (e) => {
-        if (TimeSlider?.isPlaying) return;
+        if (TimeSlider.isPlaying) return;
         if (e.features.length > 0 && !MapAdapter.popupLocked) {
           const props = e.features[0].properties;
           const html = DisasterPopup.buildHoverHtml(props, eventType);
@@ -1092,7 +1085,7 @@ export const PointRadiusModel = {
       });
 
       MapAdapter.map.on('mousemove', glowLayerId, (e) => {
-        if (TimeSlider?.isPlaying) return;
+        if (TimeSlider.isPlaying) return;
         if (e.features.length > 0 && !MapAdapter.popupLocked) {
           const props = e.features[0].properties;
           const html = DisasterPopup.buildHoverHtml(props, eventType);
@@ -1115,7 +1108,7 @@ export const PointRadiusModel = {
       });
 
       MapAdapter.map.on('mousemove', hitLayerId, (e) => {
-        if (TimeSlider?.isPlaying) return;
+        if (TimeSlider.isPlaying) return;
         if (e.features.length > 0 && !MapAdapter.popupLocked) {
           const props = e.features[0].properties;
           const html = DisasterPopup.buildHoverHtml(props, eventType);
@@ -1138,7 +1131,7 @@ export const PointRadiusModel = {
       });
 
       MapAdapter.map.on('mousemove', iconLayerId, (e) => {
-        if (TimeSlider?.isPlaying) return;
+        if (TimeSlider.isPlaying) return;
         if (e.features.length > 0 && !MapAdapter.popupLocked) {
           const props = e.features[0].properties;
           const html = DisasterPopup.buildHoverHtml(props, eventType);
@@ -2396,7 +2389,7 @@ export const PointRadiusModel = {
    * @param {Object} options - Options including eventType for layer creation
    */
   update(geojson, options = {}) {
-    if (!MapAdapter?.map) return;
+    if (!MapAdapter.map) return;
 
     // Determine event type from options or fall back to first active type
     const eventType = options.eventType || this.activeType || 'generic_event';
@@ -2631,7 +2624,7 @@ export const PointRadiusModel = {
    * @param {string} eventType - Event type to clear (e.g., 'earthquake', 'volcano')
    */
   clearType(eventType) {
-    if (!MapAdapter?.map || !eventType) return;
+    if (!MapAdapter.map || !eventType) return;
 
     const map = MapAdapter.map;
 
@@ -2713,7 +2706,7 @@ export const PointRadiusModel = {
    * Clear all event layers for all types.
    */
   clear() {
-    if (!MapAdapter?.map) return;
+    if (!MapAdapter.map) return;
 
     // Clear each active type
     for (const eventType of [...this.activeTypes]) {
@@ -2744,7 +2737,7 @@ export const PointRadiusModel = {
    * @private
    */
   _selectEvent(eventId, eventType = null) {
-    if (!MapAdapter?.map) return;
+    if (!MapAdapter.map) return;
 
     const map = MapAdapter.map;
     this.selectedEventId = eventId;
@@ -2784,7 +2777,7 @@ export const PointRadiusModel = {
    * @param {string} eventType - Event type (defaults to 'earthquake' since sequences are earthquake-specific)
    */
   highlightSequence(sequenceId, eventType = 'earthquake') {
-    if (!MapAdapter?.map) return;
+    if (!MapAdapter.map) return;
 
     const map = MapAdapter.map;
     const prevSequence = this.activeSequenceId;
@@ -3045,7 +3038,7 @@ export const PointRadiusModel = {
    * @param {Object} geojson - GeoJSON with source + runups
    */
   _displayTsunamiRunups(geojson) {
-    if (!MapAdapter?.map) return;
+    if (!MapAdapter.map) return;
 
     const sourceId = this._layerId('source', 'tsunami');
     const source = MapAdapter.map.getSource(sourceId);
@@ -3075,7 +3068,7 @@ export const PointRadiusModel = {
    * @param {Object} data - Tornado detail data with track GeoJSON
    */
   _displayTornadoTrack(data) {
-    if (!MapAdapter?.map) return;
+    if (!MapAdapter.map) return;
 
     const map = MapAdapter.map;
     const trackSourceId = 'tornado-track';
@@ -3206,7 +3199,7 @@ export const PointRadiusModel = {
    * @private
    */
   _clearTornadoTrack() {
-    if (!MapAdapter?.map) return;
+    if (!MapAdapter.map) return;
 
     const map = MapAdapter.map;
     const layers = ['tornado-track-line', 'tornado-track-points', 'tornado-track-radius'];
@@ -3249,7 +3242,7 @@ export const PointRadiusModel = {
       this.exitTrackMode();
     });
 
-    const mapContainer = MapAdapter?.map?.getContainer();
+    const mapContainer = MapAdapter.map?.getContainer();
     if (mapContainer) {
       mapContainer.appendChild(exitBtn);
     }
@@ -3270,7 +3263,7 @@ export const PointRadiusModel = {
   exitTrackMode() {
     this._clearTornadoTrack();
     this._hideTrackExitControl();
-    MapAdapter?.hidePopup?.();
+    MapAdapter.hidePopup();
     MapAdapter.popupLocked = false;
     console.log('PointRadiusModel: Exited track mode');
   },
@@ -3285,7 +3278,7 @@ export const PointRadiusModel = {
     }
 
     const sourceId = this._layerId('source', 'tsunami');
-    const source = MapAdapter?.map?.getSource(sourceId);
+    const source = MapAdapter.map?.getSource(sourceId);
     if (source) {
       source.setData(this._originalTsunamiData);
       console.log('PointRadiusModel: Restored original tsunami data');
@@ -3297,7 +3290,7 @@ export const PointRadiusModel = {
     this._hideRunupsExitControl();
 
     // Hide popup
-    MapAdapter?.hidePopup?.();
+    MapAdapter.hidePopup();
     MapAdapter.popupLocked = false;
   },
 
@@ -3332,7 +3325,7 @@ export const PointRadiusModel = {
     });
 
     // Add to map container
-    const mapContainer = MapAdapter?.map?.getContainer();
+    const mapContainer = MapAdapter.map?.getContainer();
     if (mapContainer) {
       mapContainer.appendChild(exitBtn);
     }
@@ -3547,7 +3540,7 @@ export const PointRadiusModel = {
    * @param {Object} sequenceData - GeoJSON FeatureCollection with linked tornadoes
    */
   _displayTornadoSequence(sequenceData) {
-    if (!MapAdapter?.map) return;
+    if (!MapAdapter.map) return;
 
     const map = MapAdapter.map;
     const sourceId = 'tornado-sequence';
@@ -3644,7 +3637,7 @@ export const PointRadiusModel = {
     map.fitBounds(bounds, { padding: 80, duration: 1000, maxZoom: 10 });
 
     // Hide popup
-    MapAdapter?.hidePopup?.();
+    MapAdapter.hidePopup();
     MapAdapter.popupLocked = false;
 
     // Setup TimeSlider scale
@@ -3767,7 +3760,7 @@ export const PointRadiusModel = {
    * @private
    */
   _updateTornadoSequenceForTime(currentTime) {
-    if (!this._tornadoSeqState || !MapAdapter?.map) return;
+    if (!this._tornadoSeqState || !MapAdapter.map) return;
 
     const { sourceId, allFeatures } = this._tornadoSeqState;
     const source = MapAdapter.map.getSource(sourceId);
@@ -3850,7 +3843,7 @@ export const PointRadiusModel = {
     map.fitBounds(bounds, { padding: 80, duration: 1000, maxZoom: 10 });
 
     // Hide popup
-    MapAdapter?.hidePopup?.();
+    MapAdapter.hidePopup();
     MapAdapter.popupLocked = false;
 
     // Store minimal state for cleanup
@@ -3939,11 +3932,11 @@ export const PointRadiusModel = {
       if (session.timeChangeHandler) {
         TimeSlider.removeChangeListener(session.timeChangeHandler);
       }
-      TimeSlider.exitEventAnimation?.();
+      TimeSlider.exitEventAnimation();
       TimeSlider.removeScale(session.scaleId);
     }
     this._tornadoSeqState = null;
-    if (!MapAdapter?.map) return;
+    if (!MapAdapter.map) return;
 
     const map = MapAdapter.map;
     const layers = ['tornado-sequence-tracks', 'tornado-sequence-points', 'tornado-sequence-connect'];
@@ -3980,7 +3973,7 @@ export const PointRadiusModel = {
    * @param {Object} geojson - Event GeoJSON
    */
   fitBounds(geojson) {
-    if (!MapAdapter?.map || !geojson || !geojson.features || geojson.features.length === 0) {
+    if (!MapAdapter.map || !geojson || !geojson.features || geojson.features.length === 0) {
       return;
     }
 
@@ -4392,21 +4385,21 @@ export const PointRadiusModel = {
         const data = await fetchMsgpack(`/api/earthquakes/aftershocks/${encodeURIComponent(eventId)}`);
         const features = Array.isArray(data?.features) ? data.features : [];
         if (!features.length) {
-          if (window.DisasterPopup && window.DisasterPopup.state === 'SEQUENCE_CONFIRM') {
-            window.DisasterPopup.cachedData[cacheKey] = {
+          if (DisasterPopup.state === 'SEQUENCE_CONFIRM') {
+            DisasterPopup.cachedData[cacheKey] = {
               anchor_event: { ...props, sequence_context_key: cacheKey },
               mainshock: { ...props, sequence_context_key: cacheKey },
               total_count: 0,
               visible_count: 0,
               events: []
             };
-            window.DisasterPopup.state = 'SEQUENCE';
-            const html = window.DisasterPopup.buildEarthquakeSequencePopup(
-              window.DisasterPopup.cachedData[cacheKey].anchor_event,
+            DisasterPopup.state = 'SEQUENCE';
+            const html = DisasterPopup.buildEarthquakeSequencePopup(
+              DisasterPopup.cachedData[cacheKey].anchor_event,
               eventType,
-              window.DisasterPopup.cachedData[cacheKey]
+              DisasterPopup.cachedData[cacheKey]
             );
-            window.DisasterPopup.updatePopupContent(html);
+            DisasterPopup.updatePopupContent(html);
           }
           return;
         }
@@ -4433,8 +4426,8 @@ export const PointRadiusModel = {
 
         const visibleEvents = normalizedEvents.slice(0, 50);
 
-        if (window.DisasterPopup) {
-          window.DisasterPopup.cachedData[cacheKey] = {
+        if (DisasterPopup) {
+          DisasterPopup.cachedData[cacheKey] = {
             anchor_event: { ...props, sequence_context_key: cacheKey },
             mainshock: { ...(mainshock?.properties || {}), sequence_context_key: cacheKey },
             total_count: normalizedEvents.length,
@@ -4444,33 +4437,33 @@ export const PointRadiusModel = {
               sequence_context_key: cacheKey
             }))
           };
-          if (window.DisasterPopup.state === 'SEQUENCE_CONFIRM') {
-            window.DisasterPopup.state = 'SEQUENCE';
-            const html = window.DisasterPopup.buildEarthquakeSequencePopup(
-              window.DisasterPopup.cachedData[cacheKey].anchor_event,
+          if (DisasterPopup.state === 'SEQUENCE_CONFIRM') {
+            DisasterPopup.state = 'SEQUENCE';
+            const html = DisasterPopup.buildEarthquakeSequencePopup(
+              DisasterPopup.cachedData[cacheKey].anchor_event,
               eventType,
-              window.DisasterPopup.cachedData[cacheKey]
+              DisasterPopup.cachedData[cacheKey]
             );
-            window.DisasterPopup.updatePopupContent(html);
+            DisasterPopup.updatePopupContent(html);
           }
         }
       } catch (err) {
         console.error('Error fetching earthquake sequence data:', err);
-        if (window.DisasterPopup && window.DisasterPopup.state === 'SEQUENCE_CONFIRM') {
-          window.DisasterPopup.cachedData[cacheKey] = {
+        if (DisasterPopup.state === 'SEQUENCE_CONFIRM') {
+          DisasterPopup.cachedData[cacheKey] = {
             anchor_event: { ...props, sequence_context_key: cacheKey },
             mainshock: { ...props, sequence_context_key: cacheKey },
             total_count: 0,
             visible_count: 0,
             events: []
           };
-          window.DisasterPopup.state = 'SEQUENCE';
-          const html = window.DisasterPopup.buildEarthquakeSequencePopup(
-            window.DisasterPopup.cachedData[cacheKey].anchor_event,
+          DisasterPopup.state = 'SEQUENCE';
+          const html = DisasterPopup.buildEarthquakeSequencePopup(
+            DisasterPopup.cachedData[cacheKey].anchor_event,
             eventType,
-            window.DisasterPopup.cachedData[cacheKey]
+            DisasterPopup.cachedData[cacheKey]
           );
-          window.DisasterPopup.updatePopupContent(html);
+          DisasterPopup.updatePopupContent(html);
         }
       }
     });
@@ -4483,25 +4476,25 @@ export const PointRadiusModel = {
       const unifiedLocId = props.loc_id;
       if (!unifiedLocId) {
         console.warn('Related disasters request skipped: missing loc_id', { eventId, eventType, props });
-        if (window.DisasterPopup) {
-          window.DisasterPopup.cachedData[`rel_${eventType}_${eventId}`] = {
+        if (DisasterPopup) {
+          DisasterPopup.cachedData[`rel_${eventType}_${eventId}`] = {
             related: [],
             count: 0,
             message: 'Related-disaster links are unavailable for this event because its loc_id is missing.'
           };
-          if (window.DisasterPopup.state === 'RELATED_CONFIRM' || window.DisasterPopup.state === 'RELATED') {
-            const html = window.DisasterPopup.state === 'RELATED'
-              ? window.DisasterPopup.buildRelatedPopup(
-                window.DisasterPopup.currentEvent,
-                window.DisasterPopup.currentType,
-                window.DisasterPopup.cachedData[`rel_${eventType}_${eventId}`]
+          if (DisasterPopup.state === 'RELATED_CONFIRM' || DisasterPopup.state === 'RELATED') {
+            const html = DisasterPopup.state === 'RELATED'
+              ? DisasterPopup.buildRelatedPopup(
+                DisasterPopup.currentEvent,
+                DisasterPopup.currentType,
+                DisasterPopup.cachedData[`rel_${eventType}_${eventId}`]
               )
-              : window.DisasterPopup.buildRelatedConfirmPopup(
-                window.DisasterPopup.currentEvent,
-                window.DisasterPopup.currentType,
-                window.DisasterPopup.cachedData[`rel_${eventType}_${eventId}`]
+              : DisasterPopup.buildRelatedConfirmPopup(
+                DisasterPopup.currentEvent,
+                DisasterPopup.currentType,
+                DisasterPopup.cachedData[`rel_${eventType}_${eventId}`]
               );
-            window.DisasterPopup.updatePopupContent(html);
+            DisasterPopup.updatePopupContent(html);
           }
         }
         return;
@@ -4513,49 +4506,49 @@ export const PointRadiusModel = {
 
         if (data.count > 0) {
           // Update the popup with related data
-          if (window.DisasterPopup) {
-            window.DisasterPopup.cachedData[`rel_${eventType}_${eventId}`] = {
+          if (DisasterPopup) {
+            DisasterPopup.cachedData[`rel_${eventType}_${eventId}`] = {
               related: data.related,
               count: data.count || data.related?.length || 0,
               message: data.message || null
             };
-            if (window.DisasterPopup.state === 'RELATED_CONFIRM' || window.DisasterPopup.state === 'RELATED') {
-              const html = window.DisasterPopup.state === 'RELATED'
-                ? window.DisasterPopup.buildRelatedPopup(
-                  window.DisasterPopup.currentEvent,
-                  window.DisasterPopup.currentType,
-                  window.DisasterPopup.cachedData[`rel_${eventType}_${eventId}`]
+            if (DisasterPopup.state === 'RELATED_CONFIRM' || DisasterPopup.state === 'RELATED') {
+              const html = DisasterPopup.state === 'RELATED'
+                ? DisasterPopup.buildRelatedPopup(
+                  DisasterPopup.currentEvent,
+                  DisasterPopup.currentType,
+                  DisasterPopup.cachedData[`rel_${eventType}_${eventId}`]
                 )
-                : window.DisasterPopup.buildRelatedConfirmPopup(
-                window.DisasterPopup.currentEvent,
-                window.DisasterPopup.currentType,
-                window.DisasterPopup.cachedData[`rel_${eventType}_${eventId}`]
+                : DisasterPopup.buildRelatedConfirmPopup(
+                DisasterPopup.currentEvent,
+                DisasterPopup.currentType,
+                DisasterPopup.cachedData[`rel_${eventType}_${eventId}`]
                 );
-              window.DisasterPopup.updatePopupContent(html);
+              DisasterPopup.updatePopupContent(html);
             }
           }
           console.log(`Found ${data.count} related events:`, data.by_type);
         } else {
           console.log('No related events found in links table', { eventId, eventType, unifiedLocId, message: data.message });
-          if (window.DisasterPopup) {
-            window.DisasterPopup.cachedData[`rel_${eventType}_${eventId}`] = {
+          if (DisasterPopup) {
+            DisasterPopup.cachedData[`rel_${eventType}_${eventId}`] = {
               related: [],
               count: 0,
               message: data.message || null
             };
-            if (window.DisasterPopup.state === 'RELATED_CONFIRM' || window.DisasterPopup.state === 'RELATED') {
-              const html = window.DisasterPopup.state === 'RELATED'
-                ? window.DisasterPopup.buildRelatedPopup(
-                  window.DisasterPopup.currentEvent,
-                  window.DisasterPopup.currentType,
-                  window.DisasterPopup.cachedData[`rel_${eventType}_${eventId}`]
+            if (DisasterPopup.state === 'RELATED_CONFIRM' || DisasterPopup.state === 'RELATED') {
+              const html = DisasterPopup.state === 'RELATED'
+                ? DisasterPopup.buildRelatedPopup(
+                  DisasterPopup.currentEvent,
+                  DisasterPopup.currentType,
+                  DisasterPopup.cachedData[`rel_${eventType}_${eventId}`]
                 )
-                : window.DisasterPopup.buildRelatedConfirmPopup(
-                window.DisasterPopup.currentEvent,
-                window.DisasterPopup.currentType,
-                window.DisasterPopup.cachedData[`rel_${eventType}_${eventId}`]
+                : DisasterPopup.buildRelatedConfirmPopup(
+                DisasterPopup.currentEvent,
+                DisasterPopup.currentType,
+                DisasterPopup.cachedData[`rel_${eventType}_${eventId}`]
                 );
-              window.DisasterPopup.updatePopupContent(html);
+              DisasterPopup.updatePopupContent(html);
             }
           }
 
@@ -4639,33 +4632,33 @@ export const PointRadiusModel = {
             return bTime - aTime;
           });
 
-        if (window.DisasterPopup) {
-          window.DisasterPopup.cachedData[cacheKey] = {
+        if (DisasterPopup) {
+          DisasterPopup.cachedData[cacheKey] = {
             anchor_event: { ...props, history_context_key: cacheKey },
             volcano_name: targetName || props.volcano_name || 'Volcano',
             radius_km: historyRadiusKm,
             events
           };
-          if (window.DisasterPopup.state === 'HISTORY_CONFIRM') {
-            const html = window.DisasterPopup.buildHistoryPopup(
-              window.DisasterPopup.currentEvent,
-              window.DisasterPopup.currentType,
-              window.DisasterPopup.cachedData[cacheKey]
+          if (DisasterPopup.state === 'HISTORY_CONFIRM') {
+            const html = DisasterPopup.buildHistoryPopup(
+              DisasterPopup.currentEvent,
+              DisasterPopup.currentType,
+              DisasterPopup.cachedData[cacheKey]
             );
-            window.DisasterPopup.updatePopupContent(html);
+            DisasterPopup.updatePopupContent(html);
           }
         }
       } catch (err) {
         console.error('Error fetching volcano history:', err);
-        if (window.DisasterPopup) {
-          window.DisasterPopup.cachedData[cacheKey] = { events: [] };
-          if (window.DisasterPopup.state === 'HISTORY_CONFIRM') {
-            const html = window.DisasterPopup.buildHistoryPopup(
-              window.DisasterPopup.currentEvent,
-              window.DisasterPopup.currentType,
-              window.DisasterPopup.cachedData[cacheKey]
+        if (DisasterPopup) {
+          DisasterPopup.cachedData[cacheKey] = { events: [] };
+          if (DisasterPopup.state === 'HISTORY_CONFIRM') {
+            const html = DisasterPopup.buildHistoryPopup(
+              DisasterPopup.currentEvent,
+              DisasterPopup.currentType,
+              DisasterPopup.cachedData[cacheKey]
             );
-            window.DisasterPopup.updatePopupContent(html);
+            DisasterPopup.updatePopupContent(html);
           }
         }
       }
@@ -4692,8 +4685,8 @@ export const PointRadiusModel = {
           return;
         }
 
-        if (window.DisasterPopup) {
-          window.DisasterPopup.hide();
+        if (DisasterPopup) {
+          DisasterPopup.hide();
         }
 
         // Open the linked event's own detail popup, even when its overlay is
@@ -4702,9 +4695,9 @@ export const PointRadiusModel = {
         // hazard's overlay to be active, which made linked events look inert.
         const coords = feature.geometry?.coordinates;
         if (Array.isArray(coords) && coords.length >= 2) {
-          MapAdapter?.flyTo?.(coords, 7);
-          if (window.DisasterPopup?.show) {
-            window.DisasterPopup.show(coords, props, targetType);
+          MapAdapter.flyTo(coords, 7);
+          if (DisasterPopup.show) {
+            DisasterPopup.show(coords, props, targetType);
           }
         }
 

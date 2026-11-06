@@ -3,17 +3,19 @@ import {
   computeGeometryCenter,
   createCircleFeature
 } from './overlay-disaster-common.js';
+import { MapAdapter } from './map-adapter.js';
+import { TimeSlider } from './time-slider.js';
+import { ModelRegistry } from './models/model-registry.js';
 
 function pointFeature(lon, lat) {
   return { type: 'Feature', geometry: { type: 'Point', coordinates: [lon, lat] }, properties: {} };
 }
 
 function hideWildfireOverlay(deps) {
-  const { ModelRegistry } = deps;
-  const model = ModelRegistry?.getModelForType('wildfire');
+  const model = ModelRegistry.getModelForType('wildfire');
   if (model?.clearType) model.clearType('wildfire');
   else if (model?.clear) model.clear();
-  const polygonModel = ModelRegistry?.getModel('polygon');
+  const polygonModel = ModelRegistry.getModel('polygon');
   polygonModel?.clearType?.('wildfire');
   console.log('OverlayController: Hid wildfire overlay for animation');
 }
@@ -25,7 +27,7 @@ function enterWildfireFocus(controller, deps, returnViewState, animated = false)
   } else {
     hideWildfireOverlay(deps);
   }
-  if (!animated) deps.TimeSlider?.hide?.();
+  if (!animated) TimeSlider.hide();
 }
 
 function restoreWildfireOverlay(controller, deps, viewState = null) {
@@ -34,7 +36,7 @@ function restoreWildfireOverlay(controller, deps, viewState = null) {
 }
 
 function removeIgnitionMarker(deps) {
-  const map = deps.MapAdapter?.map;
+  const map = MapAdapter.map;
   if (!map) return;
   if (map.getLayer('fire-ignition-glow')) map.removeLayer('fire-ignition-glow');
   if (map.getLayer('fire-ignition-point')) map.removeLayer('fire-ignition-point');
@@ -42,7 +44,7 @@ function removeIgnitionMarker(deps) {
 }
 
 function addIgnitionMarker(lon, lat, deps) {
-  const map = deps.MapAdapter?.map;
+  const map = MapAdapter.map;
   if (!map) return;
   removeIgnitionMarker(deps);
   map.addSource('fire-ignition-marker', {
@@ -54,7 +56,6 @@ function addIgnitionMarker(lon, lat, deps) {
 }
 
 export function handleWildfireImpact(controller, data, deps) {
-  const { MapAdapter } = deps;
   const { fireName, latitude, longitude, areaKm2, radiusKm } = data;
   const returnViewState = controller.captureViewState?.();
   const hasArea = Number.isFinite(Number(radiusKm)) && Number(radiusKm) > 0;
@@ -62,7 +63,7 @@ export function handleWildfireImpact(controller, data, deps) {
   if (latitude == null || longitude == null || !Number.isFinite(Number(latitude)) || !Number.isFinite(Number(longitude))) {
     return console.warn('OverlayController: No coordinates for wildfire impact view');
   }
-  MapAdapter?.hidePopup?.();
+  MapAdapter.hidePopup();
   MapAdapter.popupLocked = false;
   enterWildfireFocus(controller, deps, returnViewState);
   MapAdapter.focusOnFeatures([pointFeature(longitude, latitude)], { singlePointZoom: 9 });
@@ -94,7 +95,6 @@ export function handleWildfireImpact(controller, data, deps) {
 }
 
 export function exitWildfireImpact(controller, deps, skipRestore = false) {
-  const { MapAdapter } = deps;
   if (controller._wildfireImpactState) {
     const { sourceId, fillId, strokeId, returnViewState } = controller._wildfireImpactState;
     if (MapAdapter.map.getLayer(fillId)) MapAdapter.map.removeLayer(fillId);
@@ -108,11 +108,10 @@ export function exitWildfireImpact(controller, deps, skipRestore = false) {
 }
 
 export function handleWildfirePerimeter(controller, data, deps) {
-  const { MapAdapter } = deps;
   const { fireName, geometry, latitude, longitude } = data;
   const returnViewState = controller.captureViewState?.();
   console.log(`OverlayController: Starting wildfire perimeter animation for ${fireName}`);
-  MapAdapter?.hidePopup?.();
+  MapAdapter.hidePopup();
   MapAdapter.popupLocked = false;
   enterWildfireFocus(controller, deps, returnViewState);
   // Wrap in an array so single-feature radius padding does not apply.
@@ -162,7 +161,6 @@ export function handleWildfirePerimeter(controller, data, deps) {
 }
 
 export function exitWildfirePerimeter(controller, deps, skipRestore = false) {
-  const { MapAdapter } = deps;
   if (controller._wildfirePerimeterState) {
     const state = controller._wildfirePerimeterState;
     const { sourceId, fillId, strokeId, returnViewState } = state;
@@ -179,14 +177,13 @@ export function exitWildfirePerimeter(controller, deps, skipRestore = false) {
 }
 
 export function handleFireAnimation(controller, data, deps) {
-  const { MapAdapter, TimeSlider } = deps;
   const { perimeter, eventId, durationDays, startTime, latitude, longitude } = data;
   const returnViewState = controller.captureViewState?.();
   console.log(`OverlayController: Starting fire animation for ${eventId} (${durationDays} days)`);
   if (!perimeter?.geometry) return console.warn('OverlayController: No perimeter data for fire animation');
   const startMs = new Date(startTime).getTime();
   const endMs = startMs + durationDays * 24 * 60 * 60 * 1000;
-  MapAdapter?.hidePopup?.();
+  MapAdapter.hidePopup();
   MapAdapter.popupLocked = false;
   enterWildfireFocus(controller, deps, returnViewState, true);
   const [derivedLon, derivedLat] = computeGeometryCenter(perimeter.geometry);
@@ -215,8 +212,8 @@ export function handleFireAnimation(controller, data, deps) {
     if (added) {
       controller.activeFireScaleId = scaleId;
       TimeSlider.setActiveScale(scaleId);
-      TimeSlider.enterEventAnimation?.(startMs, endMs);
-      TimeSlider.show?.();
+      TimeSlider.enterEventAnimation(startMs, endMs);
+      TimeSlider.show();
     }
   }
   controller._fireAnimState = { sourceId, layerId, strokeId, startMs, endMs, scaleId, returnViewState };
@@ -226,12 +223,11 @@ export function handleFireAnimation(controller, data, deps) {
     if (MapAdapter.map.getLayer(layerId)) MapAdapter.map.setPaintProperty(layerId, 'fill-opacity', progress * 0.6);
     if (MapAdapter.map.getLayer(strokeId)) MapAdapter.map.setPaintProperty(strokeId, 'line-opacity', progress * 0.9);
   };
-  TimeSlider?.addChangeListener(controller._fireTimeHandler);
+  TimeSlider.addChangeListener(controller._fireTimeHandler);
   addGenericExitButton('fire-exit-btn', 'Exit Fire View', '#ff6600', () => exitFireAnimation(controller, deps));
 }
 
 export function handleFireProgression(controller, data, deps) {
-  const { MapAdapter, TimeSlider } = deps;
   const { snapshots, eventId, totalDays, latitude, longitude } = data;
   const returnViewState = controller.captureViewState?.();
   console.log(`OverlayController: Starting fire progression for ${eventId} (${totalDays} daily snapshots)`);
@@ -248,7 +244,7 @@ export function handleFireProgression(controller, data, deps) {
     if (t > maxTime) maxTime = t;
   }
   timestamps.sort((a, b) => a - b);
-  MapAdapter?.hidePopup?.();
+  MapAdapter.hidePopup();
   MapAdapter.popupLocked = false;
   enterWildfireFocus(controller, deps, returnViewState, true);
   const firstSnap = snapshots[0];
@@ -278,8 +274,8 @@ export function handleFireProgression(controller, data, deps) {
     if (added) {
       controller.activeFireScaleId = scaleId;
       TimeSlider.setActiveScale(scaleId);
-      TimeSlider.enterEventAnimation?.(minTime, maxTime);
-      TimeSlider.show?.();
+      TimeSlider.enterEventAnimation(minTime, maxTime);
+      TimeSlider.show();
     }
   }
   controller._fireAnimState = { sourceIdA, sourceIdB, layerIdA, layerIdB, strokeIdA, strokeIdB, startMs: minTime, endMs: maxTime, scaleId, snapshotMap, timestamps, currentLayer: 'A', lastSnapshotTime: minTime, returnViewState };
@@ -309,20 +305,19 @@ export function handleFireProgression(controller, data, deps) {
     state.currentLayer = newLayer;
     state.lastSnapshotTime = closestTime;
   };
-  TimeSlider?.addChangeListener(controller._fireTimeHandler);
+  TimeSlider.addChangeListener(controller._fireTimeHandler);
   addGenericExitButton('fire-exit-btn', 'Exit Fire View', '#ff6600', () => exitFireAnimation(controller, deps));
 }
 
 export function exitFireAnimation(controller, deps, skipRestore = false) {
-  const { MapAdapter, TimeSlider } = deps;
-  TimeSlider?.pause?.();
+  TimeSlider.pause();
   if (controller._fireAnimState) {
     const { sourceIdA, sourceIdB, layerIdA, layerIdB, strokeIdA, strokeIdB, scaleId, returnViewState } = controller._fireAnimState;
     [layerIdA, layerIdB, strokeIdA, strokeIdB].forEach(id => { if (id && MapAdapter.map.getLayer(id)) MapAdapter.map.removeLayer(id); });
     [sourceIdA, sourceIdB].forEach(id => { if (id && MapAdapter.map.getSource(id)) MapAdapter.map.removeSource(id); });
-    if (TimeSlider && scaleId) {
+    if (scaleId) {
       TimeSlider.removeScale(scaleId);
-      TimeSlider.exitEventAnimation?.();
+      TimeSlider.exitEventAnimation();
     }
     controller._fireAnimState = null;
     if (!skipRestore) restoreWildfireOverlay(controller, deps, returnViewState);

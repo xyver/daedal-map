@@ -1,8 +1,9 @@
 import EventAnimator, { AnimationMode } from './event-animator.js';
 import { addGenericExitButton, beginFocusedAnimationSession } from './overlay-disaster-common.js';
+import { MapAdapter } from './map-adapter.js';
+import { TimeSlider } from './time-slider.js';
 
-export function handleTornadoPointAnimation(controller, data, deps) {
-  const { MapAdapter, TimeSlider } = deps;
+export function handleTornadoPointAnimation(controller, data) {
   const { eventId, scale, timestamp } = data;
   const overlaysToRestore = controller.captureFocusedOverlayIds?.(['tornadoes']) || ['tornadoes'];
   const session = beginFocusedAnimationSession(controller, overlaysToRestore, {
@@ -11,7 +12,7 @@ export function handleTornadoPointAnimation(controller, data, deps) {
   const latitude = parseFloat(data.latitude);
   const longitude = parseFloat(data.longitude);
   if (isNaN(latitude) || isNaN(longitude)) return console.warn('OverlayController: Invalid coordinates for tornado point animation:', data);
-  MapAdapter?.hidePopup?.();
+  MapAdapter.hidePopup();
   MapAdapter.popupLocked = false;
   const scaleColors = { EF0: '#98fb98', F0: '#98fb98', EF1: '#32cd32', F1: '#32cd32', EF2: '#ffd700', F2: '#ffd700', EF3: '#ff8c00', F3: '#ff8c00', EF4: '#ff4500', F4: '#ff4500', EF5: '#8b0000', F5: '#8b0000' };
   const scaleRadii = { EF0: 500, EF1: 800, EF2: 1200, EF3: 1800, EF4: 2500, EF5: 3500 };
@@ -44,7 +45,7 @@ export function handleTornadoPointAnimation(controller, data, deps) {
       if (added) {
         controller.activeTornadoPointScaleId = scaleId;
         TimeSlider.setActiveScale(scaleId);
-        TimeSlider.enterEventAnimation?.(startMs, endMs);
+        TimeSlider.enterEventAnimation(startMs, endMs);
       }
     }
     controller._tornadoPointAnimState = { sourceId, layerId, startMs, endMs, scaleId, returnViewState: session.returnViewState };
@@ -53,22 +54,21 @@ export function handleTornadoPointAnimation(controller, data, deps) {
       const progress = Math.max(0, Math.min(1, (time - startMs) / (endMs - startMs)));
       if (map.getLayer(layerId)) map.setPaintProperty(layerId, 'circle-opacity', progress * 0.7);
     };
-    TimeSlider?.addChangeListener(controller._tornadoPointTimeHandler);
-    addGenericExitButton('tornado-point-exit-btn', 'Exit Tornado View', '#32cd32', () => exitTornadoPointAnimation(controller, deps));
+    TimeSlider.addChangeListener(controller._tornadoPointTimeHandler);
+    addGenericExitButton('tornado-point-exit-btn', 'Exit Tornado View', '#32cd32', () => exitTornadoPointAnimation(controller));
   }, 1600);
 }
 
-export function exitTornadoPointAnimation(controller, deps) {
-  const { MapAdapter, TimeSlider } = deps;
+export function exitTornadoPointAnimation(controller) {
   const map = MapAdapter.map;
   if (controller._tornadoPointAnimState) {
     const { sourceId, layerId, scaleId, returnViewState } = controller._tornadoPointAnimState;
     if (map.getLayer(layerId)) map.removeLayer(layerId);
     if (map.getLayer(layerId + '-outline')) map.removeLayer(layerId + '-outline');
     if (map.getSource(sourceId)) map.removeSource(sourceId);
-    if (TimeSlider && scaleId) {
+    if (scaleId) {
       TimeSlider.removeScale(scaleId);
-      TimeSlider.exitEventAnimation?.();
+      TimeSlider.exitEventAnimation();
     }
     controller._tornadoPointAnimState = null;
     controller.restoreViewState?.(returnViewState, ['tornadoes']);
@@ -81,7 +81,7 @@ export function exitTornadoPointAnimation(controller, deps) {
 }
 
 export function handleTornadoSequence(controller, data, deps) {
-  const { MapAdapter, TimeSlider, dataCache, yearRangeCache } = deps;
+  const { dataCache, yearRangeCache } = deps;
   const { geojson, seedEventId, sequenceCount } = data;
   const overlaysToRestore = controller.captureFocusedOverlayIds?.(['tornadoes']) || ['tornadoes'];
   const session = beginFocusedAnimationSession(controller, overlaysToRestore, {
@@ -91,9 +91,9 @@ export function handleTornadoSequence(controller, data, deps) {
   if (!geojson?.features?.length) return console.warn('OverlayController: No data for tornado sequence animation');
   if (geojson.features.length === 1 && !geojson.features[0].properties?.track) {
     const props = geojson.features[0].properties || {};
-    return handleTornadoPointAnimation(controller, { eventId: props.event_id || seedEventId, latitude: props.latitude, longitude: props.longitude, scale: props.tornado_scale || 'EF0', timestamp: props.timestamp || null }, deps);
+    return handleTornadoPointAnimation(controller, { eventId: props.event_id || seedEventId, latitude: props.latitude, longitude: props.longitude, scale: props.tornado_scale || 'EF0', timestamp: props.timestamp || null });
   }
-  MapAdapter?.hidePopup?.();
+  MapAdapter.hidePopup();
   MapAdapter.popupLocked = false;
   const seed = geojson.features.find(f => String(f.properties?.event_id) === String(seedEventId)) || geojson.features[0];
   const centerLon = seed.properties?.longitude;

@@ -6,13 +6,8 @@
  * a color legend. Opens when the Ocean Temp Grid overlay is toggled on.
  */
 
-let _model = null;
-let _getTime = null;
-
-export function setDependencies(deps) {
-  _model = deps.OceanRasterModel;
-  _getTime = deps.getCurrentTime || (() => Date.now());
-}
+import { OceanRasterModel } from './models/model-ocean-raster.js';
+import { TimeSlider } from './time-slider.js';
 
 const PANEL_ID = 'ocean-raster-panel';
 const VAR_LABELS = { sst_c: 'Temperature', sst_anom_c: 'Anomaly', air_temperature_2m_c: 'Temperature', air_temperature_2m_anomaly_c: 'Anomaly', pm25_ug_m3: 'PM2.5' };
@@ -97,7 +92,7 @@ function _build() {
   datasetSelect.addEventListener('change', () => {
     _overlayId = datasetSelect.value;
     _renderVariables(panel); _renderMaskControl(panel); _renderLegend(panel);
-    _model.setFrameCallback?.(_overlayId, _updateFrameStamp);
+    OceanRasterModel.setFrameCallback(_overlayId, _updateFrameStamp);
   });
   datasetRow.appendChild(datasetLabel); datasetRow.appendChild(datasetSelect); panel.appendChild(datasetRow);
 
@@ -120,8 +115,8 @@ function _build() {
   const maskText = document.createElement('span');
   maskText.textContent = 'Land only';
   maskInput.addEventListener('change', async () => {
-    if (!_overlayId || !_model) return;
-    await _model.setMaskMode?.(_overlayId, maskInput.checked ? 'land' : 'none');
+    if (!_overlayId) return;
+    await OceanRasterModel.setMaskMode(_overlayId, maskInput.checked ? 'land' : 'none');
   });
   maskRow.appendChild(maskInput); maskRow.appendChild(maskText); panel.appendChild(maskRow);
 
@@ -149,7 +144,7 @@ function _build() {
   opSlider.addEventListener('input', () => {
     const o = Number(opSlider.value) / 100;
     opVal.textContent = `${opSlider.value}%`;
-    if (_overlayId && _model) _model.setOpacity(_overlayId, o);
+    if (_overlayId) OceanRasterModel.setOpacity(_overlayId, o);
   });
   opRow.appendChild(opLabel); opRow.appendChild(opSlider);
   panel.appendChild(opRow);
@@ -173,8 +168,8 @@ function _build() {
 function _renderVariables(panel) {
   const varRow = panel.querySelector(`#${PANEL_ID}-vars`);
   varRow.innerHTML = '';
-  const variables = _model.getVariables(_overlayId);
-  const active = _model.getVariable(_overlayId);
+  const variables = OceanRasterModel.getVariables(_overlayId);
+  const active = OceanRasterModel.getVariable(_overlayId);
   for (const v of variables) {
     const btn = document.createElement('button');
     btn.textContent = VAR_LABELS[v] || v;
@@ -186,8 +181,8 @@ function _renderVariables(panel) {
       color: isActive ? '#fff' : '#ccd',
     });
     btn.addEventListener('click', () => {
-      _model.setVariable(_overlayId, v);
-      _model.renderAtTimestamp(_overlayId, _getTime());
+      OceanRasterModel.setVariable(_overlayId, v);
+      OceanRasterModel.renderAtTimestamp(_overlayId, TimeSlider.currentTime);
       _renderVariables(panel);
       _renderLegend(panel);
     });
@@ -199,7 +194,7 @@ function _renderDatasets(panel) {
   const select = panel.querySelector(`#${PANEL_ID}-dataset`);
   if (!select) return;
   select.innerHTML = '';
-  for (const id of _model.getInstanceIds()) {
+  for (const id of OceanRasterModel.getInstanceIds()) {
     const option = document.createElement('option');
     option.value = id; option.textContent = DATASET_LABELS[id] || id;
     option.selected = id === _overlayId;
@@ -213,7 +208,7 @@ function _renderMaskControl(panel) {
   if (!row || !input) return;
   const isAirTemperature = _overlayId === 'land-temperature-grid';
   row.style.display = isAirTemperature ? 'flex' : 'none';
-  input.checked = isAirTemperature && _model.getMaskMode?.(_overlayId) === 'land';
+  input.checked = isAirTemperature && OceanRasterModel.getMaskMode(_overlayId) === 'land';
 }
 
 function _formatFrameStamp(stampMs) {
@@ -238,36 +233,35 @@ function _updateFrameStamp(stampMs) {
 }
 
 function _renderLegend(panel) {
-  const scale = _model.getColorScale(_overlayId, _model.getVariable(_overlayId));
+  const scale = OceanRasterModel.getColorScale(_overlayId, OceanRasterModel.getVariable(_overlayId));
   const bar = panel.querySelector(`#${PANEL_ID}-legendbar`);
   const labels = panel.querySelector(`#${PANEL_ID}-legendlabels`);
   if (!scale) { bar.style.background = '#444'; labels.innerHTML = ''; return; }
   const { css, min, max } = _gradientCss(scale);
   bar.style.background = css;
-  const unit = _model.getVariable(_overlayId) === 'pm25_ug_m3' ? ' ug/m3' : ' deg C';
+  const unit = OceanRasterModel.getVariable(_overlayId) === 'pm25_ug_m3' ? ' ug/m3' : ' deg C';
   labels.innerHTML = `<span>${min}${unit}</span><span>${max}${unit}</span>`;
 }
 
 export const OceanRasterPanel = {
   show(overlayId) {
-    if (!_model) return;
     _overlayId = overlayId;
     const panel = _build();
     _renderDatasets(panel);
     _renderVariables(panel);
     _renderMaskControl(panel);
-    const op = Math.round((_model.getOpacity(overlayId) ?? 0.6) * 100);
+    const op = Math.round((OceanRasterModel.getOpacity(overlayId) ?? 0.6) * 100);
     const slider = panel.querySelector(`#${PANEL_ID}-opacity`);
     const opVal = panel.querySelector(`#${PANEL_ID}-opval`);
     if (slider) slider.value = String(op);
     if (opVal) opVal.textContent = `${op}%`;
     _renderLegend(panel);
     // Live displayed-frame readout (fires immediately with current state)
-    _model.setFrameCallback?.(overlayId, _updateFrameStamp);
+    OceanRasterModel.setFrameCallback(overlayId, _updateFrameStamp);
     // Re-read after the panel becomes visible.  This avoids a stale panel
     // label when the shared Ops cursor already rendered a newer held frame
     // while the panel was hidden during overlay setup.
-    _updateFrameStamp(_model.getDisplayedFrameStamp?.(overlayId));
+    _updateFrameStamp(OceanRasterModel.getDisplayedFrameStamp(overlayId));
     panel.style.display = 'block';
   },
 

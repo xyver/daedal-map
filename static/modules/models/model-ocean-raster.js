@@ -28,12 +28,9 @@ import {
   setLayerVisibility,
   frameIndexForTime,
 } from './raster-core.js';
+import { MapAdapter } from '../map-adapter.js';
 
-let MapAdapter = null;
 
-export function setDependencies(deps) {
-  MapAdapter = deps.MapAdapter;
-}
 
 const DEFAULT_OPACITY = 0.4;
 const physicalMaskPromises = new Map();
@@ -291,7 +288,7 @@ export const OceanRasterModel = {
   },
 
   _setLayerVisibility(layer, visible) {
-    const map = MapAdapter?.map;
+    const map = MapAdapter.map;
     if (!layer.added) return;
     setLayerVisibility(map, layer.layerId, visible, { cache: layer });
   },
@@ -435,7 +432,7 @@ export const OceanRasterModel = {
   },
 
   _placeLayer(layer, opacity) {
-    const map = MapAdapter?.map;
+    const map = MapAdapter.map;
     if (!map || !layer.bounds) return;
     const bounds = layer.renderBounds || layer.bounds;
     const result = placeImageLayer(map, {
@@ -462,7 +459,7 @@ export const OceanRasterModel = {
     const inst = this.instances.get(overlayId);
     if (!inst) return;
     inst.opacity = opacity;
-    const map = MapAdapter?.map;
+    const map = MapAdapter.map;
     for (const layer of inst.basins) {
       if (map?.getLayer(layer.layerId)) map.setPaintProperty(layer.layerId, 'raster-opacity', opacity);
     }
@@ -487,7 +484,7 @@ export const OceanRasterModel = {
   },
 
   cleanup(overlayId) {
-    const map = MapAdapter?.map;
+    const map = MapAdapter.map;
     const inst = this.instances.get(overlayId);
     if (inst && map) {
       for (const layer of inst.basins) {

@@ -1,8 +1,10 @@
 import EventAnimator, { AnimationMode } from './event-animator.js';
 import { beginFocusedAnimationSession } from './overlay-disaster-common.js';
+import { MapAdapter } from './map-adapter.js';
+import { TimeSlider } from './time-slider.js';
 
 export function handleTsunamiRunups(controller, data, deps) {
-  const { MapAdapter, TimeSlider, dataCache, yearRangeCache } = deps;
+  const { dataCache, yearRangeCache } = deps;
   const { geojson, eventId, runupCount } = data;
   const overlaysToRestore = controller.captureFocusedOverlayIds?.(['tsunamis']) || ['tsunamis'];
   const session = beginFocusedAnimationSession(controller, overlaysToRestore, {
@@ -13,7 +15,7 @@ export function handleTsunamiRunups(controller, data, deps) {
   const sourceEvent = geojson.features.find(f => f.properties?.is_source === true);
   const sourceCoords = sourceEvent?.geometry?.coordinates;
   if (!sourceCoords) return console.warn('OverlayController: No source event found in tsunami data');
-  MapAdapter?.hidePopup?.();
+  MapAdapter.hidePopup();
   MapAdapter.popupLocked = false;
   const sourceYear = sourceEvent.properties?.year || new Date().getFullYear();
   const sourceDate = sourceEvent.properties?.timestamp ? new Date(sourceEvent.properties.timestamp).toLocaleDateString('en-US', { month: 'short', day: 'numeric' }) : sourceYear;

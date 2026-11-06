@@ -15,23 +15,14 @@ import {
   getAdaptiveMaxZoom,
   FOCUS_DURATION_MS
 } from './map-focus.mjs';
+import { ViewportLoader } from './viewport-loader.js';
+import { NavigationManager } from './navigation.js';
+import { App } from './app.js';
+import { PopupBuilder } from './popup-builder.js';
+import { OverlayController } from './overlay-controller.js';
+import { ChoroplethManager } from './choropleth.js';
 
-// Dependencies set via setDependencies to avoid circular imports
-let ViewportLoader = null;
-let NavigationManager = null;
-let App = null;
-let PopupBuilder = null;
-let OverlayController = null;
-let ChoroplethManager = null;
 
-export function setDependencies(deps) {
-  ViewportLoader = deps.ViewportLoader;
-  NavigationManager = deps.NavigationManager;
-  App = deps.App;
-  PopupBuilder = deps.PopupBuilder;
-  OverlayController = deps.OverlayController;
-  ChoroplethManager = deps.ChoroplethManager;
-}
 
 // ============================================================================
 // MAP ADAPTER - Abstraction layer for map library
@@ -154,8 +145,8 @@ export const MapAdapter = {
     this.map.on('zoom', () => this.updateZoomDisplay(this.map.getZoom()));
 
     // Setup viewport-based loading events
-    this.map.on('zoomend', () => ViewportLoader?.onZoomEnd());
-    this.map.on('moveend', () => ViewportLoader?.onMoveEnd());
+    this.map.on('zoomend', () => ViewportLoader.onZoomEnd());
+    this.map.on('moveend', () => ViewportLoader.onMoveEnd());
 
     this.bindCanvasPointInspector();
 
@@ -165,7 +156,7 @@ export const MapAdapter = {
     // change on those toggles - everything on top stays. (Live overlays re-add
     // themselves via their own 'style.load' listeners.)
     this.map.on('style.load', () => {
-      if (OverlayController?.rerenderFromCache) {
+      if (OverlayController.rerenderFromCache) {
         OverlayController.rerenderFromCache();
       }
     });
@@ -263,11 +254,11 @@ export const MapAdapter = {
    */
   navigateUp() {
     // Check if we can go up and if navigation isn't already in progress
-    if (NavigationManager?.path.length <= 1) {
+    if (NavigationManager.path.length <= 1) {
       console.log('Already at world level, cannot go up');
       return;
     }
-    if (NavigationManager?.isNavigating) {
+    if (NavigationManager.isNavigating) {
       console.log('Navigation in progress, skipping navigateUp');
       return;
     }
@@ -289,7 +280,7 @@ export const MapAdapter = {
    */
   drillDownHovered() {
     if (this.hoveredFeatureId === null) return;
-    if (NavigationManager?.isNavigating) {
+    if (NavigationManager.isNavigating) {
       console.log('Navigation in progress, skipping drillDownHovered');
       return;
     }
@@ -307,7 +298,7 @@ export const MapAdapter = {
       if (locId) {
         // Temporarily disable zoom navigation
 
-        App?.drillDown(locId, name);
+        App.drillDown(locId, name);
 
         // Re-enable after navigation completes
         setTimeout(() => {
@@ -381,7 +372,7 @@ export const MapAdapter = {
     // toggles that may not fire it.) Re-rendering when nothing was dropped is a
     // harmless no-op (sources just get the same data back).
     this.map.once('idle', () => {
-      if (OverlayController?.rerenderFromCache) OverlayController.rerenderFromCache();
+      if (OverlayController.rerenderFromCache) OverlayController.rerenderFromCache();
       window.dispatchEvent(new CustomEvent('map-overlays-reassert'));
     });
   },
@@ -844,9 +835,9 @@ export const MapAdapter = {
     if (!this.map.getLayer(CONFIG.layers.fill)) return;
 
     // Skip if in debug mode (debug mode has its own coloring via getDebugFillColorExpression)
-    if (App?.debugMode) return;
+    if (App.debugMode) return;
 
-    const hasMetricChoropleth = App?.currentData?.data_type === 'metrics';
+    const hasMetricChoropleth = App.currentData?.data_type === 'metrics';
 
     const strokeColor = this.getFocalStrokeColorExpression();
 
@@ -1144,7 +1135,7 @@ export const MapAdapter = {
           id: feature.id ?? featureIndex
         }))
       };
-      const colorExpression = ChoroplethManager?.buildInterpolateExpressionForGeojson
+      const colorExpression = ChoroplethManager.buildInterpolateExpressionForGeojson
         ? ChoroplethManager.buildInterpolateExpressionForGeojson(display.metric_key, layerGeojson, {
             baseColor: display.color || null
           })
@@ -1204,7 +1195,7 @@ export const MapAdapter = {
       if (!e.features?.length || this.popupLocked) return;
       this.map.getCanvas().style.cursor = 'pointer';
       const feature = e.features[0];
-      App?.handleFeatureHover?.(feature, e.lngLat);
+      App.handleFeatureHover(feature, e.lngLat);
     };
 
     const mouseleave = () => {
@@ -1222,21 +1213,21 @@ export const MapAdapter = {
       // cannot be replaced by a point lookup.
       this.registerFeaturePopupClick();
       const feature = e.features[0];
-      const popupProperties = App?.getPopupProperties ? App.getPopupProperties(feature) : feature.properties;
+      const popupProperties = App.getPopupProperties ? App.getPopupProperties(feature) : feature.properties;
       this.popupLocked = true;
       this.setPopupFocusOverride(popupProperties);
       this.setSelectedPopupContext({
         kind: 'geometry',
         properties: popupProperties
       });
-      App?.handleFeatureHover?.(feature, e.lngLat);
+      App.handleFeatureHover(feature, e.lngLat);
       const locId = popupProperties?.loc_id;
       if (!locId) return;
       const locationInfo = await LocationInfoCache.fetch(locId);
       if (locationInfo && this.popupLocked) {
         this.lockedPopupLocationInfo = locationInfo;
         this.updateSelectedPopupLocationInfo(locationInfo);
-        const popupHtml = PopupBuilder?.build(popupProperties, App?.getPopupSourceData?.(feature), locationInfo);
+        const popupHtml = PopupBuilder.build(popupProperties, App.getPopupSourceData(feature), locationInfo);
         this.showPopup([e.lngLat.lng, e.lngLat.lat], popupHtml);
         this.setupPopupTabHandlers?.();
       }
@@ -1274,7 +1265,7 @@ export const MapAdapter = {
           // checks this marker before opening its own popup.
           this.registerFeaturePopupClick();
           const feature = e.features[0];
-          const popupProperties = App?.getPopupProperties ? App.getPopupProperties(feature) : feature.properties;
+          const popupProperties = App.getPopupProperties ? App.getPopupProperties(feature) : feature.properties;
           this.popupLocked = true;
           this.setPopupFocusOverride(popupProperties);
           this.setSelectedPopupContext({
@@ -1282,7 +1273,7 @@ export const MapAdapter = {
             properties: popupProperties
           });
           // Show basic popup immediately
-          App?.handleFeatureHover(feature, e.lngLat);
+          App.handleFeatureHover(feature, e.lngLat);
           // Fetch enriched data and update popup
           const locId = popupProperties?.loc_id;
           if (locId) {
@@ -1291,7 +1282,7 @@ export const MapAdapter = {
               this.lockedPopupLocationInfo = locationInfo;
               this.updateSelectedPopupLocationInfo(locationInfo);
               // Update popup with enriched data
-              const popupHtml = PopupBuilder?.build(popupProperties, App?.getPopupSourceData?.(feature), locationInfo);
+              const popupHtml = PopupBuilder.build(popupProperties, App.getPopupSourceData(feature), locationInfo);
               this.showPopup([e.lngLat.lng, e.lngLat.lat], popupHtml);
               // Wire up tab click delegation for tabbed popups
               this.setupPopupTabHandlers();
@@ -1330,7 +1321,7 @@ export const MapAdapter = {
 
           // Show popup on hover (only if not locked to another location)
           if (!this.popupLocked) {
-            App?.handleFeatureHover(feature, e.lngLat);
+            App.handleFeatureHover(feature, e.lngLat);
           }
         }
       };
@@ -1405,7 +1396,7 @@ export const MapAdapter = {
     //   if (e.features.length > 0) {
     //     const feature = e.features[0];
     //     this.popupLocked = false;
-    //     App?.handleFeatureDrillDown(feature);
+    //     App.handleFeatureDrillDown(feature);
     //   }
     // });
 
@@ -1432,7 +1423,7 @@ export const MapAdapter = {
     }, 50);
   },
 
-  isEmptyMapPointInspectorEnabled(lane = App?.currentCanvasMode || 'explore') {
+  isEmptyMapPointInspectorEnabled(lane = App.currentCanvasMode || 'explore') {
     if (document.body?.dataset.localWrapper === 'true') return false;
     // A coordinate/raster lookup is a shared map tool, not an Explore-only
     // behavior. Keep the lane argument so a future intentionally restricted
@@ -1896,12 +1887,12 @@ export const MapAdapter = {
       return;
     }
 
-    const popupProperties = App?.getPopupProperties
+    const popupProperties = App.getPopupProperties
       ? App.getPopupProperties(feature)
       : feature.properties;
-    const popupHtml = PopupBuilder?.build(
+    const popupHtml = PopupBuilder.build(
       popupProperties,
-      App?.getPopupSourceData?.(feature),
+      App.getPopupSourceData(feature),
       this.lockedPopupLocationInfo || {}
     );
     this.showPopup(this.currentFocusLngLat, popupHtml);
@@ -2016,7 +2007,7 @@ export const MapAdapter = {
         const displayId = metricSectionHeader.dataset.displayId;
         const lane = metricSectionHeader.dataset.lane;
         if (displayId) {
-          App?.selectMetricDisplay?.(lane, displayId);
+          App.selectMetricDisplay(lane, displayId);
         }
         return;
       }
@@ -2377,7 +2368,7 @@ export const MapAdapter = {
     if (!this.map) {
       // Map not initialized yet (e.g. a chat query submitted before the map
       // finished loading). Return a safe default instead of throwing.
-      return { center: { lat: 0, lng: 0 }, zoom: 2, bounds: null, adminLevel: ViewportLoader?.currentAdminLevel || 0 };
+      return { center: { lat: 0, lng: 0 }, zoom: 2, bounds: null, adminLevel: ViewportLoader.currentAdminLevel || 0 };
     }
     const bounds = this.map.getBounds();
     return {
@@ -2389,7 +2380,7 @@ export const MapAdapter = {
         east: bounds.getEast(),
         north: bounds.getNorth()
       },
-      adminLevel: ViewportLoader?.currentAdminLevel || 0
+      adminLevel: ViewportLoader.currentAdminLevel || 0
     };
   },
 
@@ -2859,7 +2850,7 @@ export const MapAdapter = {
   },
 
   _resolveRouteFocusPopupTarget(focus = {}) {
-    const snapshotTarget = OverlayController?.resolveRouteFocusSnapshotTarget?.(focus);
+    const snapshotTarget = OverlayController.resolveRouteFocusSnapshotTarget(focus);
     if (snapshotTarget) {
       return {
         eventType: snapshotTarget.eventType,
@@ -3015,7 +3006,7 @@ export const MapAdapter = {
       eventType: target.eventType,
       properties: target.props
     });
-    window.setTimeout(() => DisasterPopup.setupButtonHandlers?.(), 50);
+    window.setTimeout(() => DisasterPopup.setupButtonHandlers(), 50);
   },
 
   loadDisplayLayers(layers = []) {

@@ -26,17 +26,11 @@ import {
   takeOverTimeSliderScale,
   releaseTimeSliderScale
 } from './overlay-disaster-common.js';
+import { MapAdapter } from './map-adapter.js';
+import { TimeSlider } from './time-slider.js';
+import { TrackModel } from './models/model-track.js';
 
-// Dependencies set via setDependencies
-let MapAdapter = null;
-let TimeSlider = null;
-let TrackModel = null;
 
-export function setDependencies(deps) {
-  MapAdapter = deps.MapAdapter;
-  TimeSlider = deps.TimeSlider;
-  TrackModel = deps.TrackModel;
-}
 
 /**
  * Generate unique layer IDs for a storm.
@@ -154,7 +148,7 @@ class TrackAnimationInstance {
    * Initialize map layers for this storm.
    */
   initializeLayers() {
-    if (!MapAdapter?.map || this.isInitialized) return;
+    if (!MapAdapter.map || this.isInitialized) return;
 
     const map = MapAdapter.map;
     const categoryColorExpr = buildCategoryColorExpr();
@@ -277,7 +271,7 @@ class TrackAnimationInstance {
    */
   setPosition(index) {
     if (index < 0 || index >= this.positions.length) return;
-    if (!MapAdapter?.map || !this.isInitialized) return;
+    if (!MapAdapter.map || !this.isInitialized) return;
 
     this.currentIndex = index;
     const pos = this.positions[index];
@@ -389,7 +383,7 @@ class TrackAnimationInstance {
    * Clear all layers for this instance.
    */
   clearLayers() {
-    if (!MapAdapter?.map) return;
+    if (!MapAdapter.map) return;
 
     const map = MapAdapter.map;
 
@@ -509,7 +503,7 @@ export const TrackAnimator = {
    * @param {Object} options - {stormName, onExit}
    */
   async start(stormId, positions, options = {}) {
-    if (!MapAdapter?.map) {
+    if (!MapAdapter.map) {
       console.warn('TrackAnimator: MapAdapter not available');
       return;
     }
@@ -728,7 +722,7 @@ export const TrackAnimator = {
 
     // Update TimeSlider display
     const timestamp = new Date(pos.timestamp).getTime();
-    if (TimeSlider?.updateLabel) {
+    if (TimeSlider.updateLabel) {
       TimeSlider.updateLabel(timestamp);
     }
   },
@@ -847,7 +841,7 @@ export const TrackAnimator = {
    * Fit map to the full track extent.
    */
   fitToTrack() {
-    if (!MapAdapter?.map || this.positions.length === 0) return;
+    if (!MapAdapter.map || this.positions.length === 0) return;
 
     const maplibre = window.maplibregl || maplibregl;
     const bounds = new maplibre.LngLatBounds();
@@ -903,7 +897,7 @@ export const TrackAnimator = {
    * Clear all animation layers.
    */
   clearLayers() {
-    if (!MapAdapter?.map) return;
+    if (!MapAdapter.map) return;
 
     const map = MapAdapter.map;
 

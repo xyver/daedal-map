@@ -4,15 +4,10 @@
  */
 
 import { fetchMsgpack } from './utils/fetch.js';
+import { TimeSlider } from './time-slider.js';
+import { MapAdapter } from './map-adapter.js';
 
-// Dependencies set via setDependencies
-let TimeSlider = null;
-let MapAdapter = null;
 
-export function setDependencies(deps) {
-  TimeSlider = deps.TimeSlider;
-  MapAdapter = deps.MapAdapter;
-}
 
 export const HurricaneHandler = {
   // Cache for loaded storm tracks
@@ -30,7 +25,7 @@ export const HurricaneHandler = {
     console.log(`Hurricane drill-down: ${stormId} (${stormName})`);
 
     // Check if already loaded
-    if (TimeSlider?.scales?.find(s => s.id === `hurricane-${stormId}`)) {
+    if (TimeSlider.scales?.find(s => s.id === `hurricane-${stormId}`)) {
       // Already have this scale, just switch to it
       TimeSlider.setActiveScale(`hurricane-${stormId}`);
       return true;
@@ -48,13 +43,13 @@ export const HurricaneHandler = {
       const scaleConfig = this.buildTrackScale(stormId, stormName, trackData);
 
       // Render track on map
-      MapAdapter?.loadHurricaneTrack(scaleConfig.baseGeojson);
+      MapAdapter.loadHurricaneTrack(scaleConfig.baseGeojson);
 
       // Fit map to track bounds
-      MapAdapter?.fitToBounds(scaleConfig.baseGeojson);
+      MapAdapter.fitToBounds(scaleConfig.baseGeojson);
 
       // Add scale to TimeSlider
-      const added = TimeSlider?.addScale(scaleConfig);
+      const added = TimeSlider.addScale(scaleConfig);
       if (added) {
         TimeSlider.setActiveScale(`hurricane-${stormId}`);
       }

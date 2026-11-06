@@ -11,6 +11,10 @@ import { getCurrentProfile } from './auth.js';
 import { getExploreDefaultOverlayIds } from './explore/default-overlays.js';
 import { getOpsDefaultOverlayIds, getOpsPublicDefaultOverlayIds } from './ops/default-overlays.js';
 import { setSourceVersion } from './overlay-cache.js';
+import { MapAdapter } from './map-adapter.js';
+import { ModelRegistry } from './models/model-registry.js';
+import { OverlayController } from './overlay-controller.js';
+import { TickerController } from './ticker-controller.js';
 
 // Legacy compatibility map. New Explore sources select a renderer through the
 // authored display_contract carried by /api/catalog/overlays.
@@ -222,8 +226,8 @@ function normalizeFeedNames(values) {
 
 export function setOpsEffectiveFeeds(feeds = []) {
   opsEffectiveFeeds = normalizeFeedNames(feeds);
-  OverlaySelector?.refreshVisibility?.();
-  window.TickerController?.refreshVisibility?.();
+  OverlaySelector.refreshVisibility();
+  TickerController.refreshVisibility();
 }
 
 function getAccountOpsFeedSelection(profile = getCurrentProfile()) {
@@ -270,7 +274,7 @@ function shouldAutoFocusOnOverlayEnable(mode) {
 const GLOBAL_FOCUS_OVERLAY_IDS = new Set(['ocean-sst-grid', 'land-temperature-grid', 'cams-air-quality-grid', 'aurora']);
 
 function focusGlobalOverlayView() {
-  return Boolean(MapAdapter?.focusOnFeatures?.([
+  return Boolean(MapAdapter.focusOnFeatures([
     { type: 'Feature', geometry: { type: 'Point', coordinates: [-170, -55] }, properties: {} },
     { type: 'Feature', geometry: { type: 'Point', coordinates: [170, 72] }, properties: {} }
   ]));
@@ -280,7 +284,7 @@ function getRenderedOpsGeojson(overlayId) {
   // Delegates to OverlayController: covers both inline ops snapshot payloads
   // (earthquakes-style) and endpoint-fetched dataCache features
   // (hurricanes-style track loads).
-  const geojson = window.OverlayController?.getRenderedOverlayGeojson?.(overlayId);
+  const geojson = OverlayController.getRenderedOverlayGeojson(overlayId);
   return Array.isArray(geojson?.features) && geojson.features.length ? geojson : null;
 }
 
@@ -302,7 +306,7 @@ export function focusActiveOpsOverlays() {
     }
   }
   if (collections.length) {
-    return Boolean(MapAdapter?.focusOnFeatures?.(collections));
+    return Boolean(MapAdapter.focusOnFeatures(collections));
   }
   // Only global grid/field overlays are active: world framing.
   if (hasActiveGlobalOverlay) {
@@ -455,12 +459,12 @@ function getVisibleTrayOverlayIdsForMode(mode = getCurrentOverlayLaneMode()) {
   for (const overlayId of shownAdjustments) {
     visible.add(overlayId);
   }
-  if (OverlaySelector?.currentLaneMode === mode) {
+  if (OverlaySelector.currentLaneMode === mode) {
     for (const overlayId of OverlaySelector.getActiveOverlays()) {
       visible.add(overlayId);
     }
   } else {
-    const savedIds = OverlaySelector?.laneOverlayStates?.get?.(mode);
+    const savedIds = OverlaySelector.laneOverlayStates?.get?.(mode);
     if (Array.isArray(savedIds)) {
       for (const overlayId of savedIds) {
         visible.add(overlayId);
@@ -1262,14 +1266,7 @@ function filterCategoriesForCurrentMode(categories) {
   return visibleCategories;
 }
 
-// Dependencies (set via setDependencies)
-let MapAdapter = null;
-let ModelRegistry = null;
 
-export function setDependencies(deps) {
-  MapAdapter = deps.MapAdapter;
-  ModelRegistry = deps.ModelRegistry;
-}
 
 export const OverlaySelector = {
   // State
@@ -2070,4 +2067,3 @@ export const OverlaySelector = {
 };
 
 // Expose globally for ViewportLoader to check active overlays
-window.OverlaySelector = OverlaySelector;

@@ -14,6 +14,7 @@
 import { GeometryCache } from './cache.js';
 import { fetchMsgpack, postMsgpack } from './utils/fetch.js';
 import { formatOpsTime } from './ops-time-display.js';
+import { MapAdapter } from './map-adapter.js';
 
 const POLL_INTERVAL_MS = 5 * 60_000;
 const SRC_ID = 'nws-alerts-src';
@@ -204,7 +205,6 @@ function buildNwsPopupHtml(properties, historicalTextNotice = '') {
   </div>`;
 }
 
-let MapAdapter = null;
 
 export const NwsAlertsOverlay = {
   initialized: false,
@@ -233,10 +233,9 @@ export const NwsAlertsOverlay = {
   _legendEl: null,
   _legendClickHandler: null,
 
-  init(deps = {}) {
+  init() {
     if (this.initialized) return;
-    MapAdapter = deps.MapAdapter || MapAdapter;
-    if (MapAdapter?.map) {
+    if (MapAdapter.map) {
       MapAdapter.map.on('style.load', () => {
         if (!this.enabled || !this.lastData) return;
         this._clickBound = false;
@@ -530,7 +529,7 @@ export const NwsAlertsOverlay = {
       && (!options.timelineRenderToken || options.timelineRenderToken === this.opsTimelineRenderToken)
     );
     if (!renderIsCurrent()) return;
-    const map = MapAdapter?.map;
+    const map = MapAdapter.map;
     if (!map) return;
     if (!map.isStyleLoaded()) {
       map.once('load', () => {
@@ -667,11 +666,11 @@ export const NwsAlertsOverlay = {
       const opsDetailAt = !this.historical ? String(this.opsTimelineFrameAt || '').trim() : '';
       const needsOpsDetail = Boolean(opsDetailAt && p.alert_id && p.detail_available && !p.description && !p.instruction);
       const popupToken = ++this._historicalPopupToken;
-      MapAdapter?.registerFeaturePopupClick?.();
-      MapAdapter?.showPopup?.(coords, buildNwsPopupHtml(p, productId ? 'Loading archived bulletin text…' : ''));
+      MapAdapter.registerFeaturePopupClick();
+      MapAdapter.showPopup(coords, buildNwsPopupHtml(p, productId ? 'Loading archived bulletin text…' : ''));
       if (MapAdapter) {
         MapAdapter.popupLocked = true;
-        MapAdapter.setSelectedPopupContext?.({
+        MapAdapter.setSelectedPopupContext({
           kind: 'nws_alert',
           overlayId: 'nws_alerts',
           properties: p,
@@ -681,11 +680,11 @@ export const NwsAlertsOverlay = {
         postMsgpack('/api/local/ops/timeline/nws-alert-detail', { at: opsDetailAt, alert_id: p.alert_id })
           .then((response) => {
             if (popupToken !== this._historicalPopupToken || this.historical) return;
-            MapAdapter?.showPopup?.(coords, buildNwsPopupHtml({ ...p, ...(response?.detail || {}) }));
+            MapAdapter.showPopup(coords, buildNwsPopupHtml({ ...p, ...(response?.detail || {}) }));
           })
           .catch(() => {
             if (popupToken === this._historicalPopupToken && !this.historical) {
-              MapAdapter?.showPopup?.(coords, buildNwsPopupHtml(p, 'Full alert details are unavailable for this retained frame.'));
+              MapAdapter.showPopup(coords, buildNwsPopupHtml(p, 'Full alert details are unavailable for this retained frame.'));
             }
           });
         return;
@@ -696,14 +695,14 @@ export const NwsAlertsOverlay = {
           if (popupToken !== this._historicalPopupToken || !this.historical) return;
           const status = String(textRecord?.fetch_status || 'missing');
           if (status === 'ok') {
-            MapAdapter?.showPopup?.(coords, buildNwsPopupHtml({ ...p, ...textRecord }));
+            MapAdapter.showPopup(coords, buildNwsPopupHtml({ ...p, ...textRecord }));
             return;
           }
-          MapAdapter?.showPopup?.(coords, buildNwsPopupHtml(p, 'Archived bulletin text is unavailable for this alert.'));
+          MapAdapter.showPopup(coords, buildNwsPopupHtml(p, 'Archived bulletin text is unavailable for this alert.'));
         })
         .catch(() => {
           if (popupToken === this._historicalPopupToken && this.historical) {
-            MapAdapter?.showPopup?.(coords, buildNwsPopupHtml(p, 'Archived bulletin text could not be loaded.'));
+            MapAdapter.showPopup(coords, buildNwsPopupHtml(p, 'Archived bulletin text could not be loaded.'));
           }
         });
     };
@@ -780,7 +779,7 @@ export const NwsAlertsOverlay = {
       lineHeight: '1.25',
       pointerEvents: 'auto',
     });
-    const mapContainer = MapAdapter?.map?.getContainer?.();
+    const mapContainer = MapAdapter.map?.getContainer?.();
     (mapContainer || document.body).appendChild(legend);
     this._legendEl = legend;
     return legend;
@@ -800,7 +799,7 @@ export const NwsAlertsOverlay = {
   _zoomToFamily(family) {
     const targetFamily = String(family || '').trim();
     const features = Array.isArray(this.lastData?.features) ? this.lastData.features : [];
-    if (!MapAdapter?.map || !targetFamily || !features.length) return;
+    if (!MapAdapter.map || !targetFamily || !features.length) return;
 
     const familyFeatures = features.filter((feature) => {
       const props = feature?.properties || {};
@@ -841,7 +840,7 @@ export const NwsAlertsOverlay = {
   },
 
   _removeLayers() {
-    const map = MapAdapter?.map;
+    const map = MapAdapter.map;
     if (!map) return;
     try {
       this._unbindPopup(map);
@@ -849,8 +848,8 @@ export const NwsAlertsOverlay = {
         if (map.getLayer(id)) map.removeLayer(id);
       }
       if (map.getSource(SRC_ID)) map.removeSource(SRC_ID);
-      if (MapAdapter?.selectedPopupContext?.kind === 'nws_alert') {
-        MapAdapter.hidePopup?.();
+      if (MapAdapter.selectedPopupContext?.kind === 'nws_alert') {
+        MapAdapter.hidePopup();
       }
       this._removeLegend();
     } catch (e) { /* style may be mid-reload; ignore */ }

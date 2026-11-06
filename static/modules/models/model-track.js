@@ -13,15 +13,10 @@
 import { CONFIG } from '../config.js';
 import { DisasterPopup } from '../disaster-popup.js';
 import { extendBoundsWithCoordinateList } from '../map-focus.mjs';
+import { MapAdapter } from '../map-adapter.js';
+import { TimeSlider } from '../time-slider.js';
 
-// Dependencies set via setDependencies
-let MapAdapter = null;
-let TimeSlider = null;
 
-export function setDependencies(deps) {
-  if (deps.MapAdapter) MapAdapter = deps.MapAdapter;
-  if (deps.TimeSlider) TimeSlider = deps.TimeSlider;
-}
 
 export const TrackModel = {
   // Currently active track ID
@@ -278,7 +273,7 @@ export const TrackModel = {
    * @param {Object} options - {onStormClick: callback(stormId, stormName)}
    */
   render(geojson, eventType = 'hurricane', options = {}) {
-    if (!MapAdapter?.map) {
+    if (!MapAdapter.map) {
       console.warn('TrackModel: MapAdapter not available');
       return;
     }
@@ -569,7 +564,7 @@ export const TrackModel = {
     // Click handler for track lines - show unified popup
     this.clickHandler = (e) => {
       if (e.features.length > 0) {
-        if (TimeSlider?.isPlaying) TimeSlider.pause();
+        if (TimeSlider.isPlaying) TimeSlider.pause();
         const feature = e.features[0];
         const props = feature.properties;
         // Use click location for popup position (not genesis point)
@@ -598,7 +593,7 @@ export const TrackModel = {
       // Leaving the line after clicking must not make the cone vanish under
       // the locked popup. It is cleared when that popup closes or the user
       // clicks empty map space instead.
-      if (!force && MapAdapter?.popupLocked) return;
+      if (!force && MapAdapter.popupLocked) return;
       for (const [layerId, trackKind] of [
         [CONFIG.layers.hurricaneCircle + '-forecast-probability-hover', 'forecast_uncertainty'],
         [CONFIG.layers.hurricaneCircle + '-forecast-cones-hover', 'forecast_uncertainty_envelope']
@@ -627,11 +622,11 @@ export const TrackModel = {
     };
     this._clearForecastHover = clearForecastHover;
     this._showForecastHover = showForecastHover;
-    if (this.forecastPopupCloseHandler && MapAdapter?.popup?.off) {
+    if (this.forecastPopupCloseHandler && MapAdapter.popup?.off) {
       MapAdapter.popup.off('close', this.forecastPopupCloseHandler);
     }
     this.forecastPopupCloseHandler = () => clearForecastHover(true);
-    MapAdapter?.popup?.on?.('close', this.forecastPopupCloseHandler);
+    MapAdapter.popup?.on?.('close', this.forecastPopupCloseHandler);
     map.on('mouseenter', CONFIG.layers.hurricaneCircle + '-forecast-lines', (e) => {
       map.getCanvas().style.cursor = 'pointer';
       const stormId = String(e.features?.[0]?.properties?.storm_id || '');
@@ -649,7 +644,7 @@ export const TrackModel = {
 
     // Hover popup for lines - use unified DisasterPopup hover system
     map.on('mousemove', CONFIG.layers.hurricaneCircle + '-lines', (e) => {
-      if (TimeSlider?.isPlaying) return;
+      if (TimeSlider.isPlaying) return;
       if (e.features.length > 0 && !MapAdapter.popupLocked) {
         const props = e.features[0].properties;
         const html = DisasterPopup.buildHoverHtml(props, 'hurricane');
@@ -666,7 +661,7 @@ export const TrackModel = {
       }
     });
     map.on('mousemove', CONFIG.layers.hurricaneCircle + '-glow', (e) => {
-      if (TimeSlider?.isPlaying) return;
+      if (TimeSlider.isPlaying) return;
       if (e.features.length > 0 && !MapAdapter.popupLocked) {
         const props = e.features[0].properties;
         const html = DisasterPopup.buildHoverHtml(props, 'hurricane');
@@ -688,7 +683,7 @@ export const TrackModel = {
       }
     });
     map.on('mousemove', CONFIG.layers.hurricaneCircle + '-lines-hit', (e) => {
-      if (TimeSlider?.isPlaying) return;
+      if (TimeSlider.isPlaying) return;
       if (e.features.length > 0 && !MapAdapter.popupLocked) {
         const props = e.features[0].properties;
         const html = DisasterPopup.buildHoverHtml(props, 'hurricane');
@@ -776,7 +771,7 @@ export const TrackModel = {
     // Click handler for point markers - show unified popup
     this.clickHandler = (e) => {
       if (e.features.length > 0) {
-        if (TimeSlider?.isPlaying) TimeSlider.pause();
+        if (TimeSlider.isPlaying) TimeSlider.pause();
         const feature = e.features[0];
         const props = feature.properties;
         // Use exact feature geometry for popup position
@@ -805,7 +800,7 @@ export const TrackModel = {
 
     // Hover popup for points - use unified DisasterPopup hover system
     map.on('mousemove', CONFIG.layers.hurricaneCircle, (e) => {
-      if (TimeSlider?.isPlaying) return;
+      if (TimeSlider.isPlaying) return;
       if (e.features.length > 0 && !MapAdapter.popupLocked) {
         const props = e.features[0].properties;
         const html = DisasterPopup.buildHoverHtml(props, 'hurricane');
@@ -822,7 +817,7 @@ export const TrackModel = {
       }
     });
     map.on('mousemove', CONFIG.layers.hurricaneCircle + '-glow', (e) => {
-      if (TimeSlider?.isPlaying) return;
+      if (TimeSlider.isPlaying) return;
       if (e.features.length > 0 && !MapAdapter.popupLocked) {
         const props = e.features[0].properties;
         const html = DisasterPopup.buildHoverHtml(props, 'hurricane');
@@ -839,7 +834,7 @@ export const TrackModel = {
       }
     });
     map.on('mousemove', CONFIG.layers.hurricaneCircle + '-hit', (e) => {
-      if (TimeSlider?.isPlaying) return;
+      if (TimeSlider.isPlaying) return;
       if (e.features.length > 0 && !MapAdapter.popupLocked) {
         const props = e.features[0].properties;
         const html = DisasterPopup.buildHoverHtml(props, 'hurricane');
@@ -852,7 +847,7 @@ export const TrackModel = {
   _ensureEmptyClickHandler(map) {
     if (this.emptyClickHandler) return;
     this.emptyClickHandler = (e) => {
-      if (!MapAdapter?.popupLocked) return;
+      if (!MapAdapter.popupLocked) return;
       const layersToCheck = [
         CONFIG.layers.hurricaneCircle,
         CONFIG.layers.hurricaneCircle + '-hit',
@@ -888,7 +883,7 @@ export const TrackModel = {
    * @param {Object} currentPosition - Optional {longitude, latitude, category}
    */
   renderTrack(trackGeojson, lineGeojson = null, currentPosition = null) {
-    if (!MapAdapter?.map) {
+    if (!MapAdapter.map) {
       console.warn('TrackModel: MapAdapter not available');
       return;
     }
@@ -1003,7 +998,7 @@ export const TrackModel = {
    * @param {Object} geojson - Filtered GeoJSON FeatureCollection
    */
   update(geojson) {
-    if (!MapAdapter?.map) return;
+    if (!MapAdapter.map) return;
 
     const source = MapAdapter.map.getSource(CONFIG.layers.hurricaneSource);
     if (source) {
@@ -1015,7 +1010,7 @@ export const TrackModel = {
    * Clear all storm markers (points or lines).
    */
   clearMarkers() {
-    if (!MapAdapter?.map) return;
+    if (!MapAdapter.map) return;
 
     const map = MapAdapter.map;
 
@@ -1037,7 +1032,7 @@ export const TrackModel = {
       map.off('click', this.emptyClickHandler);
       this.emptyClickHandler = null;
     }
-    if (this.forecastPopupCloseHandler && MapAdapter?.popup?.off) {
+    if (this.forecastPopupCloseHandler && MapAdapter.popup?.off) {
       MapAdapter.popup.off('close', this.forecastPopupCloseHandler);
     }
     this.forecastPopupCloseHandler = null;
@@ -1079,7 +1074,7 @@ export const TrackModel = {
    * Clear storm track layers.
    */
   clearTrack() {
-    if (!MapAdapter?.map) return;
+    if (!MapAdapter.map) return;
 
     const map = MapAdapter.map;
 
@@ -1123,7 +1118,7 @@ export const TrackModel = {
    * @param {Object} geojson - Track GeoJSON
    */
   fitBounds(geojson) {
-    if (!MapAdapter?.map || !geojson || !geojson.features || geojson.features.length === 0) {
+    if (!MapAdapter.map || !geojson || !geojson.features || geojson.features.length === 0) {
       return;
     }
 
@@ -1252,7 +1247,7 @@ export const TrackModel = {
    * @param {Object} position - Position with wind radii properties
    */
   renderWindRadii(position) {
-    if (!MapAdapter?.map) return;
+    if (!MapAdapter.map) return;
 
     // Clear existing wind radii
     this.clearWindRadii();
@@ -1360,7 +1355,7 @@ export const TrackModel = {
    * Clear wind radii layers.
    */
   clearWindRadii() {
-    if (!MapAdapter?.map) return;
+    if (!MapAdapter.map) return;
 
     const map = MapAdapter.map;
     const layers = [

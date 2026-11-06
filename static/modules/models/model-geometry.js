@@ -13,13 +13,9 @@
 
 import { CONFIG } from '../config.js';
 import { extendBoundsWithCoordinateList } from '../map-focus.mjs';
+import { MapAdapter } from '../map-adapter.js';
 
-// Dependencies set via setDependencies
-let MapAdapter = null;
 
-export function setDependencies(deps) {
-  MapAdapter = deps.MapAdapter;
-}
 
 // Color schemes for different geometry types
 const COLORS = {
@@ -227,7 +223,7 @@ export const GeometryModel = {
    * @param {Object} options - {showLabels}
    */
   render(geojson, geometryType = 'zcta', options = {}) {
-    if (!MapAdapter?.map) {
+    if (!MapAdapter.map) {
       console.warn('GeometryModel: MapAdapter not available');
       return;
     }
@@ -316,7 +312,7 @@ export const GeometryModel = {
           const html = this.buildPopupHtml(props, geometryType);
           MapAdapter.showPopup(coords, html);
           MapAdapter.popupLocked = true;
-          MapAdapter.setSelectedPopupContext?.({
+          MapAdapter.setSelectedPopupContext({
             kind: 'geometry',
             properties: props
           });
@@ -368,7 +364,7 @@ export const GeometryModel = {
    * @param {string} geometryType - Geometry type to update
    */
   update(geojson, geometryType) {
-    if (!MapAdapter?.map) return;
+    if (!MapAdapter.map) return;
 
     const sourceId = this._layerId('source', geometryType);
     const source = MapAdapter.map.getSource(sourceId);
@@ -382,7 +378,7 @@ export const GeometryModel = {
    * @param {string} geometryType - Geometry type to clear
    */
   clearType(geometryType) {
-    if (!MapAdapter?.map) return;
+    if (!MapAdapter.map) return;
 
     const map = MapAdapter.map;
     const sourceId = this._layerId('source', geometryType);
@@ -427,7 +423,7 @@ export const GeometryModel = {
    * Clear all geometry layers.
    */
   clear() {
-    if (!MapAdapter?.map) return;
+    if (!MapAdapter.map) return;
 
     for (const geometryType of [...this.activeTypes]) {
       this.clearType(geometryType);
@@ -443,7 +439,7 @@ export const GeometryModel = {
    * @param {Object} geojson - Geometry GeoJSON
    */
   fitBounds(geojson) {
-    if (!MapAdapter?.map || !geojson || !geojson.features || geojson.features.length === 0) {
+    if (!MapAdapter.map || !geojson || !geojson.features || geojson.features.length === 0) {
       return;
     }
 

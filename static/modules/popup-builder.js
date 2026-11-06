@@ -4,15 +4,10 @@
  */
 
 import { fetchMsgpack } from './utils/fetch.js';
+import { App } from './app.js';
+import { ChoroplethManager } from './choropleth.js';
 
-// Dependencies set via setDependencies to avoid circular imports
-let App = null;
-let ChoroplethManager = null;
 
-export function setDependencies(deps) {
-  App = deps.App;
-  ChoroplethManager = deps.ChoroplethManager;
-}
 
 // ============================================================================
 // POPUP BUILDER - Generate popup HTML content
@@ -111,7 +106,7 @@ export const PopupBuilder = {
     const hasQueryData = hasSourceData && dataFields.length > 0;
 
     // Debug mode: show coverage info
-    if (App?.debugMode && properties.coverage !== undefined) {
+    if (App.debugMode && properties.coverage !== undefined) {
       lines.push(this.buildHierarchyInfo(properties));
     } else if (hasQueryData) {
       // DATA MODE: Show data fields from chat query
@@ -141,7 +136,7 @@ export const PopupBuilder = {
         // FLAT MODE: Show all fields (<=5 or single category)
         // If available_metrics provided, show all of them (with N/A for missing)
         const metricsToShow = sourceData?.available_metrics || dataFields;
-        const activeMetric = ChoroplethManager?.metric;
+        const activeMetric = ChoroplethManager.metric;
         for (const key of metricsToShow.slice(0, 10)) {
           const value = properties[key];
           const fieldName = this.cleanFieldName(key);
@@ -254,7 +249,7 @@ export const PopupBuilder = {
       for (const metric of metrics.slice(0, 6)) {
         const value = section.properties?.[metric];
         const fieldName = this.getMetricLabel(metric);
-        const isActive = ChoroplethManager?.metric && metric === ChoroplethManager.metric;
+        const isActive = ChoroplethManager.metric && metric === ChoroplethManager.metric;
         if (value == null || value === '') {
           html += `<div style="color:rgba(230,243,255,0.68);">${fieldName}: N/A</div>`;
         } else if (isActive) {

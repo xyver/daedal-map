@@ -6,6 +6,7 @@
  */
 
 import { readAccountContextCache, writeAccountContextCache } from './shared/account-context-cache.js';
+import { OverlaySelector } from './overlay-selector.js';
 
 const AUTH_EVENT = 'countymap-auth-changed';
 const AUTH_BOOT_EVENT = 'countymap-auth-boot-settled';
@@ -124,7 +125,7 @@ async function applyCatalogSurface(catalogSurface, lane = currentCatalogLane()) 
   window.dispatchEvent(new CustomEvent('local-catalog-surface-changed', {
     detail: { catalogSurface: useWip ? 'wip' : 'published', lane }
   }));
-  await window.OverlaySelector?.init?.({ restoreState: true });
+  await OverlaySelector.init({ restoreState: true });
 }
 
 function getLocalLinkedSiteBase() {

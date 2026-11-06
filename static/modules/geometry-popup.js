@@ -1,3 +1,4 @@
+import { MapAdapter } from './map-adapter.js';
 /**
  * Geometry Basics Popup - the `geometry_basics_popup` display family.
  *
@@ -13,7 +14,6 @@
  * more, but keep it describing held geometry rather than measurements.
  */
 
-let MapAdapter = null;
 
 const PIN_SOURCE_ID = 'geometry-inventory-small-country-pins';
 const PIN_LAYER_ID = 'geometry-inventory-small-country-symbols';
@@ -38,9 +38,6 @@ function pinSvg(color) {
     + '</svg>';
 }
 
-export function setDependencies(deps) {
-  MapAdapter = deps.MapAdapter;
-}
 
 const MUTED = 'rgba(230, 243, 255, 0.62)';
 
@@ -265,7 +262,7 @@ export const GeometryPopup = {
    * Show or hide the small-country pins. Safe to call before any data exists.
    */
   async setPinsVisible(visible, geojson = null) {
-    const map = MapAdapter?.map;
+    const map = MapAdapter.map;
     if (!map) return false;
 
     if (!visible) {
@@ -340,11 +337,10 @@ export const GeometryPopup = {
 
   show(lngLat, properties = {}) {
     const html = this.build(properties);
-    if (!MapAdapter) return;
-    MapAdapter.registerFeaturePopupClick?.();
+    MapAdapter.registerFeaturePopupClick();
     MapAdapter.showPopup(lngLat, html);
     MapAdapter.popupLocked = true;
-    MapAdapter.setSelectedPopupContext?.({
+    MapAdapter.setSelectedPopupContext({
       kind: 'geometry',
       popupFamily: this.family,
       properties

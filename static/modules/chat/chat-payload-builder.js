@@ -2,16 +2,23 @@
  * Chat payload assembly helpers.
  */
 
-export function getActiveOverlays(ctx, deps = {}) {
-  const OverlaySelector = deps.OverlaySelector || null;
-  const OverlayController = deps.OverlayController || null;
-  const activeList = OverlaySelector?.getActiveOverlays() || [];
+import { CONFIG } from '../config.js';
+import { MapAdapter } from '../map-adapter.js';
+import { OverlayController } from '../overlay-controller.js';
+import { OverlaySelector, getOpsFeedIdForOverlay } from '../overlay-selector.js';
+import * as SavedOrders from '../order/saved.js';
+import { TimeSlider } from '../time-slider.js';
+import { TutorialMode } from '../tutorial-mode.js';
+import { getLoadedDataList } from '../chat-panel.js';
+
+export function getActiveOverlays() {
+  const activeList = OverlaySelector.getActiveOverlays();
   if (activeList.length === 0) {
     return { type: null, filters: {} };
   }
 
   const primaryOverlay = activeList[0];
-  const filters = OverlayController?.getActiveFilters?.(primaryOverlay) || {};
+  const filters = OverlayController.getActiveFilters(primaryOverlay) || {};
 
   return {
     type: primaryOverlay,
@@ -20,13 +27,11 @@ export function getActiveOverlays(ctx, deps = {}) {
   };
 }
 
-function getActiveOpsFeedIds(deps = {}) {
-  const OverlaySelector = deps.OverlaySelector || null;
-  const getOpsFeedIdForOverlay = deps.getOpsFeedIdForOverlay || null;
-  const activeList = OverlaySelector?.getActiveOverlays() || [];
+function getActiveOpsFeedIds() {
+  const activeList = OverlaySelector.getActiveOverlays();
   const feedIds = [];
   for (const overlayId of activeList) {
-    const feedId = String(getOpsFeedIdForOverlay?.(overlayId) || '').trim();
+    const feedId = String(getOpsFeedIdForOverlay(overlayId) || '').trim();
     if (feedId && !feedIds.includes(feedId)) {
       feedIds.push(feedId);
     }
@@ -34,11 +39,10 @@ function getActiveOpsFeedIds(deps = {}) {
   return feedIds;
 }
 
-function summarizeOverlayForChat(overlay, deps = {}) {
-  const getOpsFeedIdForOverlay = deps.getOpsFeedIdForOverlay || null;
+function summarizeOverlayForChat(overlay) {
   const overlayId = String(overlay?.id || '').trim();
   if (!overlayId) return null;
-  const feedId = String(getOpsFeedIdForOverlay?.(overlayId) || '').trim();
+  const feedId = String(getOpsFeedIdForOverlay(overlayId) || '').trim();
   return {
     id: overlayId,
     label: String(overlay?.label || overlayId).trim(),
@@ -48,16 +52,13 @@ function summarizeOverlayForChat(overlay, deps = {}) {
   };
 }
 
-function getOverlayAvailabilityForChat(deps = {}) {
-  const OverlaySelector = deps.OverlaySelector || null;
-  const activeIds = new Set(OverlaySelector?.getActiveOverlays?.() || []);
-  const visibleOverlays = Array.isArray(OverlaySelector?.getVisibleOverlays?.())
-    ? OverlaySelector.getVisibleOverlays()
-    : [];
+function getOverlayAvailabilityForChat() {
+  const activeIds = new Set(OverlaySelector.getActiveOverlays());
+  const visibleOverlays = OverlaySelector.getVisibleOverlays();
   const available = [];
   const inactive = [];
   for (const overlay of visibleOverlays) {
-    const summary = summarizeOverlayForChat(overlay, deps);
+    const summary = summarizeOverlayForChat(overlay);
     if (!summary) continue;
     available.push(summary);
     if (!activeIds.has(summary.id)) {
@@ -67,13 +68,9 @@ function getOverlayAvailabilityForChat(deps = {}) {
   return { available, inactive };
 }
 
-export function getCacheStats(ctx, deps = {}) {
-  const OverlayController = deps.OverlayController || null;
-  const OverlaySelector = deps.OverlaySelector || null;
-  if (!OverlayController) return {};
-
+export function getCacheStats() {
   const stats = {};
-  const activeList = OverlaySelector?.getActiveOverlays() || [];
+  const activeList = OverlaySelector.getActiveOverlays();
 
   for (const overlayId of activeList) {
     const cached = OverlayController.getCachedData(overlayId);
@@ -82,7 +79,7 @@ export function getCacheStats(ctx, deps = {}) {
       stats[overlayId] = {
         count: features.length,
         years: OverlayController.getLoadedYears(overlayId),
-        loadedFilters: OverlayController.getLoadedFilters?.(overlayId) || {}
+        loadedFilters: OverlayController.getLoadedFilters(overlayId) || {}
       };
 
       if (overlayId === 'earthquakes') {
@@ -121,15 +118,12 @@ export function getCacheStats(ctx, deps = {}) {
 }
 
 export function getTimeState() {
-  const TimeSlider = window.TimeSlider;
-  if (!TimeSlider) return { available: false };
-
   return {
     available: true,
     isLiveLocked: TimeSlider.isLiveLocked || false,
     isLiveMode: TimeSlider.isLiveMode || false,
     currentTime: TimeSlider.currentTime,
-    currentTimeFormatted: TimeSlider.formatTimeLabel?.(TimeSlider.currentTime) || null,
+    currentTimeFormatted: TimeSlider.formatTimeLabel(TimeSlider.currentTime) || null,
     minTime: TimeSlider.minTime,
     maxTime: TimeSlider.maxTime,
     granularity: TimeSlider.granularity || 'yearly',
@@ -137,15 +131,8 @@ export function getTimeState() {
   };
 }
 
-export function buildPayload(ctx, query, resolvedLocation = null, extraOptions = {}, modeOverride = ctx.mode, deps = {}) {
-  const MapAdapter = deps.MapAdapter || null;
-  const orderPanel = deps.orderPanel || null;
-  const CONFIG = deps.CONFIG || {};
-  const SavedOrders = deps.SavedOrders || null;
-  const TutorialMode = deps.TutorialMode || { enabled: false };
-  const getLoadedDataList = deps.getLoadedDataList || (() => []);
-
-  const view = MapAdapter?.getView() || { center: { lat: 0, lng: 0 }, zoom: 2, bounds: null, adminLevel: 0 };
+export function buildPayload(ctx, query, resolvedLocation = null, extraOptions = {}, modeOverride = ctx.mode, orderPanel = null) {
+  const view = MapAdapter.getView();
 
   if (!resolvedLocation) {
     const navLocations = orderPanel?.currentOrder?.navigationLocations;
@@ -180,9 +167,9 @@ export function buildPayload(ctx, query, resolvedLocation = null, extraOptions =
   }
 
   const activeOpsFeedIds = modeOverride === 'ops'
-    ? getActiveOpsFeedIds(deps)
+    ? getActiveOpsFeedIds()
     : [];
-  const overlayAvailability = getOverlayAvailabilityForChat(deps);
+  const overlayAvailability = getOverlayAvailabilityForChat();
   const availableOpsFeedIds = modeOverride === 'ops'
     ? overlayAvailability.available
       .map((overlay) => String(overlay.feedId || '').trim())
@@ -207,14 +194,14 @@ export function buildPayload(ctx, query, resolvedLocation = null, extraOptions =
     sessionId: ctx.getSessionIdForMode(modeOverride),
     resolved_location: resolvedLocation,
     previous_disambiguation_options: ctx.lastDisambiguationOptions || [],
-    activeOverlays: getActiveOverlays(ctx, deps),
+    activeOverlays: getActiveOverlays(),
     overlayAvailability,
-    cacheStats: getCacheStats(ctx, deps),
+    cacheStats: getCacheStats(),
     timeState: getTimeState(),
-    savedOrderNames: SavedOrders?.getNames?.() || [],
+    savedOrderNames: SavedOrders.getNames(),
     loadedData: getLoadedDataList(),
     selectedAddress: ctx.addressContext,
-    selectedPopup: queryUsesSelectedPopup ? (MapAdapter?.getSelectedPopupContext?.() || null) : null,
+    selectedPopup: queryUsesSelectedPopup ? (MapAdapter.getSelectedPopupContext() || null) : null,
     tutorialMode: { enabled: TutorialMode.enabled },
     ...(modeOverride === 'ops'
       ? {

@@ -15,17 +15,10 @@ import { CONFIG } from '../config.js';
 import { DisasterPopup } from '../disaster-popup.js';
 import { GeometryPopup } from '../geometry-popup.js';
 import { extendBoundsWithCoordinateList } from '../map-focus.mjs';
+import { MapAdapter } from '../map-adapter.js';
+import { TimeSlider } from '../time-slider.js';
 
-// Dependencies set via setDependencies
-let MapAdapter = null;
-let TimeSlider = null;
 
-export function setDependencies(deps) {
-  MapAdapter = deps.MapAdapter;
-  if (deps.TimeSlider) {
-    TimeSlider = deps.TimeSlider;
-  }
-}
 
 // Color schemes for different polygon event types
 const COLORS = {
@@ -333,7 +326,7 @@ export const PolygonModel = {
    * @param {Object} options - {onEventClick, showLabels}
    */
   render(geojson, eventType = 'wildfire', options = {}) {
-    if (!MapAdapter?.map) {
+    if (!MapAdapter.map) {
       console.warn('PolygonModel: MapAdapter not available');
       return;
     }
@@ -436,7 +429,7 @@ export const PolygonModel = {
     // Setup click handler - shows unified popup on click
     const clickHandler = (e) => {
       if (e.features.length > 0) {
-        if (TimeSlider?.isPlaying) TimeSlider.pause();
+        if (TimeSlider.isPlaying) TimeSlider.pause();
         const props = e.features[0].properties;
         // Use click location for popup
         const coords = e.lngLat ? [e.lngLat.lng, e.lngLat.lat] : null;
@@ -472,7 +465,7 @@ export const PolygonModel = {
       map.getCanvas().style.cursor = '';
     };
     const mousemoveHandler = (e) => {
-      if (TimeSlider?.isPlaying) return;
+      if (TimeSlider.isPlaying) return;
       if (e.features.length > 0 && !MapAdapter.popupLocked) {
         const props = e.features[0].properties;
         const html = eventType === 'geometry_inventory'
@@ -512,7 +505,7 @@ export const PolygonModel = {
    * @param {string} eventType - Event type to update
    */
   update(geojson, eventType) {
-    if (!MapAdapter?.map) return;
+    if (!MapAdapter.map) return;
 
     const sourceId = this._layerId('source', eventType);
     const source = MapAdapter.map.getSource(sourceId);
@@ -526,7 +519,7 @@ export const PolygonModel = {
    * @param {string} eventType - Event type to clear
    */
   clearType(eventType) {
-    if (!MapAdapter?.map) return;
+    if (!MapAdapter.map) return;
 
     const map = MapAdapter.map;
     const sourceId = this._layerId('source', eventType);
@@ -584,7 +577,7 @@ export const PolygonModel = {
    * Clear all polygon layers for all event types.
    */
   clear() {
-    if (!MapAdapter?.map) return;
+    if (!MapAdapter.map) return;
 
     // Clear each active type
     for (const eventType of [...this.activeTypes]) {
@@ -603,7 +596,7 @@ export const PolygonModel = {
    * @param {Object} geojson - Polygon GeoJSON
    */
   fitBounds(geojson) {
-    if (!MapAdapter?.map || !geojson || !geojson.features || geojson.features.length === 0) {
+    if (!MapAdapter.map || !geojson || !geojson.features || geojson.features.length === 0) {
       return;
     }
 

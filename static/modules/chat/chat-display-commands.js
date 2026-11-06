@@ -2,6 +2,7 @@
  * Shared chat helpers for display color and lifecycle commands across lanes.
  */
 
+import { MetricDisplayRegistry } from '../metric-display-registry.js';
 export function getNamedColors() {
   return {
     red: '#ef4444',
@@ -112,7 +113,7 @@ function stripLifecycleWords(text) {
 export function parseDisplayLifecycleCommand(ctx, query, options = {}, deps = {}) {
   const normalized = normalizeCommandText(query);
   if (!normalized) return null;
-  const registry = deps.MetricDisplayRegistry;
+  const registry = MetricDisplayRegistry;
   if (!registry) return null;
 
   let action = null;

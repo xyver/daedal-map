@@ -11,6 +11,7 @@
 
 import { CONFIG } from './config.js';
 import { fetchMsgpack } from './utils/fetch.js';
+import { MapAdapter } from './map-adapter.js';
 
 const DisasterPopup = {
   // Current popup state
@@ -2092,10 +2093,10 @@ const DisasterPopup = {
     const html = this.buildBasicPopup(props, eventType);
 
     if (MapAdapter) {
-      MapAdapter.registerFeaturePopupClick?.();
+      MapAdapter.registerFeaturePopupClick();
       MapAdapter.showPopup(lngLat, html);
       MapAdapter.popupLocked = true;
-      MapAdapter.setSelectedPopupContext?.({
+      MapAdapter.setSelectedPopupContext({
         kind: 'event',
         eventType,
         properties: props
@@ -2561,14 +2562,9 @@ const DisasterPopup = {
 };
 
 // Dependency injection
-let MapAdapter = null;
 
-export function setDependencies(deps) {
-  if (deps.MapAdapter) MapAdapter = deps.MapAdapter;
-}
 
 // ES6 module export
 export { DisasterPopup };
 
 // Also expose globally for backwards compatibility
-window.DisasterPopup = DisasterPopup;

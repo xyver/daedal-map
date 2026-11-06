@@ -10,6 +10,9 @@ import { writeLane, setLaneTitle } from '../routing/app-route-state.js';
 import { buildExploreWelcomeMessage, buildExploreWelcomeStatusMessage } from '../explore/welcome.js';
 import { buildOpsFriendlyWelcomeMessage, buildOpsWelcomeMessage } from '../ops/welcome.js';
 import { TickerController } from '../ticker-controller.js';
+import { App } from '../app.js';
+import { OverlayController } from '../overlay-controller.js';
+import { OverlaySelector } from '../overlay-selector.js';
 
 const CHAT_MODES = ['explore', 'ops'];
 
@@ -60,12 +63,12 @@ export async function switchChatMode(ctx, mode, deps) {
   setLaneTitle(mode);
   ctx.history = ctx.modeHistories[mode] || [];
   applyModeUiState(ctx, deps);
-  deps.App.activateLaneMapView(mode);
+  App.activateLaneMapView(mode);
 
   if (mode === 'ops') {
     try {
       await ctx.refreshOpsReport({ loadWatch: true });
-      deps.OverlaySelector.refreshVisibility();
+      OverlaySelector.refreshVisibility();
     } catch (error) {
       console.warn('Ops report refresh failed:', error);
     }
@@ -128,14 +131,14 @@ export function applyModeUiState(ctx, deps) {
     modeTitle.textContent = inOps ? 'Ops Mode' : 'Explore Mode';
   }
   ctx.setActiveMessagePane(ctx.mode);
-  deps.OverlaySelector.syncToCurrentMode();
+  OverlaySelector.syncToCurrentMode();
   if (inOps) {
-    deps.OverlaySelector.expand();
+    OverlaySelector.expand();
   }
   // Ops mode is "what's happening now" - there is no historical time window, so
   // enabling an overlay should not pop the time slider / animation bar. Suppress
   // (and hide) it in Ops; allow it again in Explore.
-  deps.OverlayController.setTimelineAutoShowSuppressed(inOps, { hide: inOps });
+  OverlayController.setTimelineAutoShowSuppressed(inOps, { hide: inOps });
   TickerController.setEnabled(inOps);
   updateComposerState(ctx);
 }

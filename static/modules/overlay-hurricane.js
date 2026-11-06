@@ -2,6 +2,9 @@ import { CONFIG } from './config.js';
 import { DetailedEventCache } from './cache.js';
 import { MultiTrackAnimator, TrackAnimator } from './track-animator.js';
 import { addGenericExitButton } from './overlay-disaster-common.js';
+import { TimeSlider } from './time-slider.js';
+import { ModelRegistry } from './models/model-registry.js';
+import { MapAdapter } from './map-adapter.js';
 
 function buildStormTrackGeojson(stormId, stormName, positions, data = {}) {
   return {
@@ -71,8 +74,8 @@ export function showHurricanePopup(props, coords, deps) {
   }, 0);
 }
 
-export function hideHurricaneOverlay(deps) {
-  const model = deps.modelRegistry?.getModel('track');
+export function hideHurricaneOverlay() {
+  const model = ModelRegistry.getModel('track');
   if (model?.clear) model.clear();
 }
 
@@ -81,10 +84,10 @@ export function restoreHurricaneOverlay(controller, deps, viewState = null) {
 }
 
 export async function handleHurricaneDrillDown(controller, stormId, stormName, deps) {
-  const { mapAdapter, overlayEndpoints, fetcher, modelRegistry, timeSlider, dataCache } = deps;
+  const { overlayEndpoints, fetcher, dataCache } = deps;
   const returnViewState = controller.captureViewState?.();
-  mapAdapter?.hidePopup?.();
-  mapAdapter.popupLocked = false;
+  MapAdapter.hidePopup();
+  MapAdapter.popupLocked = false;
   const trackUrl = overlayEndpoints.hurricanes.trackEndpoint.replace('{storm_id}', stormId);
   let data;
   try {
@@ -95,9 +98,9 @@ export async function handleHurricaneDrillDown(controller, stormId, stormName, d
   }
   const positions = normalizeStormPositions(data);
   if (!positions.length) return console.warn('OverlayController: Empty track positions for storm', stormId);
-  hideHurricaneOverlay({ modelRegistry });
+  hideHurricaneOverlay();
   TrackAnimator.start(stormId, positions, { stormName, onExit: () => { restoreHurricaneOverlay(controller, { dataCache }, returnViewState); } });
-  addGenericExitButton('track-exit-btn', 'Exit Track View', '#9c27b0', () => exitTrackDrillDown(controller, { modelRegistry, timeSlider, dataCache, returnViewState }));
+  addGenericExitButton('track-exit-btn', 'Exit Track View', '#9c27b0', () => exitTrackDrillDown(controller, { dataCache, returnViewState }));
 }
 
 export function stopHurricaneRollingAnimation() {
@@ -105,28 +108,27 @@ export function stopHurricaneRollingAnimation() {
 }
 
 export function exitTrackDrillDown(controller, deps) {
-  const { modelRegistry, timeSlider, dataCache, returnViewState } = deps;
+  const { dataCache, returnViewState } = deps;
   if (TrackAnimator.isActive) TrackAnimator.stop();
-  const trackModel = modelRegistry?.getModel('track');
+  const trackModel = ModelRegistry.getModel('track');
   if (trackModel?.clear) trackModel.clear();
-  timeSlider?.exitEventAnimation?.();
+  TimeSlider.exitEventAnimation();
   document.getElementById('track-exit-btn')?.remove();
   restoreHurricaneOverlay(controller, { dataCache }, returnViewState);
   controller.recalculateTimeRange();
 }
 
 export async function drillDownHurricane(stormId, stormName, deps) {
-  const { fetcher, hideHurricaneOverlay, modelRegistry, onAddAnimateTrackButton, onSetCurrentTrackData, onSetupTrackPositionClickHandler } = deps;
+  const { fetcher, hideHurricaneOverlay, onAddAnimateTrackButton, onSetupTrackPositionClickHandler } = deps;
   hideHurricaneOverlay();
   const data = await fetchCachedStormTrack(stormId, fetcher, `/api/storms/${encodeURIComponent(stormId)}/track`);
   const positions = normalizeStormPositions(data);
   if (!positions.length) return console.warn(`OverlayController: No positions found for storm ${stormId}`);
   const trackGeojson = buildStormTrackGeojson(stormId, stormName, positions, data);
-  const trackModel = modelRegistry?.getModel('track');
+  const trackModel = ModelRegistry.getModel('track');
   if (trackModel) {
     trackModel.renderTrack(trackGeojson);
     trackModel.fitBounds(trackGeojson);
-    onSetCurrentTrackData({ stormId, stormName, positions: trackGeojson.features });
     onSetupTrackPositionClickHandler(trackModel);
   }
   onAddAnimateTrackButton(stormId, stormName, positions);
@@ -154,19 +156,18 @@ export function addAnimateTrackButton(stormId, stormName, positions, deps) {
 }
 
 export function exitTrackView(deps) {
-  const { modelRegistry, onRestoreHurricaneOverlay, onSetCurrentTrackData } = deps;
-  const trackModel = modelRegistry?.getModel('track');
+  const { onRestoreHurricaneOverlay } = deps;
+  const trackModel = ModelRegistry.getModel('track');
   if (trackModel) {
     trackModel.clearTrack();
     trackModel.clearWindRadii();
   }
-  onSetCurrentTrackData(null);
   onRestoreHurricaneOverlay();
 }
 
 export function startTrackAnimation(stormId, stormName, positions, deps) {
-  const { modelRegistry, onReloadTrack } = deps;
-  const trackModel = modelRegistry?.getModel('track');
+  const { onReloadTrack } = deps;
+  const trackModel = ModelRegistry.getModel('track');
   if (trackModel) {
     trackModel.clearTrack();
     trackModel.clearWindRadii();

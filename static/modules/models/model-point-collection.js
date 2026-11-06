@@ -1,3 +1,4 @@
+import { MapAdapter } from '../map-adapter.js';
 /**
  * Point collection model for durable locations (POIs, sensors, facilities).
  *
@@ -6,11 +7,7 @@
  * popup.  A dataset can supply an SVG icon through the render options.
  */
 
-let MapAdapter = null;
 
-export function setDependencies(deps) {
-  MapAdapter = deps.MapAdapter;
-}
 
 const DEFAULT_PIN_SVG = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 32">
   <path d="M12 1.5C6.3 1.5 1.8 6 1.8 11.7c0 7.6 10.2 18.8 10.2 18.8s10.2-11.2 10.2-18.8C22.2 6 17.7 1.5 12 1.5Z" fill="#33c3ff" stroke="#06233a" stroke-width="2"/>
@@ -73,7 +70,7 @@ export const PointCollectionModel = {
   },
 
   async render(id, geojson, options = {}) {
-    const map = MapAdapter?.map;
+    const map = MapAdapter.map;
     if (!map || !geojson?.features?.length) return false;
     const ids = this._ids(id);
     const iconSvg = options.icon?.svg || DEFAULT_PIN_SVG;
@@ -116,8 +113,8 @@ export const PointCollectionModel = {
     map.on('click', ids.pin, (event) => {
       const feature = event.features?.[0];
       if (!feature) return;
-      MapAdapter?.registerFeaturePopupClick?.();
-      MapAdapter?.showPopup?.([event.lngLat.lng, event.lngLat.lat], this._popupHtml(feature.properties || {}, options));
+      MapAdapter.registerFeaturePopupClick();
+      MapAdapter.showPopup([event.lngLat.lng, event.lngLat.lat], this._popupHtml(feature.properties || {}, options));
       if (MapAdapter) MapAdapter.popupLocked = true;
     });
     for (const layerId of [ids.cluster, ids.pin]) {
@@ -129,7 +126,7 @@ export const PointCollectionModel = {
   },
 
   clear(id) {
-    const map = MapAdapter?.map;
+    const map = MapAdapter.map;
     const entry = this.entries.get(id);
     if (!map || !entry) return;
     for (const layerId of [entry.ids.pin, entry.ids.clusterCount, entry.ids.cluster]) {

@@ -31,19 +31,11 @@ import {
   releaseTimeSliderScale
 } from './overlay-disaster-common.js';
 import { extendBoundsWithCoordinateList } from './map-focus.mjs';
+import { MapAdapter } from './map-adapter.js';
+import { TimeSlider, TIME_SYSTEM } from './time-slider.js';
+import { ModelRegistry } from './models/model-registry.js';
 
-// Dependencies injected via setDependencies
-let MapAdapter = null;
-let TimeSlider = null;
-let ModelRegistry = null;
-let TIME_SYSTEM = null;
 
-export function setDependencies(deps) {
-  MapAdapter = deps.MapAdapter;
-  TimeSlider = deps.TimeSlider;
-  ModelRegistry = deps.ModelRegistry;
-  TIME_SYSTEM = deps.TIME_SYSTEM;
-}
 
 // Animation modes
 export const AnimationMode = {
@@ -296,7 +288,7 @@ export const EventAnimator = {
     this.isActive = true;
 
     // Get renderer from ModelRegistry
-    this.renderer = ModelRegistry?.getModel(this.config.rendererName);
+    this.renderer = ModelRegistry.getModel(this.config.rendererName);
     if (!this.renderer) {
       console.error(`EventAnimator: Renderer '${this.config.rendererName}' not found`);
       this.stop();
@@ -327,15 +319,15 @@ export const EventAnimator = {
     this.currentIndex = 0;
     this._renderAtTime(this.timestamps[0]);
 
-    if (this.config.autoPlay && TimeSlider?.play) {
+    if (this.config.autoPlay && TimeSlider.play) {
       if (this.autoPlayTimeout) {
         clearTimeout(this.autoPlayTimeout);
         this.autoPlayTimeout = null;
       }
       this.autoPlayTimeout = setTimeout(() => {
         this.autoPlayTimeout = null;
-        if (!this.isActive || !TimeSlider?.play) return;
-        TimeSlider.setTime?.(this.timestamps[0], 'event-animator');
+        if (!this.isActive || !TimeSlider.play) return;
+        TimeSlider.setTime(this.timestamps[0], 'event-animator');
         TimeSlider.play();
       }, this.config.autoPlayDelayMs);
     }
@@ -739,7 +731,7 @@ export const EventAnimator = {
    * @private
    */
   _centerMap() {
-    if (!MapAdapter?.map) return;
+    if (!MapAdapter.map) return;
 
     const { center, zoom } = this.config;
     if (center?.lat && center?.lon) {
@@ -759,7 +751,7 @@ export const EventAnimator = {
    */
   _startSmoothWaveLoop() {
     if (this.mode !== AnimationMode.RADIAL) return;
-    if (!MapAdapter?.map) return;
+    if (!MapAdapter.map) return;
 
     // Initialize last simulation time to source time
     this._smoothWaveLastSim = this._radialSourceTime || this.timestamps[0];
@@ -771,7 +763,7 @@ export const EventAnimator = {
         return;
       }
 
-      const nowPlaying = TimeSlider?.isPlaying || false;
+      const nowPlaying = TimeSlider.isPlaying || false;
 
       // Detect play start
       if (nowPlaying && !this._smoothWavePlaying) {
@@ -787,7 +779,7 @@ export const EventAnimator = {
       }
 
       // If playing, calculate smooth simulation time
-      if (this._smoothWavePlaying && TimeSlider && TIME_SYSTEM) {
+      if (this._smoothWavePlaying && TIME_SYSTEM) {
         const wallElapsed = performance.now() - this._smoothWaveStartWall;
 
         // Calculate speed: stepsPerFrame * BASE_STEP_MS per frame, at TIME_SYSTEM.MAX_FPS
@@ -824,7 +816,7 @@ export const EventAnimator = {
         // Check if animation completed
         if (smoothSimTime >= maxTime) {
           // Animation finished - pause playback
-          if (TimeSlider?.isPlaying) {
+          if (TimeSlider.isPlaying) {
             TimeSlider.pause();
           }
         }
@@ -845,7 +837,7 @@ export const EventAnimator = {
    * @private
    */
   _updateWaveRadiusSmooth(simTime) {
-    if (!MapAdapter?.map) return;
+    if (!MapAdapter.map) return;
 
     const sourceTime = this._radialSourceTime;
     if (!sourceTime) return;
@@ -998,7 +990,7 @@ export const EventAnimator = {
    * @private
    */
   _updateRadialZoom(radialState) {
-    if (!MapAdapter?.map) return;
+    if (!MapAdapter.map) return;
 
     const { source, maxDistanceKm } = radialState;
     if (!source || maxDistanceKm === undefined) return;
@@ -1513,7 +1505,7 @@ export const EventAnimator = {
    * @private
    */
   _setupEarthquakeLayers() {
-    if (!MapAdapter?.map) return;
+    if (!MapAdapter.map) return;
     const map = MapAdapter.map;
 
     // Remove existing layers first
@@ -1659,7 +1651,7 @@ export const EventAnimator = {
    * @private
    */
   _removeEarthquakeLayers() {
-    if (!MapAdapter?.map) return;
+    if (!MapAdapter.map) return;
     const map = MapAdapter.map;
 
     const layerIds = [
@@ -1890,7 +1882,7 @@ export const EventAnimator = {
    * @private
    */
   _renderEarthquakeDisplay() {
-    if (!MapAdapter?.map) return;
+    if (!MapAdapter.map) return;
     const map = MapAdapter.map;
 
     const mainshockId = this._eqMainshock?.properties?.event_id;
@@ -2124,7 +2116,7 @@ export const EventAnimator = {
    * @private
    */
   _setupTornadoLayers() {
-    if (!MapAdapter?.map) return;
+    if (!MapAdapter.map) return;
     const map = MapAdapter.map;
 
     // Remove existing layers first
@@ -2296,7 +2288,7 @@ export const EventAnimator = {
         </div>
       `;
 
-      MapAdapter?.showPopup?.([props.longitude, props.latitude], html);
+      MapAdapter.showPopup([props.longitude, props.latitude], html);
     };
 
     map.on('click', TORNADO_LAYERS.POINTS, this._tornadoClickHandler);
@@ -2338,7 +2330,7 @@ export const EventAnimator = {
    * @private
    */
   _removeTornadoLayers() {
-    if (!MapAdapter?.map) return;
+    if (!MapAdapter.map) return;
     const map = MapAdapter.map;
 
     // Remove click handler
@@ -2531,7 +2523,7 @@ export const EventAnimator = {
    * @private
    */
   _renderTornadoJourneyAtProgress(overallProgress, currentTime) {
-    if (!MapAdapter?.map) return;
+    if (!MapAdapter.map) return;
     const map = MapAdapter.map;
     const source = map.getSource(TORNADO_LAYERS.SOURCE);
     if (!source) return;

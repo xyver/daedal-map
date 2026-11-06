@@ -1,7 +1,7 @@
 import { addGenericExitButton, beginFocusedAnimationSession, createCircleFeature } from './overlay-disaster-common.js';
+import { MapAdapter } from './map-adapter.js';
 
-export function handleVolcanoImpact(controller, data, deps) {
-  const { MapAdapter } = deps;
+export function handleVolcanoImpact(controller, data) {
   const { volcanoName, latitude, longitude, feltRadius, damageRadius, VEI } = data;
   const overlaysToRestore = controller.captureFocusedOverlayIds?.(['volcanoes']) || ['volcanoes'];
   const session = beginFocusedAnimationSession(controller, overlaysToRestore, {
@@ -9,7 +9,7 @@ export function handleVolcanoImpact(controller, data, deps) {
   });
   console.log(`OverlayController: Starting volcano impact animation for ${volcanoName} (VEI ${VEI})`);
   if (!latitude || !longitude) return console.warn('OverlayController: No coordinates for volcano impact animation');
-  MapAdapter?.hidePopup?.();
+  MapAdapter.hidePopup();
   MapAdapter.popupLocked = false;
   MapAdapter.map.flyTo({ center: [longitude, latitude], zoom: 7, duration: 1500 });
   const feltSourceId = 'volcano-felt-radius';
@@ -48,11 +48,10 @@ export function handleVolcanoImpact(controller, data, deps) {
   };
   setTimeout(animate, 1600);
   controller._volcanoImpactState = { feltSourceId, damageSourceId, feltLayerId, damageLayerId, feltStrokeId, damageStrokeId, returnViewState: session.returnViewState };
-  addGenericExitButton('volcano-exit-btn', 'Exit Impact View', '#ff5722', () => exitVolcanoImpact(controller, deps));
+  addGenericExitButton('volcano-exit-btn', 'Exit Impact View', '#ff5722', () => exitVolcanoImpact(controller));
 }
 
-export function exitVolcanoImpact(controller, deps) {
-  const { MapAdapter } = deps;
+export function exitVolcanoImpact(controller) {
   if (controller._volcanoImpactState) {
     const { feltSourceId, damageSourceId, feltLayerId, damageLayerId, feltStrokeId, damageStrokeId, returnViewState } = controller._volcanoImpactState;
     [feltLayerId, damageLayerId, feltStrokeId, damageStrokeId].forEach(id => { if (MapAdapter.map.getLayer(id)) MapAdapter.map.removeLayer(id); });

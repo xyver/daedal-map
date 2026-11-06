@@ -5,13 +5,9 @@
 
 import { periodYear } from './shared/time.mjs';
 import { CONFIG } from './config.js';
+import { MapAdapter } from './map-adapter.js';
 
-// Dependencies set via setDependencies to avoid circular imports
-let MapAdapter = null;
 
-export function setDependencies(deps) {
-  MapAdapter = deps.MapAdapter;
-}
 
 // ============================================================================
 // CHOROPLETH MANAGER - Color scaling and legend for data visualization
@@ -321,7 +317,7 @@ export const ChoroplethManager = {
    * Uses efficient interpolate expression that reads directly from feature properties
    */
   update(geojson, metric) {
-    if (!MapAdapter?.map?.getLayer(CONFIG.layers.fill)) return;
+    if (!MapAdapter.map?.getLayer(CONFIG.layers.fill)) return;
 
     // Build interpolate expression that reads metric value from properties
     // This is much faster than case expressions with 200+ conditions
@@ -376,7 +372,7 @@ export const ChoroplethManager = {
     }
 
     // Update map paint property with new scale
-    if (MapAdapter?.map?.getLayer(CONFIG.layers.fill)) {
+    if (MapAdapter.map?.getLayer(CONFIG.layers.fill)) {
       const colorExpression = this.buildInterpolateExpression(metric || this.metric);
       MapAdapter.map.setPaintProperty(CONFIG.layers.fill, 'fill-color', colorExpression);
     }

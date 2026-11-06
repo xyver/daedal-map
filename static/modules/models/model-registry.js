@@ -5,9 +5,9 @@
  */
 
 // Model imports
-import { PointRadiusModel, setDependencies as setPointDeps } from './model-point-radius.js';
-import { TrackModel, setDependencies as setTrackDeps } from './model-track.js';
-import { PolygonModel, setDependencies as setPolygonDeps } from './model-polygon.js';
+import { PointRadiusModel } from './model-point-radius.js';
+import { TrackModel } from './model-track.js';
+import { PolygonModel } from './model-polygon.js';
 
 // Compatibility mapping for focused sequences and legacy payloads that do not
 // carry an overlay display contract. Normal Explore overlay rendering resolves
@@ -68,23 +68,13 @@ let _sequenceListener = null;
 
 export const ModelRegistry = {
   /**
-   * Set dependencies on all models and setup central dispatcher
+   * Install the popup action listeners and the central sequence dispatcher.
+   * Popup actions must not wait for a rendered overlay: route-focus popups in
+   * quiet watches need them before any point-radius dataset is drawn.
    */
-  setDependencies(deps) {
-    // Wire dependencies to each model
-    setPointDeps(deps);
-    setTrackDeps(deps);
-    setPolygonDeps(deps);
-
-    // Popup action listeners should not depend on an overlay already being
-    // rendered. Route-focus popups in quiet watches need these listeners even
-    // when no point-radius dataset has been drawn yet.
-    PointRadiusModel._setupPopupEventListeners?.();
-
-    // Setup central sequence dispatcher
+  init() {
+    PointRadiusModel._setupPopupEventListeners();
     this.setupSequenceDispatcher();
-
-    console.log('ModelRegistry: Dependencies set, sequence dispatcher initialized');
   },
 
   /**

@@ -14,6 +14,7 @@
 
 import { fetchMsgpack } from './utils/fetch.js';
 import { formatOpsTime } from './ops-time-display.js';
+import { MapAdapter } from './map-adapter.js';
 
 const POLL_INTERVAL_MS = 5 * 60_000;
 const POLLUTANT_LABELS = { pm25: 'PM2.5', pm10: 'PM10', o3: 'O₃', no2: 'NO₂', so2: 'SO₂', co: 'CO' };
@@ -46,7 +47,6 @@ export function createLivePointOverlay(config) {
     lastData: null,
     currentData: null,
     opsTimelineLocked: false,
-    MapAdapter: null,
     _clickBound: false,
     _popupHandler: null,
     _mouseenterHandler: null,
@@ -55,10 +55,9 @@ export function createLivePointOverlay(config) {
     _viewportRefreshTimer: null,
     _moveendHandler: null,
 
-    init(deps = {}) {
+    init() {
       if (this.initialized) return;
-      this.MapAdapter = deps.MapAdapter || this.MapAdapter;
-      const map = this.MapAdapter?.map;
+      const map = MapAdapter.map;
       if (map) {
         map.on('style.load', () => {
           if (!this.enabled || !this.lastData) return;
@@ -119,7 +118,7 @@ export function createLivePointOverlay(config) {
       if (!this.enabled) return;
       try {
         let endpoint = config.endpoint;
-        const map = this.MapAdapter?.map;
+        const map = MapAdapter.map;
         if (config.viewportQuery && map) {
           const bounds = map.getBounds();
           endpoint = `${config.endpoint}?bbox=${[bounds.getWest(), bounds.getSouth(), bounds.getEast(), bounds.getNorth()].join(',')}&zoom=${encodeURIComponent(map.getZoom().toFixed(2))}`;
@@ -151,7 +150,7 @@ export function createLivePointOverlay(config) {
     },
 
     async _render(fc) {
-      const map = this.MapAdapter?.map;
+      const map = MapAdapter.map;
       if (!map) return;
       if (!map.isStyleLoaded()) {
         map.once('load', () => this._render(fc));
@@ -327,8 +326,8 @@ export function createLivePointOverlay(config) {
         // Live points participate in the one shared popup contract. This keeps
         // a buoy click above the point/raster inspector rather than opening a
         // second independent MapLibre popup.
-        this.MapAdapter?.registerFeaturePopupClick?.();
-        this.MapAdapter?.showPopup?.([e.lngLat.lng, e.lngLat.lat], html);
+        MapAdapter.registerFeaturePopupClick();
+        MapAdapter.showPopup([e.lngLat.lng, e.lngLat.lat], html);
         if (tabs.length > 1) {
           setTimeout(() => {
             const root = document.querySelector(`[data-live-popup="${rootId}"]`);
@@ -367,9 +366,9 @@ export function createLivePointOverlay(config) {
             });
           }, 0);
         }
-        if (this.MapAdapter) {
-          this.MapAdapter.popupLocked = true;
-          this.MapAdapter.setSelectedPopupContext?.({
+        if (MapAdapter) {
+          MapAdapter.popupLocked = true;
+          MapAdapter.setSelectedPopupContext({
             kind: 'live_point',
             overlayId: config.id,
             properties: p,
@@ -401,7 +400,7 @@ export function createLivePointOverlay(config) {
     },
 
     _removeLayers() {
-      const map = this.MapAdapter?.map;
+      const map = MapAdapter.map;
       if (!map) return;
       try {
         this._unbindPopup(map);
@@ -409,9 +408,9 @@ export function createLivePointOverlay(config) {
           if (map.getLayer(id)) map.removeLayer(id);
         }
         if (map.getSource(SRC_ID)) map.removeSource(SRC_ID);
-        if (this.MapAdapter?.selectedPopupContext?.kind === 'live_point'
-          && this.MapAdapter.selectedPopupContext.overlayId === config.id) {
-          this.MapAdapter.hidePopup?.();
+        if (MapAdapter.selectedPopupContext?.kind === 'live_point'
+          && MapAdapter.selectedPopupContext.overlayId === config.id) {
+          MapAdapter.hidePopup();
         }
       } catch (e) { /* style may be mid-reload; ignore */ }
     },
@@ -540,8 +539,8 @@ export function getLivePointOverlay(overlayId) {
   return LIVE_POINT_OVERLAYS[String(overlayId || '').trim()] || null;
 }
 
-export function initLivePointOverlays(deps) {
-  for (const overlay of Object.values(LIVE_POINT_OVERLAYS)) overlay.init(deps);
+export function initLivePointOverlays() {
+  for (const overlay of Object.values(LIVE_POINT_OVERLAYS)) overlay.init();
 }
 
 export function livePointOverlayFeedId(overlayId) {
