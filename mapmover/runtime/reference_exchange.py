@@ -1054,7 +1054,6 @@ def list_reference_systems(
                     "label": system.replace("_", " ").title(),
                     "role": "reference_graph_family",
                     "identity_count": family.get("identity_count"),
-                    "shape_count": family.get("shape_count"),
                 })
         except Exception:
             pass

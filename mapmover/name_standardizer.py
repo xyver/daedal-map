@@ -22,7 +22,7 @@ import re
 import unicodedata
 from rapidfuzz import fuzz, process
 
-from .foundation_helpers import load_global_countries_frame, load_reference_json
+from .foundation_helpers import load_global_country_names, load_reference_json
 from .paths import GEOMETRY_DIR
 
 
@@ -111,12 +111,11 @@ class NameStandardizer:
             self._add_common_aliases()
 
         # Load current runtime country geometry inventory.
-        df = load_global_countries_frame()
+        df = load_global_country_names()
         if df is not None:
             for _, row in df.iterrows():
                 name = row.get('name')
-                code = row.get('loc_id') or row.get('code')
-                abbrev = row.get('abbrev')
+                code = row.get('loc_id')
 
                 if pd.notna(name):
                     name_str = str(name).strip()
@@ -128,10 +127,6 @@ class NameStandardizer:
                         # Formal geometry name and code both resolve to the code.
                         self._name_to_code[self._normalize_lookup_text(name_str)] = code_str
                         self._name_to_code[self._normalize_lookup_text(code_str)] = code_str
-                    if pd.notna(abbrev) and abbrev != name:
-                        self._aliases[self._normalize_lookup_text(abbrev)] = name
-                        if len(code_str) == 3 and code_str.isalpha():
-                            self._name_to_code.setdefault(self._normalize_lookup_text(abbrev), code_str)
 
         self._loaded = True
         print(f"[NameStandardizer] Loaded {len(self._country_names)} countries, "

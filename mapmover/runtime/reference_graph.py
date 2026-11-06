@@ -107,7 +107,7 @@ IDENTITY_COLUMNS = (
     "geometry_status", "source_system", "source_vintage", "geometry_loc_id",
     "source_loc_id", "sibling_level", "sibling_anchor_loc_id",
     "smallest_full_container_loc_id", "crosses_sibling_boundaries_at_or_above_anchor",
-    "source_area_sq_km", "assignment_method",
+    "source_area_sq_km", "assignment_method", "subtype", "source_native_subtype",
 )
 
 #: Alias columns returned to callers. resolve_alias hands whole rows to the

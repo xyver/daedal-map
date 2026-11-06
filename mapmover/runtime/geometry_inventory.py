@@ -530,14 +530,25 @@ def build_public_geometry_inventory_payload() -> dict[str, Any]:
 @lru_cache(maxsize=2)
 def _build_geometry_inventory_payload_cached(_epoch: int) -> dict[str, Any]:
     """Join catalog inventory facts onto the bounded Admin0 display shapes."""
-    from ..foundation_helpers import load_global_country_display_frame
+    from ..foundation_helpers import (
+        load_global_country_display_geometry,
+        load_global_country_display_metadata,
+    )
 
     catalog = load_geometry_catalog()
     depth_index, global_entry = build_depth_index(catalog)
 
-    frame = load_global_country_display_frame()
+    frame = load_global_country_display_metadata()
     features: list[dict[str, Any]] = []
     if frame is not None:
+        geometry_rows = load_global_country_display_geometry()
+        geometry_by_loc_id = (
+            dict(zip(geometry_rows["loc_id"], geometry_rows["geometry"]))
+            if geometry_rows is not None else {}
+        )
+        frame = frame.assign(
+            geometry=[geometry_by_loc_id.get(loc_id) for loc_id in frame["loc_id"]]
+        )
         columns = set(frame.columns)
         for row in frame.itertuples(index=False):
             geometry = getattr(row, "geometry", None)

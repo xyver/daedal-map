@@ -164,7 +164,7 @@ def build_metrics_response(
             print(f"Warning: No geometry source found for special level: {primary_level}")
 
     elif uses_global_country_geometry:
-        geometry_df = load_global_countries_func()
+        geometry_df = load_global_countries_func(all_region_codes if all_region_codes else None)
         logger.info(f"[DEBUG] load_global_countries returned: {len(geometry_df) if geometry_df is not None else None} rows")
         logger.info(f"[DEBUG] all_region_codes sample: {list(all_region_codes)[:5]}, year_data years: {list(year_data.keys())[:3] if year_data else []}")
         if all_region_codes and geometry_df is not None and "loc_id" in geometry_df.columns:

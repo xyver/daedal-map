@@ -32,7 +32,10 @@ from ..data_loading import load_source_metadata
 from ..source_time_contract import available_years_for_range, metadata_metric_year_range
 from ..aggregation_system import build_aggregation_spec, apply_temporal_aggregation
 from ..foundation_helpers import load_runtime_result_cap_helpers
-from ..foundation_helpers import load_global_country_display_frame
+from ..foundation_helpers import (
+    load_global_country_display_geometry,
+    load_global_country_display_metadata,
+)
 from ..duckdb_helpers import (
     can_query_event_source,
     count_rows,
@@ -173,6 +176,21 @@ from .order_execution_policy import (
     executor_trace_id,
 )
 _country_subdivision_slug_cache = {}
+
+
+def _load_global_country_display_rows(loc_ids=None) -> pd.DataFrame | None:
+    """Return loc_id, name, and Display geometry for the requested Admin0 rows."""
+    metadata = load_global_country_display_metadata()
+    if metadata is None:
+        return None
+    rows = metadata[["loc_id", "name"]]
+    if loc_ids is not None:
+        rows = rows[rows["loc_id"].isin(set(loc_ids))]
+    geometry = load_global_country_display_geometry(rows["loc_id"])
+    if geometry is None:
+        return None
+    return rows.merge(geometry, on="loc_id", how="left")
+
 
 def _load_catalog() -> dict:
     return load_runtime_catalog()
@@ -608,9 +626,9 @@ def execute_order(order: dict) -> dict:
                 logger=logging.getLogger(__name__),
                 filter_regions=filter_regions,
             ),
-            # This frame is serialized into response GeoJSON. Keep exact
+            # These rows are serialized into response GeoJSON. Keep exact
             # Admin0 Full geometry confined to containment/query helpers.
-            load_global_countries_func=load_global_country_display_frame,
+            load_global_countries_func=_load_global_country_display_rows,
             load_subcounty_geometry_func=load_subcounty_geometry,
             load_geometry_rows_by_loc_ids_func=load_geometry_rows_by_loc_ids,
             load_country_parquet_func=load_country_parquet,

@@ -17,8 +17,6 @@ from typing import Any
 
 import pandas as pd
 import pyarrow.parquet as pq
-from shapely import from_wkb
-from shapely.geometry import mapping
 
 from .duckdb_helpers import is_cloud_mode, parquet_columns, path_to_uri, run_df
 from .paths import COUNTRIES_DIR, COUNTRY_GEOMETRY_DIR, DATA_ROOT, GEOMETRY_DIR
@@ -86,18 +84,21 @@ _REFERENCE_JSON_CACHE: dict[str, Any] = {}
 _COUNTRY_CROSSWALK_CACHE: dict[tuple[str, str], dict | None] = {}
 _COUNTRY_JSON_ASSET_CACHE: dict[tuple[str, str, str], Any] = {}
 _GLOBAL_COUNTRIES_CACHE = None
-_GLOBAL_COUNTRY_DISPLAY_CACHE = None
+_GLOBAL_COUNTRY_NAMES_CACHE = None
+_GLOBAL_COUNTRY_DISPLAY_METADATA_CACHE = None
 _WORLD_FACTBOOK_STATIC_CACHE = None
 
 
 def clear_foundation_helper_cache() -> None:
     """Clear helper frames whose backing lane can change in local QA."""
-    global _GLOBAL_COUNTRIES_CACHE, _GLOBAL_COUNTRY_DISPLAY_CACHE, _WORLD_FACTBOOK_STATIC_CACHE
+    global _GLOBAL_COUNTRIES_CACHE, _WORLD_FACTBOOK_STATIC_CACHE
+    global _GLOBAL_COUNTRY_NAMES_CACHE, _GLOBAL_COUNTRY_DISPLAY_METADATA_CACHE
     _REFERENCE_JSON_CACHE.clear()
     _COUNTRY_CROSSWALK_CACHE.clear()
     _COUNTRY_JSON_ASSET_CACHE.clear()
     _GLOBAL_COUNTRIES_CACHE = None
-    _GLOBAL_COUNTRY_DISPLAY_CACHE = None
+    _GLOBAL_COUNTRY_NAMES_CACHE = None
+    _GLOBAL_COUNTRY_DISPLAY_METADATA_CACHE = None
     _WORLD_FACTBOOK_STATIC_CACHE = None
 
 
@@ -272,102 +273,133 @@ def load_country_json_asset(iso3: str, filename: str) -> Any:
     return None
 
 
-def load_global_countries_frame():
-    """Load the exact global country geometry used by query paths."""
-    global _GLOBAL_COUNTRIES_CACHE
-    if _GLOBAL_COUNTRIES_CACHE is not None:
-        return _GLOBAL_COUNTRIES_CACHE
-
+def _admin0_exact_source():
+    """Return (source, label) for the exact Admin0 bank on the active read lane, or (None, None)."""
     remote_path = global_admin0_exact_relative()
     full_file = global_admin0_exact_path_from_geometry_root(
         GEOMETRY_DIR, cloud_mode=is_cloud_mode(),
     )
-
-    def _normalize_full(frame: pd.DataFrame) -> pd.DataFrame:
-        if "geometry" in frame.columns or "geometry_wkb" not in frame.columns:
-            return frame
-        normalized = frame.copy()
-        normalized["geometry"] = normalized["geometry_wkb"].map(
-            lambda value: json.dumps(mapping(from_wkb(value)), separators=(",", ":"))
-            if value is not None else None
-        )
-        normalized["parent_id"] = "WORLD"
-        normalized["admin_level"] = 0
-        normalized["type"] = "admin"
-        normalized["code"] = normalized["loc_id"]
-        normalized["iso_a3"] = normalized["loc_id"]
-        normalized["has_polygon"] = normalized["geometry"].notna()
-        return normalized
-
     lane = resolve_artifact_read(full_file)
+    if lane == READ_LOCAL:
+        return full_file, str(full_file)
+    if lane == READ_REMOTE:
+        return BytesIO(read_artifact_bytes(remote_path, lane="published")), remote_path
+    return None, None
+
+
+def load_global_countries_frame():
+    """Load the exact global country geometry used by query paths.
+
+    ``geometry`` holds the raw WKB bytes of the exact polygon. Nothing is
+    converted at load: point containment decodes only the bbox-shortlisted
+    rows through the geometry spine, which accepts WKB directly.
+    """
+    global _GLOBAL_COUNTRIES_CACHE
+    if _GLOBAL_COUNTRIES_CACHE is not None:
+        return _GLOBAL_COUNTRIES_CACHE
+
     try:
-        if lane == READ_LOCAL:
-            frame = _read_all_columns(full_file)
-        elif lane == READ_REMOTE:
-            frame = _read_all_columns(BytesIO(read_artifact_bytes(remote_path, lane="published")))
-        else:
-            frame = None
-        if frame is not None:
-            _GLOBAL_COUNTRIES_CACHE = _normalize_full(frame)
-            logger.info("Loaded %d countries from %s", len(_GLOBAL_COUNTRIES_CACHE), remote_path if lane == READ_REMOTE else full_file)
+        source, label = _admin0_exact_source()
+        if source is not None:
+            frame = _read_all_columns(source)
+            if "geometry" not in frame.columns and "geometry_wkb" in frame.columns:
+                frame = frame.rename(columns={"geometry_wkb": "geometry"})
+                frame["parent_id"] = "WORLD"
+                frame["admin_level"] = 0
+                frame["type"] = "admin"
+                frame["code"] = frame["loc_id"]
+                frame["iso_a3"] = frame["loc_id"]
+                frame["has_polygon"] = frame["geometry"].notna()
+            _GLOBAL_COUNTRIES_CACHE = frame
+            logger.info("Loaded %d countries from %s", len(frame), label)
             return _GLOBAL_COUNTRIES_CACHE
     except Exception as e:
-        logger.warning("Failed to load exact Admin0 geometry at %s: %s", remote_path if lane == READ_REMOTE else full_file, e)
+        logger.warning("Failed to load exact Admin0 geometry: %s", e)
 
     logger.warning("Full Admin0 geometry is unavailable")
     return None
 
 
-def load_global_country_display_frame():
-    """Load the bounded Admin0 Display artifact used by interactive maps.
+def load_global_country_names():
+    """Load loc_id and name for every exact Admin0 row without reading geometry.
 
-    This is the single Admin0 display helper. Every runtime surface that needs
-    a country shape, name, bounding box, or metadata column reads this frame,
-    and the Geometry Catalog overlay pairs it with
-    `geometry/geometry_catalog.json` for status facts. Exact global geometry is
-    a compatibility fallback for point containment only; keeping this loader
-    separate prevents display simplification from leaking into spatial queries.
-
-    It resolves its lane through the same `resolve_artifact_read` ladder as the
-    exact bank, the country crosswalks, and the country JSON assets, so the
-    artifacts that describe one universe cannot end up on different lanes in
-    the same process.
+    The name standardizer builds its country tables from this two-column read;
+    the 147 MB exact bank's geometry column is never touched.
     """
-    global _GLOBAL_COUNTRY_DISPLAY_CACHE
-    if _GLOBAL_COUNTRY_DISPLAY_CACHE is not None:
-        return _GLOBAL_COUNTRY_DISPLAY_CACHE
+    global _GLOBAL_COUNTRY_NAMES_CACHE
+    if _GLOBAL_COUNTRY_NAMES_CACHE is not None:
+        return _GLOBAL_COUNTRY_NAMES_CACHE
+    try:
+        source, label = _admin0_exact_source()
+        if source is not None:
+            frame = pd.read_parquet(source, columns=["loc_id", "name"])
+            _GLOBAL_COUNTRY_NAMES_CACHE = frame
+            logger.info("Loaded %d country names from %s", len(frame), label)
+            return frame
+    except Exception as e:
+        logger.warning("Failed to load Admin0 names: %s", e)
+    return None
 
+
+def _admin0_display_source():
+    """Return (source, label) for the Admin0 Display bank on the active read lane, or (None, None)."""
     remote_path = global_admin0_display_relative()
     display_file = global_admin0_display_path_from_geometry_root(
         GEOMETRY_DIR, cloud_mode=is_cloud_mode(),
     )
     lane = resolve_artifact_read(display_file)
+    if lane == READ_LOCAL:
+        return display_file, str(display_file)
+    if lane == READ_REMOTE:
+        return BytesIO(read_artifact_bytes(remote_path, lane="published")), remote_path
+    return None, None
+
+
+def load_global_country_display_metadata():
+    """Load every Admin0 Display column except ``geometry``, cached.
+
+    Most Display consumers read names, ids, bboxes, or counts and never a
+    polygon. Callers that need shapes fetch only their rows through
+    ``load_global_country_display_geometry``.
+    """
+    global _GLOBAL_COUNTRY_DISPLAY_METADATA_CACHE
+    if _GLOBAL_COUNTRY_DISPLAY_METADATA_CACHE is not None:
+        return _GLOBAL_COUNTRY_DISPLAY_METADATA_CACHE
     try:
-        if lane == READ_LOCAL:
-            base = _read_all_columns(display_file)
-        elif lane == READ_REMOTE:
-            base = _read_all_columns(BytesIO(read_artifact_bytes(remote_path, lane="published")))
-        else:
-            base = None
-
-        if base is not None:
-            # The published Display artifact is self-contained. Runtime
-            # merging would hide an incomplete build and make its row
-            # universe depend on a second object-store read.
-            _GLOBAL_COUNTRY_DISPLAY_CACHE = base
+        source, label = _admin0_display_source()
+        if source is not None:
+            columns = [name for name in pq.read_schema(source).names if name != "geometry"]
+            if hasattr(source, "seek"):
+                source.seek(0)
+            _GLOBAL_COUNTRY_DISPLAY_METADATA_CACHE = pd.read_parquet(source, columns=columns)
             logger.info(
-                "Loaded %d countries from self-contained Admin0 Display bootstrap at %s",
-                len(_GLOBAL_COUNTRY_DISPLAY_CACHE),
-                remote_path if lane == READ_REMOTE else display_file,
+                "Loaded %d Admin0 Display metadata rows from %s",
+                len(_GLOBAL_COUNTRY_DISPLAY_METADATA_CACHE), label,
             )
-            return _GLOBAL_COUNTRY_DISPLAY_CACHE
+            return _GLOBAL_COUNTRY_DISPLAY_METADATA_CACHE
     except Exception as e:
-        logger.warning("Failed to load Admin0 Display bootstrap at %s: %s", remote_path if lane == READ_REMOTE else display_file, e)
-
-    # Display callers serialize this frame to clients. Failing closed prevents
-    # a missing bounded artifact from silently shipping exact query polygons.
+        logger.warning("Failed to load Admin0 Display metadata: %s", e)
     logger.warning("Admin0 Display bootstrap unavailable")
     return None
+
+
+def load_global_country_display_geometry(loc_ids=None):
+    """Return loc_id and the Display ``geometry`` GeoJSON string for chosen rows.
+
+    ``loc_ids=None`` returns every row. The geometry column is read from the
+    Display artifact on each call and is not cached.
+    """
+    try:
+        source, _label = _admin0_display_source()
+        if source is None:
+            return None
+        filters = None
+        if loc_ids is not None:
+            filters = [("loc_id", "in", sorted({str(item) for item in loc_ids}))]
+        return pd.read_parquet(source, columns=["loc_id", "geometry"], filters=filters)
+    except Exception as e:
+        logger.warning("Failed to load Admin0 Display geometry: %s", e)
+        return None
 
 
 #: The only factbook fields read repo-wide (geometry_handlers location info).
@@ -377,8 +409,8 @@ _FACTBOOK_COLUMNS = ("loc_id", "capital_name", "area_total_sq_km", "coastline_km
 def _read_all_columns(source) -> pd.DataFrame:
     """Read a parquet source naming every schema column explicitly.
 
-    The Admin0 frames are shared caches whose consumers read disjoint column
-    subsets, so the whole schema is named until the geometry split lands.
+    The remaining whole-frame Admin0 caches serve consumers that need every
+    column, so the whole schema is named explicitly.
     """
     if hasattr(source, "seek"):
         source.seek(0)

@@ -32,6 +32,13 @@ admin_4_loc_id, admin_5_loc_id, admin_6_loc_id,
 bbox_min_lon, bbox_min_lat, bbox_max_lon, bbox_max_lat
 """
 META_COLUMN_NAMES = [part.strip() for part in META_COLUMNS.replace("\n", " ").split(",")]
+# The shallow identity cache serves only loc_id and admin_level lookups.
+IDENTITY_CACHE_COLUMNS = "loc_id, admin_level"
+# Descendant pages feed _row_summary, which reads identity, parent, and bbox only.
+DESCENDANT_PAGE_COLUMNS = (
+    "loc_id, parent_id, admin_level, name, "
+    "bbox_min_lon, bbox_min_lat, bbox_max_lon, bbox_max_lat"
+)
 ROUTE_INDEX_NAME = "loc_id_routes.parquet"
 _SHALLOW_IDENTITY_CACHE: dict[tuple[str, int], pd.DataFrame] = {}
 _SHALLOW_IDENTITY_CACHE_LOCK = threading.Lock()
@@ -104,7 +111,7 @@ def prewarm_shallow_identity_index(iso3: str, maximum_level: int = 2) -> int:
     connection = _connection()
     try:
         frame = connection.execute(
-            f"SELECT {META_COLUMNS} FROM read_parquet(?) "
+            f"SELECT {IDENTITY_CACHE_COLUMNS} FROM read_parquet(?) "
             "WHERE admin_level <= ? ORDER BY admin_level, loc_id",
             [path_to_uri(layout_root(country) / "admin_0_3.parquet"), level],
         ).fetchdf()
@@ -340,6 +347,11 @@ def _row_dict(row: tuple) -> dict[str, Any]:
     return dict(zip(META_COLUMN_NAMES, row))
 
 
+def _row_without_geometry(row) -> dict[str, Any]:
+    """Return a matched row as metadata only; WKB is needed to match, not to return."""
+    return row.drop(labels="geometry").to_dict()
+
+
 def _geometry_review(rows_by_level: dict[int, list[str]]) -> dict[str, Any] | None:
     """Flag distinct same-level Admin spine polygons covering one point."""
     conflicts = [
@@ -449,7 +461,6 @@ def resolve_point(
                 for item in ordered
             ],
             "matched": _row_dict(final[0]),
-            "geometry_wkb": final[1],
             "shallow_candidate_count": len(shallow_candidates),
             "deep_candidate_count": len(deep) if deep else 0,
             "query_layout": True,
@@ -501,7 +512,7 @@ def resolve_points(
                 level_matches = index.match_points(point_items) if index is not None else [None] * len(point_items)
                 for position, match in enumerate(level_matches):
                     if match is not None:
-                        row = match.row.to_dict()
+                        row = _row_without_geometry(match.row)
                         if len(match.candidate_loc_ids) > 1:
                             row["__covering_loc_ids"] = list(match.candidate_loc_ids)
                         matches[position][level] = row
@@ -564,7 +575,7 @@ def resolve_points(
                     for owned_position, match in enumerate(level_matches):
                         if match is not None:
                             original_position = owned[owned_position][0]
-                            row = match.row.to_dict()
+                            row = _row_without_geometry(match.row)
                             if len(match.candidate_loc_ids) > 1:
                                 row["__covering_loc_ids"] = list(match.candidate_loc_ids)
                             matches[original_position][level] = row
@@ -891,7 +902,7 @@ def query_descendant_scope(
             page_clause += " OFFSET ?"
             page_parameters.append(page_offset)
         frame = connection.execute(
-            f"SELECT {META_COLUMNS}, count(*) OVER () AS __total_count "
+            f"SELECT {DESCENDANT_PAGE_COLUMNS}, count(*) OVER () AS __total_count "
             f"FROM read_parquet(?) WHERE {where_clause} ORDER BY loc_id{page_clause}",
             page_parameters,
         ).fetchdf()

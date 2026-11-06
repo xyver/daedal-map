@@ -33,10 +33,11 @@ except ImportError:
         return json.loads(s)
 
 from .paths import COUNTRY_GEOMETRY_DIR, GEOMETRY_DIR, DATA_ROOT
-from .duckdb_helpers import is_cloud_mode, parquet_columns, select_rows
+from .duckdb_helpers import is_cloud_mode, parquet_columns, path_to_uri, quote_ident, run_df, select_rows
 from .foundation_helpers import (
     load_country_crosswalk,
-    load_global_country_display_frame,
+    load_global_country_display_geometry,
+    load_global_country_display_metadata,
     load_global_countries_frame,
     load_reference_json,
     load_world_factbook_static_frame,
@@ -77,7 +78,10 @@ from .runtime.global_admin0_query import (
     resolve_global_admin0_query_points,
 )
 from .runtime.marine_geometry import load_marine_geometry
-from .runtime.reference_geometry_bank import load_reference_graph_geometry
+from .runtime.reference_geometry_bank import (
+    load_reference_graph_geometry,
+    load_reference_graph_metadata,
+)
 from .runtime.read_posture import prefer_local_geometry_reads
 
 logger = logging.getLogger("mapmover")
@@ -159,12 +163,6 @@ POINT_STACK_COLUMNS = list(dict.fromkeys([
     "identity_only",
 ]))
 
-# get_location_info reads the metadata row and falls back to ``geometry`` for
-# has_polygon when the bank does not declare it.
-LOCATION_INFO_COLUMNS = [*GEOMETRY_METADATA_COLUMNS, "geometry"]
-
-# calculate_coverage_from_parquet counts non-empty geometry per admin level.
-COVERAGE_COLUMNS = ["admin_level", "geometry"]
 
 # get_regions_in_bbox shortlists admin_1 rows by bbox, else centroid.
 REGION_SHORTLIST_COLUMNS = [
@@ -756,8 +754,13 @@ def _geometry_family_for_loc_id(loc_id: str) -> str | None:
 _UNSET_GEOMETRY_COLUMNS = object()
 
 
-def _load_marine_or_reference_geometry(loc_ids: list[str], columns=_UNSET_GEOMETRY_COLUMNS) -> pd.DataFrame:
+def _load_marine_or_reference_geometry(
+    loc_ids: list[str], columns=_UNSET_GEOMETRY_COLUMNS, *, metadata_only: bool = False,
+) -> pd.DataFrame:
     """Load established marine banks, then graph-owned banks for unresolved ids.
+
+    ``metadata_only`` reads the reference-graph rows without shapes; the caller
+    must then pass explicit non-geometry ``columns``.
 
     ``FILE_SCHEMA`` means the whole bank row; both banks then use their own
     default projections (marine default list / normalized reference schema).
@@ -772,7 +775,8 @@ def _load_marine_or_reference_geometry(loc_ids: list[str], columns=_UNSET_GEOMET
     found = set(marine["loc_id"].astype(str)) if marine is not None and not marine.empty and "loc_id" in marine else set()
     missing = [loc_id for loc_id in loc_ids if loc_id not in found]
     reference_columns = None if columns is _UNSET_GEOMETRY_COLUMNS else columns
-    reference = load_reference_graph_geometry(missing, columns=reference_columns) if missing else pd.DataFrame()
+    reference_loader = load_reference_graph_metadata if metadata_only else load_reference_graph_geometry
+    reference = reference_loader(missing, columns=reference_columns) if missing else pd.DataFrame()
     return _concat_geometry_frames([marine, reference], loc_ids)
 
 
@@ -1173,7 +1177,7 @@ def load_country_bounds():
 
     _country_bounds_cache = {}
 
-    df = load_global_country_display_frame()
+    df = load_global_country_display_metadata()
     if df is None or df.empty:
         logger.warning("Country bounds unavailable: Admin0 Display bank not loaded")
         return _country_bounds_cache
@@ -1237,7 +1241,7 @@ def get_geometry_index(parent_loc_id: str | None = None, admin_level: int | None
     else:
         target_level = admin_level if admin_level is not None else 0
         if target_level == 0:
-            df = load_global_country_display_frame()
+            df = load_global_country_display_metadata()
         elif bbox is not None:
             countries = get_countries_in_bbox(*bbox)
             frames = []
@@ -1309,7 +1313,6 @@ def get_countries_in_bbox(min_lon: float, min_lat: float, max_lon: float, max_la
     """
     bounds = load_country_bounds()
     result = []
-    broad_country_rows = None
     viewport_polygon = None
 
     for iso3, (c_min_lon, c_min_lat, c_max_lon, c_max_lat) in bounds.items():
@@ -1328,11 +1331,10 @@ def get_countries_in_bbox(min_lon: float, min_lat: float, max_lon: float, max_la
                 try:
                     from shapely.geometry import box, shape
 
-                    if broad_country_rows is None:
-                        broad_country_rows = load_global_country_display_frame()
+                    if viewport_polygon is None:
                         viewport_polygon = box(min_lon, min_lat, max_lon, max_lat)
-                    row = broad_country_rows[broad_country_rows["loc_id"] == iso3]
-                    if not row.empty:
+                    row = load_global_country_display_geometry([iso3])
+                    if row is not None and not row.empty:
                         raw_geometry = row.iloc[0].get("geometry")
                         geometry = shape(json.loads(raw_geometry) if isinstance(raw_geometry, str) else raw_geometry)
                         if not geometry.intersects(viewport_polygon):
@@ -2326,9 +2328,18 @@ def calculate_coverage_from_parquet(iso3: str, from_level: int = 1):
     Returns:
         dict with level_counts, geometry_counts, coverage, actual_depth, drillable_depth
     """
-    # Only admin_level and the geometry-present count are needed per level.
-    df = load_country_parquet(iso3, columns=COVERAGE_COLUMNS)
-    if df is None or len(df) == 0:
+    # Row and non-null geometry counts per level, aggregated in SQL so no WKB
+    # reaches Python.
+    source = _location_info_source(iso3)
+    counts = None
+    if source is not None:
+        counts = run_df(
+            'SELECT "admin_level" AS level, count(*) AS row_count, '
+            'count("geometry") AS geometry_count FROM read_parquet(?) '
+            'WHERE "admin_level" >= ? GROUP BY "admin_level" ORDER BY "admin_level"',
+            [path_to_uri(source), int(from_level)],
+        )
+    if counts is None or len(counts) == 0:
         return {
             "level_counts": {},
             "geometry_counts": {},
@@ -2337,19 +2348,13 @@ def calculate_coverage_from_parquet(iso3: str, from_level: int = 1):
             "drillable_depth": 0
         }
 
-    # Calculate stats from actual data
     level_counts = {}
     geometry_counts = {}
-
-    for level in df['admin_level'].unique():
-        level = int(level)
-        if level < from_level:
-            continue
-        level_df = df[df['admin_level'] == level]
-        level_counts[str(level)] = len(level_df)
-        # Count rows with actual geometry (not null/empty)
-        has_geom = level_df['geometry'].notna() & (level_df['geometry'] != '')
-        geometry_counts[str(level)] = int(has_geom.sum())
+    for level, row_count, geometry_count in zip(
+        counts["level"], counts["row_count"], counts["geometry_count"]
+    ):
+        level_counts[str(int(level))] = int(row_count)
+        geometry_counts[str(int(level))] = int(geometry_count)
 
     # Calculate coverage
     total = sum(level_counts.values())
@@ -2460,7 +2465,7 @@ def get_countries_geometry(debug: bool = False):
 
     If debug=True, calculates coverage info on-the-fly from parquet files.
     """
-    df = load_global_country_display_frame()
+    df = load_global_country_display_metadata()
 
     if df is None or df.empty:
         from . import offline_admin0
@@ -2477,7 +2482,10 @@ def get_countries_geometry(debug: bool = False):
         }
 
     # Convert to GeoJSON (polygons only)
-    geojson = df_to_geojson(df, polygon_only=True)
+    geometry_rows = load_global_country_display_geometry()
+    if geometry_rows is None:
+        geometry_rows = pd.DataFrame(columns=["loc_id", "geometry"])
+    geojson = df_to_geojson(df.merge(geometry_rows, on="loc_id", how="left"), polygon_only=True)
 
     # If debug mode, calculate coverage info on-the-fly from parquet
     if debug:
@@ -2691,8 +2699,48 @@ def _location_row_has_polygon(row) -> bool:
     declared = _geometry_metadata_value(row, "has_polygon")
     if declared is not None:
         return bool(declared)
-    geometry = _geometry_metadata_value(row, "geometry")
-    return geometry is not None and str(geometry).strip() not in {"", "null", "None"}
+    # Banks that do not declare has_polygon get a SQL presence flag instead of
+    # their WKB (see _read_location_info_row).
+    return bool(_geometry_metadata_value(row, "__has_geometry"))
+
+
+def _location_info_source(iso3: str):
+    """Return the country bank file get_location_info/coverage read, or None."""
+    parquet_file = resolve_country_geometry_source(iso3)["parquet_file"]
+    if parquet_file is None or not parquet_columns(parquet_file):
+        return None
+    return parquet_file
+
+
+def _read_location_info_row(source, loc_id: str):
+    """Read one bank row as metadata only, never its WKB.
+
+    When the bank does not declare ``has_polygon``, polygon presence is derived
+    with a ``geometry IS NOT NULL`` check in SQL.
+    """
+    available = parquet_columns(source)
+    selected = [quote_ident(name) for name in GEOMETRY_METADATA_COLUMNS if name in available]
+    if "has_polygon" not in available and "geometry" in available:
+        selected.append('("geometry" IS NOT NULL) AS "__has_geometry"')
+    frame = run_df(
+        f"SELECT {', '.join(selected)} FROM read_parquet(?) WHERE \"loc_id\" = ?",
+        [path_to_uri(source), loc_id],
+    )
+    return frame.iloc[0] if len(frame) else None
+
+
+def _country_bank_stats(source, loc_id: str) -> dict:
+    """Row count, deepest level, and direct-child count of a country bank."""
+    frame = run_df(
+        'SELECT count(*) AS row_count, max("admin_level") AS max_level, '
+        'count(*) FILTER (WHERE "parent_id" = ?) AS child_count FROM read_parquet(?)',
+        [loc_id, path_to_uri(source)],
+    )
+    return {
+        "row_count": int(frame["row_count"].iloc[0]),
+        "max_level": int(frame["max_level"].iloc[0]) if frame["row_count"].iloc[0] else 0,
+        "child_count": int(frame["child_count"].iloc[0]),
+    }
 
 
 def _reference_graph_location_info(loc_id: str) -> dict | None:
@@ -2720,9 +2768,9 @@ def _reference_graph_info_from_identity(row: dict, source: dict | None = None) -
         "family": row.get("geography_family") or row.get("family"),
         "iso3": loc_id.split("-", 1)[0],
         "has_polygon": bool(row.get("has_shape")),
-        "valid_from": row.get("valid_from"),
-        "valid_to": row.get("valid_to"),
-        "source_vintage": row.get("source_vintage"),
+        "valid_from": _iso_if_datetime(row.get("valid_from")),
+        "valid_to": _iso_if_datetime(row.get("valid_to")),
+        "source_vintage": _iso_if_datetime(row.get("source_vintage")),
         "source_id": row.get("native_id"),
         "source_system": row.get("source_system"),
         "geometry_source": row.get("geometry_bank"),
@@ -2804,7 +2852,7 @@ def get_location_info(loc_id: str, *, include_memberships: bool = True):
 
     # Country metadata is available in the bounded Display bootstrap.
     if len(parts) == 1:
-        df = load_global_country_display_frame()
+        df = load_global_country_display_metadata()
         if df is not None:
             location = df[df["loc_id"] == loc_id]
             if len(location) > 0:
@@ -2813,21 +2861,24 @@ def get_location_info(loc_id: str, *, include_memberships: bool = True):
                 result["admin_level"] = 0
 
                 # Get children info from country parquet
-                country_df = load_country_parquet(iso3, columns=LOCATION_INFO_COLUMNS)
-                if country_df is not None and len(country_df) > 0:
-                    country_row = country_df[country_df["loc_id"] == loc_id]
-                    if len(country_row) > 0:
-                        cr = country_row.iloc[0]
+                country_source = _location_info_source(iso3)
+                country_stats = (
+                    _country_bank_stats(country_source, loc_id)
+                    if country_source is not None
+                    else None
+                )
+                if country_stats is not None and country_stats["row_count"] > 0:
+                    cr = _read_location_info_row(country_source, loc_id)
+                    if cr is not None:
                         result["children_count"] = int(cr.get("children_count", 0)) if pd.notna(cr.get("children_count")) else 0
                         result["children_by_level"] = cr.get("children_by_level", "{}")
                         result["descendants_count"] = int(cr.get("descendants_count", 0)) if pd.notna(cr.get("descendants_count")) else 0
                         result["descendants_by_level"] = cr.get("descendants_by_level", "{}")
                     else:
                         # Calculate from parquet if not in parquet (country-only entry)
-                        children = country_df[country_df["parent_id"] == loc_id]
-                        result["children_count"] = len(children)
-                        result["descendants_count"] = len(country_df) - 1  # Exclude country itself
-                    result["max_depth"] = int(country_df['admin_level'].max())
+                        result["children_count"] = country_stats["child_count"]
+                        result["descendants_count"] = country_stats["row_count"] - 1  # Exclude country itself
+                    result["max_depth"] = country_stats["max_level"]
                     result["has_children"] = result.get("children_count", 0) > 0 or result["max_depth"] > 0
                 else:
                     result["children_count"] = 0
@@ -2866,8 +2917,8 @@ def get_location_info(loc_id: str, *, include_memberships: bool = True):
                 return _append_location_version_metadata(result, row)
 
     # For sub-national, check country parquet
-    df = load_country_parquet(iso3, columns=LOCATION_INFO_COLUMNS)
-    if df is None:
+    source = _location_info_source(iso3)
+    if source is None:
         metadata = _get_selection_metadata_for_loc_id(loc_id)
         if metadata:
             return _build_metadata_based_location_info(
@@ -2880,8 +2931,8 @@ def get_location_info(loc_id: str, *, include_memberships: bool = True):
             return graph_info
         return {"error": f"No data for {iso3}"}
 
-    location = df[df["loc_id"] == loc_id]
-    if len(location) == 0:
+    row = _read_location_info_row(source, loc_id)
+    if row is None:
         metadata = _get_selection_metadata_for_loc_id(loc_id)
         if metadata:
             return _build_metadata_based_location_info(
@@ -2894,7 +2945,6 @@ def get_location_info(loc_id: str, *, include_memberships: bool = True):
             return graph_info
         return {"error": f"Location not found: {loc_id}"}
 
-    row = location.iloc[0]
     result["name"] = row.get("name")
     result["admin_level"] = int(row.get("admin_level", 0))
     result["parent_id"] = row.get("parent_id")
@@ -2902,7 +2952,7 @@ def get_location_info(loc_id: str, *, include_memberships: bool = True):
     # Get parent name for "Part of" display
     parent_id = row.get("parent_id")
     if parent_id:
-        parent_names = _get_parent_hierarchy(df, parent_id, iso3)
+        parent_names = _get_parent_hierarchy(source, parent_id, iso3)
         result["memberships"] = [f"Part of: {', '.join(parent_names)}"] if parent_names else []
     else:
         result["memberships"] = []
@@ -3372,7 +3422,7 @@ def _get_level_names(iso3: str) -> dict:
         return DEFAULT_LEVEL_NAMES
 
 
-def _get_parent_hierarchy(df, parent_id: str, iso3: str) -> list:
+def _get_parent_hierarchy(source, parent_id: str, iso3: str) -> list:
     """
     Get list of parent names from immediate parent up to country.
     Returns list like ["California", "United States of America"].
@@ -3389,7 +3439,7 @@ def _get_parent_hierarchy(df, parent_id: str, iso3: str) -> list:
         # Names come from the Display bank. This needs one string, and the
         # exact bank would cost a 400 MB+ read to supply it.
         if current_id == iso3:
-            global_df = load_global_country_display_frame()
+            global_df = load_global_country_display_metadata()
             if global_df is not None:
                 country_row = global_df[global_df["loc_id"] == iso3]
                 if len(country_row) > 0:
@@ -3399,7 +3449,10 @@ def _get_parent_hierarchy(df, parent_id: str, iso3: str) -> list:
             break
 
         # Find in country parquet
-        parent_row = df[df["loc_id"] == current_id]
+        parent_row = select_rows(
+            source, columns=["loc_id", "name", "parent_id"],
+            exact_filters={"loc_id": current_id},
+        )
         if len(parent_row) == 0:
             break
 
@@ -3547,7 +3600,7 @@ def get_viewport_geometry(admin_level: int, bbox: tuple, debug: bool = False):
 
     # Level 0 is an interactive map payload, so use Display geometry.
     if admin_level == 0:
-        df = load_global_country_display_frame()
+        df = load_global_country_display_metadata()
         if df is None:
             return {"type": "FeatureCollection", "features": []}
 
@@ -3561,7 +3614,10 @@ def get_viewport_geometry(admin_level: int, bbox: tuple, debug: bool = False):
             )
             df = df[mask]
 
-        geojson = df_to_geojson(df, polygon_only=True)
+        geometry_rows = load_global_country_display_geometry(df["loc_id"])
+        if geometry_rows is None:
+            geometry_rows = pd.DataFrame(columns=["loc_id", "geometry"])
+        geojson = df_to_geojson(df.merge(geometry_rows, on="loc_id", how="left"), polygon_only=True)
 
         # Add coverage info for debug mode (calculate on-the-fly from parquet)
         if debug:
@@ -3716,7 +3772,7 @@ def prewarm_geometry() -> None:
 
     t0 = _time.monotonic()
     try:
-        df = load_global_country_display_frame()
+        df = load_global_country_display_metadata()
         elapsed = _time.monotonic() - t0
         if df is not None and not df.empty:
             logger.info("prewarm geometry Admin0 Display: %d rows in %.1fs", len(df), elapsed)
@@ -3929,9 +3985,13 @@ def get_display_geometries(loc_ids: list):
     found: set[str] = set()
     country_ids = [value for value in requested_ids if "-" not in value]
     if country_ids:
-        frame = load_global_country_display_frame()
+        frame = load_global_country_display_metadata()
         if frame is not None and not frame.empty:
             rows = frame[frame["loc_id"].isin(country_ids)]
+            geometry_rows = load_global_country_display_geometry(rows["loc_id"])
+            if geometry_rows is None:
+                geometry_rows = pd.DataFrame(columns=["loc_id", "geometry"])
+            rows = rows.merge(geometry_rows, on="loc_id", how="left")
             features.extend(df_to_geojson(rows, polygon_only=True).get("features", []))
             found.update(rows["loc_id"].astype(str))
         else:
@@ -3972,6 +4032,13 @@ def get_display_geometries(loc_ids: list):
     return {"type": "FeatureCollection", "features": features}
 
 
+def _iso_if_datetime(value):
+    """Return an ISO string for date-like values so payloads serialize."""
+    if isinstance(value, date):
+        return value.isoformat()
+    return value
+
+
 def _geometry_metadata_value(row, *keys):
     for key in keys:
         value = row.get(key)
@@ -3983,7 +4050,7 @@ def _geometry_metadata_value(row, *keys):
         except (TypeError, ValueError):
             pass
         if str(value).strip():
-            return value
+            return _iso_if_datetime(value)
     return None
 
 
@@ -4130,11 +4197,8 @@ def get_selection_geometry_metadata(loc_ids: list) -> list[dict]:
         loc_id for loc_id in requested_ids
         if loc_id not in query_layout_ids and loc_id not in direct_family_ids
     ]
-    # MCP_UPGRADE_REMOVE: this metadata projection still decodes exact graph
-    # shapes inside load_reference_graph_geometry. Replace with a pinned
-    # identity/shape-index metadata route before calling it shape-free.
     reference_df = (
-        load_reference_graph_geometry(graph_requests, columns=GEOMETRY_METADATA_COLUMNS)
+        load_reference_graph_metadata(graph_requests, columns=GEOMETRY_METADATA_COLUMNS)
         if graph_requests else
         pd.DataFrame(columns=GEOMETRY_METADATA_COLUMNS)
     )
@@ -4156,7 +4220,9 @@ def get_selection_geometry_metadata(loc_ids: list) -> list[dict]:
     remaining_ids = [loc_id for loc_id in requested_ids if loc_id not in claimed_ids]
 
     if marine_ids:
-        marine_df = _load_marine_or_reference_geometry(marine_ids, columns=GEOMETRY_METADATA_COLUMNS)
+        marine_df = _load_marine_or_reference_geometry(
+            marine_ids, columns=GEOMETRY_METADATA_COLUMNS, metadata_only=True,
+        )
         if marine_df is not None and not marine_df.empty:
             for _, row in marine_df.iterrows():
                 item = _geometry_metadata_row(row)
@@ -4190,7 +4256,7 @@ def get_selection_geometry_metadata(loc_ids: list) -> list[dict]:
             # Metadata only; the Display bank carries every column this row
             # builder reads and covers the territories the exact bank folds
             # into their parent country.
-            global_df = load_global_country_display_frame()
+            global_df = load_global_country_display_metadata()
             if global_df is not None and not global_df.empty:
                 country_rows = global_df[global_df["loc_id"].isin(country_level_ids)]
                 for _, row in country_rows.iterrows():

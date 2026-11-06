@@ -459,6 +459,8 @@ async def resolve_point_endpoint(req: Request):
         if result.get("error"):
             return msgpack_response(result, status_code=404)
         return msgpack_response(result)
+    except ValueError as e:
+        return msgpack_error(str(e), 400)
     except Exception as e:
         logger.error(f"Error in /geometry/resolve-point: {e}")
         return msgpack_error(str(e), 500)

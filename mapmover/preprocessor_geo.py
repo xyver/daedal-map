@@ -6,7 +6,7 @@ import re
 from pathlib import Path
 from typing import Callable, Optional
 
-from .foundation_helpers import load_global_country_display_frame
+from .foundation_helpers import load_global_country_display_metadata
 _PARQUET_NAMES_CACHE = {}
 _PARQUET_SORTED_NAMES_CACHE = {}
 
@@ -22,7 +22,7 @@ def get_countries_in_viewport(bounds: dict, *, geometry_dir: Path, logger) -> li
     """
     if not bounds:
         return []
-    df = load_global_country_display_frame()
+    df = load_global_country_display_metadata()
     if df is None or df.empty:
         return []
     try:
