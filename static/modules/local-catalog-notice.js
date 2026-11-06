@@ -1,5 +1,7 @@
 /** First-open guidance and review of source folders placed in local DATA_ROOT. */
 
+import { fetchMsgpack, postMsgpack } from './utils/fetch.js';
+
 let checking = false;
 let localUnavailable = false;
 
@@ -10,13 +12,9 @@ async function checkLocalCatalog() {
   checking = true;
   let payload;
   try {
-    const response = await fetch('/api/local-wrapper/catalog/discovered', { credentials: 'same-origin' });
-    if (!response.ok) {
-      if (response.status === 403 || response.status === 404) localUnavailable = true;
-      return;
-    }
-    payload = await response.json();
-  } catch (_) {
+    payload = await fetchMsgpack('/api/local-wrapper/catalog/discovered', { credentials: 'same-origin', silent: true });
+  } catch (error) {
+    if (error.status === 403 || error.status === 404) localUnavailable = true;
     return;
   } finally {
     checking = false;
@@ -99,25 +97,24 @@ async function checkLocalCatalog() {
     status.textContent = 'Adding local data...';
     try {
       for (const archive of archives) {
-        const response = await fetch('/api/local-wrapper/catalog/add-archive', {
-          method: 'POST', credentials: 'same-origin',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ path: archive.path }),
-        });
-        const result = await response.json();
-        if (!response.ok || result.ok === false) throw new Error(result.error || `Could not add ${archive.filename}`);
+        try {
+          await postMsgpack('/api/local-wrapper/catalog/add-archive', { path: archive.path }, { credentials: 'same-origin' });
+        } catch (error) {
+          throw new Error(error.data?.error || `Could not add ${archive.filename}`);
+        }
       }
-      const refreshed = await fetch('/api/local-wrapper/catalog/discovered', { credentials: 'same-origin' });
-      if (!refreshed.ok) throw new Error('Could not refresh local data discovery.');
-      const remaining = (await refreshed.json()).sources || [];
+      let remaining;
+      try {
+        remaining = (await fetchMsgpack('/api/local-wrapper/catalog/discovered', { credentials: 'same-origin' })).sources || [];
+      } catch (_) {
+        throw new Error('Could not refresh local data discovery.');
+      }
       for (const packId of [...new Set(remaining.map(source => source.pack_id))]) {
-        const response = await fetch('/api/local-wrapper/catalog/add', {
-          method: 'POST', credentials: 'same-origin',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ pack_id: packId }),
-        });
-        const result = await response.json();
-        if (!response.ok || result.ok === false) throw new Error(result.error || `Could not add ${packId}`);
+        try {
+          await postMsgpack('/api/local-wrapper/catalog/add', { pack_id: packId }, { credentials: 'same-origin' });
+        } catch (error) {
+          throw new Error(error.data?.error || `Could not add ${packId}`);
+        }
       }
       window.location.reload();
     } catch (error) {

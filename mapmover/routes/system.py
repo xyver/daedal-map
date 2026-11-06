@@ -72,6 +72,13 @@ def clear_release_marker_cache() -> None:
     _release_marker_cache_time = 0.0
 
 
+def _admin_error_response(req: Request, message: str, status_code: int) -> Response:
+    """Admin error in the caller's format: JSON for Accept: application/json, else MessagePack."""
+    if "application/json" in (req.headers.get("accept", "") or "").lower():
+        return JSONResponse({"error": message}, status_code=status_code)
+    return msgpack_error(message, status_code)
+
+
 def _admin_catalog_refresh_forbidden_response(req: Request) -> Response | None:
     # Trusted service-to-service path: the private dashboard/control plane calls
     # this with the shared internal token (the same trust boundary that already
@@ -90,7 +97,7 @@ def _admin_catalog_refresh_forbidden_response(req: Request) -> Response | None:
             "Denied admin runtime action: anonymous caller ip=%s",
             get_client_ip(req),
         )
-        return msgpack_error("Unauthorized", 401)
+        return _admin_error_response(req, "Unauthorized", 401)
 
     context = load_account_context(str(auth_user.get("id") or ""))
     if context is None:
@@ -98,7 +105,7 @@ def _admin_catalog_refresh_forbidden_response(req: Request) -> Response | None:
             "Denied admin runtime action: entitlement lookup unavailable user_id=%s",
             auth_user.get("id"),
         )
-        return msgpack_error("Forbidden", 403)
+        return _admin_error_response(req, "Forbidden", 403)
     if context.get("plan_id") != "master" and not context.get("is_admin"):
         logger.warning(
             "Denied admin runtime action: insufficient privileges user_id=%s plan_id=%s is_admin=%s",
@@ -106,7 +113,7 @@ def _admin_catalog_refresh_forbidden_response(req: Request) -> Response | None:
             context.get("plan_id"),
             context.get("is_admin"),
         )
-        return msgpack_error("Forbidden", 403)
+        return _admin_error_response(req, "Forbidden", 403)
     return None
 
 
@@ -1896,21 +1903,14 @@ async def get_catalog_packs_list(req: Request):
     """
     Return the human/app pack catalog: all published app-visible packs.
     No auth required - pack_id assignment is the publish gate for this surface.
-    Supports ?format=json for the .com packs browsing page and app-side catalog use.
     """
-    from fastapi.responses import JSONResponse
-
     packs = _build_public_pack_list()
 
     payload = {"packs": packs, "total": len(packs)}
     etag = '"' + hashlib.sha256(json.dumps(payload, sort_keys=True, separators=(",", ":")).encode("utf-8")).hexdigest() + '"'
     if str(req.headers.get("if-none-match") or "").strip() == etag:
         return Response(status_code=304, headers={"ETag": etag})
-    fmt = req.query_params.get("format", "")
-    if fmt == "json":
-        response = JSONResponse(payload)
-    else:
-        response = msgpack_response(payload)
+    response = msgpack_response(payload)
     response.headers["ETag"] = etag
     return response
 
@@ -1921,17 +1921,11 @@ async def get_catalog_pack(pack_id: str, req: Request):
     Return full metadata for one human/app pack profile by pack_id.
     Merges all app-visible sources sharing that pack_id into one pack profile.
     Published packs are publicly readable without auth.
-    Supports ?format=json for the .com public pack profile pages.
     """
-    from fastapi.responses import JSONResponse
-
     pack = _build_public_pack_detail(pack_id)
     if not pack:
         return msgpack_error("Pack not found", 404)
 
-    fmt = req.query_params.get("format", "")
-    if fmt == "json":
-        return JSONResponse({"pack": pack})
     return msgpack_response({"pack": pack})
 
 
@@ -2300,13 +2294,13 @@ async def get_local_catalog_discovered(req: Request):
     from mapmover.pack_state import load_pack_state
     from mapmover.paths import RUNTIME_MODE
     if RUNTIME_MODE != "local":
-        return JSONResponse({"ok": False, "error": "Local catalog discovery is unavailable in hosted mode"}, status_code=403)
+        return msgpack_response({"ok": False, "error": "Local catalog discovery is unavailable in hosted mode"}, 403)
     ensure_empty_catalog()
     from mapmover.paths import CATALOG_PATH
     catalog = json.loads(CATALOG_PATH.read_text(encoding="utf-8"))
     state = load_pack_state()
     first_open = not catalog.get("sources") and not state.get("installed_packs")
-    return JSONResponse({"ok": True, "sources": scan_unindexed_sources(), "archives": scan_local_archives(),
+    return msgpack_response({"ok": True, "sources": scan_unindexed_sources(), "archives": scan_local_archives(),
                          "first_open": first_open,
                          "source_mode": os.getenv("DAEDALMAP_LOCAL_SOURCE_MODE", "") == "1"})
 
@@ -2322,19 +2316,19 @@ async def add_local_catalog_discovered(req: Request):
     from mapmover.pack_state import get_installed_pack_ids, load_pack_state
     from mapmover.paths import CATALOG_PATH, RUNTIME_MODE
     if RUNTIME_MODE != "local":
-        return JSONResponse({"ok": False, "error": "Local catalog import is unavailable in hosted mode"}, status_code=403)
+        return msgpack_response({"ok": False, "error": "Local catalog import is unavailable in hosted mode"}, 403)
     try:
         body = await decode_request_body(req)
         pack_id = str(body.get("pack_id") or "").strip()
         if not pack_id:
-            return JSONResponse({"ok": False, "error": "pack_id is required"}, status_code=400)
+            return msgpack_response({"ok": False, "error": "pack_id is required"}, 400)
         fragment = catalog_fragment_for_candidates(pack_id, scan_unindexed_sources())
         replacing = pack_id in get_installed_pack_ids(load_pack_state())
         if replacing:
             current = json.loads(CATALOG_PATH.read_text(encoding="utf-8"))
             existing = [source for source in current.get("sources", []) if source.get("pack_id") == pack_id]
             if not existing:
-                return JSONResponse({"ok": False, "error": "Activate this pack before adding local files"}, status_code=400)
+                return msgpack_response({"ok": False, "error": "Activate this pack before adding local files"}, 400)
             fragment["sources"] = existing + fragment["sources"]
             fragment["total_sources"] = len(fragment["sources"])
             fragment["packs"][0]["source_ids"] = sorted(source["source_id"] for source in fragment["sources"])
@@ -2343,13 +2337,13 @@ async def add_local_catalog_discovered(req: Request):
             pack_id, fragment, activate=True, replace_existing=replacing, allow_managed_source_root=True,
         )
         _refresh_runtime_pack_catalog()
-        return JSONResponse({"ok": True, "pack_id": pack_id, "source_count": result.get("source_count"),
+        return msgpack_response({"ok": True, "pack_id": pack_id, "source_count": result.get("source_count"),
                              "materialization": result.get("materialization")})
     except (ValueError, RuntimeError) as exc:
-        return JSONResponse({"ok": False, "error": str(exc)}, status_code=400)
+        return msgpack_response({"ok": False, "error": str(exc)}, 400)
     except Exception as exc:
         logger.error(f"Error adding discovered local data: {exc}")
-        return JSONResponse({"ok": False, "error": str(exc)}, status_code=500)
+        return msgpack_response({"ok": False, "error": str(exc)}, 500)
 
 
 @router.post("/api/local-wrapper/catalog/add-archive")
@@ -2362,23 +2356,23 @@ async def add_local_catalog_archive(req: Request):
     from mapmover.local_pack_catalog import import_local_pack_zip
     from mapmover.paths import DATA_ROOT, RUNTIME_MODE
     if RUNTIME_MODE != "local":
-        return JSONResponse({"ok": False, "error": "Local catalog import is unavailable in hosted mode"}, status_code=403)
+        return msgpack_response({"ok": False, "error": "Local catalog import is unavailable in hosted mode"}, 403)
     try:
         body = await decode_request_body(req)
         relative_path = str(body.get("path") or "")
         archive = next((entry for entry in scan_local_archives() if entry["path"] == relative_path), None)
         if archive is None:
-            return JSONResponse({"ok": False, "error": "Pack ZIP not found in the data folder"}, status_code=400)
+            return msgpack_response({"ok": False, "error": "Pack ZIP not found in the data folder"}, 400)
         result = import_local_pack_zip(DATA_ROOT / archive["path"])
         _refresh_runtime_pack_catalog()
-        return JSONResponse({"ok": True, "pack_id": result["pack_id"],
+        return msgpack_response({"ok": True, "pack_id": result["pack_id"],
                              "source_count": result.get("source_count"),
                              "materialization": result.get("materialization")})
     except (ValueError, RuntimeError, OSError) as exc:
-        return JSONResponse({"ok": False, "error": str(exc)}, status_code=400)
+        return msgpack_response({"ok": False, "error": str(exc)}, 400)
     except Exception as exc:
         logger.error(f"Error importing local pack ZIP: {exc}")
-        return JSONResponse({"ok": False, "error": str(exc)}, status_code=500)
+        return msgpack_response({"ok": False, "error": str(exc)}, 500)
 
 
 @router.post("/api/admin/catalog/refresh")
@@ -2607,7 +2601,7 @@ _LOCAL_MAP_DETAIL_FILES = {"ne_10m_land.geojson", "ne_10m_admin_0_countries.geoj
 @router.get("/api/local-map-tiles/config")
 async def get_local_map_tiles_config(request: Request):
     if not _local_wrapper_state_allowed(request):
-        return JSONResponse({"error": "Local map settings are unavailable"}, status_code=404)
+        return msgpack_error("Local map settings are unavailable", 404)
     config_path = Path(os.getenv("DAEDALMAP_MAP_TILES_CONFIG") or "")
     try:
         payload = json.loads(config_path.read_text(encoding="utf-8")) if config_path.is_file() else {}
@@ -2621,18 +2615,18 @@ async def get_local_map_tiles_config(request: Request):
     mode = payload.get("mode") if payload.get("mode") in {"online", "offline_basic", "offline_detail"} else "online"
     if mode == "offline_detail" and not detail_available:
         mode = "offline_basic"
-    return {"mode": mode, "remote_style_url": "https://tiles.openfreemap.org/styles/dark" if mode == "online" else "",
-            "detail_available": detail_available}
+    return msgpack_response({"mode": mode, "remote_style_url": "https://tiles.openfreemap.org/styles/dark" if mode == "online" else "",
+                             "detail_available": detail_available})
 
 
 @router.get("/api/local-map-tiles/detail/{filename}")
 async def get_local_map_detail_file(request: Request, filename: str):
     if not _local_wrapper_state_allowed(request) or filename not in _LOCAL_MAP_DETAIL_FILES:
-        return JSONResponse({"error": "Map detail file unavailable"}, status_code=404)
+        return msgpack_error("Map detail file unavailable", 404)
     detail_root = Path(os.getenv("DAEDALMAP_MAP_TILES_ROOT") or "")
     path = detail_root / filename
     if str(detail_root) in {"", "."} or not path.is_file():
-        return JSONResponse({"error": "Map detail file unavailable"}, status_code=404)
+        return msgpack_error("Map detail file unavailable", 404)
     return FileResponse(path, media_type="application/geo+json")
 
 
@@ -3553,7 +3547,7 @@ async def get_auth_config():
         str(INSTALL_MODE).strip().lower() == "local"
         and str(RUNTIME_MODE).strip().lower() == "local"
     )
-    return {
+    return msgpack_response({
         "enabled": enabled,
         "supabase_url": os.getenv("SUPABASE_URL", ""),
         "supabase_anon_key": os.getenv("SUPABASE_ANON_KEY", ""),
@@ -3561,7 +3555,7 @@ async def get_auth_config():
         "account_url": ACCOUNT_URL if enabled else "/settings",
         "local_wrapper_enabled": local_wrapper_enabled,
         "runtime_mode": get_data_plane_mode(),
-    }
+    })
 
 
 @router.get("/api/auth/me")
@@ -3619,37 +3613,12 @@ async def get_auth_me(req: Request):
     })
 
 
-@router.get("/api/local-wrapper/auth-state")
-async def get_local_wrapper_auth_state(request: Request):
-    """Return the last browser-synced auth snapshot for the local wrapper."""
-    if not _local_wrapper_state_allowed(request):
-        return JSONResponse({"error": "Not found"}, status_code=404)
-    path = _local_wrapper_auth_state_path()
-    if not path.exists():
-        return JSONResponse({"authenticated": False, "mode": "guest", "updated_at": None})
-    try:
-        data = json.loads(path.read_text(encoding="utf-8"))
-    except Exception as exc:
-        logger.warning("Local wrapper auth-state read failed: %s", exc)
-        return JSONResponse({"authenticated": False, "mode": "unknown", "updated_at": None})
-    if not isinstance(data, dict):
-        return JSONResponse({"authenticated": False, "mode": "unknown", "updated_at": None})
-    return JSONResponse(data)
-
-
 @router.post("/api/local-wrapper/auth-state")
 async def post_local_wrapper_auth_state(request: Request):
     """Persist browser auth/account state for the local launcher UI."""
     if not _local_wrapper_state_allowed(request):
-        return JSONResponse({"error": "Not found"}, status_code=404)
-    content_type = str(request.headers.get("content-type") or "").lower()
-    if "application/json" in content_type:
-        try:
-            body = await request.json()
-        except Exception:
-            body = {}
-    else:
-        body = await decode_request_body(request)
+        return msgpack_error("Not found", 404)
+    body = await decode_request_body(request)
     if not isinstance(body, dict):
         body = {}
     sanitized = {
@@ -3666,8 +3635,8 @@ async def post_local_wrapper_auth_state(request: Request):
         _local_wrapper_auth_state_path().write_text(json.dumps(sanitized, indent=2), encoding="utf-8")
     except Exception as exc:
         logger.warning("Local wrapper auth-state write failed: %s", exc)
-        return JSONResponse({"error": "Could not persist auth state"}, status_code=500)
-    return JSONResponse({"ok": True, "updated_at": sanitized["updated_at"]})
+        return msgpack_error("Could not persist auth state", 500)
+    return msgpack_response({"ok": True, "updated_at": sanitized["updated_at"]})
 
 
 @router.post("/api/session/clear")

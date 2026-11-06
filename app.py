@@ -17,6 +17,7 @@ import time
 from pathlib import Path
 
 from dotenv import load_dotenv
+from mapmover.response_format import is_json_contract_path
 from mapmover.runtime_env_files import runtime_env_file_candidates
 from mapmover.runtime_config import env_int
 
@@ -93,6 +94,7 @@ from mapmover.routes.ops import router as ops_router
 from mapmover.routes.private_mcp import router as private_mcp_router
 from mapmover.prewarm_status import begin_prewarm, run_prewarm_task, run_prewarm_task_after
 from mapmover.routes.system import prewarm_public_pack_catalog, router as system_router
+from mapmover.routes.disasters.helpers import msgpack_response
 from contracts.tool_access import HOSTED_MCP_SURFACE_RATE_LIMIT_DEFAULTS
 from mapmover.routes.weather import router as weather_router
 from mapmover.runtime_build_info import runtime_build_info
@@ -203,7 +205,14 @@ def _shared_runtime_rate_limit_for_path(path: str, *, authenticated: bool = Fals
     return None
 
 
-def _rate_limit_response(surface: str, retry_after: int):
+def _error_response(path: str, payload: dict, status_code: int, headers: dict | None = None):
+    """Error body in the path's contract format: JSON on contract paths, else MessagePack."""
+    if is_json_contract_path(path):
+        return JSONResponse(payload, status_code=status_code, headers=headers)
+    return msgpack_response(payload, status_code, headers)
+
+
+def _rate_limit_response(surface: str, retry_after: int, path: str = ""):
     messages = {
         "agent_api_discovery": "Too many Agent Catalog discovery requests. Please slow down and try again shortly.",
         "human_app_catalog": "Too many catalog requests. Please slow down and try again shortly.",
@@ -211,15 +220,16 @@ def _rate_limit_response(surface: str, retry_after: int):
         "agent_api_paid": "Too many paid API requests. Please wait a moment and try again.",
         "agent_api_mcp": "Too many MCP requests. Please wait a moment and try again.",
     }
-    response = JSONResponse(
+    response = _error_response(
+        path,
         {
             "error": messages.get(surface, "Too many requests."),
             "retry_after": retry_after,
             "surface": surface,
         },
-        status_code=429,
+        429,
+        {"Retry-After": str(retry_after)},
     )
-    response.headers["Retry-After"] = str(retry_after)
     response.headers["Cache-Control"] = "no-store"
     response.headers["X-Daedal-Surface"] = surface
     return response
@@ -522,7 +532,7 @@ async def unhandled_exception_handler(request: Request, exc: Exception):
     )
     if _wants_html_error_page(request):
         return _html_error_page(500)
-    return JSONResponse({"error": "Internal server error"}, status_code=500)
+    return _error_response(path, {"error": "Internal server error"}, 500)
 
 
 def _apply_common_security_headers(response, request: Request, path: str) -> None:
@@ -558,7 +568,7 @@ async def static_no_cache(request: Request, call_next):
     if content_length and max_body_bytes is not None:
         try:
             if int(content_length) > max_body_bytes:
-                return JSONResponse({"error": "Request body too large"}, status_code=413)
+                return _error_response(path, {"error": "Request body too large"}, 413)
         except ValueError:
             pass
 
@@ -684,7 +694,7 @@ async def static_no_cache(request: Request, call_next):
                         **request.state.analytics_metadata,
                         "server_safety_ceiling": hard_name,
                     }
-                    return finalize_identity(_rate_limit_response("server_safety", hard_retry))
+                    return finalize_identity(_rate_limit_response("server_safety", hard_retry, path))
 
     rate_limit_config = _rate_limit_config_for_surface(
         surface, access_tier=caller_identity.access_tier
@@ -710,7 +720,7 @@ async def static_no_cache(request: Request, call_next):
             allowed = allowed and key_allowed
             retry_after = max(retry_after, key_retry_after)
         if not allowed:
-            response = _rate_limit_response(surface, retry_after)
+            response = _rate_limit_response(surface, retry_after, path)
             response_size_bytes = len(getattr(response, "body", b"") or b"")
             user_agent = request.headers.get("user-agent", "").strip() or None
             log_route_request_event(
@@ -829,13 +839,13 @@ async def maps_key_config(request: Request):
 
     if not allowed:
         request.state.analytics_error_code = "maps_key_rate_limited"
-        return JSONResponse(
+        return msgpack_response(
             {"error": "Too many address-search setup requests. Please wait a moment and try again."},
-            status_code=429,
-            headers={"Retry-After": str(retry_after)},
+            429,
+            {"Retry-After": str(retry_after)},
         )
 
-    return JSONResponse({"key": os.getenv("GOOGLE_MAPS_API_KEY", "").strip()})
+    return msgpack_response({"key": os.getenv("GOOGLE_MAPS_API_KEY", "").strip()})
 
 
 @app.get("/security.txt", include_in_schema=False)

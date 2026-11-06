@@ -5,7 +5,7 @@
  * Reusable across map app and admin dashboard.
  */
 
-import { postMsgpack } from '../utils/fetch.js';
+import { postMsgpack, decodeMsgpackErrorBody } from '../utils/fetch.js';
 import { getAccessToken } from '../auth.js';
 
 /**
@@ -42,15 +42,8 @@ export async function sendStreamingRequest(payload, onProgress, path = '/chat/st
     let payload = null;
     let message = `HTTP ${response.status}: ${response.statusText}`;
     try {
-      const contentType = String(response.headers.get('content-type') || '').toLowerCase();
-      if (contentType.includes('application/json') || contentType.includes('text/json')) {
-        payload = await response.json();
-      } else {
-        const text = await response.text();
-        if (text) {
-          payload = JSON.parse(text);
-        }
-      }
+      // Pre-stream errors from /chat/stream are msgpack_error bodies.
+      payload = await decodeMsgpackErrorBody(response);
       if (payload && typeof payload === 'object') {
         message = payload.message || payload.error || message;
       }

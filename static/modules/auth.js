@@ -7,6 +7,7 @@
 
 import { readAccountContextCache, writeAccountContextCache } from './shared/account-context-cache.js';
 import { OverlaySelector } from './overlay-selector.js';
+import { postMsgpack } from './utils/fetch.js';
 
 const AUTH_EVENT = 'countymap-auth-changed';
 const AUTH_BOOT_EVENT = 'countymap-auth-boot-settled';
@@ -74,11 +75,7 @@ async function syncLocalWrapperAuthState() {
         account_url: getAccountUrl(),
         balance_micro_usd: currentProfile?.balance_micro_usd ?? null,
       };
-      await fetch('/api/local-wrapper/auth-state', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(payload),
-      });
+      await postMsgpack('/api/local-wrapper/auth-state', payload, { silent: true });
     } catch (error) {
       console.warn('[Auth] Local wrapper auth-state sync failed:', error?.message || error);
     } finally {
@@ -519,11 +516,12 @@ function markAuthBootSettled() {
 }
 
 async function loadConfig() {
-  const response = await fetch('/api/auth/config');
+  const response = await fetch('/api/auth/config', { headers: { Accept: 'application/msgpack' } });
   if (!response.ok) {
     throw new Error(`Failed to load auth config: ${response.status}`);
   }
-  return response.json();
+  const buffer = await response.arrayBuffer();
+  return window.MessagePack.decode(new Uint8Array(buffer));
 }
 
 function getBrowserSupabase() {

@@ -1830,6 +1830,7 @@ export const ChatManager = {
         const timer = window.setTimeout(() => controller.abort(), 5000);
         let response;
         try {
+          // Plain fetch on purpose: /health/ready is JSON by contract (VPS heartbeat).
           response = await fetch('/health/ready', { cache: 'no-store', signal: controller.signal });
         } finally {
           window.clearTimeout(timer);
@@ -2981,19 +2982,20 @@ export const ChatManager = {
     }
 
     this.googleMapsLoader = (async () => {
-      const response = await fetch('/api/config/maps-key', {
-        headers: { Accept: 'application/json' }
-      });
-      if (response.status === 429) {
-        const retryAfter = Number(response.headers.get('Retry-After')) || 5;
-        const error = new Error('maps_key_rate_limited');
-        error.retryAfterSeconds = retryAfter;
-        throw error;
+      let key;
+      try {
+        ({ key } = await fetchMsgpack('/api/config/maps-key', { silent: true }));
+      } catch (fetchError) {
+        if (fetchError.status === 429) {
+          const error = new Error('maps_key_rate_limited');
+          error.retryAfterSeconds = Number(fetchError.headers?.get('Retry-After')) || 5;
+          throw error;
+        }
+        if (fetchError.status) {
+          throw new Error(`maps_key_request_failed_${fetchError.status}`);
+        }
+        throw fetchError;
       }
-      if (!response.ok) {
-        throw new Error(`maps_key_request_failed_${response.status}`);
-      }
-      const { key } = await response.json();
       const trimmedKey = (key || '').trim();
       if (!trimmedKey || trimmedKey.includes('your_google_maps_api_key_here')) {
         throw new Error('maps_key_missing');

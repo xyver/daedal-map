@@ -1,9 +1,10 @@
+import { fetchMsgpack } from '../utils/fetch.js';
 import { readSharedCache, writeSharedCache } from './shared-cache.js';
 
 export const PUBLIC_PACK_CATALOG_CACHE_KEY = 'daedalmap-public-pack-catalog-v1';
 export const PUBLIC_PACK_CATALOG_TTL_MS = 15 * 60 * 1000;
 const PUBLIC_PACK_CATALOG_STALE_TTL_MS = 24 * 60 * 60 * 1000;
-export const PUBLIC_PACK_CATALOG_API = '/api/catalog/packs?format=json';
+export const PUBLIC_PACK_CATALOG_API = '/api/catalog/packs';
 let catalogRequestPromise = null;
 
 function hasUsablePackArray(value) {
@@ -29,8 +30,7 @@ export async function writePublicPackCatalogCache(packs, etag = '') {
 
 export async function loadPublicPackCatalog({
   forceRefresh = false,
-  endpoint = PUBLIC_PACK_CATALOG_API,
-  fetchImpl = fetch
+  endpoint = PUBLIC_PACK_CATALOG_API
 } = {}) {
   let cached = null;
   if (!forceRefresh) {
@@ -46,20 +46,25 @@ export async function loadPublicPackCatalog({
 
   if (catalogRequestPromise) return catalogRequestPromise;
   catalogRequestPromise = (async () => {
-  const headers = { Accept: 'application/json' };
+  const headers = {};
   if (cached?.etag) headers['If-None-Match'] = cached.etag;
-  const response = await fetchImpl(endpoint, { headers });
-  if (response.status === 304 && cached?.packs?.length) {
-    await writePublicPackCatalogCache(cached.packs, cached.etag);
-    return { packs: cached.packs, cached: true, source: 'revalidated-cache' };
+  let etag = '';
+  let payload;
+  try {
+    payload = await fetchMsgpack(endpoint, {
+      headers,
+      silent: true,
+      onResponse: (response) => { etag = response.headers.get('etag') || ''; }
+    });
+  } catch (error) {
+    if (error.status === 304 && cached?.packs?.length) {
+      await writePublicPackCatalogCache(cached.packs, cached.etag);
+      return { packs: cached.packs, cached: true, source: 'revalidated-cache' };
+    }
+    throw new Error(`Public pack catalog request failed: HTTP ${error.status || 'network'}`);
   }
-  if (!response.ok) {
-    throw new Error(`Public pack catalog request failed: HTTP ${response.status}`);
-  }
-
-  const payload = await response.json();
   const packs = Array.isArray(payload?.packs) ? payload.packs : [];
-  await writePublicPackCatalogCache(packs, response.headers.get('etag') || '');
+  await writePublicPackCatalogCache(packs, etag);
   return {
     packs,
     cached: false,

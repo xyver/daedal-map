@@ -82,16 +82,13 @@ export const MapAdapter = {
     if (localWrapper) {
       baseStyle = this.STYLES.offline;
       try {
-        const response = await fetch('/api/local-map-tiles/config');
-        if (response.ok) {
-          const settings = await response.json();
-          if (settings.mode === 'online' && settings.remote_style_url) {
-            baseStyle = settings.remote_style_url;
-          } else if (settings.mode === 'offline_detail') {
-            baseStyle = JSON.parse(JSON.stringify(this.STYLES.offline));
-            baseStyle.sources.land.data = '/api/local-map-tiles/detail/ne_10m_land.geojson';
-            baseStyle.sources.countries.data = '/api/local-map-tiles/detail/ne_10m_admin_0_countries.geojson';
-          }
+        const settings = await fetchMsgpack('/api/local-map-tiles/config', { silent: true });
+        if (settings.mode === 'online' && settings.remote_style_url) {
+          baseStyle = settings.remote_style_url;
+        } else if (settings.mode === 'offline_detail') {
+          baseStyle = JSON.parse(JSON.stringify(this.STYLES.offline));
+          baseStyle.sources.land.data = '/api/local-map-tiles/detail/ne_10m_land.geojson';
+          baseStyle.sources.countries.data = '/api/local-map-tiles/detail/ne_10m_admin_0_countries.geojson';
         }
       } catch (error) {
         console.warn('Using built-in offline world map:', error);

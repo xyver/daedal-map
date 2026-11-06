@@ -117,11 +117,18 @@ export function logExecutedOrder(order) {
  * @param {object} options - fetch options (optional)
  * @returns {Promise<any>} Decoded response data
  */
+export async function decodeMsgpackErrorBody(response) {
+  const buffer = await response.arrayBuffer();
+  return msgpack.decode(new Uint8Array(buffer));
+}
+
 export async function fetchMsgpack(url, options = {}) {
   // Some small, non-blocking helpers are deliberately fetched in the
   // background. They must remain abortable/authenticated, but should not make
   // the map-wide loading scrim imply that visible map data is still loading.
-  const { silent = false, ...requestOptions } = options;
+  // onResponse(response) is called with the raw Response (headers, status)
+  // before a successful body is decoded, so callers can read ETag and similar.
+  const { silent = false, onResponse = null, ...requestOptions } = options;
   const loadingLabel = inferLoadingLabel(url, options);
   const requestController = new AbortController();
   activeAbortControllers.add(requestController);
@@ -153,8 +160,7 @@ export async function fetchMsgpack(url, options = {}) {
       let errorMsg = 'Request failed';
       let errorPayload = null;
       try {
-        const buffer = await response.arrayBuffer();
-        const decoded = msgpack.decode(new Uint8Array(buffer));
+        const decoded = await decodeMsgpackErrorBody(response);
         errorPayload = decoded;
         errorMsg = decoded.message || decoded.error || errorMsg;
       } catch (e) {
@@ -162,12 +168,14 @@ export async function fetchMsgpack(url, options = {}) {
       }
       const error = new Error(errorMsg);
       error.status = response.status;
+      error.headers = response.headers;
       if (errorPayload && typeof errorPayload === 'object') {
         error.data = errorPayload;
       }
       throw error;
     }
 
+    if (typeof onResponse === 'function') onResponse(response);
     const buffer = await response.arrayBuffer();
     return msgpack.decode(new Uint8Array(buffer));
   } finally {
