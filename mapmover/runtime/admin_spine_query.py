@@ -16,13 +16,12 @@ from shapely import from_wkb
 from shapely.geometry import Point
 import pandas as pd
 
-from ..duckdb_helpers import is_cloud_mode, path_to_uri
+from ..duckdb_helpers import is_cloud_mode, lease_query_connection, path_to_uri
 from ..paths import COUNTRY_GEOMETRY_DIR, DATA_ROOT
 from .geometry_catalog import load_geometry_catalog
 from .geometry_storage_layout import country_admin_spine_root
 from .published_artifacts import artifact_ref, read_artifact_json
 from .geometry_spine import geometry_spine_index_for_frame
-from mapmover.runtime.reference_graph import _connection
 
 
 META_COLUMNS = """
@@ -108,7 +107,7 @@ def prewarm_shallow_identity_index(iso3: str, maximum_level: int = 2) -> int:
     level = max(0, min(3, int(maximum_level)))
     if not layout_available(country):
         return 0
-    connection = _connection()
+    connection = lease_query_connection()
     try:
         frame = connection.execute(
             f"SELECT {IDENTITY_CACHE_COLUMNS} FROM read_parquet(?) "
@@ -384,7 +383,7 @@ def resolve_point(
     if not layout_available(iso3):
         return None
     root = layout_root(iso3)
-    connection = _connection()
+    connection = lease_query_connection()
     try:
         shallow_candidates = _metadata_with_geometry(
             connection, root / "admin_0_3.parquet", lon, lat,
@@ -495,7 +494,7 @@ def resolve_points(
     root = layout_root(country)
     target = None if target_admin_level is None else max(0, int(target_admin_level))
     shallow_maximum = 3 if target is None else min(3, target)
-    connection = _connection()
+    connection = lease_query_connection()
     try:
         matches: list[dict[int, dict[str, Any]]] = [dict() for _ in point_items]
         shallow_path = root / "admin_0_3.parquet"
@@ -663,7 +662,7 @@ def load_rows_by_loc_ids(iso3: str, loc_ids: list[str], columns: list[str] | Non
     route_rows: dict[str, tuple[int, str]] = {}
     route_path = root / ROUTE_INDEX_NAME
     if route_index_required or route_path.is_file():
-        route_connection = _connection()
+        route_connection = lease_query_connection()
         try:
             placeholders = ",".join("?" for _ in requested)
             rows = route_connection.execute(
@@ -699,7 +698,7 @@ def load_rows_by_loc_ids(iso3: str, loc_ids: list[str], columns: list[str] | Non
         else:
             path = root / "deep" / f"{owner_loc_id}.parquet"
         requests_by_path.setdefault(path, {}).setdefault(admin_level, []).append(loc_id)
-    connection = _connection()
+    connection = lease_query_connection()
     try:
         frames = []
         for path, requests_by_level in requests_by_path.items():
@@ -806,7 +805,7 @@ def load_route_rows_by_loc_ids(iso3: str, loc_ids: list[str]) -> pd.DataFrame:
     route_required = bool((manifest.get("route_index") or {}).get("path") == ROUTE_INDEX_NAME)
     if not route_required and not route_path.is_file() and not is_cloud_mode():
         return pd.DataFrame(columns=["loc_id", "admin_level", "admin_1_loc_id"])
-    connection = _connection()
+    connection = lease_query_connection()
     try:
         placeholders = ",".join("?" for _ in requested)
         frame = connection.execute(
@@ -852,7 +851,7 @@ def query_descendant_scope(
 
     root = layout_root(country)
     route_path = root / ROUTE_INDEX_NAME
-    connection = _connection()
+    connection = lease_query_connection()
     try:
         route = connection.execute(
             "SELECT admin_level, admin_1_loc_id FROM read_parquet(?) WHERE loc_id = ? LIMIT 1",

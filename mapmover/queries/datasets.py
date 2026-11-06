@@ -1,0 +1,135 @@
+"""Dataset-query readers for data-pack parquet files.
+
+The API layer validates requests and columns; every function here receives
+already-validated identifiers and WHERE/ORDER fragments (with their bound
+params) and owns the SQL text. Path objects go in, path_to_uri is applied here.
+"""
+
+from __future__ import annotations
+
+from pathlib import Path
+from typing import Any, Iterable
+
+import pandas as pd
+
+from ..duckdb_helpers import path_to_uri, quote_ident, run_df
+
+
+def time_coverage_by_year(parquet_path: Path) -> pd.DataFrame:
+    """Per-year row and non-null timestamp counts (columns: year, row_count, timestamp_count)."""
+    return run_df(
+        "SELECT year, COUNT(*) AS row_count, COUNT(timestamp) AS timestamp_count "
+        "FROM read_parquet(?) GROUP BY year",
+        [path_to_uri(parquet_path)],
+    )
+
+
+def usa_admin1_by_iso_3166_2(geometry_path: Path, iso_3166_2: str) -> pd.DataFrame:
+    """USA admin-1 rows (loc_id, admin_level, iso_3166_2) for an upper-case ISO 3166-2 code."""
+    return run_df(
+        "SELECT loc_id, admin_level, iso_3166_2 FROM read_parquet(?) "
+        "WHERE admin_level = 1 AND upper(iso_3166_2) = ?",
+        [path_to_uri(geometry_path), iso_3166_2],
+    )
+
+
+def usa_admin1_by_loc_id(geometry_path: Path, loc_id: str) -> pd.DataFrame:
+    """Rows (loc_id, admin_level, iso_3166_2) whose upper-cased loc_id equals loc_id."""
+    return run_df(
+        "SELECT loc_id, admin_level, iso_3166_2 FROM read_parquet(?) WHERE upper(loc_id) = ?",
+        [path_to_uri(geometry_path), loc_id],
+    )
+
+
+def source_time_bounds(parquet_path: Path, time_column: str) -> pd.DataFrame:
+    """One row with min_value and max_value of a validated time column."""
+    time_col = quote_ident(time_column)
+    return run_df(
+        f"SELECT MIN({time_col}) AS min_value, MAX({time_col}) AS max_value FROM read_parquet(?)",
+        [path_to_uri(parquet_path)],
+    )
+
+
+def grouped_event_count(
+    parquet_path: Path,
+    *,
+    group_columns: Iterable[str],
+    prefix_rollup_column: str | None = None,
+    prefix_rollup_values: Iterable[str] = (),
+    label_columns: Iterable[str] = (),
+    where_parts: Iterable[str] = (),
+    where_params: Iterable[Any] = (),
+    having_parts: Iterable[str] = (),
+    having_params: Iterable[Any] = (),
+    order_parts: Iterable[str] = (),
+    limit: int | None = None,
+) -> pd.DataFrame:
+    """COUNT(*) AS event_count grouped by validated columns.
+
+    prefix_rollup_column (one of group_columns) is rolled up to the matching
+    upper-case prefix values when it equals or descends from one of them.
+    Labels are MIN()-aggregated, not grouped.
+    """
+    group_columns = list(group_columns)
+    prefixes = [str(value) for value in prefix_rollup_values]
+    select_parts: list[str] = []
+    case_params: list[Any] = []
+    for col in group_columns:
+        if col == prefix_rollup_column and prefixes:
+            case_parts = ["CASE"]
+            for prefix in prefixes:
+                case_parts.append(
+                    f"WHEN upper({quote_ident(col)}) = ? OR starts_with(upper({quote_ident(col)}), ?) THEN ?"
+                )
+                case_params.extend([prefix, f"{prefix}-", prefix])
+            case_parts.append(f"ELSE upper({quote_ident(col)}) END AS {quote_ident(col)}")
+            select_parts.append(" ".join(case_parts))
+        else:
+            select_parts.append(quote_ident(col))
+    for col in label_columns:
+        select_parts.append(f"MIN({quote_ident(col)}) AS {quote_ident(col)}")
+    select_parts.append("COUNT(*) AS event_count")
+
+    sql = f"SELECT {', '.join(select_parts)} FROM read_parquet(?)"
+    params: list[Any] = [*case_params, path_to_uri(parquet_path), *where_params]
+    where_parts = list(where_parts)
+    having_parts = list(having_parts)
+    order_parts = list(order_parts)
+    if where_parts:
+        sql += " WHERE " + " AND ".join(where_parts)
+    if group_columns:
+        sql += " GROUP BY " + ", ".join(str(index) for index in range(1, len(group_columns) + 1))
+    if having_parts:
+        sql += " HAVING " + " AND ".join(having_parts)
+        params.extend(having_params)
+    if order_parts:
+        sql += " ORDER BY " + ", ".join(order_parts)
+    if limit is not None and limit > 0:
+        sql += " LIMIT ?"
+        params.append(limit)
+    return run_df(sql, params)
+
+
+def dataset_time_slice(
+    parquet_path: Path,
+    *,
+    columns: Iterable[str],
+    where_parts: Iterable[str] = (),
+    where_params: Iterable[Any] = (),
+    order_parts: Iterable[str] = (),
+    limit: int | None = None,
+) -> pd.DataFrame:
+    """Selected validated columns of a dataset parquet under pre-built filters."""
+    select_expr = ", ".join(quote_ident(col) for col in columns)
+    sql = f"SELECT {select_expr} FROM read_parquet(?)"
+    params: list[Any] = [path_to_uri(parquet_path), *where_params]
+    where_parts = list(where_parts)
+    order_parts = list(order_parts)
+    if where_parts:
+        sql += " WHERE " + " AND ".join(where_parts)
+    if order_parts:
+        sql += " ORDER BY " + ", ".join(order_parts)
+    if limit is not None and limit > 0:
+        sql += " LIMIT ?"
+        params.append(limit)
+    return run_df(sql, params)

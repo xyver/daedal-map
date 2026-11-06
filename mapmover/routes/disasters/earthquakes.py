@@ -1,5 +1,8 @@
 """Earthquake disaster endpoints."""
 
+from datetime import timedelta
+
+import numpy as np
 from fastapi import APIRouter
 from fastapi.responses import JSONResponse
 import pandas as pd
@@ -7,7 +10,6 @@ import pandas as pd
 from mapmover.disaster_filters import get_affected_event_ids
 from mapmover.data_loading import get_source_path
 from mapmover.duckdb_helpers import (
-    _normalize_ts_for_duckdb,
     cache_get,
     cache_set,
     is_default_preload_range,
@@ -15,11 +17,11 @@ from mapmover.duckdb_helpers import (
     make_preload_cache_key,
     parquet_available,
     parquet_columns,
-    path_to_uri,
-    run_df,
     select_compatible_preload_slice,
 )
 from mapmover.queries.events import (
+    select_earthquake_event_slice,
+    select_earthquakes_in_box,
     select_filtered_event_rows,
     select_filtered_event_rows_cached,
     select_linked_values,
@@ -30,8 +32,6 @@ from mapmover.paths import GLOBAL_DIR
 from .helpers import (
     build_geojson_features,
     ensure_year_column,
-    filter_by_proximity,
-    filter_by_time_window,
     msgpack_error,
     msgpack_response,
     safe_float,
@@ -123,56 +123,24 @@ def _load_earthquakes_duckdb(
     events_path = _earthquake_events_path()
     if not parquet_available(events_path):
         return pd.DataFrame()
-    where = []
-    params = [path_to_uri(events_path)]
-
-    if year is not None:
-        where.append('"year" = ?')
-        params.append(year)
-    if start is not None:
-        where.append('"timestamp" >= CAST(? AS TIMESTAMP)')
-        params.append(_normalize_ts_for_duckdb(start))
-    if end is not None:
-        where.append('"timestamp" <= CAST(? AS TIMESTAMP)')
-        params.append(_normalize_ts_for_duckdb(end))
-    if min_magnitude is not None:
-        where.append('"magnitude" >= ?')
-        params.append(min_magnitude)
-    if loc_prefix is not None:
-        where.append('"loc_id" LIKE ?')
-        params.append(f"{loc_prefix}%")
-    if sequence_id is not None:
-        where.append('"sequence_id" = ?')
-        params.append(sequence_id)
-    if event_id is not None:
-        where.append('"event_id" = ?')
-        params.append(event_id)
-    if source_event_id is not None and "source_event_id" in parquet_columns(events_path):
-        where.append('"source_event_id" = ?')
-        params.append(source_event_id)
-    if mainshock_id is not None:
-        where.append('"mainshock_id" = ?')
-        params.append(mainshock_id)
+    event_ids = None
     if affected_loc_id is not None:
-        affected_ids = sorted(get_affected_event_ids("earthquakes", affected_loc_id))
-        if not affected_ids:
-            return pd.DataFrame()
-        placeholders = ", ".join("?" for _ in affected_ids)
-        where.append(f'"event_id" IN ({placeholders})')
-        params.extend(affected_ids)
-
-    available_cols = parquet_columns(events_path)
-    selected = [str(column) for column in (columns or EARTHQUAKE_EVENT_COLUMNS) if str(column) in available_cols]
-    select_expr = ", ".join(f'"{column}"' for column in dict.fromkeys(selected))
-    sql = f"SELECT {select_expr} FROM read_parquet(?)"
-    if where:
-        sql += " WHERE " + " AND ".join(where)
-
-    if limit is not None and limit > 0:
-        sql += ' ORDER BY "magnitude" DESC NULLS LAST LIMIT ?'
-        params.append(limit)
-
-    return run_df(sql, params)
+        event_ids = sorted(get_affected_event_ids("earthquakes", affected_loc_id))
+    return select_earthquake_event_slice(
+        events_path,
+        columns=columns or EARTHQUAKE_EVENT_COLUMNS,
+        year=year,
+        start=start,
+        end=end,
+        min_magnitude=min_magnitude,
+        loc_prefix=loc_prefix,
+        sequence_id=sequence_id,
+        event_id=event_id,
+        source_event_id=source_event_id,
+        mainshock_id=mainshock_id,
+        event_ids=event_ids,
+        limit=limit,
+    )
 
 
 def _load_earthquake_event_row(event_id: str) -> pd.DataFrame:
@@ -458,6 +426,21 @@ async def get_related_tsunamis_for_earthquake(event_id: str):
         return msgpack_error(str(e), 500)
 
 
+def _nearby_time_window(timestamp: str, days_before: int, days_after: int):
+    """Naive-UTC window text around timestamp, or None when it cannot be parsed."""
+    try:
+        event_time = pd.to_datetime(timestamp)
+        if event_time.tzinfo is not None:
+            event_time = event_time.tz_convert("UTC").tz_localize(None)
+        fmt = "%Y-%m-%d %H:%M:%S.%f"
+        return (
+            (event_time - timedelta(days=days_before)).strftime(fmt),
+            (event_time + timedelta(days=days_after)).strftime(fmt),
+        )
+    except Exception:
+        return None
+
+
 @router.get("/api/events/nearby-earthquakes")
 async def get_nearby_earthquakes(
     lat: float,
@@ -475,20 +458,25 @@ async def get_nearby_earthquakes(
         if not parquet_available(events_path):
             return msgpack_error("Earthquake data not available", 404)
 
-        available_cols = parquet_columns(events_path)
-        df = pd.read_parquet(
-            events_path,
-            columns=[column for column in EARTHQUAKE_EVENT_COLUMNS if column in available_cols],
-        )
-        df = filter_by_proximity(df, lat, lon, radius_km)
-
+        lat_range = radius_km / 111.0
+        lon_range = radius_km / (111.0 * max(0.01, float(np.cos(np.radians(lat)))))
+        window_start = window_end = None
         if timestamp:
-            df = filter_by_time_window(df, timestamp, days_before, days_after)
-        elif year:
-            df = ensure_year_column(df)
-            df = df[df["year"] == year]
-
-        df = df[df["magnitude"] >= min_magnitude]
+            window = _nearby_time_window(timestamp, days_before, days_after)
+            if window is not None:
+                window_start, window_end = window
+        df = select_earthquakes_in_box(
+            events_path,
+            columns=EARTHQUAKE_EVENT_COLUMNS,
+            lat_min=lat - lat_range,
+            lat_max=lat + lat_range,
+            lon_min=lon - lon_range,
+            lon_max=lon + lon_range,
+            min_magnitude=min_magnitude,
+            window_start=window_start,
+            window_end=window_end,
+            year=None if timestamp else (year or None),
+        )
         if len(df) == 0:
             return msgpack_response(
                 {

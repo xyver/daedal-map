@@ -12,8 +12,9 @@ import re
 from .data_loading import get_source_path, load_catalog, load_source_metadata
 from .catalog_cache_policy import control_catalog_cache_epoch
 from .catalog_surface import catalog_surface_scope, has_catalog_product_surface, is_mcp_distribution_source
-from .duckdb_helpers import parquet_available, parquet_columns, path_to_uri, quote_ident, run_df
+from .duckdb_helpers import parquet_available, parquet_columns, path_to_uri, quote_ident
 from .paths import DATA_ROOT
+from .queries import datasets as dataset_queries
 from .runtime.aggregate_primitives import resolve_aggregate_admin2_dir
 from import_kit.time import year_of
 from mapmover.source_time_contract import normalize_time_granularity
@@ -676,14 +677,7 @@ def _extract_requested_year_bounds(time_filter: dict[str, Any] | None) -> tuple[
 
 
 def _compute_contiguous_timestamp_suffix_start(parquet_path: Path) -> int | None:
-    try:
-        df = run_df(
-            "SELECT year, COUNT(*) AS row_count, COUNT(timestamp) AS timestamp_count "
-            "FROM read_parquet(?) GROUP BY year",
-            [path_to_uri(parquet_path)],
-        )
-    except Exception:
-        return None
+    df = dataset_queries.time_coverage_by_year(parquet_path)
     if df.empty:
         return None
     full_years = sorted(
@@ -713,22 +707,12 @@ def _usa_admin1_aliases_for_region_id(loc_id: str) -> tuple[str, ...]:
     geometry_path = DATA_ROOT / "geometry" / "USA.parquet"
     if not geometry_path.exists():
         return ()
-    try:
-        if re.fullmatch(r"USA-[A-Z]{2}", loc_text):
-            iso_3166_2 = f"US-{loc_text[-2:]}"
-            rows = run_df(
-                "SELECT loc_id, admin_level, iso_3166_2 FROM read_parquet(?) "
-                "WHERE admin_level = 1 AND upper(iso_3166_2) = ?",
-                [path_to_uri(geometry_path), iso_3166_2],
-            )
-        else:
-            rows = run_df(
-                "SELECT loc_id, admin_level, iso_3166_2 FROM read_parquet(?) "
-                "WHERE upper(loc_id) = ?",
-                [path_to_uri(geometry_path), loc_text],
-            )
-    except Exception:
-        return ()
+    # A missing geometry file is a normal empty result (above); a failed read
+    # is not and propagates.
+    if re.fullmatch(r"USA-[A-Z]{2}", loc_text):
+        rows = dataset_queries.usa_admin1_by_iso_3166_2(geometry_path, f"US-{loc_text[-2:]}")
+    else:
+        rows = dataset_queries.usa_admin1_by_loc_id(geometry_path, loc_text)
     if re.fullmatch(r"USA-[A-Z]{2}", loc_text):
         if rows.empty:
             return ()
@@ -1585,11 +1569,7 @@ def get_api_source_time_bounds(spec: ApiSourceSpec) -> tuple[Any | None, Any | N
     if spec.time_field not in available_cols:
         return None, None
 
-    time_col = quote_ident(spec.time_field)
-    df = run_df(
-        f"SELECT MIN({time_col}) AS min_value, MAX({time_col}) AS max_value FROM read_parquet(?)",
-        [path_to_uri(parquet_path)],
-    )
+    df = dataset_queries.source_time_bounds(parquet_path, spec.time_field)
     if df.empty:
         return None, None
 
@@ -1727,7 +1707,6 @@ def execute_dataset_query(
             order_parts.append(f"{quote_ident(sort_field)} {direction} NULLS LAST")
 
     if requested_event_count_only:
-        parquet_uri = params[0]
         where_params = params[1:]
         # Legacy event-count requests group by the regular selected columns
         # (location/time).  An explicit aggregate request instead groups only
@@ -1741,46 +1720,26 @@ def execute_dataset_query(
             col for col in (aggregate_label_columns or [])
             if col in available_cols and col not in group_by_columns
         ]
-        select_parts: list[str] = []
-        group_by_ordinals: list[str] = []
-        event_count_params: list[Any] = []
-        group_index = 1
-        for col in group_by_columns:
-            if col == spec.location_field and (hierarchical_prefix_filters or {}).get(col):
-                prefixes = [str(value).strip().upper() for value in (hierarchical_prefix_filters or {}).get(col, []) if str(value).strip()]
-                if prefixes:
-                    case_parts = ["CASE"]
-                    for prefix in prefixes:
-                        case_parts.append(f"WHEN upper({quote_ident(col)}) = ? OR starts_with(upper({quote_ident(col)}), ?) THEN ?")
-                        event_count_params.extend([prefix, f"{prefix}-", prefix])
-                    case_parts.append(f"ELSE upper({quote_ident(col)}) END AS {quote_ident(col)}")
-                    select_parts.append(" ".join(case_parts))
-                    group_by_ordinals.append(str(group_index))
-                    group_index += 1
-                    continue
-            select_parts.append(quote_ident(col))
-            group_by_ordinals.append(str(group_index))
-            group_index += 1
-        # Labels are descriptive only.  They are deliberately aggregated, not
-        # added to GROUP BY, because names can be null or non-unique.
-        for col in label_columns:
-            select_parts.append(f"MIN({quote_ident(col)}) AS {quote_ident(col)}")
-        select_parts.append("COUNT(*) AS event_count")
-        sql = f"SELECT {', '.join(select_parts)} FROM read_parquet(?)"
-        aggregate_params: list[Any] = [*event_count_params, parquet_uri, *where_params]
-        if where_parts:
-            sql += " WHERE " + " AND ".join(where_parts)
-        if group_by_columns:
-            sql += " GROUP BY " + ", ".join(group_by_ordinals)
-        if having_parts:
-            sql += " HAVING " + " AND ".join(having_parts)
-            aggregate_params.extend(having_params)
-        if order_parts:
-            sql += " ORDER BY " + ", ".join(order_parts)
-        if limit is not None and limit > 0:
-            sql += " LIMIT ?"
-            aggregate_params.append(limit)
-        df = run_df(sql, aggregate_params)
+        rollup_prefixes: list[str] = []
+        if spec.location_field in group_by_columns:
+            rollup_prefixes = [
+                str(value).strip().upper()
+                for value in (hierarchical_prefix_filters or {}).get(spec.location_field, [])
+                if str(value).strip()
+            ]
+        df = dataset_queries.grouped_event_count(
+            parquet_path,
+            group_columns=group_by_columns,
+            prefix_rollup_column=spec.location_field if rollup_prefixes else None,
+            prefix_rollup_values=rollup_prefixes,
+            label_columns=label_columns,
+            where_parts=where_parts,
+            where_params=where_params,
+            having_parts=having_parts,
+            having_params=having_params,
+            order_parts=order_parts,
+            limit=limit,
+        )
         if df.empty:
             return []
         return df.to_dict("records")
@@ -1796,18 +1755,14 @@ def execute_dataset_query(
             "(" + " OR ".join(f"{quote_ident(col)} IS NOT NULL" for col in dict.fromkeys(required_non_null)) + ")"
         )
 
-    select_expr = ", ".join(quote_ident(col) for col in selected)
-    sql = f"SELECT {select_expr} FROM read_parquet(?)"
-    if normal_where_parts:
-        sql += " WHERE " + " AND ".join(normal_where_parts)
-    if order_parts:
-        sql += " ORDER BY " + ", ".join(order_parts)
-
-    if limit is not None and limit > 0:
-        sql += " LIMIT ?"
-        params.append(limit)
-
-    df = run_df(sql, params)
+    df = dataset_queries.dataset_time_slice(
+        parquet_path,
+        columns=selected,
+        where_parts=normal_where_parts,
+        where_params=params[1:],
+        order_parts=order_parts,
+        limit=limit,
+    )
     if df.empty:
         return []
     return df.to_dict("records")

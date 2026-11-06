@@ -15,8 +15,9 @@ from functools import lru_cache
 from pathlib import Path
 from typing import Any
 
-from ..duckdb_helpers import is_cloud_mode, parquet_columns, path_to_uri, quote_ident, run_df
+from ..duckdb_helpers import is_cloud_mode, path_to_uri
 from ..paths import DATA_ROOT
+from ..queries.reference import bridge_edge_rows
 
 ADMITTED_STATES = frozenset({"admitted", "published", "active"})
 GERS_SYSTEM = "overture_gers"
@@ -468,17 +469,6 @@ def _query_edges(
     ):
         return []
     uris = [path_to_uri(DATA_ROOT / path) for path in paths]
-    column = adapter.internal_id_column if reverse else adapter.external_id_column
-    clauses = [f"{quote_ident(column)} IN ({', '.join('?' for _ in values)})"]
-    parameters: list[Any] = [uris, *values]
-    for value, filter_column in (
-        (source_release, adapter.source_release_column),
-        (internal_release, adapter.internal_release_column),
-        (str(country_scope or "").strip().upper() or None, adapter.country_column),
-    ):
-        if value:
-            clauses.append(f"{quote_ident(filter_column)} = ?")
-            parameters.append(value)
     # Edges reach the response whole, so read every edge column the adapter
     # and _edge() know. A column absent from every partition is skipped, as a
     # wildcard read would have left it out.
@@ -490,25 +480,28 @@ def _query_edges(
         adapter.external_name_column, adapter.internal_name_column,
         "edge_id", "partition_id", "bridge_generation_id", "edge_content_hash",
     )))
-    available: set[str] = set()
-    for path in paths:
-        try:
-            available.update(parquet_columns(DATA_ROOT / path))
-        except Exception:
-            continue
-    selected = [quote_ident(name) for name in wanted if name in available] + ["filename"]
-    sql = (
-        f"SELECT {', '.join(selected)} FROM read_parquet(?, union_by_name=true, filename=true) WHERE "
-        + " AND ".join(clauses)
-    )
     try:
-        frame = run_df(sql, parameters)
+        rows = bridge_edge_rows(
+            [DATA_ROOT / path for path in paths],
+            id_column=adapter.internal_id_column if reverse else adapter.external_id_column,
+            values=values,
+            equals=[
+                (filter_column, value)
+                for value, filter_column in (
+                    (source_release, adapter.source_release_column),
+                    (internal_release, adapter.internal_release_column),
+                    (str(country_scope or "").strip().upper() or None, adapter.country_column),
+                )
+                if value
+            ],
+            wanted=wanted,
+        )
     except Exception:
         return []
     by_uri = {str(uri): partition for uri, partition in zip(uris, partitions)}
     return [
         _edge(adapter, row, by_uri.get(str(row.get("filename") or "")))
-        for row in ([] if frame is None else frame.to_dict("records"))
+        for row in rows
     ]
 
 

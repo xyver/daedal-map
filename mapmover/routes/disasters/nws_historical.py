@@ -12,10 +12,11 @@ from mapmover.duckdb_helpers import (
     is_cloud_mode,
     parquet_available,
     parquet_columns,
-    path_to_uri,
-    quote_ident,
-    run_df,
-    run_rows,
+)
+from mapmover.queries.events import (
+    select_nws_events_active_at,
+    select_nws_events_overlapping,
+    select_nws_playback_years,
 )
 from mapmover.queries.tables import select_rows
 from mapmover.geometry_handlers import get_selection_geometries
@@ -64,14 +65,7 @@ def _available_years() -> list[int]:
 def _playback_years() -> list[int]:
     """Return continuous event-playback coverage, independent of detail text."""
     if is_cloud_mode():
-        rows = run_rows(
-            "SELECT DISTINCT CAST(substr(start_time, 1, 4) AS INTEGER) AS year "
-            "FROM read_parquet(?) "
-            "WHERE start_time IS NOT NULL "
-            "ORDER BY year",
-            [path_to_uri(EVENTS)],
-        )
-        return [int(row[0]) for row in rows if row and row[0] is not None]
+        return select_nws_playback_years(EVENTS)
     events = _load_events()
     timestamps = events.get("_start_at")
     if timestamps is None:
@@ -112,23 +106,17 @@ def _prepare_events_frame(frame: pd.DataFrame) -> pd.DataFrame:
     return frame
 
 
-def _query_cloud_events(where_sql: str, params: list, *, include_geometry: bool = True) -> pd.DataFrame:
-    uri = path_to_uri(EVENTS)
-    wanted = NWS_EVENT_GEOMETRY_COLUMNS if include_geometry else NWS_EVENT_COLUMNS
-    available = parquet_columns(EVENTS)
-    select_expr = ", ".join(quote_ident(column) for column in wanted if column in available)
-    frame = run_df(f"SELECT {select_expr} FROM read_parquet(?) WHERE {where_sql}", [uri] + params)
-    return _prepare_events_frame(frame)
-
-
 def _events_for_range(start_year: int, end_year: int, *, include_geometry: bool = True) -> pd.DataFrame:
     range_start = pd.Timestamp(f"{start_year}-01-01T00:00:00Z")
     range_end = pd.Timestamp(f"{end_year + 1}-01-01T00:00:00Z")
     if is_cloud_mode():
-        return _query_cloud_events(
-            "start_time < ? AND end_time >= ? AND end_time > start_time",
-            [_timestamp_utc_text(range_end), _timestamp_utc_text(range_start)],
-            include_geometry=include_geometry,
+        return _prepare_events_frame(
+            select_nws_events_overlapping(
+                EVENTS,
+                columns=NWS_EVENT_GEOMETRY_COLUMNS if include_geometry else NWS_EVENT_COLUMNS,
+                range_start=_timestamp_utc_text(range_start),
+                range_end=_timestamp_utc_text(range_end),
+            )
         )
     df = _load_events()
     return df[
@@ -140,9 +128,12 @@ def _events_for_range(start_year: int, end_year: int, *, include_geometry: bool 
 
 def _events_active_at(moment: pd.Timestamp) -> pd.DataFrame:
     if is_cloud_mode():
-        return _query_cloud_events(
-            "start_time <= ? AND end_time > ?",
-            [_timestamp_utc_text(moment), _timestamp_utc_text(moment)],
+        return _prepare_events_frame(
+            select_nws_events_active_at(
+                EVENTS,
+                columns=NWS_EVENT_GEOMETRY_COLUMNS,
+                moment=_timestamp_utc_text(moment),
+            )
         )
     df = _load_events()
     return df[(df["_start_at"] <= moment) & (df["_end_at"] > moment)].copy()

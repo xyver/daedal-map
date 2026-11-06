@@ -410,3 +410,157 @@ def select_peak_positions_by_storm_ids(positions_path: Path, storm_ids: Iterable
         df = df.groupby("storm_id").head(1)
 
     return df
+
+
+def select_earthquake_event_slice(
+    parquet_path: Path,
+    *,
+    columns: Iterable[str],
+    year: int | None = None,
+    start: str | None = None,
+    end: str | None = None,
+    min_magnitude: float | None = None,
+    loc_prefix: str | None = None,
+    sequence_id: str | None = None,
+    event_id: str | None = None,
+    source_event_id: str | None = None,
+    mainshock_id: str | None = None,
+    event_ids: Iterable[str] | None = None,
+    limit: int | None = None,
+) -> pd.DataFrame:
+    """Earthquake event rows under optional filters; limit keeps the largest magnitudes."""
+    if not parquet_available(parquet_path):
+        return pd.DataFrame()
+    available_cols = parquet_columns(parquet_path)
+    where: list[str] = []
+    params: list = [path_to_uri(parquet_path)]
+
+    if year is not None:
+        where.append('"year" = ?')
+        params.append(year)
+    if start is not None:
+        where.append('"timestamp" >= CAST(? AS TIMESTAMP)')
+        params.append(_normalize_ts_for_duckdb(start))
+    if end is not None:
+        where.append('"timestamp" <= CAST(? AS TIMESTAMP)')
+        params.append(_normalize_ts_for_duckdb(end))
+    if min_magnitude is not None:
+        where.append('"magnitude" >= ?')
+        params.append(min_magnitude)
+    if loc_prefix is not None:
+        where.append('"loc_id" LIKE ?')
+        params.append(f"{loc_prefix}%")
+    if sequence_id is not None:
+        where.append('"sequence_id" = ?')
+        params.append(sequence_id)
+    if event_id is not None:
+        where.append('"event_id" = ?')
+        params.append(event_id)
+    if source_event_id is not None and "source_event_id" in available_cols:
+        where.append('"source_event_id" = ?')
+        params.append(source_event_id)
+    if mainshock_id is not None:
+        where.append('"mainshock_id" = ?')
+        params.append(mainshock_id)
+    if event_ids is not None:
+        event_ids = list(event_ids)
+        if not event_ids:
+            return pd.DataFrame()
+        where.append('"event_id" IN (' + ", ".join("?" for _ in event_ids) + ")")
+        params.extend(event_ids)
+
+    selected = list(dict.fromkeys(str(col) for col in columns if str(col) in available_cols))
+    sql = f"SELECT {', '.join(quote_ident(col) for col in selected)} FROM read_parquet(?)"
+    if where:
+        sql += " WHERE " + " AND ".join(where)
+    if limit is not None and limit > 0:
+        sql += ' ORDER BY "magnitude" DESC NULLS LAST LIMIT ?'
+        params.append(limit)
+    return run_df(sql, params)
+
+
+def select_earthquakes_in_box(
+    parquet_path: Path,
+    *,
+    columns: Iterable[str],
+    lat_min: float,
+    lat_max: float,
+    lon_min: float,
+    lon_max: float,
+    min_magnitude: float,
+    window_start: str | None = None,
+    window_end: str | None = None,
+    year: int | None = None,
+) -> pd.DataFrame:
+    """Earthquakes inside a lat/lon box, magnitude floor, and an optional time window or year.
+
+    window_start/window_end are naive UTC 'YYYY-MM-DD HH:MM:SS[.ffffff]' strings
+    and take precedence over year, matching the nearby-earthquakes route.
+    """
+    if not parquet_available(parquet_path):
+        return pd.DataFrame()
+    available_cols = parquet_columns(parquet_path)
+    where = [
+        '"latitude" >= ?', '"latitude" <= ?', '"longitude" >= ?', '"longitude" <= ?',
+    ]
+    params: list = [path_to_uri(parquet_path), lat_min, lat_max, lon_min, lon_max]
+    if window_start is not None and window_end is not None:
+        where.append('"timestamp" >= CAST(? AS TIMESTAMP)')
+        params.append(window_start)
+        where.append('"timestamp" <= CAST(? AS TIMESTAMP)')
+        params.append(window_end)
+    elif year is not None:
+        if "year" in available_cols:
+            where.append('"year" = ?')
+        else:
+            where.append('year(CAST("timestamp" AS TIMESTAMP)) = ?')
+        params.append(year)
+    where.append('"magnitude" >= ?')
+    params.append(min_magnitude)
+
+    selected = list(dict.fromkeys(str(col) for col in columns if str(col) in available_cols))
+    sql = f"SELECT {', '.join(quote_ident(col) for col in selected)} FROM read_parquet(?) WHERE " + " AND ".join(where)
+    frame = run_df(sql, params)
+    # DuckDB hands back timestamptz in the session zone; the route contract is UTC.
+    for col in frame.columns:
+        if isinstance(frame[col].dtype, pd.DatetimeTZDtype):
+            frame[col] = frame[col].dt.tz_convert("UTC")
+    return frame
+
+
+def select_nws_playback_years(parquet_path: Path) -> list[int]:
+    """Distinct event start years of the historical NWS events table, ascending."""
+    rows = run_rows(
+        "SELECT DISTINCT CAST(substr(start_time, 1, 4) AS INTEGER) AS year "
+        "FROM read_parquet(?) "
+        "WHERE start_time IS NOT NULL "
+        "ORDER BY year",
+        [path_to_uri(parquet_path)],
+    )
+    return [int(row[0]) for row in rows if row and row[0] is not None]
+
+
+def _select_nws_events(parquet_path: Path, columns: Iterable[str], where_sql: str, params: list) -> pd.DataFrame:
+    available = parquet_columns(parquet_path)
+    select_expr = ", ".join(quote_ident(col) for col in columns if col in available)
+    return run_df(
+        f"SELECT {select_expr} FROM read_parquet(?) WHERE {where_sql}",
+        [path_to_uri(parquet_path), *params],
+    )
+
+
+def select_nws_events_overlapping(
+    parquet_path: Path, *, columns: Iterable[str], range_start: str, range_end: str
+) -> pd.DataFrame:
+    """Valid (end after start) events overlapping the range; ISO UTC text bounds, end exclusive."""
+    return _select_nws_events(
+        parquet_path,
+        columns,
+        "start_time < ? AND end_time >= ? AND end_time > start_time",
+        [range_end, range_start],
+    )
+
+
+def select_nws_events_active_at(parquet_path: Path, *, columns: Iterable[str], moment: str) -> pd.DataFrame:
+    """Events with start_time <= moment and end_time > moment; ISO UTC text moment."""
+    return _select_nws_events(parquet_path, columns, "start_time <= ? AND end_time > ?", [moment, moment])

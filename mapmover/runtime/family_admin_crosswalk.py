@@ -13,25 +13,8 @@ from typing import Any
 
 import pandas as pd
 
-from ..duckdb_helpers import is_cloud_mode, parquet_columns
-from ..queries.tables import select_rows
+from ..queries.reference import crosswalk_rows
 from ..paths import DATA_ROOT
-
-
-#: Crosswalk columns that reach callers or drive filtering and ranking.
-CROSSWALK_COLUMNS = (
-    "source_family", "source_id", "source_loc_id", "source_name",
-    "target_family", "target_admin_level", "target_id", "target_loc_id", "target_name",
-    "intersection_area", "source_area_share", "target_area_share",
-    "rank_by_source_area", "rank_by_target_area", "is_primary", "primary_policy",
-    "relationship_vintage",
-)
-
-
-def crosswalk_columns(crosswalk_path: Path) -> list[str]:
-    """CROSSWALK_COLUMNS present in one crosswalk artifact, in schema order."""
-    available = parquet_columns(crosswalk_path)
-    return [column for column in CROSSWALK_COLUMNS if column in available]
 
 
 def admin_level_name(admin_level: int | str) -> str:
@@ -74,20 +57,6 @@ def default_crosswalk_path(
         DATA_ROOT / "geometry" / "countries" / str(iso3).strip().upper()
         / "crosswalks" / "measured" / filename
     )
-
-
-def _read_crosswalk_rows(
-    crosswalk_path: Path,
-    *,
-    exact_filters: dict[str, Any] | None = None,
-    in_filters: dict[str, list[Any]] | None = None,
-) -> pd.DataFrame:
-    if not is_cloud_mode() and not crosswalk_path.exists():
-        return pd.DataFrame()
-    columns = crosswalk_columns(crosswalk_path)
-    if not columns:
-        return pd.DataFrame()
-    return select_rows(crosswalk_path, columns=columns, exact_filters=exact_filters, in_filters=in_filters)
 
 
 def _shape_overlap(row: pd.Series, *, direction: str) -> dict[str, Any]:
@@ -171,7 +140,7 @@ def resolve_family_to_admin(
     if not source_loc_id:
         return {"ok": False, "error": "source_loc_id is required"}
 
-    rows = _read_crosswalk_rows(path, exact_filters={"source_loc_id": source_loc_id})
+    rows = crosswalk_rows(path, exact={"source_loc_id": source_loc_id})
     rows = _filter_and_sort(
         rows,
         sort_col="source_area_share",
@@ -215,7 +184,7 @@ def resolve_family_ids_to_admin(
         target_admin_level=target_level,
         iso3=iso3,
     )
-    rows = _read_crosswalk_rows(path, in_filters={"source_loc_id": ordered_ids})
+    rows = crosswalk_rows(path, in_values={"source_loc_id": ordered_ids})
     results: dict[str, dict[str, Any]] = {}
     for source_loc_id in ordered_ids:
         source_rows = rows[rows["source_loc_id"] == source_loc_id] if not rows.empty and "source_loc_id" in rows else pd.DataFrame()
@@ -263,7 +232,7 @@ def resolve_admin_to_family(
     if not target_loc_id:
         return {"ok": False, "error": "target_loc_id is required"}
 
-    rows = _read_crosswalk_rows(path, exact_filters={"target_loc_id": target_loc_id})
+    rows = crosswalk_rows(path, exact={"target_loc_id": target_loc_id})
     rows = _filter_and_sort(
         rows,
         sort_col="target_area_share",
@@ -307,7 +276,7 @@ def resolve_admin_ids_to_family(
         target_admin_level=target_level,
         iso3=iso3,
     )
-    rows = _read_crosswalk_rows(path, in_filters={"target_loc_id": ordered_ids})
+    rows = crosswalk_rows(path, in_values={"target_loc_id": ordered_ids})
     results: dict[str, dict[str, Any]] = {}
     for target_loc_id in ordered_ids:
         target_rows = rows[rows["target_loc_id"] == target_loc_id] if not rows.empty and "target_loc_id" in rows else pd.DataFrame()

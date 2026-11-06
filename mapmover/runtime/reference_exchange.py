@@ -13,8 +13,8 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
-from ..duckdb_helpers import is_cloud_mode, path_to_uri, quote_ident, run_df
-from ..queries.tables import select_rows
+from ..duckdb_helpers import is_cloud_mode
+from ..queries.reference import crosswalk_rows, crosswalk_rows_ranked
 from ..geometry_handlers import get_location_info, get_selection_geometries, get_selection_geometry_metadata
 from ..paths import DATA_ROOT
 from .admin_hierarchy import infer_admin_level_from_loc_id
@@ -48,7 +48,6 @@ from .geography_relationships import resolve_historical_country_reference
 from .loc_id_resolution import resolve_admin_text_to_loc_id
 from .family_admin_crosswalk import (
     admin_level_name,
-    crosswalk_columns,
     resolve_admin_ids_to_family,
     resolve_admin_to_family,
     resolve_family_to_admin,
@@ -764,19 +763,16 @@ def _direct_crosswalk_matches(
         if path is None or (not is_cloud_mode() and not path.is_file()):
             continue
         input_prefix = "source" if forward else "target"
-        output_prefix = "target" if forward else "source"
-        frame = select_rows(
+        frame = crosswalk_rows(
             path,
-            columns=crosswalk_columns(path),
-            exact_filters={f"{input_prefix}_loc_id": normalized},
+            exact={f"{input_prefix}_loc_id": normalized},
             order_by=f"rank_by_{input_prefix}_area",
             limit=max(1, min(int(limit or 10), 100)),
         )
         if frame.empty:
-            frame = select_rows(
+            frame = crosswalk_rows(
                 path,
-                columns=crosswalk_columns(path),
-                exact_filters={f"{input_prefix}_id": text},
+                exact={f"{input_prefix}_id": text},
                 order_by=f"rank_by_{input_prefix}_area",
                 limit=max(1, min(int(limit or 10), 100)),
             )
@@ -809,31 +805,6 @@ def _shape_direct_crosswalk_rows(
     } for raw in raw_rows]
 
 
-def _select_direct_crosswalk_rows(
-    path: Path, *, input_column: str, normalized_values: list[str], raw_values: list[str],
-    rank_column: str, limit: int,
-):
-    """Read canonical and native IDs from one selected artifact in one query."""
-    canonical = list(dict.fromkeys(value for value in normalized_values if value))
-    raw = list(dict.fromkeys(value for value in raw_values if value))
-    if not canonical and not raw:
-        return None
-    canonical_placeholders = ", ".join("?" for _ in canonical)
-    raw_placeholders = ", ".join("?" for _ in raw)
-    id_column = input_column.removesuffix("_loc_id") + "_id"
-    selected = ", ".join(quote_ident(column) for column in crosswalk_columns(path))
-    if not selected:
-        return None
-    sql = (
-        f"SELECT {selected} FROM read_parquet(?) WHERE "
-        f"{quote_ident(input_column)} IN ({canonical_placeholders}) "
-        f"OR {quote_ident(id_column)} IN ({raw_placeholders}) "
-        f"QUALIFY ROW_NUMBER() OVER (PARTITION BY {quote_ident(input_column)} "
-        f"ORDER BY {quote_ident(rank_column)} ASC NULLS LAST) <= ?"
-    )
-    return run_df(sql, [path_to_uri(path), *canonical, *raw, limit])
-
-
 def _direct_crosswalk_matches_batch(
     *, from_system: str, values: list[str], to_system: str, iso3: str, limit: int,
     crosswalk_id: str | None = None, catalog_records: list[dict[str, Any]] | None = None,
@@ -855,10 +826,9 @@ def _direct_crosswalk_matches_batch(
     input_prefix = "source" if forward else "target"
     rank_column = f"rank_by_{input_prefix}_area"
     normalized = {value: _normalize_source_loc_id(source_system, value, iso3) for value in requested}
-    frame = _select_direct_crosswalk_rows(
-        _direct_crosswalk_path(record), input_column=f"{input_prefix}_loc_id",
-        normalized_values=list(normalized.values()), raw_values=requested,
-        rank_column=rank_column, limit=maximum,
+    frame = crosswalk_rows_ranked(
+        _direct_crosswalk_path(record), f"{input_prefix}_loc_id",
+        list(normalized.values()), requested, rank_column, maximum,
     )
     rows = [] if frame is None or frame.empty else frame.to_dict(orient="records")
     by_normalized: dict[str, list[int]] = {}
@@ -885,9 +855,9 @@ def list_reference_systems(
     if lite_scope_only:
         if not country:
             return {"ok": False, "error": {"code": "country_scope_required"}}
-        from .reference_graph import _graph_json
+        from .reference_graph import graph_json
 
-        scope = _graph_json(DATA_ROOT / "geometry" / "discovery" / "scopes" / f"{country}.json") or {}
+        scope = graph_json(DATA_ROOT / "geometry" / "discovery" / "scopes" / f"{country}.json") or {}
         if not any("identifier_systems" in family for family in scope.get("families") or []):
             return {"ok": False, "error": {"code": "reference_examples_not_selected"}}
         catalog = load_geometry_catalog()

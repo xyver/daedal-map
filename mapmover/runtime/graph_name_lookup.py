@@ -9,8 +9,9 @@ catalog and read the same way in local and cloud mode:
 - place names: the country reference graph's name aliases in its city and
   urban-area alias partitions, selected by the partition index's family.
 
-Names are matched on normalized keys computed by one SQL expression, so stored
-names and query text can never be normalized differently. Each name yields a
+Names are matched on normalized keys computed by one SQL expression
+(``queries.reference.name_key_sql``), so stored names and query text can never
+be normalized differently. Each name yields a
 plain key (case and accents removed) and a transliterated key (German umlauts
 written as ae/oe/ue), so "Koeln", "Koln", and the umlaut spelling all match.
 """
@@ -25,8 +26,7 @@ from typing import Any, Callable
 import pyarrow as pa
 import pyarrow.compute as pc
 
-from ..duckdb_helpers import lease_query_connection, path_to_uri
-from ..queries.tables import select_rows
+from ..queries import reference as queries
 from . import reference_graph as graph
 from .admin_spine_query import layout_available, layout_root
 from .geography_reference import translate_geometry_id_to_local_id
@@ -36,52 +36,14 @@ PLACE_FAMILY_RANK = {family: rank for rank, family in enumerate(PLACE_FAMILIES)}
 SPINE_MAX_LEVEL_ADOPTED = 3
 SPINE_MAX_LEVEL_GLOBAL = 2
 
-# Letters NFKD accent stripping cannot reduce to ASCII.
-_FOLDS = (
-    ("\u00df", "ss"), ("\u00f8", "o"), ("\u00e6", "ae"), ("\u0153", "oe"),
-    ("\u0142", "l"), ("\u0111", "d"), ("\u00fe", "th"), ("\u0131", "i"),
-)
-_TRANSLITERATIONS = (("\u00e4", "ae"), ("\u00f6", "oe"), ("\u00fc", "ue"))
-_ADMIN_SUFFIX_PATTERN = (
-    r"\b(county of|county|parish|borough|municipality|municipio|district|region|"
-    r"province|state|prefecture|department|departement|oblast)\b"
-)
-KEY_COLUMNS = ("k_plain", "k_translit", "k_plain_stripped", "k_translit_stripped")
-
 _SPINE_LOCK = threading.Lock()
 _SPINE_CACHE: dict[tuple[str, str], pa.Table] = {}
-
-
-def name_key_sql(column: str, *, transliterate: bool = False, strip_suffixes: bool = False) -> str:
-    """SQL expression that normalizes ``column`` to one match key."""
-    expression = f"replace(lower(CAST({column} AS VARCHAR)), '&', ' and ')"
-    for source, target in (_TRANSLITERATIONS if transliterate else ()) + _FOLDS:
-        expression = f"replace({expression}, '{source}', '{target}')"
-    expression = f"strip_accents({expression})"
-    if strip_suffixes:
-        expression = f"regexp_replace({expression}, '{_ADMIN_SUFFIX_PATTERN}', ' ', 'g')"
-    return f"trim(regexp_replace({expression}, '[^a-z0-9]+', ' ', 'g'))"
-
-
-def _key_select(column: str) -> str:
-    return ", ".join((
-        f"{name_key_sql(column)} AS k_plain",
-        f"{name_key_sql(column, transliterate=True)} AS k_translit",
-        f"{name_key_sql(column, strip_suffixes=True)} AS k_plain_stripped",
-        f"{name_key_sql(column, transliterate=True, strip_suffixes=True)} AS k_translit_stripped",
-    ))
 
 
 @lru_cache(maxsize=4096)
 def name_keys(text: str) -> dict[str, tuple[str, ...]]:
     """Return the exact and suffix-stripped match keys for one query text."""
-    connection = lease_query_connection()
-    try:
-        row = connection.execute(
-            f"SELECT {_key_select('v')} FROM (SELECT CAST(? AS VARCHAR) AS v)", [str(text or "")]
-        ).fetchone()
-    finally:
-        connection.close()
+    row = queries.name_match_keys(text)
     plain, translit, plain_stripped, translit_stripped = row or ("", "", "", "")
     return {
         "exact": tuple(dict.fromkeys(key for key in (plain, translit) if key)),
@@ -89,39 +51,31 @@ def name_keys(text: str) -> dict[str, tuple[str, ...]]:
     }
 
 
-def _spine_source(country: str) -> tuple[str, Callable[[], tuple[str, list[Any]]], int] | None:
+def _spine_source(country: str) -> tuple[str, Callable[[], pa.Table], int] | None:
     """Return the catalog-selected shallow name source for one country.
 
     The first value is the stable published identity used as the cache key.
-    The query and its read locations are built only when the table is loaded,
+    The names and their read locations are loaded only when the table is built,
     because hosted read locations point into an evictable hydration cache.
     """
     if layout_available(country):
         bank = layout_root(country) / "admin_0_3.parquet"
         return (
             str(bank),
-            lambda: (
-                "SELECT loc_id, admin_level, name FROM read_parquet(?) WHERE admin_level BETWEEN 0 AND ?",
-                [path_to_uri(bank), SPINE_MAX_LEVEL_ADOPTED],
-            ),
+            lambda: queries.adopted_spine_names(bank, SPINE_MAX_LEVEL_ADOPTED),
             SPINE_MAX_LEVEL_ADOPTED,
         )
     root = graph.global_reference_graph_root()
     if not root:
         return None
 
-    def global_query() -> tuple[str, list[Any]]:
-        source = graph._table_source_for_roots("identities", [root])
-        if not source:
+    def load_global() -> pa.Table:
+        paths = graph.table_paths_for_roots("identities", [root])
+        if not paths:
             raise LookupError(f"Global Baseline identity partitions could not be resolved for {country}")
-        return (
-            f"SELECT loc_id, CAST(admin_level AS INTEGER) AS admin_level, name "
-            f"FROM read_parquet({source}, union_by_name=True) "
-            f"WHERE (loc_id = ? OR loc_id LIKE ?) AND admin_level BETWEEN 0 AND ?",
-            [country, f"{country}-%", SPINE_MAX_LEVEL_GLOBAL],
-        )
+        return queries.global_spine_names(paths, country, SPINE_MAX_LEVEL_GLOBAL)
 
-    return str(root), global_query, SPINE_MAX_LEVEL_GLOBAL
+    return str(root), load_global, SPINE_MAX_LEVEL_GLOBAL
 
 
 def spine_name_table(country: str) -> tuple[pa.Table, int, frozenset[int]] | None:
@@ -136,25 +90,13 @@ def spine_name_table(country: str) -> tuple[pa.Table, int, frozenset[int]] | Non
     source = _spine_source(country) if country else None
     if source is None:
         return None
-    source_identity, build_query, max_level = source
+    source_identity, load_table, max_level = source
     cache_key = (country, source_identity)
     with _SPINE_LOCK:
         cached = _SPINE_CACHE.get(cache_key)
     if cached is not None:
         return cached
-    sql, params = build_query()
-    connection = lease_query_connection()
-    try:
-        table = connection.execute(
-            f"""SELECT loc_id, admin_level, name, {_key_select('name')},
-                       CASE WHEN admin_level = 1 THEN lower(split_part(loc_id, '-', 2)) END AS k_code
-                FROM ({sql})""",
-            params,
-        ).arrow()
-    finally:
-        connection.close()
-    if isinstance(table, pa.RecordBatchReader):
-        table = table.read_all()
+    table = load_table()
     named = pc.fill_null(pc.not_equal(table["k_plain"], ""), False)
     levels = set(table["admin_level"].to_pylist())
     named_levels = set(table.filter(named)["admin_level"].to_pylist())
@@ -238,15 +180,21 @@ def _place_alias_partitions(root_text: str) -> tuple[tuple[Path, str], ...]:
     index read raises instead of caching an empty result.
     """
     root = Path(root_text)
-    frame = select_rows(root / graph.PARTITION_INDEXES["aliases"], columns=["family", "path", "sha256"])
-    if frame is None or frame.empty or not {"family", "path", "sha256"}.issubset(frame.columns):
+    try:
+        rows = queries.partition_index_rows(
+            root / graph.PARTITION_INDEXES["aliases"], ("family", "path", "sha256"),
+        )
+    except Exception as exc:
+        raise LookupError(f"alias partition index could not be read for {root_text}") from exc
+    if not rows:
         raise LookupError(f"alias partition index could not be read for {root_text}")
-    selected = frame[frame["family"].isin(PLACE_FAMILIES)]
-    if selected[["path", "sha256"]].isna().any().any():
+    selected = [row for row in rows if row.get("family") in PLACE_FAMILIES]
+    if any(not isinstance(row.get("path"), str) or not isinstance(row.get("sha256"), str)
+           for row in selected):
         raise LookupError(f"place alias partition lacks a published hash or path for {root_text}")
     return tuple(dict.fromkeys(
-        (graph._published_partition_path(root, row.path, row.sha256), row.family)
-        for row in selected.itertuples(index=False)
+        (graph.published_partition_path(root, row["path"], row["sha256"]), row["family"])
+        for row in selected
     ))
 
 
@@ -273,25 +221,15 @@ def place_candidates(country: str, query: str, *, parent_loc_id: str | None = No
     keys = name_keys(query)["exact"]
     if not keys:
         return {"status": "not_found"}
-    connection = lease_query_connection()
-    try:
-        alias_rows = []
-        for family in PLACE_FAMILIES:
-            paths = [path for path, partition_family in partitions if partition_family == family]
-            if not paths:
-                continue
-            source = "[" + ", ".join(f"'{graph._sql_path(path)}'" for path in paths) + "]"
-            rows = connection.execute(
-                f"""SELECT DISTINCT loc_id, external_id
-                    FROM read_parquet({source}, union_by_name=True)
-                    WHERE lower(alias_type) LIKE '%name%' AND lower(alias_type) NOT LIKE '%\\_id' ESCAPE '\\'
-                      AND (list_contains(?, {name_key_sql('external_id')})
-                           OR list_contains(?, {name_key_sql('external_id', transliterate=True)}))""",
-                [list(keys), list(keys)],
-            ).fetchall()
-            alias_rows.extend((str(loc_id), str(name), family) for loc_id, name in rows)
-    finally:
-        connection.close()
+    alias_rows = []
+    for family in PLACE_FAMILIES:
+        paths = [path for path, partition_family in partitions if partition_family == family]
+        if not paths:
+            continue
+        alias_rows.extend(
+            (str(loc_id), str(name), family)
+            for loc_id, name in queries.place_name_alias_rows(paths, list(keys))
+        )
     if not alias_rows:
         return {"status": "not_found"}
     parent = str(parent_loc_id or "").strip().upper() or None
