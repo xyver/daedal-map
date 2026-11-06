@@ -1,7 +1,7 @@
 """Formulaic publication contract for the public data-tool universe.
 
 Geometry tools intentionally remain outside this module because their richer,
-tool-specific result shapes are owned by ``mcp_geometry_contract_shared``.
+tool-specific result shapes are owned by ``contracts.mcp_geometry_contract``.
 Both universes share the same access, help, and typed-error conventions.
 """
 
@@ -10,7 +10,7 @@ from __future__ import annotations
 from copy import deepcopy
 from typing import Any
 
-from tool_access_shared import (
+from contracts.tool_access import (
     tool_account_item_limit,
     tool_capability_id,
     tool_family,

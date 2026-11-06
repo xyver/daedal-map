@@ -1,7 +1,7 @@
 """Blind-caller guidance for every public DaedalMap MCP tool.
 
-Schemas and descriptions remain in ``mcp_surface_shared``. Access limits remain
-in ``tool_access_shared``. This module owns the semantic help fields that cannot
+Schemas and descriptions remain in ``contracts.mcp_surface``. Access limits remain
+in ``contracts.tool_access``. This module owns the semantic help fields that cannot
 be inferred safely from JSON Schema alone: when to use a tool, refusals,
 examples, important outputs, provenance, and the next useful call.
 """
@@ -10,9 +10,9 @@ from __future__ import annotations
 from copy import deepcopy
 from typing import Any
 
-from mcp_discovery_shared import data_access_workflow
+from contracts.mcp_discovery import data_access_workflow
 
-from tool_access_shared import (
+from contracts.tool_access import (
     tool_account_item_limit,
     tool_effective_rate_limit,
     tool_free_item_limit,

@@ -4,7 +4,9 @@ from datetime import datetime, timedelta, timezone
 from html import escape
 from typing import Callable, Iterable
 
-from pack_registry_shared import (
+from contracts.pack_registry import (
+    FREE_PACK_IDS,
+    PAID_PACK_IDS,
     agent_data_workflow,
     pack_display_name,
     pack_mcp_server_profile,
@@ -13,7 +15,6 @@ from pack_registry_shared import (
     tool_family_catalog_entry,
     tool_family_ids,
 )
-from pack_pricing_shared import FREE_PACK_IDS, PAID_PACK_IDS
 
 CURRENT_HOSTED_PACK_IDS: tuple[str, ...] = published_pack_ids()
 
@@ -197,12 +198,12 @@ def geography_tools_section(app_origin: str) -> str:
 
 def data_tool_entries() -> list[dict[str, str]]:
     """Published data query and event drill-down tools, from the MCP data contract."""
-    from mcp_data_contract_shared import (
+    from contracts.mcp_data_contract import (
         DATA_QUERY_TOOL_IDS,
         DATA_RELATIONSHIP_TOOL_IDS,
         DATA_TOOL_DESCRIPTIONS,
     )
-    from mcp_surface_shared import build_tool_definitions
+    from contracts.mcp_surface import build_tool_definitions
 
     published = {str(definition.get("name") or "") for definition in build_tool_definitions()}
     names = [*sorted(DATA_QUERY_TOOL_IDS), *sorted(DATA_RELATIONSHIP_TOOL_IDS)]

@@ -41,8 +41,8 @@ from fastapi.responses import HTMLResponse, JSONResponse, PlainTextResponse
 from fastapi.staticfiles import StaticFiles
 from starlette.exceptions import HTTPException as StarletteHTTPException
 
-from access_policy_shared import RUNTIME_POLICY_FILE_ENV, surface_rate_limit
-from agent_surface_shared import (
+from contracts.access_policy import RUNTIME_POLICY_FILE_ENV, surface_rate_limit
+from contracts.agent_surface import (
     DEFAULT_APP_ORIGIN,
     render_app_llms_txt,
     render_robots_txt,
@@ -93,7 +93,7 @@ from mapmover.routes.ops import router as ops_router
 from mapmover.routes.private_mcp import router as private_mcp_router
 from mapmover.prewarm_status import begin_prewarm, run_prewarm_task, run_prewarm_task_after
 from mapmover.routes.system import prewarm_public_pack_catalog, router as system_router
-from tool_access_shared import HOSTED_MCP_SURFACE_RATE_LIMIT_DEFAULTS
+from contracts.tool_access import HOSTED_MCP_SURFACE_RATE_LIMIT_DEFAULTS
 from mapmover.routes.weather import router as weather_router
 from mapmover.runtime_build_info import runtime_build_info
 

@@ -24,7 +24,7 @@ from .geography_reference import (
     translate_geometry_id_to_local_id,
     translate_loc_id_to_geometry_id,
 )
-from geometry_catalog_shared import published_geometry_catalog_records
+from contracts.geometry_catalog import published_geometry_catalog_records
 from .geometry_catalog import (
     load_country_geometry_catalog,
     load_geometry_catalog,

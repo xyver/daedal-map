@@ -16,11 +16,11 @@ from typing import Any, Callable
 from ..paths import GEOMETRY_DIR
 from ..catalog_cache_policy import control_catalog_cache_epoch
 from .published_artifacts import read_artifact_json
-from geometry_catalog_shared import (
+from contracts.geometry_catalog import (
     build_geometry_capability_summary,
     merge_crosswalk_catalog,
 )
-from material_policy_shared import combine_material_access
+from contracts.material_policy import combine_material_access
 from .geometry_storage_layout import country_catalog_relative
 from mapmover.duckdb_helpers import is_cloud_mode
 

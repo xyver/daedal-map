@@ -1,8 +1,8 @@
 from __future__ import annotations
 
-from mcp_data_contract_shared import decorate_data_tool_definition, decorate_shared_help_definition
-from mcp_discovery_shared import data_access_workflow
-from mcp_geometry_contract_shared import decorate_geometry_tool_definition
+from contracts.mcp_data_contract import decorate_data_tool_definition, decorate_shared_help_definition
+from contracts.mcp_discovery import data_access_workflow
+from contracts.mcp_geometry_contract import decorate_geometry_tool_definition
 
 
 MARINE_JURISDICTION_FAMILIES = (

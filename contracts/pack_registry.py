@@ -1,7 +1,7 @@
 from __future__ import annotations
 
-from access_policy_shared import resolve_effective_access
-from tool_access_shared import (
+from contracts.access_policy import resolve_effective_access
+from contracts.tool_access import (
     tool_account_item_limit,
     tool_free_item_limit,
     tool_inline_item_limit,
@@ -774,3 +774,7 @@ def pack_prompt_allowlists() -> dict[str, set[str]]:
         raw = profile.get("mcp_prompt_allowlist") or ()
         allowlists[pack_id] = {str(prompt) for prompt in raw if str(prompt).strip()}
     return allowlists
+
+
+FREE_PACK_IDS: frozenset[str] = frozenset(free_pack_ids())
+PAID_PACK_IDS: frozenset[str] = frozenset(paid_pack_ids())

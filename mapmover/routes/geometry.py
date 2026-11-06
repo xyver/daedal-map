@@ -25,7 +25,7 @@ from mapmover.routes.mcp import (
     _tool_effective_access,
 )
 from mapmover.security import get_client_ip
-from tool_access_shared import tool_effective_item_limit, tool_payment_required_payload, tool_quote
+from contracts.tool_access import tool_effective_item_limit, tool_payment_required_payload, tool_quote
 from mapmover.routes.system import _require_admin, _require_local_or_admin
 from mapmover.geometry_handlers import (
     clear_cache as clear_geometry_cache,

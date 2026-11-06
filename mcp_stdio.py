@@ -19,9 +19,9 @@ build step.
 import json
 import sys
 
-from mcp_surface_shared import build_mcp_instructions, build_tool_definitions
-from mcp_tool_help_shared import topic_help_payload, tool_help_payload
-from pack_registry_shared import pack_tool_allowlists
+from contracts.mcp_surface import build_mcp_instructions, build_tool_definitions
+from contracts.mcp_tool_help import topic_help_payload, tool_help_payload
+from contracts.pack_registry import pack_tool_allowlists
 
 PROTOCOL_VERSION = "2025-06-18"
 SERVER_INFO = {

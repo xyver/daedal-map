@@ -10,8 +10,8 @@ import requests
 from fastapi import Request
 from fastapi.responses import JSONResponse, Response
 
-from access_policy_shared import resolve_effective_access
-from pack_registry_shared import pack_profile
+from contracts.access_policy import resolve_effective_access
+from contracts.pack_registry import pack_profile
 from mapmover.paths import SITE_URL
 from mapmover.runtime_config import cloud_internal_api_token
 from mapmover.artifact_access import get_artifact_token_record

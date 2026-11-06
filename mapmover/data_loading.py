@@ -44,7 +44,7 @@ from .catalog_cache_policy import (
     CONTROL_CATALOG_MISS_TTL_SECONDS,
 )
 from .pack_state import build_active_catalog
-from pack_registry_shared import pack_profile, pack_routing_hints
+from contracts.pack_registry import pack_profile, pack_routing_hints
 from .paths import CATALOG_PATH, DATA_ROOT, WIP_CATALOG_PATH
 from .request_risk_gate import block_gate, safe_gate
 from .runtime_config import force_remote_data_reads, get_data_plane_mode

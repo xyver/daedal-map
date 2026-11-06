@@ -20,7 +20,7 @@ import zipfile
 from copy import deepcopy
 from typing import Any
 
-from tool_access_shared import resize_charge_quote, tool_charge_quote, tool_charge_units
+from contracts.tool_access import resize_charge_quote, tool_charge_quote, tool_charge_units
 
 from ..geometry_handlers import GEOMETRY_INDEX_COLUMNS, get_geometry_index, load_country_parquet
 from .admin_hierarchy import infer_admin_level_from_loc_id

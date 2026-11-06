@@ -79,7 +79,7 @@ EXACT_ID_ALIAS_FIELDS = {"event_id", "storm_id", "fire_id", "id"}
 
 def _source_access_facts(metadata: dict[str, Any]) -> tuple[set[str], bool]:
     """Read the same generated material-policy contract used by geometry."""
-    from material_policy_shared import material_access_facts
+    from contracts.material_policy import material_access_facts
 
     facts = material_access_facts(metadata)
     permission = str(facts.get("permission") or "").strip().lower()

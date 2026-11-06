@@ -21,7 +21,7 @@ from ..duckdb_helpers import (
     select_columns_from_parquet,
 )
 from ..paths import DATA_ROOT, GEOMETRY_DIR
-from mcp_surface_shared import MARINE_JURISDICTION_FAMILIES
+from contracts.mcp_surface import MARINE_JURISDICTION_FAMILIES
 from .geography_reference import (
     is_marine_jurisdiction_loc_id,
     is_named_water_loc_id,

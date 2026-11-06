@@ -1,6 +1,6 @@
 """Authored source of truth for per-tool access gates.
 
-This is the tool-level twin of ``pack_registry_shared.PACK_REGISTRY``. Pack
+This is the tool-level twin of ``contracts.pack_registry.PACK_REGISTRY``. Pack
 pricing answers "is this dataset paid?"; this answers "how much of this tool can
 one caller use for free, and what does paying buy?".
 
@@ -514,7 +514,7 @@ def tool_effective_rate_limit(tool_name: str, *, lane: str = "free") -> tuple[in
         resolved_limit = free_limit
         policy_tier = "free"
     try:
-        from access_policy_shared import tool_rate_limit as operator_tool_rate_limit
+        from contracts.access_policy import tool_rate_limit as operator_tool_rate_limit
 
         return operator_tool_rate_limit(
             tool_name,
@@ -570,7 +570,7 @@ def tool_price(tool_name: str) -> dict:
 def _operator_price_override(tool_name: str) -> tuple[dict, str]:
     """Return the active dashboard override and its revision, if present."""
     try:
-        from access_policy_shared import load_access_policy
+        from contracts.access_policy import load_access_policy
 
         policy = load_access_policy()
     except Exception:

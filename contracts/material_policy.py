@@ -8,7 +8,7 @@ label. A missing ``material_policy`` fails closed.
 from __future__ import annotations
 
 from typing import Any, Iterable
-from access_policy_shared import _normalized_id
+from contracts.access_policy import _normalized_id
 
 
 def material_access_facts(record: dict[str, Any] | None) -> dict[str, Any]:

@@ -14,7 +14,7 @@ import msgpack
 from fastapi import APIRouter, Request, Response
 from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, RedirectResponse
 
-from agent_surface_shared import agent_ai_plugin_description_for_model
+from contracts.agent_surface import agent_ai_plugin_description_for_model
 from mapmover.auth_context import build_session_cache_key, get_authenticated_user
 from mapmover.paths import ACCOUNT_URL
 from mapmover.data_loading import clear_metadata_cache, initialize_catalog
@@ -111,7 +111,7 @@ def _admin_catalog_refresh_forbidden_response(req: Request) -> Response | None:
 
 
 def _access_policy_state_path() -> Path:
-    from access_policy_shared import RUNTIME_POLICY_FILE_ENV
+    from contracts.access_policy import RUNTIME_POLICY_FILE_ENV
     from mapmover.paths import STATE_DIR
 
     configured = str(os.getenv(RUNTIME_POLICY_FILE_ENV, "") or "").strip()
@@ -121,7 +121,7 @@ def _access_policy_state_path() -> Path:
 @router.get("/api/admin/access-policy")
 async def admin_access_policy_status(req: Request):
     """Return the active non-secret operator policy and runtime acknowledgement."""
-    from access_policy_shared import load_access_policy, policy_fingerprint
+    from contracts.access_policy import load_access_policy, policy_fingerprint
 
     forbidden = _admin_catalog_refresh_forbidden_response(req)
     if forbidden is not None:
@@ -143,7 +143,7 @@ async def admin_access_policy_status(req: Request):
 @router.post("/api/admin/access-policy")
 async def admin_access_policy_activate(req: Request):
     """Validate and hot-activate a dashboard policy without rebuilding catalogs."""
-    from access_policy_shared import (
+    from contracts.access_policy import (
         POLICY_FILE_ENV,
         POLICY_JSON_ENV,
         activate_access_policy,
@@ -1153,7 +1153,7 @@ def _geometry_scope_codes(*values) -> set[str]:
 
 
 def _build_geometry_catalog_payload() -> dict:
-    from geometry_catalog_shared import public_geometry_catalog_records
+    from contracts.geometry_catalog import public_geometry_catalog_records
     from mapmover.runtime.geometry_catalog import (
         geometry_capability_summary,
         load_geometry_catalog,
@@ -1494,9 +1494,9 @@ def _mcp_remote_path(pack_id: str | None = None) -> str:
 
 
 def _mcp_pricing_payload(pack_id: str | None = None) -> dict:
-    from access_policy_shared import free_facade_data_row_limit
+    from contracts.access_policy import free_facade_data_row_limit
     from mapmover.routes.mcp import _free_pack_ids
-    from tool_access_shared import (
+    from contracts.tool_access import (
         hosted_commercial_policy,
         tool_free_item_limit,
         tool_meter,
@@ -1583,7 +1583,7 @@ def _mcp_server_card_auth_notes(pack_id: str | None) -> str:
 
 def _mcp_server_card_tools(pack_id: str | None) -> list[dict]:
     from mapmover.routes.mcp import _facade_tools
-    from tool_access_shared import tool_is_paid_bulk
+    from contracts.tool_access import tool_is_paid_bulk
 
     normalized = _normalize_mcp_facade_pack_id(pack_id)
     tools = []
@@ -1610,7 +1610,7 @@ def _mcp_server_card_tools(pack_id: str | None) -> list[dict]:
 
 def _build_mcp_server_card_payload(pack_id: str | None = None) -> dict:
     from mapmover.routes.mcp import get_server_description, get_server_info
-    from pack_registry_shared import pack_kind
+    from contracts.pack_registry import pack_kind
 
     app_url = public_app_url()
     pack_ids = _current_agent_pack_ids()
@@ -1990,7 +1990,7 @@ async def download_v1_catalog():
 async def get_v1_agent_catalog():
     """Return the public Agent/API/MCP catalog for sources carrying the mcp surface."""
     from mapmover.data_loading import load_api_catalog
-    from pack_registry_shared import tool_family_catalog_entry, tool_family_ids
+    from contracts.pack_registry import tool_family_catalog_entry, tool_family_ids
 
     payload = load_api_catalog() or {"packs": []}
     if isinstance(payload, dict):
@@ -2081,7 +2081,7 @@ async def get_pack_mcp_server_json(pack_id: str):
 async def get_v1_pack(pack_id: str):
     """Return public MCP/API pack detail filtered to mcp sources only."""
     from mapmover.data_loading import load_api_pack_detail
-    from pack_registry_shared import (
+    from contracts.pack_registry import (
         tool_family_alias_ids,
         tool_family_ids,
         tool_family_pack_detail,
@@ -2103,7 +2103,7 @@ async def get_v1_pack(pack_id: str):
 async def download_v1_pack(pack_id: str):
     """Download one complete public data-pack or geometry-family metadata file."""
     from mapmover.data_loading import load_api_pack_detail
-    from pack_registry_shared import (
+    from contracts.pack_registry import (
         tool_family_alias_ids,
         tool_family_ids,
         tool_family_pack_detail,

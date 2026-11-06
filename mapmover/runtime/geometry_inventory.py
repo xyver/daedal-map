@@ -30,8 +30,8 @@ from functools import lru_cache
 from typing import Any
 
 from .geometry_catalog import load_geometry_catalog
-from geometry_catalog_shared import _country_code
-from geometry_catalog_shared import _as_int
+from contracts.geometry_catalog import _country_code
+from contracts.geometry_catalog import _as_int
 
 
 # Lifecycle vocabulary from the geography family framework. Kept in one place

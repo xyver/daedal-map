@@ -134,7 +134,7 @@ class CallerIdentity:
 
     @property
     def included_item_lane(self) -> str:
-        """Item lane in ``tool_access_shared``: free, account, or paid.
+        """Item lane in ``contracts.tool_access``: free, account, or paid.
 
         A caller with no included allowance stays on ``free`` whatever its tier,
         which is how an API key without ``geometry:bulk`` is held back.

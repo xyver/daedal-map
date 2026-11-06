@@ -7,8 +7,6 @@ param(
 $ErrorActionPreference = 'Stop'
 $wrapperRoot = Split-Path -Parent $MyInvocation.MyCommand.Path
 $uvPin = Get-Content -LiteralPath (Join-Path $wrapperRoot 'uv_pin.json') -Raw | ConvertFrom-Json
-$programsRoot = Split-Path -Parent $wrapperRoot
-$publicRoot = Split-Path -Parent $programsRoot
 $output = [System.IO.Path]::GetFullPath($OutputRoot)
 $dist = Join-Path $output 'dist'
 $build = Join-Path $output 'work'
@@ -26,16 +24,13 @@ $uvHash = (Get-FileHash -LiteralPath $UvExe -Algorithm SHA256).Hash.ToLowerInvar
 if ($uvHash -ne $uvPin.exe_sha256) {
     throw "uv.exe does not match the pinned Windows build"
 }
-if (-not (Test-Path -LiteralPath (Join-Path $publicRoot 'local_data_store.py') -PathType Leaf)) {
-    throw "Public local_data_store.py missing: $publicRoot"
-}
 $brandAsset = Join-Path $wrapperRoot 'assets\brand_mark.png'
 if (-not (Test-Path -LiteralPath $brandAsset -PathType Leaf)) { throw "Brand mark missing: $brandAsset" }
 $brandData = "$brandAsset;assets"
 New-Item -ItemType Directory -Force -Path $output | Out-Null
 & $BuildPython -m PyInstaller --noconfirm --clean --onedir --windowed `
     --name DaedalMapLauncher --collect-all tkinterdnd2 `
-    --paths $publicRoot --hidden-import local_data_store --add-data $brandData `
+    --add-data $brandData `
     --distpath $dist --workpath $build --specpath $spec `
     (Join-Path $wrapperRoot 'launcher.py')
 if ($LASTEXITCODE -ne 0) { throw "PyInstaller exited $LASTEXITCODE" }

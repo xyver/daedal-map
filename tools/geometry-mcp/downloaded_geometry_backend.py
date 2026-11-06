@@ -16,9 +16,9 @@ from shapely.geometry import Point, mapping, shape
 
 _PACKAGE_ROOT = Path(__file__).resolve().parents[2]
 for _runtime_root in (_PACKAGE_ROOT, _PACKAGE_ROOT / "runtime"):
-    if (_runtime_root / "mcp_surface_shared.py").is_file() and str(_runtime_root) not in sys.path:
+    if (_runtime_root / "contracts/mcp_surface.py").is_file() and str(_runtime_root) not in sys.path:
         sys.path.insert(0, str(_runtime_root))
-from mcp_surface_shared import (MARINE_JURISDICTION_FAMILIES, MARINE_POINT_FAMILIES,
+from contracts.mcp_surface import (MARINE_JURISDICTION_FAMILIES, MARINE_POINT_FAMILIES,
                                 build_tool_definitions, public_geometry_family_id)
 
 

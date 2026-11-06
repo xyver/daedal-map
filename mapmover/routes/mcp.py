@@ -18,13 +18,13 @@ from typing import Any
 from fastapi import APIRouter, Request
 from fastapi.responses import JSONResponse, Response
 
-from access_policy_shared import free_facade_data_row_limit, resolve_effective_access
-from mcp_surface_shared import MARINE_POINT_FAMILIES, build_mcp_instructions, build_tool_definitions
-from mcp_data_contract_shared import normalize_data_tool_error
-from mcp_tool_help_shared import topic_help_payload, tool_help_payload
-from mcp_discovery_shared import CATALOG_DOWNLOADS, mcp_full_pack_detail
-from mcp_runtime_shared import jsonrpc_error_envelope, jsonrpc_result_envelope, mcp_tool_error_payload
-from pack_registry_shared import (
+from contracts.access_policy import free_facade_data_row_limit, resolve_effective_access
+from contracts.mcp_surface import MARINE_POINT_FAMILIES, build_mcp_instructions, build_tool_definitions
+from contracts.mcp_data_contract import normalize_data_tool_error
+from contracts.mcp_tool_help import topic_help_payload, tool_help_payload
+from contracts.mcp_discovery import CATALOG_DOWNLOADS, mcp_full_pack_detail
+from contracts.mcp_runtime import jsonrpc_error_envelope, jsonrpc_result_envelope, mcp_tool_error_payload
+from contracts.pack_registry import (
     pack_mcp_server_profile,
     pack_prompt_allowlists,
     pack_tool_allowlists,
@@ -62,7 +62,7 @@ from mapmover.routes.disasters.related import (
 )
 from mapmover.security import get_allowed_origins, get_client_ip, is_local_loopback_request, rate_limiter
 from mapmover.logging_analytics import hash_ip_for_analytics, log_api_query_event, logger
-from tool_access_shared import (
+from contracts.tool_access import (
     FAMILY_GEOGRAPHY,
     tool_capability_id,
     tool_effective_item_limit,
@@ -481,13 +481,13 @@ PACK_RESOURCE_COMMON_URIS = {
 
 
 def _free_pack_ids() -> frozenset[str]:
-    from pack_registry_shared import free_pack_ids
+    from contracts.pack_registry import free_pack_ids
 
     return frozenset(free_pack_ids())
 
 
 def _paid_pack_ids() -> frozenset[str]:
-    from pack_registry_shared import paid_pack_ids
+    from contracts.pack_registry import paid_pack_ids
 
     return frozenset(paid_pack_ids())
 
@@ -1184,7 +1184,7 @@ def _tool_paid_bulk_enforced(tool_name: str) -> bool:
 
     Two independent conditions, both required:
 
-    1. the tool is authored ``paid_bulk`` in tool_access_shared, and
+    1. the tool is authored ``paid_bulk`` in contracts.tool_access, and
     2. every licence behind it permits paid hosted use.
 
     Condition 2 is the licensing chain from
@@ -1213,7 +1213,7 @@ def _tool_paid_bulk_enforced(tool_name: str) -> bool:
 def _tool_paid_batch_limit(tool_name: str, free_limit: int) -> int:
     """Ceiling for a paid-bulk tool. Never below the free limit.
 
-    Authored in tool_access_shared; env overrides exist for load testing.
+    Authored in contracts.tool_access; env overrides exist for load testing.
     """
     value = tool_effective_item_limit(tool_name, lane="paid", default=free_limit)
     return max(free_limit, int(value or free_limit))
@@ -1415,7 +1415,7 @@ def _tool_batch_item_limit(
 
     Precedence: ``MCP_TOOL_BATCH_LIMIT_<TOOL>`` env, then the tool's legacy
     compatibility env names, then the value authored in
-    ``tool_access_shared.TOOL_ACCESS_REGISTRY``, then an explicit caller
+    ``contracts.tool_access.TOOL_ACCESS_REGISTRY``, then an explicit caller
     default. Authoring a limit belongs in the registry; the env vars exist for
     incident response and load testing.
     """

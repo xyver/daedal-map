@@ -15,7 +15,7 @@ if str(BUNDLE_DIR) not in sys.path:
     sys.path.insert(0, str(BUNDLE_DIR))
 
 import research_mcp_module  # noqa: E402
-from mcp_runtime_shared import jsonrpc_error_envelope, jsonrpc_result_envelope  # noqa: E402
+from contracts.mcp_runtime import jsonrpc_error_envelope, jsonrpc_result_envelope  # noqa: E402
 
 
 PROVIDER_SLUG = "research"

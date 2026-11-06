@@ -10,8 +10,8 @@ from __future__ import annotations
 from copy import deepcopy
 from typing import Any
 
-from mcp_tool_help_shared import blind_caller_publication_guidance
-from tool_access_shared import (
+from contracts.mcp_tool_help import blind_caller_publication_guidance
+from contracts.tool_access import (
     tool_account_item_limit,
     tool_capability_id,
     tool_family,

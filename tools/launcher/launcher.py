@@ -300,8 +300,6 @@ LOCAL_CORPORA_PATH = RUNTIME_STATE_DIR / "local_corpora.json"
 LAUNCHER_NAVIGATION_PATH = RUNTIME_STATE_DIR / "launcher_navigation.json"
 PUBLIC_REPO_ROOT = Path(__file__).resolve().parents[2]
 WRAPPER_ROOT = PUBLIC_REPO_ROOT.parent / "county-map-private"
-if str(PUBLIC_REPO_ROOT) not in sys.path:
-    sys.path.insert(0, str(PUBLIC_REPO_ROOT))
 from local_data_store import ensure_empty_catalog, install_data_pack, install_verified_data_zip
 from local_catalog import catalog_needs_refresh, refresh_catalog, save_snapshot, scan_data_folder
 

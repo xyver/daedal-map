@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from typing import Any
 
-from mcp_surface_shared import public_geometry_family_id
+from contracts.mcp_surface import public_geometry_family_id
 
 from .reference_graph import (
     ReferenceRouteUnavailable,
