@@ -1,7 +1,6 @@
 import EventAnimator, { AnimationMode } from './event-animator.js';
 import { beginFocusedAnimationSession } from './overlay-disaster-common.js';
 import { MapAdapter } from './map-adapter.js';
-import { TimeSlider } from './time-slider.js';
 
 export function handleTsunamiRunups(controller, data, deps) {
   const { dataCache, yearRangeCache } = deps;

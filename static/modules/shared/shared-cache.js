@@ -32,12 +32,6 @@ export function writeLocalSharedCache(key, value, ttlMs) {
   return payload;
 }
 
-export function removeLocalSharedCache(key) {
-  try {
-    window.localStorage.removeItem(storageKeyForCache(key));
-  } catch (_) {}
-}
-
 export async function readSharedCache(key) {
   if (canUseBridge()) {
     const response = await postBridgeMessage('dm-shared-cache-get', { key });
@@ -52,14 +46,6 @@ export async function writeSharedCache(key, value, ttlMs) {
     return response.entry || null;
   }
   return writeLocalSharedCache(key, value, ttlMs);
-}
-
-export async function removeSharedCache(key) {
-  if (canUseBridge()) {
-    await postBridgeMessage('dm-shared-cache-remove', { key });
-    return;
-  }
-  removeLocalSharedCache(key);
 }
 
 export { SHARED_CACHE_PREFIX };

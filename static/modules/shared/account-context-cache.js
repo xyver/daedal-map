@@ -1,4 +1,4 @@
-import { readSharedCache, writeSharedCache, removeSharedCache } from './shared-cache.js';
+import { readSharedCache, writeSharedCache } from './shared-cache.js';
 
 export const ACCOUNT_CONTEXT_CACHE_PREFIX = 'daedalmap-account-context-v1:';
 export const ACCOUNT_CONTEXT_TTL_MS = 5 * 60 * 1000;

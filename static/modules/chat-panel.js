@@ -8,12 +8,7 @@ import { fetchMsgpack, postMsgpack, logExecutedOrder } from './utils/fetch.js';
 import { setSourceVersion } from './overlay-cache.js';
 
 // Reusable modules
-import {
-  getOrCreateSessionId,
-  resetSessionId,
-  saveChatState,
-  clearChatStorage
-} from './chat/session.js';
+import { getOrCreateSessionId, saveChatState } from './chat/session.js';
 
 import {
   addMessage as renderMessage,
@@ -49,10 +44,22 @@ import {
 } from './chat/chat-warning-actions.js';
 import { OrderPanel } from './order/manager.js';
 import { OrderTracker as OrderTrackerClass } from './order/tracker.js';
-import * as SavedOrders from './order/saved.js';
-import { getCurrentProfile, isAuthBootPending, isAuthenticated, onAuthChanged, refreshRuntimeSession } from './auth.js';
+import {
+  getCurrentProfile,
+  isAuthBootPending,
+  isAuthenticated,
+  onAuthChanged,
+  refreshRuntimeSession
+} from './auth.js';
 import { TutorialMode, parseTutorialCommand } from './tutorial-mode.js';
-import { focusActiveOpsOverlays, getOpsFeedIdForOverlay, getOpsOverlayIdsForFeeds, resolvePackIdFromSourceId, setOpsEffectiveFeeds as setOverlaySelectorOpsEffectiveFeeds, OverlaySelector } from './overlay-selector.js';
+import {
+  focusActiveOpsOverlays,
+  getOpsFeedIdForOverlay,
+  getOpsOverlayIdsForFeeds,
+  resolvePackIdFromSourceId,
+  setOpsEffectiveFeeds as setOverlaySelectorOpsEffectiveFeeds,
+  OverlaySelector
+} from './overlay-selector.js';
 import { getOpsPublicDefaultOverlayIds } from './ops/default-overlays.js';
 import { OpsTimeline } from './ops-timeline.js';
 import { ModelRegistry } from './models/model-registry.js';
@@ -70,7 +77,6 @@ import {
 } from './overlay-default-loads.js';
 import { MapAdapter } from './map-adapter.js';
 import { App } from './app.js';
-import { SelectionManager } from './selection-manager.js';
 import { OverlayController } from './overlay-controller.js';
 import { TimeSlider } from './time-slider.js';
 
@@ -1302,7 +1308,7 @@ export const ChatManager = {
   },
 
   async switchChatMode(mode) {
-    return switchChatModeImpl(this, mode, { App, OverlaySelector, OverlayController });
+    return switchChatModeImpl(this, mode);
   },
 
   async seedEmptyConversation(mode = this.mode) {
@@ -1934,7 +1940,7 @@ export const ChatManager = {
   },
 
   applyModeUiState() {
-    return applyModeUiStateImpl(this, { App, OverlaySelector, OverlayController });
+    return applyModeUiStateImpl(this);
   },
 
   updateComposerState() {

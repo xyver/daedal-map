@@ -12,7 +12,6 @@ import { getExploreDefaultOverlayIds } from './explore/default-overlays.js';
 import { getOpsDefaultOverlayIds, getOpsPublicDefaultOverlayIds } from './ops/default-overlays.js';
 import { setSourceVersion } from './overlay-cache.js';
 import { MapAdapter } from './map-adapter.js';
-import { ModelRegistry } from './models/model-registry.js';
 import { OverlayController } from './overlay-controller.js';
 import { TickerController } from './ticker-controller.js';
 

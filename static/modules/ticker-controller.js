@@ -12,7 +12,7 @@
 
 import { fetchMsgpack } from './utils/fetch.js';
 import { MapAdapter } from './map-adapter.js';
-import { getOpsOverlayIdsForFeeds, getShownOverlayIdsForMode, OverlaySelector } from './overlay-selector.js';
+import { getOpsOverlayIdsForFeeds, getShownOverlayIdsForMode } from './overlay-selector.js';
 import { OverlayController } from './overlay-controller.js';
 
 const POLL_INTERVAL_MS = 60_000;

@@ -1,6 +1,5 @@
 import EventAnimator, { AnimationMode } from './event-animator.js';
 import { beginFocusedAnimationSession, selectEarthquakeSequenceFeatures } from './overlay-disaster-common.js';
-import { TimeSlider } from './time-slider.js';
 import { ModelRegistry } from './models/model-registry.js';
 import { OverlaySelector } from './overlay-selector.js';
 

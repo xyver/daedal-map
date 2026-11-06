@@ -17,7 +17,6 @@ import { ChatManager } from './chat-panel.js';
 import { TimeSlider } from './time-slider.js';
 import { ChoroplethManager } from './choropleth.js';
 import { ResizeManager, SidebarResizer } from './sidebar.js';
-import { SelectionManager } from './selection-manager.js';
 import { HurricaneHandler } from './hurricane-handler.js';
 import {
   OverlaySelector,
@@ -37,9 +36,25 @@ import { AuthManager } from './auth.js';
 import { TutorialMode } from './tutorial-mode.js';
 import { RasterPanel } from './raster-panel.js';
 import { loadPublicPackCatalog } from './shared/catalog-cache.js';
-import { buildShareStateUrl, getInitialLane, normalizeBootUrl, onRouteChange, parseRouteIntent, setLaneTitle } from './routing/app-route-state.js';
-import { getTemporalMetricPayload, hasTemporalMetricPayload, mergeTemporalMetricPayload } from './temporal-payload.js';
-import { buildMetricClaim, metricTimeClaimFromRange, overlayLedger, resolveSourceVersion } from './overlay-cache.js';
+import {
+  buildShareStateUrl,
+  getInitialLane,
+  normalizeBootUrl,
+  onRouteChange,
+  parseRouteIntent,
+  setLaneTitle
+} from './routing/app-route-state.js';
+import {
+  getTemporalMetricPayload,
+  hasTemporalMetricPayload,
+  mergeTemporalMetricPayload
+} from './temporal-payload.js';
+import {
+  buildMetricClaim,
+  metricTimeClaimFromRange,
+  overlayLedger,
+  resolveSourceVersion
+} from './overlay-cache.js';
 import { resolveOverlayIdForOrderResult } from './overlay-default-loads.js';
 import { MetricDisplayRegistry } from './metric-display-registry.js';
 import { OpsTimeline } from './ops-timeline.js';

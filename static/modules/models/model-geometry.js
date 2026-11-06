@@ -11,7 +11,6 @@
  * - Popup shows: name, code, land area, water area
  */
 
-import { CONFIG } from '../config.js';
 import { extendBoundsWithCoordinateList } from '../map-focus.mjs';
 import { MapAdapter } from '../map-adapter.js';
 

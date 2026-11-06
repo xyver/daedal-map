@@ -49,16 +49,6 @@ export function getOrCreateSessionId() {
 }
 
 /**
- * Clear the current session ID from localStorage.
- * @returns {string} New session ID (auto-created)
- */
-export function resetSessionId() {
-  localStorage.removeItem(namespacedKey(SESSION_ID_KEY));
-  localStorage.removeItem(namespacedKey(SESSION_TIMESTAMP_KEY));
-  return getOrCreateSessionId();
-}
-
-/**
  * Browser-persistent chat UI state is intentionally disabled.
  */
 export function saveChatState() {

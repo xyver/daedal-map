@@ -17,7 +17,7 @@ import {
   resolveOverlayIdFromPackId,
   resolveOverlayIdFromSourceId
 } from './overlay-selector.js';
-import { TIME_SYSTEM, TimeSlider } from './time-slider.js';
+import { TimeSlider } from './time-slider.js';
 import { parse as parseTime, periodYear, yearRangeMs } from './shared/time.mjs';
 import { OpsTimeline } from './ops-timeline.js';
 import { GeometryPopup } from './geometry-popup.js';
@@ -36,8 +36,6 @@ import {
   yearRangeCache
 } from './overlay-cache.js';
 import {
-  clearAllOverlayCaches,
-  clearMetricCacheEntry,
   clearOverlayData,
   clearOverlayFilters,
   getActiveFiltersForOverlay,
@@ -56,11 +54,10 @@ import {
   seedEventData as seedOverlayEventData,
   updateOverlayFilters
 } from './overlay-cache-ops.js';
-import { loadRangeData, loadWeatherYearData } from './overlay-data-loader.js';
+import { loadRangeData } from './overlay-data-loader.js';
 import {
   addAnimateTrackButton as addHurricaneTrackButton,
   drillDownHurricane as showHurricaneTrackDetail,
-  exitTrackDrillDown,
   exitTrackView as exitHurricaneTrackView,
   handleHurricaneDrillDown as runHurricaneDrillDown,
   hideHurricaneOverlay,
@@ -70,7 +67,12 @@ import {
   stopHurricaneRollingAnimation as stopRollingHurricanes,
   startTrackAnimation as startHurricaneTrackAnimation
 } from './overlay-hurricane.js';
-import { addGenericExitButton, beginFocusedAnimationSession, selectLinkedAnimationFeatures, routeTimeToFocusAnimation } from './overlay-disaster-common.js';
+import {
+  addGenericExitButton,
+  beginFocusedAnimationSession,
+  selectLinkedAnimationFeatures,
+  routeTimeToFocusAnimation
+} from './overlay-disaster-common.js';
 import {
   exitFireAnimation,
   exitWildfireImpact,
@@ -91,16 +93,9 @@ import {
   handleTornadoPointAnimation as runTornadoPointAnimation,
   handleTornadoSequence as runTornadoSequence
 } from './overlay-tornado.js';
-import {
-  handleTsunamiRunups as runTsunamiRunups
-} from './overlay-tsunami.js';
-import {
-  handleSequenceChange as runSequenceChange
-} from './overlay-earthquake.js';
-import {
-  exitVolcanoImpact,
-  handleVolcanoImpact as runVolcanoImpact
-} from './overlay-volcano.js';
+import { handleTsunamiRunups as runTsunamiRunups } from './overlay-tsunami.js';
+import { handleSequenceChange as runSequenceChange } from './overlay-earthquake.js';
+import { exitVolcanoImpact, handleVolcanoImpact as runVolcanoImpact } from './overlay-volcano.js';
 import { fetchMsgpack } from './utils/fetch.js';
 import { WeatherGridModel } from './models/model-weather-grid.js';
 import { OceanRasterModel } from './models/model-ocean-raster.js';

@@ -11,7 +11,6 @@
  * Supports multiple event types simultaneously via type-specific layer IDs.
  */
 
-import { CONFIG } from '../config.js';
 import { DisasterPopup } from '../disaster-popup.js';
 import { GeometryPopup } from '../geometry-popup.js';
 import { extendBoundsWithCoordinateList } from '../map-focus.mjs';

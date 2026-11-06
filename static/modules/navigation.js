@@ -3,7 +3,6 @@
  * Handles navigation path tracking and breadcrumb UI.
  */
 
-import { CONFIG } from './config.js';
 import { MapAdapter } from './map-adapter.js';
 import { ViewportLoader } from './viewport-loader.js';
 import { App } from './app.js';

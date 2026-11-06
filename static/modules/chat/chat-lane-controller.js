@@ -1,9 +1,5 @@
 /**
  * Lane switching and chat-mode UI helpers.
- *
- * ``deps`` carries the map-side singletons the chat panel receives through
- * setDependencies (App, OverlaySelector, OverlayController); app.js sets them
- * before ChatManager.init(), so every call here has them.
  */
 
 import { writeLane, setLaneTitle } from '../routing/app-route-state.js';
@@ -51,7 +47,7 @@ function addAssistantMessageIfPresent(ctx, text, options = {}) {
   });
 }
 
-export async function switchChatMode(ctx, mode, deps) {
+export async function switchChatMode(ctx, mode) {
   mode = CHAT_MODES.includes(mode) ? mode : 'explore';
   if (mode === ctx.mode) return;
 
@@ -62,7 +58,7 @@ export async function switchChatMode(ctx, mode, deps) {
   writeLane(mode);
   setLaneTitle(mode);
   ctx.history = ctx.modeHistories[mode] || [];
-  applyModeUiState(ctx, deps);
+  applyModeUiState(ctx);
   App.activateLaneMapView(mode);
 
   if (mode === 'ops') {
@@ -79,7 +75,7 @@ export async function switchChatMode(ctx, mode, deps) {
     await seedEmptyConversation(ctx, mode);
   }
 
-  applyModeUiState(ctx, deps);
+  applyModeUiState(ctx);
   ctx.saveState();
 }
 
@@ -123,7 +119,7 @@ export async function seedEmptyConversation(ctx, mode = ctx.mode) {
   addAssistantMessageIfPresent(ctx, buildExploreWelcomeStatusMessage(), statusOptions);
 }
 
-export function applyModeUiState(ctx, deps) {
+export function applyModeUiState(ctx) {
   const inOps = ctx.mode === 'ops';
   enforceLaneUiBoundaries(ctx);
   const modeTitle = document.getElementById('sidebarModeTitle');

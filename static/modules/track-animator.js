@@ -21,14 +21,9 @@
 
 import { CONFIG } from './config.js';
 import { extendBoundsWithCoordinateList } from './map-focus.mjs';
-import {
-  addGenericExitButton,
-  takeOverTimeSliderScale,
-  releaseTimeSliderScale
-} from './overlay-disaster-common.js';
+import { addGenericExitButton, takeOverTimeSliderScale, releaseTimeSliderScale } from './overlay-disaster-common.js';
 import { MapAdapter } from './map-adapter.js';
 import { TimeSlider } from './time-slider.js';
-import { TrackModel } from './models/model-track.js';
 
 
 

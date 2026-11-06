@@ -121,28 +121,6 @@ export function seedEventData(overlayId, geojson, timeRangeMs = null) {
   return newFeatures.length;
 }
 
-export function clearAllOverlayCaches() {
-  // TASK L6 item 3: ledger claims are only ever recorded alongside a
-  // dataCache[overlayId] write (seedEventData/ingestOrderResult/
-  // loadRangeData all set dataCache before recording), so this loop's keys
-  // are the same set the retired loadedRanges mirror used to iterate for
-  // clearSource -- clearing here alongside the dataCache delete keeps that
-  // invariant without a second enumeration.
-  for (const key in dataCache) {
-    overlayLedger.clearSource(key);
-    delete dataCache[key];
-  }
-  for (const key in loadedYears) {
-    delete loadedYears[key];
-  }
-  for (const key in yearRangeCache) {
-    delete yearRangeCache[key];
-  }
-  for (const key in loadedFilters) {
-    delete loadedFilters[key];
-  }
-}
-
 export function clearOverlayData(overlayId) {
   delete dataCache[overlayId];
   delete loadedYears[overlayId];
@@ -428,15 +406,6 @@ export function ingestMetricData(sourceId, geojson, timeData = null, timeRange =
 
 export function getCachedMetricData(sourceId) {
   return metricCache[sourceId] || null;
-}
-
-export function clearMetricCacheEntry(sourceId) {
-  if (metricCache[sourceId]) {
-    delete metricCache[sourceId];
-    const cacheSize = calculateCacheSize();
-    window.dispatchEvent(new CustomEvent('overlayCacheUpdated', { detail: cacheSize }));
-    console.log(`OverlayController: Cleared metrics cache for ${sourceId}`);
-  }
 }
 
 export function renderGeometryData(sourceId, geojson, geometryType = 'zcta', options = {}) {
