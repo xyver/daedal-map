@@ -1,4 +1,4 @@
-"""Shared bearer-token and artifact-lane access helpers."""
+"""Shared bearer-token access helpers."""
 
 from __future__ import annotations
 
@@ -8,14 +8,6 @@ import os
 from dataclasses import dataclass
 
 from fastapi import Request
-
-
-PUBLIC_ARTIFACT_LANE = "downloadable"
-TOKEN_ARTIFACT_LANES = frozenset({"published", "staging"})
-BLOCKED_ARTIFACT_LANES = frozenset({"control"})
-KNOWN_ARTIFACT_LANES = frozenset(
-    {PUBLIC_ARTIFACT_LANE, *TOKEN_ARTIFACT_LANES, *BLOCKED_ARTIFACT_LANES}
-)
 
 
 @dataclass(frozen=True)
@@ -71,8 +63,4 @@ def match_artifact_token(token: str | None) -> ArtifactTokenRecord | None:
 
 def get_artifact_token_record(request: Request) -> ArtifactTokenRecord | None:
     return match_artifact_token(artifact_bearer_token(request))
-
-
-def artifact_lane_is_public(lane: str) -> bool:
-    return str(lane or "").strip().lower() == PUBLIC_ARTIFACT_LANE
 

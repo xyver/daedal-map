@@ -76,7 +76,6 @@ from mapmover.order_executor import execute_order
 from mapmover.order_queue import processor as order_processor
 from mapmover.routes.chat import router as chat_router
 from mapmover.routes.api_query import router as api_query_router
-from mapmover.routes.artifacts import router as artifacts_router
 from mapmover.routes.disasters.earthquakes import router as earthquakes_router
 from mapmover.routes.disasters.floods import router as floods_router
 from mapmover.routes.disasters.hurricanes import router as hurricanes_router
@@ -922,7 +921,6 @@ app.include_router(system_router)
 app.include_router(mcp_router)
 app.include_router(private_mcp_router)
 app.include_router(api_query_router)
-app.include_router(artifacts_router)
 app.include_router(geometry_router)
 app.include_router(raster_router)
 app.include_router(earthquakes_router)
