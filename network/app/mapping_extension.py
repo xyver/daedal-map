@@ -15,9 +15,10 @@ from fastapi import APIRouter, HTTPException
 from fastapi.responses import FileResponse
 
 from .network_pack import Pack
+from .transport import MsgpackResponse
 
 
-router = APIRouter(prefix="/api/local/network", tags=["local-network"])
+router = APIRouter(prefix="/api/local/network", tags=["local-network"], default_response_class=MsgpackResponse)
 _PACK_ID = re.compile(r"[A-Za-z0-9_-]+\Z")
 _MAX_VISIBLE_FEATURES = 20_000
 _STATIC_DIR = Path(__file__).resolve().parent / "static"

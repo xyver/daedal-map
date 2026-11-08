@@ -23,6 +23,7 @@ from .scenarios import STATES, ScenarioStore
 from .network_pack import Pack
 from .pack_scenarios import PackScenarioStore
 from .data_paths import network_data_dir
+from .transport import MsgpackResponse, install_network_transport
 
 
 DATA_DIR = network_data_dir()
@@ -32,7 +33,8 @@ TILES_DIR = DATA_DIR / "tiles"
 STATIC_DIR = Path(__file__).parent / "static"
 store = ScenarioStore(DATA_DIR)
 pack_scenarios = PackScenarioStore(DATA_DIR / "pack_scenarios")
-app = FastAPI(title="Lake County Road Network Editor", version="0.1.0")
+app = FastAPI(title="Lake County Road Network Editor", version="0.1.0", default_response_class=MsgpackResponse)
+install_network_transport(app)
 app.mount("/static", StaticFiles(directory=STATIC_DIR), name="static")
 TILES_DIR.mkdir(parents=True, exist_ok=True)
 app.mount("/tiles", StaticFiles(directory=TILES_DIR), name="local_tiles")

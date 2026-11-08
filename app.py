@@ -37,7 +37,8 @@ from contextlib import asynccontextmanager
 from fastapi import FastAPI, Request
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.middleware.gzip import GZipMiddleware
-from fastapi.exception_handlers import http_exception_handler
+from fastapi.exception_handlers import http_exception_handler, request_validation_exception_handler
+from fastapi.exceptions import RequestValidationError
 from fastapi.responses import HTMLResponse, JSONResponse, PlainTextResponse
 from fastapi.staticfiles import StaticFiles
 from starlette.exceptions import HTTPException as StarletteHTTPException
@@ -514,7 +515,16 @@ def _html_error_page(status_code: int) -> HTMLResponse:
 async def browser_aware_http_exception_handler(request: Request, exc: StarletteHTTPException):
     if exc.status_code == 404 and _wants_html_error_page(request):
         return _html_error_page(404)
+    if str(request.url.path).startswith("/api/local/network"):
+        return msgpack_response({"detail": exc.detail}, status_code=exc.status_code, headers=exc.headers)
     return await http_exception_handler(request, exc)
+
+
+@app.exception_handler(RequestValidationError)
+async def network_validation_exception_handler(request: Request, exc: RequestValidationError):
+    if str(request.url.path).startswith("/api/local/network"):
+        return msgpack_response({"detail": exc.errors()}, status_code=422)
+    return await request_validation_exception_handler(request, exc)
 
 
 @app.exception_handler(Exception)

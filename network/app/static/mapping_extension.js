@@ -11,9 +11,9 @@ let active = false;
 let networkPopup;
 let selectionToken = 0;
 
-async function readJson(url) {
+async function readMsgpack(url) {
   const response = await fetch(url);
-  const payload = await response.json();
+  const payload = MessagePack.decode(new Uint8Array(await response.arrayBuffer()));
   if (!response.ok) throw new Error(payload.detail || `Network request failed (${response.status})`);
   return payload;
 }
@@ -128,7 +128,7 @@ function paintPack(packId) {
       const token = openPopup(event.lngLat, popupContent(`${entry.pack.network_type} feature`,
         [['Feature ID', featureId], ['Status', 'Loading details…']]));
       try {
-        const result = await readJson(`${API}/packs/${encodeURIComponent(packId)}/feature?feature_id=${encodeURIComponent(featureId)}`);
+        const result = await readMsgpack(`${API}/packs/${encodeURIComponent(packId)}/feature?feature_id=${encodeURIComponent(featureId)}`);
         const rows = Object.entries(result.feature.properties || {}).map(([key, value]) =>
           [key.replaceAll('_', ' '), value]);
         updatePopup(token, popupContent(`${entry.pack.network_type} feature`, rows, result.links));
@@ -141,7 +141,7 @@ function paintPack(packId) {
       const token = openPopup(coordinate, popupContent(`${entry.pack.network_type} node`,
         [['Node ID', nodeId], ['Status', 'Loading connections…']]));
       try {
-        const result = await readJson(`${API}/packs/${encodeURIComponent(packId)}/node?node_id=${encodeURIComponent(nodeId)}`);
+        const result = await readMsgpack(`${API}/packs/${encodeURIComponent(packId)}/node?node_id=${encodeURIComponent(nodeId)}`);
         updatePopup(token, popupContent(`${entry.pack.network_type} node`, [
           ['Node ID', result.node_id],
           ['Coordinates', result.coordinate.map((value) => Number(value).toFixed(5)).join(', ')],
@@ -166,7 +166,7 @@ async function refreshPack(packId) {
     fullWorld ? 180 : east, Math.min(90, bounds.getNorth())].join(',');
   const request = ++entry.request;
   try {
-    const collection = await readJson(`${API}/packs/${encodeURIComponent(packId)}/features?bbox=${encodeURIComponent(bbox)}`);
+    const collection = await readMsgpack(`${API}/packs/${encodeURIComponent(packId)}/features?bbox=${encodeURIComponent(bbox)}`);
     if (!active || loaded.get(packId) !== entry || request !== entry.request) return;
     entry.data = collection;
     paintPack(packId);
@@ -249,7 +249,7 @@ export async function initNetworkExpansion() {
     refreshVisible();
     return;
   }
-  const { packs } = await readJson(`${API}/packs`);
+  const { packs } = await readMsgpack(`${API}/packs`);
   createPanel(packs);
   MapAdapter.map.on('moveend', refreshVisible);
   MapAdapter.map.on('style.load', repaintVisible);

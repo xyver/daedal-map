@@ -11,13 +11,15 @@ from pathlib import Path
 import pyarrow as pa
 import pyarrow.parquet as pq
 from fastapi import FastAPI, HTTPException
-from fastapi.responses import HTMLResponse
+from fastapi.responses import FileResponse, HTMLResponse
 from pydantic import BaseModel
 
 from .cli import packs_root
 from .app.network_pack import Pack
+from .app.transport import MsgpackResponse, install_network_transport
 
-app = FastAPI(title="Network spreadsheet editor")
+app = FastAPI(title="Network spreadsheet editor", default_response_class=MsgpackResponse)
+install_network_transport(app)
 _lock = threading.RLock()
 _safe_id = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.-]*$")
 _tables = {"nodes", "links", "features"}
@@ -91,6 +93,11 @@ def _save(pack_id: str, edits: dict[tuple[str, str, str], object]) -> None:
 def index() -> HTMLResponse:
     return HTMLResponse((Path(__file__).parent / "spreadsheet_editor.html").read_text(encoding="utf-8"),
                         headers={"Cache-Control": "no-store"})
+
+
+@app.get("/static/msgpack.min.js", include_in_schema=False)
+def msgpack_browser_library() -> FileResponse:
+    return FileResponse(Path(__file__).parent / "app/static/msgpack.min.js", media_type="application/javascript")
 
 
 @app.get("/api/packs")

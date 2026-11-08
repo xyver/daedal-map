@@ -8,10 +8,13 @@ does both checks the same way the Launcher does, so a release that passes
 
 The kit needs only the Python standard library (3.10 or newer).
 
-Status: the format and the contract are final for 1.0.0. The Launcher that
-reads them, and acts on `program.json` instead of knowing programs by name,
-ships with the next DaedalMap program release; earlier Launchers install
-only DaedalMap's own programs.
+## Communication format
+
+If your program exposes an internal HTTP API, use `application/msgpack` for
+request bodies, responses, and errors, including its browser UI and any
+Mapping adapter. Keep JSON for an explicit external protocol or published
+file format, such as MCP JSON-RPC, `program.json`, release manifests, GeoJSON
+files, or STAC. Serve HTML and static assets with their normal media types.
 
 ## 1. Describe the program
 
