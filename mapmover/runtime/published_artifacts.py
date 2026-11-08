@@ -18,6 +18,7 @@ import tempfile
 import threading
 import time
 from dataclasses import dataclass
+from functools import lru_cache
 from datetime import datetime
 from pathlib import Path, PurePosixPath, PureWindowsPath
 from typing import Any, Literal
@@ -545,10 +546,16 @@ def artifact_cache_status() -> dict[str, Any]:
         }
 
 
-def _object_store_client(ref: PublishedArtifactRef):
+@lru_cache(maxsize=4)
+def _client_for_endpoint(endpoint_url: str | None, region: str):
+    # boto3 clients safely share their connection pool across read threads.
     import boto3
 
-    return boto3.client("s3", endpoint_url=ref.endpoint_url, region_name=ref.region)
+    return boto3.client("s3", endpoint_url=endpoint_url, region_name=region)
+
+
+def _object_store_client(ref: PublishedArtifactRef):
+    return _client_for_endpoint(ref.endpoint_url, ref.region)
 
 
 def read_artifact_bytes(
