@@ -430,19 +430,6 @@ def _estimate_browser_storage_mb_for_source(source: dict) -> float:
     return round(total_bytes / (1024 * 1024), 1)
 
 
-def _estimate_browser_storage_mb_for_sources(sources: list[dict]) -> float:
-    total_mb = 0.0
-    for source in sources or []:
-        total_mb += _estimate_browser_storage_mb_for_source(source)
-    if total_mb <= 0:
-        return 0.0
-    has_measured_sizes = any(
-        float(((source.get("size") or {}).get("browser_storage_estimate_mb") if isinstance(source, dict) and isinstance(source.get("size"), dict) else source.get("browser_storage_estimate_mb") if isinstance(source, dict) else 0) or 0) > 0
-        for source in sources or []
-    )
-    return round(total_mb if has_measured_sizes else total_mb + 8.0, 2)
-
-
 def _normalize_browser_artifact(raw_value) -> dict | None:
     if not isinstance(raw_value, dict):
         return None

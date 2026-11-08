@@ -10,13 +10,6 @@ from pathlib import Path
 from typing import Any, Callable
 
 
-def _resolve_workspace_root(bundle_dir: Path) -> Path:
-    """Legacy workspace-layout resolver retained for operators and tests."""
-    if len(bundle_dir.parents) > 3:
-        return bundle_dir.parents[3]
-    return bundle_dir.parent.parent
-
-
 def _first_existing_dir(candidates: list[Path], marker: str) -> Path:
     for candidate in candidates:
         resolved = candidate.expanduser().resolve()

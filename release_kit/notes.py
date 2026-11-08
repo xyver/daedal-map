@@ -93,22 +93,3 @@ def notes_issues(notes: Any) -> list[str]:
         if field in notes and not isinstance(notes[field], str):
             issues.append(f"notes {field} must be text")
     return issues
-
-
-def render_changelog(title: str, manifests: list[dict[str, Any]]) -> str:
-    """A changelog across releases from their manifests, newest version first."""
-    def key(manifest):
-        return [int(part) if part.isdigit() else part for part in re.split(r"[.-]", manifest["version"])]
-
-    lines = [f"# {title}", ""]
-    for manifest in sorted(manifests, key=key, reverse=True):
-        notes = manifest.get("notes") or {}
-        label = notes.get("label")
-        lines += [f"## {manifest['version']}{f' - {label}' if label else ''}", ""]
-        if notes.get("summary"):
-            lines += [notes["summary"], ""]
-        for name, items in (notes.get("sections") or {}).items():
-            if name != DEFAULT_SECTION or len(notes["sections"]) > 1:
-                lines += [f"### {name}", ""]
-            lines += [f"- {item}" for item in items] + [""]
-    return "\n".join(lines).rstrip() + "\n"

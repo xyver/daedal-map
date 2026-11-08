@@ -242,18 +242,6 @@ def test_verify_catches_a_changelog_that_no_longer_matches(tmp_path):
         verify.read_release(tmp_path)
 
 
-def test_changelog_renders_from_manifests(tmp_path):
-    older = program_files(program_doc(version="0.9.0"))
-    build.write_release(older, tmp_path, package_id="example-mcp", profile="program", version="0.9.0")
-    build.write_release(program_files(), tmp_path, package_id="example-mcp", profile="program", version="1.0.0")
-    manifests = [json.loads(p.read_bytes()) for p in sorted(tmp_path.glob("stable/*/manifest.json"))]
-    text = notes.render_changelog("Example MCP changelog", manifests)
-    assert text.index("## 1.0.0 - released (2026-11-05)") < text.index("## 0.9.0")
-    assert "### Fixed\n\n- Port conflicts are reported." in text
-    assert "## 0.9.0\n\n- First trial." in text
-    assert [notes.notes_for(text, m["version"]) for m in manifests] == [m["notes"] for m in manifests]
-
-
 def test_every_program_in_the_repo_meets_the_contract_and_has_its_patch_notes():
     root = Path(__file__).resolve().parents[1] / "tools"
     found = sorted(root.glob("*/program.json"))
