@@ -514,7 +514,7 @@ export const PointRadiusModel = {
    * Supports multiple event types simultaneously (earthquakes + volcanoes + tornadoes, etc.)
    * @param {Object} geojson - GeoJSON FeatureCollection with Point features
    * @param {string} eventType - 'earthquake', 'volcano', 'tornado', etc.
-   * @param {Object} options - {showFeltRadius, showDamageRadius, onEventClick}
+   * @param {Object} options - {showFeltRadius, showDamageRadius}
    */
   render(geojson, eventType = 'earthquake', options = {}) {
     if (!MapAdapter.map) {
@@ -986,10 +986,6 @@ export const PointRadiusModel = {
           }
         }, 50);
 
-        // Call optional click callback
-        if (options.onEventClick) {
-          options.onEventClick(props);
-        }
       }
     };
 

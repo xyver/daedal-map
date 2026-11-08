@@ -52,28 +52,6 @@ function normalizeStormPositions(data) {
   return [];
 }
 
-export function showHurricanePopup(props, coords, deps) {
-  const { map, onViewTrack } = deps;
-  if (!map) return;
-  const stormId = props.storm_id;
-  const stormName = props.name || stormId;
-  const lines = [`<strong>${stormName}</strong>`];
-  if (props.year) lines.push(`Year: ${props.year}`);
-  if (props.basin) lines.push(`Basin: ${props.basin}`);
-  if (props.max_category) lines.push(`Max Category: ${props.max_category}`);
-  if (props.max_wind_kt) lines.push(`Max Wind: ${props.max_wind_kt} kt`);
-  if (props.min_pressure_mb) lines.push(`Min Pressure: ${props.min_pressure_mb} mb`);
-  if (props.start_date && props.end_date) lines.push(`Dates: ${props.start_date.split('T')[0]} to ${props.end_date.split('T')[0]}`);
-  if (props.made_landfall) lines.push('<em>Made landfall</em>');
-  const buttonId = `view-track-${stormId.replace(/[^a-zA-Z0-9]/g, '-')}`;
-  lines.push(`<br><button id="${buttonId}" style="background:#3b82f6;color:white;border:none;padding:6px 12px;border-radius:4px;cursor:pointer;margin-top:8px;">View Track</button>`);
-  const popup = new maplibregl.Popup({ closeOnClick: true, maxWidth: '280px' }).setLngLat(coords || [-80, 25]).setHTML(lines.join('<br>')).addTo(map);
-  setTimeout(() => {
-    const button = document.getElementById(buttonId);
-    if (button) button.addEventListener('click', () => { popup.remove(); onViewTrack(stormId, stormName); });
-  }, 0);
-}
-
 export function hideHurricaneOverlay() {
   const model = ModelRegistry.getModel('track');
   if (model?.clear) model.clear();

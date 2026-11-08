@@ -2822,21 +2822,7 @@ export const App = {
       // Load event layer with appropriate styling
       MapAdapter.loadEventLayer(data.geojson, data.event_type, {
         showFeltRadius: true,
-        showDamageRadius: true,
-        onEventClick: (props) => {
-          console.log('Event clicked:', props);
-          // Route event clicks through the shared disaster popup system.
-          const coords = props?.lon != null && props?.lat != null
-            ? [Number(props.lon), Number(props.lat)]
-            : props?.longitude != null && props?.latitude != null
-              ? [Number(props.longitude), Number(props.latitude)]
-              : props?.lng != null && props?.lat != null
-                ? [Number(props.lng), Number(props.lat)]
-                : null;
-          if (coords && Number.isFinite(coords[0]) && Number.isFinite(coords[1])) {
-            DisasterPopup.show(coords, props, data.event_type);
-          }
-        }
+        showDamageRadius: true
       });
 
       // Fit map to event locations

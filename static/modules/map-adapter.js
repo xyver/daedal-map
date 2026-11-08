@@ -3160,7 +3160,7 @@ export const MapAdapter = {
    * Delegates to appropriate display model via PointRadiusModel.
    * @param {Object} geojson - GeoJSON FeatureCollection with Point features
    * @param {string} eventType - 'earthquake', 'volcano', 'wildfire', etc.
-   * @param {Object} options - {showFeltRadius, showDamageRadius, onEventClick}
+   * @param {Object} options - {showFeltRadius, showDamageRadius}
    */
   loadEventLayer(geojson, eventType = 'earthquake', options = {}) {
     // Delegate to PointRadiusModel for point-based events

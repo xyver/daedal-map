@@ -28,12 +28,6 @@ export const TrackModel = {
   forecastPopupCloseHandler: null,
   _clearForecastHover: null,
 
-  // Drill-down callback for popup sequence button
-  _drillDownCallback: null,
-
-  // Event listener reference for cleanup
-  _sequenceListener: null,
-
   /**
    * Build category color expression for MapLibre.
    * Handles multiple category formats: 'Cat1', '1', 1, 'TD', 'TS'
@@ -270,7 +264,7 @@ export const TrackModel = {
    * Supports both Point (max intensity markers) and LineString (track lines) features.
    * @param {Object} geojson - GeoJSON FeatureCollection with Point or LineString features
    * @param {string} eventType - 'hurricane', 'typhoon', 'cyclone'
-   * @param {Object} options - {onStormClick: callback(stormId, stormName)}
+   * @param {Object} options - rendering options
    */
   render(geojson, eventType = 'hurricane', options = {}) {
     if (!MapAdapter.map) {
@@ -323,9 +317,6 @@ export const TrackModel = {
       // Render point markers (legacy behavior)
       this._renderPointMarkers(map, stormColorExpr, options);
     }
-
-    // Set up popup event listeners for sequence button
-    this._setupPopupEventListeners();
 
     console.log(`TrackModel: Loaded ${geojson.features.length} ${eventType} ${hasLineString ? 'tracks' : 'markers'}`);
   },
@@ -558,9 +549,6 @@ export const TrackModel = {
       }
     });
 
-    // Store drill-down callback for popup sequence button
-    this._drillDownCallback = options.onEventClick || options.onStormClick;
-
     // Click handler for track lines - show unified popup
     this.clickHandler = (e) => {
       if (e.features.length > 0) {
@@ -762,11 +750,6 @@ export const TrackModel = {
         'text-halo-width': 2
       }
     });
-
-    // Store drill-down callback for popup sequence button (if not already set)
-    if (!this._drillDownCallback) {
-      this._drillDownCallback = options.onEventClick || options.onStormClick;
-    }
 
     // Click handler for point markers - show unified popup
     this.clickHandler = (e) => {
@@ -1013,9 +996,6 @@ export const TrackModel = {
     if (!MapAdapter.map) return;
 
     const map = MapAdapter.map;
-
-    // Clean up popup event listeners
-    this._cleanupPopupEventListeners();
 
     // Remove click handlers (for both points and lines)
     if (this.clickHandler) {
@@ -1403,24 +1383,5 @@ export const TrackModel = {
     document.dispatchEvent(new CustomEvent('track-drill-down', {
       detail: { stormId, stormName, eventType, props }
     }));
-  },
-
-  /**
-   * Set up event listeners for popup buttons.
-   * NOTE: disaster-sequence-request is now handled by ModelRegistry central dispatcher
-   * which routes to this model's handleSequence() method.
-   * This method is kept for backwards compatibility but no longer adds listeners.
-   */
-  _setupPopupEventListeners() {
-    // No-op: Sequence requests now handled by ModelRegistry.setupSequenceDispatcher()
-    // which calls this.handleSequence() for hurricane/typhoon/cyclone types
-  },
-
-  /**
-   * Clean up popup event listeners and callbacks.
-   */
-  _cleanupPopupEventListeners() {
-    // NOTE: Sequence listener cleanup now handled by ModelRegistry.cleanup()
-    this._drillDownCallback = null;
   }
 };

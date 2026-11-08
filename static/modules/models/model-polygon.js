@@ -322,7 +322,7 @@ export const PolygonModel = {
    * Supports multiple event types simultaneously (e.g., floods + wildfires).
    * @param {Object} geojson - GeoJSON FeatureCollection with Polygon/MultiPolygon features
    * @param {string} eventType - 'wildfire', 'flood', 'ash_cloud', etc.
-   * @param {Object} options - {onEventClick, showLabels}
+   * @param {Object} options - {showLabels}
    */
   render(geojson, eventType = 'wildfire', options = {}) {
     if (!MapAdapter.map) {
@@ -443,10 +443,6 @@ export const PolygonModel = {
           }
         }
 
-        // Call optional click callback
-        if (options.onEventClick) {
-          options.onEventClick(props);
-        }
       }
     };
 

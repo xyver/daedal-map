@@ -63,7 +63,6 @@ import {
   hideHurricaneOverlay,
   restoreHurricaneOverlay,
   setupTrackPositionClickHandler as bindTrackPositionClickHandler,
-  showHurricanePopup,
   stopHurricaneRollingAnimation as stopRollingHurricanes,
   startTrackAnimation as startHurricaneTrackAnimation
 } from './overlay-hurricane.js';
@@ -1989,7 +1988,6 @@ export const OverlayController = {
 
     const rendered = ModelRegistry.render(displayPayload.geojson, endpoint.eventType, {
       displayContract: getOverlayDisplayContract(overlayId),
-      onEventClick: (props) => this.handleEventClick(overlayId, props)
     });
     if (rendered) {
       console.log(`OverlayController: Rendered Ops snapshot overlay ${overlayId} (${displayPayload.geojson.features.length} features)`);
@@ -2071,7 +2069,6 @@ export const OverlayController = {
       const merged = this._mergeOpsWildfirePerimeters(prepared);
       ModelRegistry.render(merged.geojson, OVERLAY_ENDPOINTS.wildfires.eventType, {
         displayContract: getOverlayDisplayContract('wildfires'),
-        onEventClick: (props) => this.handleEventClick('wildfires', props)
       });
     } catch (error) {
       console.warn('OverlayController: wildfire viewport perimeters failed', error);
@@ -2146,7 +2143,6 @@ export const OverlayController = {
 
     const rendered = ModelRegistry.render(displayGeojson, endpoint.eventType, {
       displayContract: getOverlayDisplayContract(overlayId),
-      onEventClick: (props) => this.handleEventClick(overlayId, props)
     });
     if (rendered) {
       console.log(`OverlayController: Rendered Ops current snapshot ${overlayId} (${displayFeatures.length} features)`);
@@ -4257,7 +4253,6 @@ export const OverlayController = {
     // Render using appropriate model
     const rendered = ModelRegistry.render(filteredGeojson, endpoint.eventType, {
       displayContract: getOverlayDisplayContract(overlayId),
-      onEventClick: (props) => this.handleEventClick(overlayId, props)
     });
 
     if (rendered) {
@@ -4521,32 +4516,6 @@ export const OverlayController = {
       replace: true
     });
     console.log(`OverlayController: Recalculated union timeline with ${sortedTimestamps.length} points across ${activeOverlayIds.length} overlays`);
-  },
-
-  /**
-   * Handle click on an event feature.
-   * @param {string} overlayId - Overlay ID
-   * @param {Object} props - Feature properties
-   * @param {Array} coords - Optional coordinates [lng, lat] for popup placement
-   */
-  handleEventClick(overlayId, props, coords = null) {
-    console.log(`OverlayController: Clicked ${overlayId} event:`, props);
-
-    // For hurricanes, show popup with View Track button
-    if (overlayId === 'hurricanes' && props.storm_id) {
-      this._showHurricanePopup(props, coords);
-    }
-  },
-
-  /**
-   * Show popup for hurricane track with View Track button.
-   * @private
-   */
-  _showHurricanePopup(props, coords) {
-    showHurricanePopup(props, coords, {
-      map: MapAdapter.map,
-      onViewTrack: (stormId, stormName) => this.drillDownHurricane(stormId, stormName)
-    });
   },
 
   /**
