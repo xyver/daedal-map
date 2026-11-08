@@ -1942,7 +1942,7 @@ async def get_v1_guide():
     """Return the agent/API usage guide for the current v1 discovery surface."""
     from mapmover.data_loading import load_api_guide
 
-    payload = load_api_guide() or _build_v1_guide_payload()
+    payload = load_api_guide()
     return JSONResponse(payload)
 
 

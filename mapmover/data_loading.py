@@ -73,7 +73,6 @@ _api_catalog_cache_time = 0.0
 _api_catalog_missing_time = 0.0
 _api_guide_cache = None
 _api_guide_cache_time = 0.0
-_api_guide_missing_time = 0.0
 _api_pack_cache: dict[tuple[str, bool], dict] = {}
 _api_pack_cache_time: dict[tuple[str, bool], float] = {}
 _api_pack_missing_time: dict[str, float] = {}
@@ -379,22 +378,18 @@ def load_api_catalog(*, force_refresh: bool = False) -> dict:
 
 
 def load_api_guide(*, force_refresh: bool = False) -> dict:
-    global _api_guide_cache, _api_guide_cache_time, _api_guide_missing_time
+    global _api_guide_cache, _api_guide_cache_time
 
     now = time.time()
     if not force_refresh and _api_guide_cache is not None and (now - _api_guide_cache_time) < _API_CATALOG_TTL_SECONDS:
         return _api_guide_cache
-    if not force_refresh and _api_guide_cache is None and (now - _api_guide_missing_time) < _CATALOG_MISS_TTL_SECONDS:
-        return {}
 
     payload = _load_json_from_runtime_or_s3("guide.json", use_agent_prefix=True)
-    if not payload and force_refresh:
-        raise RuntimeError("Agent Catalog refresh could not read guide.json")
-    if payload is None:
-        if force_refresh:
-            raise RuntimeError("Agent Catalog refresh could not read guide.json")
-        _api_guide_missing_time = now
-        return {}
+    if not payload:
+        # The guide endpoint already serves this live guide when the generated
+        # artifact is absent. Use the same source for prewarm and refresh.
+        from .routes.system import _build_v1_guide_payload
+        payload = _build_v1_guide_payload()
 
     payload = _hydrate_api_guide_payload(payload)
     _api_guide_cache = payload
@@ -1120,7 +1115,7 @@ def prewarm_api_catalog() -> None:
 def clear_api_discovery_cache():
     """Clear the cached Agent Catalog discovery artifacts."""
     global _api_catalog_cache, _api_catalog_cache_time, _api_catalog_missing_time
-    global _api_guide_cache, _api_guide_cache_time, _api_guide_missing_time
+    global _api_guide_cache, _api_guide_cache_time
     global _api_pack_cache, _api_pack_cache_time, _api_pack_missing_time
 
     _api_catalog_cache = None
@@ -1128,7 +1123,6 @@ def clear_api_discovery_cache():
     _api_catalog_missing_time = 0.0
     _api_guide_cache = None
     _api_guide_cache_time = 0.0
-    _api_guide_missing_time = 0.0
     _api_pack_cache = {}
     _api_pack_cache_time = {}
     _api_pack_missing_time = {}
