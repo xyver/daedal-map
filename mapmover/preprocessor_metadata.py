@@ -16,7 +16,6 @@ _REGION_ALIASES_CACHE = None
 
 def load_country_index(iso3: str, *, countries_dir: Path, logger) -> Optional[dict]:
     """Load a country's index.json file for context injection."""
-    global _COUNTRY_INDEX_CACHE
     iso3_upper = iso3.upper()
     if iso3_upper in _COUNTRY_INDEX_CACHE:
         return _COUNTRY_INDEX_CACHE[iso3_upper]

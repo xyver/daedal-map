@@ -37,6 +37,7 @@ import os
 import time
 from pathlib import Path
 from copy import deepcopy
+from datetime import datetime, timezone
 
 from .catalog_surface import catalog_product_surface, catalog_surface_scope, get_catalog_surface_override
 from .catalog_cache_policy import (
@@ -245,11 +246,9 @@ def _fetch_json_from_s3(relative_path: str) -> dict:
     return payload if isinstance(payload, dict) else {}
 
 
-def _agent_catalog_output_root() -> Path:
+def _agent_catalog_output_root() -> Path | None:
     configured = str(os.environ.get("COUNTY_MAP_AGENT_CATALOG_OUTPUT_ROOT") or "").strip()
-    if configured:
-        return Path(configured)
-    return Path(__file__).resolve().parents[2] / "agent_catalog" / "output"
+    return Path(configured) if configured else None
 
 
 def _load_json_from_runtime_or_s3(relative_path: str, *, use_agent_prefix: bool = False, use_api_prefix: bool = False) -> dict | None:
@@ -267,7 +266,10 @@ def _load_json_from_runtime_or_s3(relative_path: str, *, use_agent_prefix: bool 
         logger.warning(f"Failed to load {candidate_paths[0]} from S3: {last_error}")
         return None
 
-    local_path = _agent_catalog_output_root() / relative_path
+    output_root = _agent_catalog_output_root()
+    if output_root is None:
+        return None
+    local_path = output_root / relative_path
     try:
         if local_path.exists():
             return json.loads(local_path.read_text(encoding="utf-8"))
@@ -362,8 +364,6 @@ def load_api_catalog(*, force_refresh: bool = False) -> dict:
         return {"catalog_version": "1.0", "generated_at": None, "source_mode": "agent_catalog", "pack_count": 0, "packs": []}
 
     payload = _load_json_from_runtime_or_s3("api_catalog.json", use_agent_prefix=True)
-    if force_refresh and (not isinstance(payload, dict) or not payload.get("packs")):
-        raise RuntimeError("Agent Catalog refresh could not read api_catalog.json")
     payload = _merge_api_catalog_with_published(payload)
     if not payload.get("packs"):
         if force_refresh:
@@ -377,6 +377,44 @@ def load_api_catalog(*, force_refresh: bool = False) -> dict:
     return payload
 
 
+def _build_default_api_guide() -> dict:
+    return {
+        "guide_version": "1.0",
+        "generated_at": datetime.now(timezone.utc).isoformat(),
+        "title": "DaedalMap API Guide",
+        "principles": [
+            "If a request can be answered as one query from one source, it belongs in the easy deterministic lane.",
+            "Free discovery should be separate from paid data retrieval.",
+            "The first-wave query model is built around source, metric, location, and time.",
+        ],
+        "free_calls": [
+            {"id": "guide", "path": "/api/v1/guide", "purpose": "How the API works"},
+            {"id": "catalog", "path": "/api/v1/catalog", "purpose": "What exists overall"},
+            {"id": "pack_detail", "path": "/api/v1/packs/{pack_id}", "purpose": "What exists inside one pack"},
+        ],
+        "query_dimensions": ["source", "metric", "location", "time"],
+        "query_shapes": [
+            "single_year_multi_location",
+            "multi_year_single_location",
+            "multi_year_multi_location",
+        ],
+        "commercial_access": {
+            "required_for_data_calls": False,
+            "required_for_some_data_calls": True,
+            "first_paid_candidate": "/api/v1/query/dataset",
+            "modes": ["wallet_pay"],
+            "free_pack_ids": [],
+            "paid_pack_ids": [],
+        },
+        "current_live_scope": {
+            "agent_ready_packs": [],
+            "free_pack_ids": [],
+            "paid_pack_ids": [],
+            "future_payment_modes": ["account_credit"],
+        },
+    }
+
+
 def load_api_guide(*, force_refresh: bool = False) -> dict:
     global _api_guide_cache, _api_guide_cache_time
 
@@ -386,10 +424,7 @@ def load_api_guide(*, force_refresh: bool = False) -> dict:
 
     payload = _load_json_from_runtime_or_s3("guide.json", use_agent_prefix=True)
     if not payload:
-        # The guide endpoint already serves this live guide when the generated
-        # artifact is absent. Use the same source for prewarm and refresh.
-        from .routes.system import _build_v1_guide_payload
-        payload = _build_v1_guide_payload()
+        payload = _build_default_api_guide()
 
     payload = _hydrate_api_guide_payload(payload)
     _api_guide_cache = payload

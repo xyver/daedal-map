@@ -4,9 +4,6 @@ function coerceAvailableTimes(rawRange, timeData) {
   if (Array.isArray(rawRange?.available)) {
     return rawRange.available;
   }
-  if (Array.isArray(rawRange?.available_years)) {
-    return rawRange.available_years;
-  }
   if (Array.isArray(rawRange)) {
     return rawRange;
   }
@@ -51,8 +48,8 @@ function sortTemporalValues(values) {
 }
 
 export function getTemporalMetricPayload(data) {
-  const timeData = data?.time_data || data?.year_data || null;
-  const rawRange = data?.time_range || data?.year_range || null;
+  const timeData = data?.time_data || null;
+  const rawRange = data?.time_range || null;
   if (!timeData || !rawRange) return null;
 
   const available = coerceAvailableTimes(rawRange, timeData);
@@ -69,7 +66,7 @@ export function getTemporalMetricPayload(data) {
       granularity,
       useTimestamps
     },
-    metricTimeRanges: data?.metric_time_ranges || data?.metric_year_ranges || {},
+    metricTimeRanges: data?.metric_time_ranges || {},
     availableMetrics: data?.available_metrics || [],
     metricKey: data?.metric_key || null
   };

@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from dataclasses import dataclass, field, replace
+from dataclasses import dataclass, field as dataclass_field, replace
 from datetime import date, datetime
 from functools import lru_cache
 import json
@@ -67,12 +67,12 @@ class ApiSourceSpec:
     hierarchical_filter_fields: tuple[str, ...] = ()
     delimited_hierarchical_filter_fields: tuple[str, ...] = ()
     derive_usa_iso3166_2_prefixes: bool = False
-    filter_value_aliases: dict[str, dict[str, tuple[Any, ...]]] = field(default_factory=dict)
+    filter_value_aliases: dict[str, dict[str, tuple[Any, ...]]] = dataclass_field(default_factory=dict)
     family_admin_crosswalks: tuple[dict[str, Any], ...] = ()
     default_limit: int = DEFAULT_LIMIT
     max_limit: int = MAX_LIMIT
     metadata_source_id: str | None = None
-    analysis_dimensions: dict[str, ApiAnalysisDimensionSpec] = field(default_factory=dict)
+    analysis_dimensions: dict[str, ApiAnalysisDimensionSpec] = dataclass_field(default_factory=dict)
 
 
 CURRENCY_SOURCE_SPEC = ApiSourceSpec(

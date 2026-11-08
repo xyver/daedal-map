@@ -46,7 +46,6 @@ def get_countries_in_viewport(bounds: dict, *, geometry_dir: Path, logger) -> li
 
 def load_parquet_names(iso3: str, *, geometry_dir: Path, logger) -> dict:
     """Load location names from a country's parquet file."""
-    global _PARQUET_NAMES_CACHE
     if iso3 in _PARQUET_NAMES_CACHE:
         return _PARQUET_NAMES_CACHE[iso3]
 
@@ -80,7 +79,6 @@ def load_parquet_names(iso3: str, *, geometry_dir: Path, logger) -> dict:
 
 def get_sorted_location_names(iso3: str, *, load_parquet_names_func: Callable[[str], dict], logger) -> list:
     """Get pre-sorted list of location names for a country."""
-    global _PARQUET_SORTED_NAMES_CACHE
     if iso3 in _PARQUET_SORTED_NAMES_CACHE:
         return _PARQUET_SORTED_NAMES_CACHE[iso3]
 

@@ -3,11 +3,7 @@
 from __future__ import annotations
 
 import os
-from pathlib import Path
 from mapmover.foundation_helpers import REFERENCE_DIR
-
-
-PRIVATE_ROOT = Path(__file__).resolve().parents[3] / "county-map-private"
 
 
 CURRENCY_MAP_PATH = REFERENCE_DIR / "country_currency_map.csv"

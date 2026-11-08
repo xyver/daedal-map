@@ -61,7 +61,6 @@ def execute_order_impl(
         items=items,
         trace_id=trace_id,
     )
-    target_countries = metadata_state["target_countries"]
     geo_levels = metadata_state["geo_levels"]
     sources_used = metadata_state["sources_used"]
     aggregate_item_cache = metadata_state["aggregate_item_cache"]

@@ -28,7 +28,7 @@ def estimate_display_feature_count(payload: dict | None) -> int:
         if isinstance(features, list):
             return len(features)
 
-    time_data = payload.get("time_data") or payload.get("year_data") or {}
+    time_data = payload.get("time_data") or {}
     if isinstance(time_data, dict) and time_data:
         max_frame = 0
         for frame in time_data.values():

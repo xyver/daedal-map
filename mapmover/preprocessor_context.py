@@ -15,7 +15,6 @@ from .runtime.source_hints import (
     build_reference_summary,
     build_shared_disaster_relationship_guidance,
     build_source_routing_guidance,
-    get_routing_hints,
 )
 
 
@@ -242,7 +241,6 @@ def build_tier3_context(
             metrics = metadata.get("metrics", {})
             temporal = metadata.get("temporal_coverage", {})
             year_range = f"{temporal.get('start', '?')}-{temporal.get('end', '?')}"
-            routing_hints = get_routing_hints(metadata)
             metrics_mapping = {}
             for col, info in metrics.items():
                 human_name = info.get("name", col)

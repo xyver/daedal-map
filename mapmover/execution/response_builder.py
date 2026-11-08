@@ -324,7 +324,6 @@ def build_metrics_response(
         response["metric_key"] = metric_key
         response["available_metrics"] = all_metrics
         response["metric_time_ranges"] = metric_year_ranges
-        response["metric_year_ranges"] = metric_year_ranges
     response = apply_cap_info_to_payload(response, cap_info)
 
     default_time_note = _build_default_time_note(items)
@@ -357,21 +356,12 @@ def build_metrics_response(
             "useTimestamps": bool(temporal_use_timestamps),
         }
 
-        # TEMPORARY MIRROR: keep legacy year_* fields only while frontend and
-        # auxiliary tools are still finishing the time_* migration.
         response["time_data"] = year_data
         response["time_range"] = canonical_time_range
         response["multi_year"] = True
-        response["year_data"] = year_data
-        response["year_range"] = {
-            "min": actual_min,
-            "max": actual_max,
-            "available_years": sorted_years,
-        }
         response["metric_key"] = metric_key
         response["available_metrics"] = all_metrics
         response["metric_time_ranges"] = metric_year_ranges
-        response["metric_year_ranges"] = metric_year_ranges
 
         data_notes = []
         if requested_year_start and requested_year_end:

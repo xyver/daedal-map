@@ -239,11 +239,11 @@ export function getCacheStats(overlayEndpoints) {
     const cached = metricCache[sourceId];
     const features = cached?.geojson?.features || [];
     const overlaySize = sizeInfo.perOverlay[sourceId] || { features: 0, bytes: 0 };
-    const timeRange = cached?.time_range || cached?.year_range;
+    const timeRange = cached?.time_range;
     const isGeometry = cached?.dataType === 'geometry';
 
     if (features.length > 0) {
-      const times = timeRange?.available || timeRange?.available_years || [];
+      const times = timeRange?.available || [];
       stats.overlays[sourceId] = {
         features: features.length,
         sizeMB: (overlaySize.bytes / (1024 * 1024)).toFixed(2),
@@ -353,8 +353,8 @@ export function ingestMetricData(sourceId, geojson, timeData = null, timeRange =
 
     const mergedTemporal = mergeTemporalMetricPayload(
       {
-        time_data: existing.time_data || existing.year_data || {},
-        time_range: existing.time_range || existing.year_range || null
+        time_data: existing.time_data || {},
+        time_range: existing.time_range || null
       },
       {
         time_data: timeData || {},
@@ -370,15 +370,6 @@ export function ingestMetricData(sourceId, geojson, timeData = null, timeRange =
       },
       time_data: mergedTemporal?.timeData || {},
       time_range: mergedTemporal?.timeRange || null,
-      // TEMPORARY MIRROR: remove these after all cache consumers switch to time_*.
-      year_data: mergedTemporal?.timeData || {},
-      year_range: mergedTemporal?.timeRange
-        ? {
-            min: mergedTemporal.timeRange.min,
-            max: mergedTemporal.timeRange.max,
-            available_years: mergedTemporal.timeRange.available
-          }
-        : null,
       loadedAt: Date.now()
     };
   } else {
@@ -386,15 +377,6 @@ export function ingestMetricData(sourceId, geojson, timeData = null, timeRange =
       geojson,
       time_data: timeData || {},
       time_range: timeRange || null,
-      // TEMPORARY MIRROR: remove these after all cache consumers switch to time_*.
-      year_data: timeData || {},
-      year_range: timeRange
-        ? {
-            min: timeRange.min,
-            max: timeRange.max,
-            available_years: timeRange.available || timeRange.available_years || []
-          }
-        : null,
       loadedAt: Date.now()
     };
   }
@@ -430,8 +412,6 @@ export function renderGeometryData(sourceId, geojson, geometryType = 'zcta', opt
       geojson,
       time_data: {},
       time_range: null,
-      year_data: {},
-      year_range: null,
       dataType: 'geometry',
       geometryType,
       loadedAt: Date.now()
@@ -553,7 +533,7 @@ export function removeMetricData(sourceId, criteria) {
   const { loc_ids, years, metric } = criteria;
   let removedCount = 0;
 
-  const timeData = cached.time_data || cached.year_data || null;
+  const timeData = cached.time_data || null;
   if (timeData && metric) {
     const locIdSet = loc_ids?.length > 0 ? new Set(loc_ids) : null;
     const yearSet = years?.length > 0 ? new Set(years.map(String)) : null;

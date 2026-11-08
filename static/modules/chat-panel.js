@@ -412,12 +412,7 @@ function ingestEventsToOverlay(response, order = null) {
 
   const responseRangeMeta = (response.time_range && response.time_range.min && response.time_range.max)
     ? { start: response.time_range.min, end: response.time_range.max }
-    : (response.year_range && response.year_range.length === 2)
-      ? {
-          start: new Date(response.year_range[0], 0, 1).getTime(),
-          end: new Date(response.year_range[1], 11, 31).getTime()
-        }
-      : null;
+    : null;
 
   // For preset/default event orders, cache coverage should follow the requested
   // time window, not only the years that happened to return data. Otherwise the
@@ -714,8 +709,8 @@ function ingestMetricsToCache(response, order = null) {
     return;
   }
 
-  const timeData = response.time_data || response.year_data || null;
-  const timeRange = response.time_range || response.year_range || null;
+  const timeData = response.time_data || null;
+  const timeRange = response.time_range || null;
   const region = order?.items?.[0]?.region;
 
   // Register the artifact version the backend cut this response from, so
@@ -2206,8 +2201,8 @@ export const ChatManager = {
     console.log('Received response:', {
       type: data.type,
       multi_year: data.multi_year,
-      has_year_data: !!data.year_data,
-      year_range: data.year_range,
+      has_time_data: !!data.time_data,
+      time_range: data.time_range,
       feature_count: data.geojson?.features?.length
     });
 

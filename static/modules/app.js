@@ -262,8 +262,8 @@ export const App = {
     ];
 
     const mergedMetricRanges = mergedTemporal?.metricTimeRanges || {
-      ...(existing.metric_time_ranges || existing.metric_year_ranges || {}),
-      ...(incoming.metric_time_ranges || incoming.metric_year_ranges || {})
+      ...(existing.metric_time_ranges || {}),
+      ...(incoming.metric_time_ranges || {})
     };
 
     const mergedLevels = [
@@ -284,17 +284,8 @@ export const App = {
       geojson: { type: 'FeatureCollection', features: mergedFeatures },
       time_data: mergedTemporal?.timeData || incoming.time_data || existing.time_data || null,
       time_range: mergedTemporal?.timeRange || incoming.time_range || existing.time_range || null,
-      year_data: mergedTemporal?.timeData || incoming.year_data || existing.year_data || null,
-      year_range: mergedTemporal?.timeRange
-        ? {
-            min: mergedTemporal.timeRange.min,
-            max: mergedTemporal.timeRange.max,
-            available_years: mergedTemporal.timeRange.available
-          }
-        : (incoming.year_range || existing.year_range || null),
       available_metrics: mergedMetrics,
       metric_time_ranges: mergedMetricRanges,
-      metric_year_ranges: mergedMetricRanges,
       available_geo_levels: mergedLevels,
       count: mergedFeatures.length
     };

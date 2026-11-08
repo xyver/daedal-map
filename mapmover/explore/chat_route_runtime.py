@@ -300,7 +300,7 @@ def execute_confirmed_order_stream(
         result,
         geojson=result["geojson"],
         count=result["count"],
-        year_data=result.get("year_data"),
+        time_data=result.get("time_data"),
     )
 
     log_conversation(

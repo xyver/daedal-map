@@ -68,7 +68,7 @@ def shape_confirmed_order_delta_response(result: dict, cache) -> dict | None:
         result,
         geojson=filtered_geojson,
         count=delta_count,
-        year_data=filtered_time_data,
+        time_data=filtered_time_data,
     )
     _register_confirmed_order_delta(
         result=result,
@@ -105,7 +105,7 @@ def _filter_confirmed_order_payload(
     if is_geometry:
         new_features = cache.filter_geometry_features(features)
         return new_features, {"type": "FeatureCollection", "features": new_features}, None
-    temporal_data = result.get("time_data") or result.get("year_data")
+    temporal_data = result.get("time_data")
     if result.get("multi_year") and temporal_data:
         filtered_time_data = cache.filter_time_data(temporal_data)
         new_loc_ids = {

@@ -446,7 +446,7 @@ export function calculateCacheSize() {
   for (const sourceId of Object.keys(metricCache)) {
     const cached = metricCache[sourceId];
     const features = cached?.geojson?.features || [];
-    const timeData = cached?.time_data || cached?.year_data || {};
+    const timeData = cached?.time_data || {};
     if (features.length > 0 || Object.keys(timeData).length > 0) {
       const dataToSize = { features, time_data: timeData };
       const bytes = new Blob([JSON.stringify(dataToSize)]).size;

@@ -66,7 +66,7 @@ def lookup_country_specific_data(
                     "num_timezones": tz_data.get("num_timezones"),
                     "formatted": (
                         f"{country_name}: {tz_data.get('utc_offset')}"
-                        + (f" (DST observed)" if tz_data.get("has_dst") else "")
+                        + (" (DST observed)" if tz_data.get("has_dst") else "")
                         + (
                             f" ({tz_data.get('num_timezones')} time zones)"
                             if tz_data.get("num_timezones", 1) > 1

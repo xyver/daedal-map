@@ -1394,44 +1394,6 @@ def _build_live_feed_catalog_payload() -> dict:
     }
 
 
-def _build_v1_guide_payload() -> dict:
-    return {
-        "guide_version": "1.0",
-        "generated_at": _now(),
-        "title": "DaedalMap API Guide",
-        "principles": [
-            "If a request can be answered as one query from one source, it belongs in the easy deterministic lane.",
-            "Free discovery should be separate from paid data retrieval.",
-            "The first-wave query model is built around source, metric, location, and time.",
-        ],
-        "free_calls": [
-            {"id": "guide", "path": "/api/v1/guide", "purpose": "How the API works"},
-            {"id": "catalog", "path": "/api/v1/catalog", "purpose": "What exists overall"},
-            {"id": "pack_detail", "path": "/api/v1/packs/{pack_id}", "purpose": "What exists inside one pack"},
-        ],
-        "query_dimensions": ["source", "metric", "location", "time"],
-        "query_shapes": [
-            "single_year_multi_location",
-            "multi_year_single_location",
-            "multi_year_multi_location",
-        ],
-        "commercial_access": {
-            "required_for_data_calls": False,
-            "required_for_some_data_calls": True,
-            "first_paid_candidate": "/api/v1/query/dataset",
-            "modes": ["wallet_pay"],
-            "free_pack_ids": sorted(_free_pack_ids()),
-            "paid_pack_ids": sorted(_paid_pack_ids()),
-        },
-        "current_live_scope": {
-            "agent_ready_packs": _current_agent_pack_ids(),
-            "free_pack_ids": sorted(_free_pack_ids()),
-            "paid_pack_ids": sorted(_paid_pack_ids()),
-            "future_payment_modes": ["account_credit"],
-        },
-    }
-
-
 def prewarm_public_pack_catalog() -> None:
     if not _build_public_pack_list(mcp_only=False):
         raise RuntimeError("Public pack catalog prewarm returned no packs")
@@ -2960,7 +2922,6 @@ async def get_runtime_pack_release_markers(req: Request):
     if error:
         return error
 
-    from mapmover.paths import APP_ROOT
     global _release_marker_cache, _release_marker_cache_time
 
     def _response(payload: dict):
@@ -2977,12 +2938,6 @@ async def get_runtime_pack_release_markers(req: Request):
     configured = os.getenv("PACK_RELEASE_MARKERS_PATH", "").strip()
     if configured:
         candidates.append(Path(configured))
-
-    # Local dev convenience: if the private repo is present beside the public app,
-    # surface the latest generated marker file without requiring a second server.
-    candidates.append(
-        APP_ROOT.parent / "county-map-private" / "build" / "qa" / "results" / "pack_release_markers_latest.json"
-    )
 
     for candidate in candidates:
         try:

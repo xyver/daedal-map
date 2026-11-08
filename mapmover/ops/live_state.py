@@ -10,6 +10,7 @@ import re
 import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
+from pathlib import Path
 from urllib.parse import urlparse
 from mapmover.runtime_config import cloud_internal_api_token, get_runtime_config
 from mapmover.paths import DATA_ROOT
@@ -38,7 +39,6 @@ from mapmover.ops.config import (
     HURRICANE_SOURCE_PRIORITY,
     LIVE_STATE_HISTORY_TTL_SECONDS,
     LIVE_STATE_SNAPSHOT_TTL_SECONDS,
-    PRIVATE_ROOT,
     WILDFIRE_COLLECTOR_ISO3,
     WILDFIRE_LIVE_FEED,
     WILDFIRE_OPS_COLLECTORS,
@@ -126,6 +126,19 @@ def _read_json_object(relative_key: str) -> dict | None:
         return None
 
 
+def _local_live_state_root() -> Path:
+    configured = os.environ.get("OPS_LOCAL_LIVE_STATE_ROOT", "").strip()
+    return Path(configured) if configured else DATA_ROOT / "live_state" / "collectors"
+
+
+def _local_live_state_enabled() -> bool:
+    return (
+        str(get_runtime_config().get("runtime_mode", "local")).strip().lower() == "local"
+        and str(os.environ.get("OPS_ALLOW_LOCAL_LIVE_STATE_FALLBACK", "")).strip().lower()
+        in {"1", "true", "yes"}
+    )
+
+
 def _read_local_live_state_snapshot(collector: str) -> dict | None:
     """Read an unpublished local collector artifact only in explicit offline mode.
 
@@ -135,28 +148,14 @@ def _read_local_live_state_snapshot(collector: str) -> dict | None:
     solely for deliberate offline collector development:
     ``OPS_ALLOW_LOCAL_LIVE_STATE_FALLBACK=1``.
     """
-    runtime_mode = str(get_runtime_config().get("runtime_mode", "local")).strip().lower()
-    allow_local_fallback = str(
-        os.environ.get("OPS_ALLOW_LOCAL_LIVE_STATE_FALLBACK", "")
-    ).strip().lower() in {"1", "true", "yes"}
-    if (
-        runtime_mode != "local"
-        or not allow_local_fallback
-        or not re.fullmatch(r"[A-Za-z0-9_-]+", collector)
-    ):
+    if not _local_live_state_enabled() or not re.fullmatch(r"[A-Za-z0-9_-]+", collector):
         return None
-    paths = (
-        DATA_ROOT / "live_state" / "collectors" / collector / "snapshot.json",
-        PRIVATE_ROOT / "live" / "state" / collector / "snapshot.json",
-    )
-    for path in paths:
-        try:
-            payload = json.loads(path.read_text(encoding="utf-8"))
-        except (OSError, ValueError):
-            continue
-        if isinstance(payload, dict):
-            return payload
-    return None
+    path = _local_live_state_root() / collector / "snapshot.json"
+    try:
+        payload = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None
+    return payload if isinstance(payload, dict) else None
 
 
 def _is_live_state_snapshot(payload: object) -> bool:
@@ -735,9 +734,9 @@ def load_aurora_frame_bundle() -> dict:
             raw = client.get_object(Bucket=_object_store_bucket(), Key=key)["Body"].read()
         except Exception:
             raw = None
-    if raw is None and str(get_runtime_config().get("runtime_mode", "local")).strip().lower() == "local":
+    if raw is None and _local_live_state_enabled():
         try:
-            raw = (PRIVATE_ROOT / "live" / "state" / "noaa_aurora" / "frames.json.gz").read_bytes()
+            raw = (_local_live_state_root() / "noaa_aurora" / "frames.json.gz").read_bytes()
         except OSError:
             raw = None
     try:
