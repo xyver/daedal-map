@@ -2189,7 +2189,7 @@ async def get_local_catalog_discovered(req: Request):
     catalog = json.loads(CATALOG_PATH.read_text(encoding="utf-8"))
     state = load_pack_state()
     first_open = not catalog.get("sources") and not state.get("installed_packs")
-    return msgpack_response({"ok": True, "sources": scan_unindexed_sources(), "archives": scan_local_archives(),
+    return msgpack_response({"ok": True, "sources": scan_unindexed_sources(), "archives": scan_local_archives(installed_packs=state.get("installed_packs", [])),
                          "first_open": first_open,
                          "source_mode": os.getenv("DAEDALMAP_LOCAL_SOURCE_MODE", "") == "1"})
 
@@ -2249,7 +2249,9 @@ async def add_local_catalog_archive(req: Request):
     try:
         body = await decode_request_body(req)
         relative_path = str(body.get("path") or "")
-        archive = next((entry for entry in scan_local_archives() if entry["path"] == relative_path), None)
+        from mapmover.pack_state import load_pack_state
+        archive = next((entry for entry in scan_local_archives(installed_packs=load_pack_state().get("installed_packs", []))
+                        if entry["path"] == relative_path), None)
         if archive is None:
             return msgpack_response({"ok": False, "error": "Pack ZIP not found in the data folder"}, 400)
         result = import_local_pack_zip(DATA_ROOT / archive["path"])
@@ -2771,7 +2773,7 @@ async def get_admin_levels():
 async def get_auth_config():
     """Return safe public auth configuration for the frontend."""
     from mapmover.paths import ACCOUNT_URL, INSTALL_MODE, RUNTIME_MODE, SITE_URL
-    from mapmover.runtime_config import get_data_plane_mode
+    from mapmover.paths import get_data_plane_mode
 
     enabled = _hosted_auth_enabled()
     local_wrapper_enabled = (

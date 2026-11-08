@@ -23,7 +23,8 @@ from datetime import datetime
 from pathlib import Path, PurePosixPath, PureWindowsPath
 from typing import Any, Literal
 
-from ..runtime_config import env_bool, get_data_plane_mode, get_runtime_config
+from ..runtime_config import env_bool, get_runtime_config
+from ..paths import get_data_plane_mode
 from import_kit.hashing import sha256_file
 
 

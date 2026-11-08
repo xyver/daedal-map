@@ -19,7 +19,8 @@ from typing import Iterable
 
 import pandas as pd
 
-from .runtime_config import get_data_plane_mode, get_runtime_config
+from .runtime_config import get_runtime_config
+from .paths import get_data_plane_mode
 from .catalog_surface import get_catalog_surface_override
 from .mcp_execution import mcp_duckdb_query
 from .runtime.published_artifacts import resolve_data_artifact_uri

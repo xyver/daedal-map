@@ -7,7 +7,7 @@ from mapmover.runtime.filter_primitives import (
     partition_region_filter_codes,
     resolve_exact_id_filter_field,
 )
-from mapmover.data_loading import source_data_version
+from mapmover.source_metadata import source_data_version
 from mapmover.queries.geometry import FILE_SCHEMA
 
 

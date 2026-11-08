@@ -7,7 +7,8 @@ from mapmover.logging_analytics import logger
 from mapmover.runtime.order_executor_runtime import execute_geometry_overlay
 from mapmover.msgpack_transport import msgpack_error, msgpack_response
 from mapmover.logging_analytics import hash_ip_for_analytics, log_app_error, log_conversation
-from mapmover.data_loading import fetch_geometries_by_loc_ids, load_source_metadata, load_source_reference
+from mapmover.data_loading import load_source_metadata, load_source_reference
+from mapmover.geometry_handlers import get_display_geometries
 from mapmover.runtime.chat_route_support import anonymous_budget_rejection_payload
 from mapmover.explore.chat_route_runtime import (
     execute_confirmed_order_http,
@@ -90,7 +91,7 @@ async def chat_endpoint(req: Request):
             address_prompt_response_func=address_prompt_response,
             build_show_borders_response_func=build_show_borders_response,
             build_drilldown_response_func=build_drilldown_response,
-            fetch_geometries_by_loc_ids_func=fetch_geometries_by_loc_ids,
+            fetch_geometries_by_loc_ids_func=get_display_geometries,
             apply_selected_popup_override_func=apply_selected_popup_override,
             auth_user=route_context.auth_user,
             load_source_metadata_func=load_source_metadata,
@@ -334,7 +335,7 @@ async def chat_stream_endpoint(req: Request):
                 address_prompt_response_func=address_prompt_response,
                 build_show_borders_response_func=build_show_borders_response,
                 build_drilldown_response_func=build_drilldown_response,
-                fetch_geometries_by_loc_ids_func=fetch_geometries_by_loc_ids,
+                fetch_geometries_by_loc_ids_func=get_display_geometries,
                 apply_selected_popup_override_func=apply_selected_popup_override,
                 auth_user=route_context.auth_user,
                 load_source_metadata_func=load_source_metadata,

@@ -19,6 +19,7 @@ from pathlib import Path
 
 from .paths import DATA_ROOT, PACKS_ROOT, RUNTIME_MODE, STATE_DIR, ensure_dir
 from .catalog_surface import filter_catalog_for_product_surface
+from .source_metadata import source_data_version
 
 
 PACK_STATE_PATH = STATE_DIR / "pack_state.json"
@@ -57,9 +58,6 @@ def _extract_overlay_label(source: dict, leaf_key: str) -> str:
 
 
 def _build_overlay_tree_for_sources(sources: list[dict]) -> dict:
-    # Local import to avoid a circular import at module load time.
-    from .data_loading import source_data_version
-
     tree: dict = {}
 
     for source in sources or []:
@@ -346,7 +344,7 @@ def materialize_active_data_root(full_catalog: dict, state: dict | None = None, 
         for candidate in scan_unindexed_sources():
             relative = Path(candidate["path"])
             _copy_pack_tree(DATA_ROOT / relative, staged_root / relative)
-        for archive in scan_local_archives(include_installed=True):
+        for archive in scan_local_archives(installed_packs=state.get("installed_packs", []), include_installed=True):
             relative = Path(archive["path"])
             destination = staged_root / relative
             destination.parent.mkdir(parents=True, exist_ok=True)

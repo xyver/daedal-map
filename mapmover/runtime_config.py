@@ -188,19 +188,6 @@ def _build_defaults() -> dict:
 
 
 _DEFAULTS = _build_defaults()
-def get_data_plane_mode() -> str:
-    """Return the active read lane without changing deployment semantics."""
-    # ``paths.RUNTIME_MODE`` is the process's frozen startup identity. Using it
-    # here avoids a later environment mutation making the UI report a mode
-    # different from the paths and credentials the server actually booted with.
-    try:
-        from .paths import RUNTIME_MODE
-
-        return str(RUNTIME_MODE).strip().lower() or "local"
-    except (ImportError, AttributeError):
-        return str(get_runtime_config().get("runtime_mode", "local")).strip().lower() or "local"
-
-
 def _get_runtime_config_path() -> Path:
     env_path = os.environ.get("RUNTIME_CONFIG_PATH", "").strip()
     if env_path:

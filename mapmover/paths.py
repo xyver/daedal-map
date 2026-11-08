@@ -65,6 +65,11 @@ SITE_URL = str(_APP.get("site_url", "http://localhost:8080"))
 ACCOUNT_URL = f"{SITE_URL}/account"
 
 
+def get_data_plane_mode() -> str:
+    """Return the runtime mode frozen with the startup paths."""
+    return RUNTIME_MODE
+
+
 def validate_paths(verbose: bool = False) -> dict:
     paths_to_check = {
         "APP_ROOT": APP_ROOT,

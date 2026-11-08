@@ -8,7 +8,7 @@ import pandas as pd
 
 from mapmover.runtime.result_cap import apply_cap_info_to_payload
 from mapmover.runtime.retry_primitives import execute_event_retry_fallback
-from mapmover.data_loading import source_data_version
+from mapmover.source_metadata import source_data_version
 from mapmover.execution.event_execution import _build_default_time_note
 from mapmover.queries.geometry import FILE_SCHEMA
 

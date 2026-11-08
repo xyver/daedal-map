@@ -58,12 +58,10 @@ def scan_unindexed_sources() -> list[dict]:
     return sorted(candidates, key=lambda item: (item["pack_id"], item["source_id"]))
 
 
-def scan_local_archives(*, include_installed: bool = False) -> list[dict]:
+def scan_local_archives(*, installed_packs: list[dict], include_installed: bool = False) -> list[dict]:
     """Find downloadable pack ZIPs placed at the data root or in its incoming folder."""
-    from .pack_state import load_pack_state
-
     installed_versions = {entry["pack_id"]: str(entry.get("version") or "")
-                          for entry in load_pack_state().get("installed_packs", [])}
+                          for entry in installed_packs}
     found = []
     for folder in (DATA_ROOT, DATA_ROOT / "incoming"):
         if not folder.is_dir():

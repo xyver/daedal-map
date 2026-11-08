@@ -43,7 +43,7 @@ from .external_reference_adapters import (
     lookup_loc_id_edges,
     lookup_loc_id_edges_batch,
 )
-from .geography_relationships import resolve_historical_country_reference
+from .historical_countries import resolve_historical_country_reference
 from .loc_id_resolution import resolve_admin_text_to_loc_id
 from .family_admin_crosswalk import (
     admin_level_name,

@@ -2756,6 +2756,541 @@ def _shape_resolve_point_payload(raw: Any, request_id: str) -> dict[str, Any]:
     }
 
 
+
+async def _execute_point_lookup_batch(
+    request: Request,
+    payload: dict[str, Any],
+    rpc_request_id: Any,
+    *,
+    execution_tool_name: str,
+    started_at: float,
+    deep_lookup: bool,
+    requested_family: str,
+    point_scope_id: str,
+    water_kind: str | None,
+    shallow_loc_id: str,
+    capability_id: str,
+    request_id: str,
+) -> Response:
+    batch_id = str(payload.get("batch_id") or "").strip() or None
+    points = payload.get("points")
+    if not isinstance(points, list):
+        _stamp_mcp_tool_analytics(
+            request,
+            event="mcp_tool",
+            tool_mode="bulk",
+            batch_id=batch_id,
+            decision="reject",
+            error_code="invalid_points",
+        )
+        error_payload = _batch_error_payload(request_id=request_id, batch_id=batch_id, code="invalid_points", message="points must be a list")
+        _log_mcp_tool_usage_event(
+            request,
+            request_id=request_id or batch_id or "",
+            tool_name=execution_tool_name,
+            capability_id=capability_id,
+            decision="deny",
+            started_at=started_at,
+            row_count=0,
+            query_granularity="bulk_0",
+            response_payload=error_payload,
+            error_code="invalid_points",
+            metadata={"event": "point_lookup", "tool_mode": "bulk", "quantity": 0, "point_count": 0, "batch_id": batch_id},
+        )
+        return _jsonrpc_response(_tool_result(error_payload, is_error=True), rpc_request_id)
+    limit = _tool_batch_item_limit(execution_tool_name)
+    # The authored interactive ceiling also defines the verified-account
+    # allowance. Licensing decides whether anonymous overage may be sold;
+    # it must not silently collapse an account's included entitlement.
+    paid_limit = _tool_paid_batch_limit(execution_tool_name, limit)
+    trusted_token, trusted_token_id = _trusted_artifact_access(request)
+    caller_identity = request_caller_identity(
+        request, ip_hash=hash_ip_for_analytics(get_client_ip(request))
+    )
+    target_admin_level = _point_lookup_target_admin_level(payload)
+    country_scope = str(payload.get("country_scope") or payload.get("country_hint") or "").strip().upper() or None
+    admin_1_scope = str(payload.get("admin_1_scope") or "").strip() or None
+    from mapmover.point_bulk_policy import apply_point_lookup_mode
+
+    bulk_preset = None
+    lookup_mode, target_admin_level, max_admin_level, mode_error = apply_point_lookup_mode(
+        payload.get("lookup_mode"),
+        country_scope=country_scope,
+        target_admin_level=target_admin_level,
+        admin_1_scope=admin_1_scope,
+        bulk_preset=bulk_preset,
+    )
+    if mode_error is not None:
+        error_payload = {"request_id": request_id, "batch_id": batch_id, "error": mode_error}
+        return _jsonrpc_response(_tool_result(error_payload, is_error=True), rpc_request_id)
+    tool_access = _tool_effective_access(execution_tool_name, country_scope=country_scope)
+    paid_bulk = bool(tool_access.get("settlement_required"))
+    launch_free_bulk = bool(
+        tool_access.get("allow") and tool_access.get("access_lane") == "launch_free"
+    )
+    included_limit = (
+        paid_limit
+        if launch_free_bulk
+        else _caller_included_item_limit(execution_tool_name, caller_identity, free_limit=limit, paid_limit=paid_limit)
+    )
+    shape_error = point_bulk_shape_error(
+        point_count=len(points), country_scope=country_scope,
+        target_admin_level=target_admin_level, bulk_preset=bulk_preset,
+        lookup_mode=lookup_mode, threshold=limit,
+    )
+    if shape_error is not None:
+        error_payload = {
+            "request_id": request_id,
+            "batch_id": batch_id,
+            "point_count": len(points),
+            "limits": {
+                "anonymous_free_batch_limit": limit,
+                "account_included_batch_limit": paid_limit,
+            },
+            "error": shape_error,
+        }
+        _log_mcp_tool_usage_event(
+            request,
+            request_id=request_id or batch_id or "",
+            tool_name=execution_tool_name,
+            capability_id=capability_id,
+            decision="deny",
+            started_at=started_at,
+            row_count=len(points),
+            query_granularity=f"bulk_{len(points)}",
+            response_payload=error_payload,
+            error_code="bulk_scope_required",
+            metadata={"event": "point_lookup", "tool_mode": "bulk", "quantity": len(points), "batch_id": batch_id},
+        )
+        return _jsonrpc_response(_tool_result(error_payload, is_error=True), rpc_request_id)
+    if len(points) > paid_limit and trusted_token is None and not is_local_loopback_request(request):
+        _stamp_mcp_tool_analytics(
+            request,
+            event="mcp_tool",
+            tool_mode="bulk",
+            batch_id=batch_id,
+            decision="reject",
+            error_code="interactive_limit_exceeded",
+            point_count=len(points),
+            batch_limit=limit,
+            paid_batch_limit=paid_limit,
+        )
+        error_payload = {
+            "request_id": request_id,
+            "batch_id": batch_id,
+            "payment_required": False,
+            "limits": {"free_batch_limit": limit, "interactive_batch_limit": paid_limit},
+            "error": {
+                "code": "interactive_limit_exceeded",
+                "message": (
+                    f"Interactive point batches stop at {paid_limit} items. The public v0 "
+                    "runtime does not yet accept larger point uploads."
+                ),
+            },
+            "delivery": {
+                "required_mode": "not_available_in_v0",
+                "recommended_action": "split_request_or_wait_for_custom_builder",
+            },
+        }
+        _log_mcp_tool_usage_event(
+            request,
+            request_id=request_id or batch_id or "",
+            tool_name=execution_tool_name,
+            capability_id=capability_id,
+            decision="deny",
+            started_at=started_at,
+            row_count=len(points),
+            query_granularity=f"bulk_{len(points)}",
+            response_payload=error_payload,
+            error_code="interactive_limit_exceeded",
+            metadata={"event": "point_lookup", "tool_mode": "bulk", "quantity": len(points), "batch_id": batch_id, "point_count": len(points), "batch_limit": limit, "paid_batch_limit": paid_limit},
+        )
+        return _jsonrpc_response(_tool_result(error_payload, is_error=True), rpc_request_id)
+    settlement_id = None
+    settlement_context: dict[str, Any] | None = None
+    if len(points) > included_limit and trusted_token is None and not is_local_loopback_request(request):
+        if not paid_bulk:
+            error_payload = _batch_error_payload(
+                request_id=request_id,
+                batch_id=batch_id,
+                code="paid_bulk_unavailable",
+                message=(
+                    "This batch exceeds the anonymous preview, but paid hosted bulk "
+                    "access is not currently licensed. Sign in for included account bulk "
+                    "or reduce the request."
+                ),
+                limit=limit,
+                point_count=len(points),
+            )
+            return _jsonrpc_response(_tool_result(error_payload, is_error=True), rpc_request_id)
+        # Above the free allowance this is a real commercial decision, not
+        # an advisory notice: ask the shared verifier, which prices from the
+        # same compute+egress model as the dataset lane and settles through
+        # the same ledger.
+        point_quote_payload = _point_lookup_quote_payload(
+            tool_name=execution_tool_name,
+            request_id=request_id,
+            batch_id=batch_id,
+            point_count=len(points),
+            free_limit=limit,
+            paid_limit=paid_limit,
+        )
+        point_quote = point_quote_payload.get("quote") if isinstance(point_quote_payload.get("quote"), dict) else {}
+        from mapmover.credit_action_authorization import verified_credit_action_user_id
+
+        credit_user_id = verified_credit_action_user_id(
+            request,
+            capability_id=capability_id,
+            quote_id=str(point_quote_payload.get("quote_id") or ""),
+            request_id=request_id or batch_id or "",
+            user_id=caller_identity.auth_user_id,
+        )
+        if credit_user_id:
+            request.state.auth_user_id = credit_user_id
+        decision, verifier_payload = await _commercial_access_decision(
+            request,
+            tool_name=execution_tool_name,
+            capability_id=capability_id,
+            units=len(points),
+            pricing_quote=point_quote,
+            request_id=request_id or batch_id or "",
+            credit_authorized=bool(credit_user_id),
+            credit_user_id=credit_user_id,
+        )
+        if decision == "allow":
+            settlement_id = str(
+                ((verifier_payload.get("settlement") or {}).get("settlement_id") or "")
+            ).strip() or None
+            verifier_context = verifier_payload.get("context") if isinstance(verifier_payload.get("context"), dict) else {}
+            settlement_context = {
+                "request_fingerprint": str(verifier_context.get("request_fingerprint") or "").strip(),
+                "caller_binding": str(verifier_context.get("caller_binding") or "").strip(),
+            }
+        else:
+            denial = _commercial_denial_details(decision, verifier_payload)
+            error_code = denial["code"]
+            _stamp_mcp_tool_analytics(
+                request,
+                event="mcp_tool",
+                tool_mode="bulk",
+                batch_id=batch_id,
+                decision="challenge" if decision == "challenge" else "reject",
+                error_code=error_code,
+                point_count=len(points),
+                batch_limit=limit,
+                paid_batch_limit=paid_limit,
+            )
+            quote_payload = point_quote_payload
+            # Carry the verifier's own pricing and challenge so the caller
+            # can actually settle instead of guessing the amount.
+            context = verifier_payload.get("context")
+            if isinstance(context, dict) and context.get("pricing"):
+                quote_payload["daedalmap_pricing"] = context["pricing"]
+            if denial["challenge"]:
+                quote_payload["challenge"] = denial["challenge"]
+            if denial["payment_options"]:
+                quote_payload["payment_options"] = denial["payment_options"]
+            quote_payload["error"] = {
+                "code": error_code,
+                "message": denial["message"],
+            }
+            _log_mcp_tool_usage_event(
+                request,
+                request_id=request_id or batch_id or "",
+                tool_name=execution_tool_name,
+                capability_id=capability_id,
+                decision="challenge" if decision == "challenge" else "deny",
+                started_at=started_at,
+                row_count=len(points),
+                query_granularity=f"bulk_{len(points)}",
+                response_payload=quote_payload,
+                error_code=error_code,
+                payment_rail="commercial_access",
+                metadata={
+                    "event": "point_lookup",
+                    "tool_mode": "bulk",
+                    "quantity": len(points),
+                    "batch_id": batch_id,
+                    "point_count": len(points),
+                    "batch_limit": limit,
+                    "paid_batch_limit": paid_limit,
+                    "quote": quote_payload.get("quote"),
+                    "challenge_reason": "over_free_limit",
+                },
+            )
+            return _jsonrpc_response(_tool_result(quote_payload, is_error=True), rpc_request_id)
+
+    # Point resolvers are compact chain calls; shapes are fetched by
+    # get_geometry after the caller chooses which chain levels it needs.
+    include_geometry = False
+    results: list[dict[str, Any]] = []
+    resolved_count = 0
+    unresolved_count = 0
+    try:
+        from mapmover.geometry_handlers import resolve_points_to_locations
+    except Exception as exc:
+        _stamp_mcp_tool_analytics(
+            request,
+            event="mcp_tool",
+            tool_mode="bulk",
+            batch_id=batch_id,
+            decision="error",
+            error_code="resolve_failed",
+            point_count=len(points),
+            batch_limit=limit,
+        )
+        error_payload = _batch_error_payload(request_id=request_id, batch_id=batch_id, code="resolve_failed", message=str(exc))
+        _log_mcp_tool_usage_event(
+            request,
+            request_id=request_id or batch_id or "",
+            tool_name=execution_tool_name,
+            capability_id=capability_id,
+            decision="deny",
+            started_at=started_at,
+            row_count=len(points),
+            query_granularity=f"bulk_{len(points)}",
+            response_payload=error_payload,
+            error_code="resolve_failed",
+            metadata={"event": "point_lookup", "tool_mode": "bulk", "quantity": len(points), "batch_id": batch_id, "point_count": len(points), "batch_limit": limit},
+        )
+        return _jsonrpc_response(_tool_result(error_payload, is_error=True), rpc_request_id)
+
+    runtime_started = time.perf_counter()
+    valid_points: list[dict[str, Any]] = []
+    invalid_by_index: dict[int, dict[str, Any]] = {}
+    for index, point in enumerate(points):
+        if not isinstance(point, dict):
+            invalid_by_index[index] = {"index": index, "error": {"code": "invalid_point", "message": "point must be an object"}}
+            continue
+        row_index = point.get("row_index", index)
+        caller_point_id = point.get("id")
+        try:
+            lat = float(point.get("lat"))
+            lon = float(point.get("lon"))
+        except (TypeError, ValueError):
+            item = {"index": index, "row_index": row_index, "error": {"code": "invalid_point", "message": "lat and lon are required numbers"}}
+            if caller_point_id is not None:
+                item["id"] = caller_point_id
+            invalid_by_index[index] = item
+            continue
+        if not (-90.0 <= lat <= 90.0) or not (-180.0 <= lon <= 180.0):
+            item = {
+                "index": index,
+                "row_index": row_index,
+                "point": {"lat": lat, "lon": lon},
+                "error": {"code": "invalid_point", "message": "lat must be within -90..90 and lon within -180..180"},
+            }
+            if caller_point_id is not None:
+                item["id"] = caller_point_id
+            invalid_by_index[index] = item
+            continue
+        valid_points.append({"index": index, "row_index": row_index, "id": caller_point_id, "lat": lat, "lon": lon})
+    resolver_stages: dict[str, int] = {}
+    raw_results: list[dict[str, Any]] = []
+    family_results: list[dict[str, Any]] = []
+    if requested_family == "administrative":
+        try:
+            if point_scope_id == "GLOBAL":
+                from mapmover.runtime.global_admin0_query import resolve_global_scope_points
+                raw_results = await run_mcp_blocking(
+                    execution_tool_name, resolve_global_scope_points, valid_points,
+                    diagnostic_id=request_id,
+                )
+            else:
+                raw_results = await run_mcp_blocking(
+                    execution_tool_name,
+                    resolve_points_to_locations,
+                    valid_points,
+                    diagnostic_id=request_id,
+                    include_geometry=include_geometry,
+                    timing_ms=resolver_stages,
+                    target_admin_level=target_admin_level,
+                    max_admin_level=max_admin_level,
+                    country_scope=country_scope,
+                    admin_1_scope=admin_1_scope,
+                    include_marine_context=False,
+                    shallow_banks_only=lookup_mode == "standard",
+                    strict_scope=True,
+                )
+        except (MCPExecutionCapacityError, MCPExecutionTimeoutError):
+            raise
+        except Exception as exc:
+            raw_results = [{"error": str(exc), "point": {"lat": point.get("lat"), "lon": point.get("lon")}} for point in valid_points]
+    elif valid_points:
+        family_started = time.perf_counter()
+        from mapmover.runtime.family_point_resolution import resolve_family_points, resolve_marine_points
+
+        if point_scope_id == "MARINE":
+            family_results = await run_mcp_blocking(
+                execution_tool_name, resolve_marine_points, valid_points, requested_family, water_kind,
+                diagnostic_id=request_id,
+            )
+        else:
+            stop_event = threading.Event()
+            family_results = await run_mcp_blocking(
+                execution_tool_name,
+                resolve_family_points,
+                country_scope or "",
+                [requested_family],
+                valid_points,
+                diagnostic_id=request_id,
+                timeout_seconds=FAMILY_POINT_WORKER_TIMEOUT_SECONDS,
+                stop_event=stop_event,
+                cancellation_event=stop_event,
+            )
+        resolver_stages["family_resolver_ms"] = _elapsed_ms(family_started)
+
+    shaped_by_index: dict[int, dict[str, Any]] = dict(invalid_by_index)
+    for position, point in enumerate(valid_points):
+        try:
+            if requested_family == "administrative":
+                raw = raw_results[position] if position < len(raw_results) else {
+                    "error": "point did not produce a result",
+                    "point": {"lat": point["lat"], "lon": point["lon"]},
+                }
+                shaped = _shape_resolve_point_payload(raw, request_id)
+                shaped.pop("request_id", None)
+            else:
+                family_result = (family_results[position] or {}).get(requested_family) or {}
+                shaped = {
+                    "point": {"lat": point["lat"], "lon": point["lon"]},
+                    "shallow_loc_id": shallow_loc_id,
+                    "family": requested_family,
+                    "family_result": family_result,
+                }
+                if family_result.get("status") == "family_lookup_error":
+                    shaped["error"] = family_result.get("error")
+        except Exception as exc:
+            shaped = {"point": {"lat": point["lat"], "lon": point["lon"]}, "error": {"code": "resolve_failed", "message": str(exc)}}
+        item = {"index": point["index"], "row_index": point["row_index"], **shaped}
+        if point.get("id") is not None:
+            item["id"] = point.get("id")
+        shaped_by_index[point["index"]] = item
+    for index in range(len(points)):
+        item = shaped_by_index.get(index) or {"index": index, "error": {"code": "resolve_failed", "message": "point did not produce a result"}}
+        if item.get("error"):
+            unresolved_count += 1
+        else:
+            resolved_count += 1
+        results.append(item)
+    stages = {"point_resolver_ms": _elapsed_ms(runtime_started), **resolver_stages}
+
+    _stamp_mcp_tool_analytics(
+        request,
+        event="mcp_tool",
+        tool_mode="bulk",
+        batch_id=batch_id,
+        decision="allow",
+        point_count=len(points),
+        resolved_count=resolved_count,
+        unresolved_count=unresolved_count,
+        batch_limit=limit,
+    )
+    result_payload = {
+        "request_id": request_id,
+        "batch_id": batch_id,
+        "limit": paid_limit if settlement_id else included_limit,
+        "point_count": len(points),
+        "resolved_count": resolved_count,
+        "unresolved_count": unresolved_count,
+        "results": results,
+    }
+    if requested_family == "administrative":
+        result_payload["target_admin_level"] = (
+            f"admin_{target_admin_level}" if target_admin_level is not None
+            else (f"up_to_admin_{max_admin_level}" if max_admin_level is not None else "deepest")
+        )
+    if deep_lookup:
+        result_payload["shallow_loc_id"] = shallow_loc_id
+        result_payload["family"] = requested_family
+    settlement_payload = None
+    if settlement_id:
+        import asyncio
+
+        successful_coordinates = {
+            (float(item["point"]["lon"]), float(item["point"]["lat"]))
+            for item in results
+            if not item.get("error") and isinstance(item.get("point"), dict)
+        }
+        actual_quote = tool_quote(execution_tool_name, len(successful_coordinates))
+        meter_receipt = {
+            "tool_name": execution_tool_name,
+            "requested_items": len(points),
+            "successful_distinct_items": len(successful_coordinates),
+            "duplicate_items_collapsed": max(0, resolved_count - len(successful_coordinates)),
+            "quote": actual_quote,
+        }
+        settled, settlement_payload = await asyncio.to_thread(
+            settle_commercial_access,
+            request_id or batch_id or "",
+            settlement_id,
+            success=True,
+            request_fingerprint=str((settlement_context or {}).get("request_fingerprint") or ""),
+            caller_binding=str((settlement_context or {}).get("caller_binding") or ""),
+            actual_pricing=actual_quote,
+            meter_receipt=meter_receipt,
+        )
+        if not settled:
+            error_payload = {
+                "request_id": request_id,
+                "error": {
+                    "code": str((settlement_payload or {}).get("code") or "commercial_access_settlement_failed"),
+                    "message": str((settlement_payload or {}).get("message") or "Commercial settlement failed."),
+                },
+            }
+            return _jsonrpc_response(_tool_result(error_payload, is_error=True), rpc_request_id)
+        result_payload["meter_receipt"] = meter_receipt
+        result_payload["settlement_receipt"] = (settlement_payload or {}).get("context") or {}
+    _log_mcp_tool_usage_event(
+        request,
+        request_id=request_id or batch_id or "",
+        tool_name=execution_tool_name,
+        capability_id=capability_id,
+        decision="allow",
+        started_at=started_at,
+        row_count=len(points),
+        query_granularity=f"bulk_{len(points)}",
+        response_payload=result_payload,
+        metadata={
+            "event": "point_lookup",
+            "tool_mode": "bulk",
+            "quantity": len(points),
+            "batch_id": batch_id,
+            "point_count": len(points),
+            "resolved_count": resolved_count,
+            "unresolved_count": unresolved_count,
+            "batch_limit": limit,
+            "paid_batch_limit": paid_limit,
+            "included_batch_limit": included_limit,
+            "included_account_bulk": caller_identity.can_use_included_bulk,
+            "access_tier": caller_identity.access_tier,
+            "access_lane": _request_access_lane(request, trusted_token),
+            "artifact_token_id": trusted_token_id,
+            "target_admin_level": (
+                f"admin_{target_admin_level}" if target_admin_level is not None else "deepest"
+            ) if requested_family == "administrative" else "not_applicable",
+            "country_scope": country_scope,
+            "settlement_id": settlement_id,
+            **_compute_metadata(
+                response_payload=result_payload,
+                stages=stages,
+                input_count=len(points),
+                output_count=resolved_count,
+                include_polygon=include_geometry,
+                batch_limit=limit,
+            ),
+        },
+        # A settled bulk call is paid usage, not free usage. Trusted-token
+        # QA traffic still outranks both so it never lands in revenue.
+        payment_rail=_request_access_lane(request, trusted_token, paid=bool(settlement_id)),
+        artifact_token_id=trusted_token_id,
+    )
+    response = _jsonrpc_response(_tool_result(result_payload), rpc_request_id)
+    if settlement_id:
+        for key, value in settlement_headers(settlement_payload).items():
+            response.headers[key] = value
+    return response
+
 async def _execute_point_lookup_tool(
     request: Request,
     arguments: dict[str, Any],
@@ -2773,524 +3308,14 @@ async def _execute_point_lookup_tool(
     capability_id = "deep_point_lookup" if deep_lookup else "point_lookup"
     request_id = str(payload.get("request_id") or "")
     if "points" in payload:
-        batch_id = str(payload.get("batch_id") or "").strip() or None
-        points = payload.get("points")
-        if not isinstance(points, list):
-            _stamp_mcp_tool_analytics(
-                request,
-                event="mcp_tool",
-                tool_mode="bulk",
-                batch_id=batch_id,
-                decision="reject",
-                error_code="invalid_points",
-            )
-            error_payload = _batch_error_payload(request_id=request_id, batch_id=batch_id, code="invalid_points", message="points must be a list")
-            _log_mcp_tool_usage_event(
-                request,
-                request_id=request_id or batch_id or "",
-                tool_name=execution_tool_name,
-                capability_id=capability_id,
-                decision="deny",
-                started_at=started_at,
-                row_count=0,
-                query_granularity="bulk_0",
-                response_payload=error_payload,
-                error_code="invalid_points",
-                metadata={"event": "point_lookup", "tool_mode": "bulk", "quantity": 0, "point_count": 0, "batch_id": batch_id},
-            )
-            return _jsonrpc_response(_tool_result(error_payload, is_error=True), rpc_request_id)
-        limit = _tool_batch_item_limit(execution_tool_name)
-        # The authored interactive ceiling also defines the verified-account
-        # allowance. Licensing decides whether anonymous overage may be sold;
-        # it must not silently collapse an account's included entitlement.
-        paid_limit = _tool_paid_batch_limit(execution_tool_name, limit)
-        trusted_token, trusted_token_id = _trusted_artifact_access(request)
-        caller_identity = request_caller_identity(
-            request, ip_hash=hash_ip_for_analytics(get_client_ip(request))
+        return await _execute_point_lookup_batch(
+            request, payload, rpc_request_id,
+            execution_tool_name=execution_tool_name, started_at=started_at,
+            deep_lookup=deep_lookup, requested_family=requested_family,
+            point_scope_id=point_scope_id, water_kind=water_kind,
+            shallow_loc_id=shallow_loc_id, capability_id=capability_id,
+            request_id=request_id,
         )
-        target_admin_level = _point_lookup_target_admin_level(payload)
-        country_scope = str(payload.get("country_scope") or payload.get("country_hint") or "").strip().upper() or None
-        admin_1_scope = str(payload.get("admin_1_scope") or "").strip() or None
-        from mapmover.point_bulk_policy import apply_point_lookup_mode
-
-        bulk_preset = None
-        lookup_mode, target_admin_level, max_admin_level, mode_error = apply_point_lookup_mode(
-            payload.get("lookup_mode"),
-            country_scope=country_scope,
-            target_admin_level=target_admin_level,
-            admin_1_scope=admin_1_scope,
-            bulk_preset=bulk_preset,
-        )
-        if mode_error is not None:
-            error_payload = {"request_id": request_id, "batch_id": batch_id, "error": mode_error}
-            return _jsonrpc_response(_tool_result(error_payload, is_error=True), rpc_request_id)
-        tool_access = _tool_effective_access(execution_tool_name, country_scope=country_scope)
-        paid_bulk = bool(tool_access.get("settlement_required"))
-        launch_free_bulk = bool(
-            tool_access.get("allow") and tool_access.get("access_lane") == "launch_free"
-        )
-        included_limit = (
-            paid_limit
-            if launch_free_bulk
-            else _caller_included_item_limit(execution_tool_name, caller_identity, free_limit=limit, paid_limit=paid_limit)
-        )
-        shape_error = point_bulk_shape_error(
-            point_count=len(points), country_scope=country_scope,
-            target_admin_level=target_admin_level, bulk_preset=bulk_preset,
-            lookup_mode=lookup_mode, threshold=limit,
-        )
-        if shape_error is not None:
-            error_payload = {
-                "request_id": request_id,
-                "batch_id": batch_id,
-                "point_count": len(points),
-                "limits": {
-                    "anonymous_free_batch_limit": limit,
-                    "account_included_batch_limit": paid_limit,
-                },
-                "error": shape_error,
-            }
-            _log_mcp_tool_usage_event(
-                request,
-                request_id=request_id or batch_id or "",
-                tool_name=execution_tool_name,
-                capability_id=capability_id,
-                decision="deny",
-                started_at=started_at,
-                row_count=len(points),
-                query_granularity=f"bulk_{len(points)}",
-                response_payload=error_payload,
-                error_code="bulk_scope_required",
-                metadata={"event": "point_lookup", "tool_mode": "bulk", "quantity": len(points), "batch_id": batch_id},
-            )
-            return _jsonrpc_response(_tool_result(error_payload, is_error=True), rpc_request_id)
-        if len(points) > paid_limit and trusted_token is None and not is_local_loopback_request(request):
-            _stamp_mcp_tool_analytics(
-                request,
-                event="mcp_tool",
-                tool_mode="bulk",
-                batch_id=batch_id,
-                decision="reject",
-                error_code="interactive_limit_exceeded",
-                point_count=len(points),
-                batch_limit=limit,
-                paid_batch_limit=paid_limit,
-            )
-            error_payload = {
-                "request_id": request_id,
-                "batch_id": batch_id,
-                "payment_required": False,
-                "limits": {"free_batch_limit": limit, "interactive_batch_limit": paid_limit},
-                "error": {
-                    "code": "interactive_limit_exceeded",
-                    "message": (
-                        f"Interactive point batches stop at {paid_limit} items. The public v0 "
-                        "runtime does not yet accept larger point uploads."
-                    ),
-                },
-                "delivery": {
-                    "required_mode": "not_available_in_v0",
-                    "recommended_action": "split_request_or_wait_for_custom_builder",
-                },
-            }
-            _log_mcp_tool_usage_event(
-                request,
-                request_id=request_id or batch_id or "",
-                tool_name=execution_tool_name,
-                capability_id=capability_id,
-                decision="deny",
-                started_at=started_at,
-                row_count=len(points),
-                query_granularity=f"bulk_{len(points)}",
-                response_payload=error_payload,
-                error_code="interactive_limit_exceeded",
-                metadata={"event": "point_lookup", "tool_mode": "bulk", "quantity": len(points), "batch_id": batch_id, "point_count": len(points), "batch_limit": limit, "paid_batch_limit": paid_limit},
-            )
-            return _jsonrpc_response(_tool_result(error_payload, is_error=True), rpc_request_id)
-        settlement_id = None
-        settlement_context: dict[str, Any] | None = None
-        if len(points) > included_limit and trusted_token is None and not is_local_loopback_request(request):
-            if not paid_bulk:
-                error_payload = _batch_error_payload(
-                    request_id=request_id,
-                    batch_id=batch_id,
-                    code="paid_bulk_unavailable",
-                    message=(
-                        "This batch exceeds the anonymous preview, but paid hosted bulk "
-                        "access is not currently licensed. Sign in for included account bulk "
-                        "or reduce the request."
-                    ),
-                    limit=limit,
-                    point_count=len(points),
-                )
-                return _jsonrpc_response(_tool_result(error_payload, is_error=True), rpc_request_id)
-            # Above the free allowance this is a real commercial decision, not
-            # an advisory notice: ask the shared verifier, which prices from the
-            # same compute+egress model as the dataset lane and settles through
-            # the same ledger.
-            point_quote_payload = _point_lookup_quote_payload(
-                tool_name=execution_tool_name,
-                request_id=request_id,
-                batch_id=batch_id,
-                point_count=len(points),
-                free_limit=limit,
-                paid_limit=paid_limit,
-            )
-            point_quote = point_quote_payload.get("quote") if isinstance(point_quote_payload.get("quote"), dict) else {}
-            from mapmover.credit_action_authorization import verified_credit_action_user_id
-
-            credit_user_id = verified_credit_action_user_id(
-                request,
-                capability_id=capability_id,
-                quote_id=str(point_quote_payload.get("quote_id") or ""),
-                request_id=request_id or batch_id or "",
-                user_id=caller_identity.auth_user_id,
-            )
-            if credit_user_id:
-                request.state.auth_user_id = credit_user_id
-            decision, verifier_payload = await _commercial_access_decision(
-                request,
-                tool_name=execution_tool_name,
-                capability_id=capability_id,
-                units=len(points),
-                pricing_quote=point_quote,
-                request_id=request_id or batch_id or "",
-                credit_authorized=bool(credit_user_id),
-                credit_user_id=credit_user_id,
-            )
-            if decision == "allow":
-                settlement_id = str(
-                    ((verifier_payload.get("settlement") or {}).get("settlement_id") or "")
-                ).strip() or None
-                verifier_context = verifier_payload.get("context") if isinstance(verifier_payload.get("context"), dict) else {}
-                settlement_context = {
-                    "request_fingerprint": str(verifier_context.get("request_fingerprint") or "").strip(),
-                    "caller_binding": str(verifier_context.get("caller_binding") or "").strip(),
-                }
-            else:
-                denial = _commercial_denial_details(decision, verifier_payload)
-                error_code = denial["code"]
-                _stamp_mcp_tool_analytics(
-                    request,
-                    event="mcp_tool",
-                    tool_mode="bulk",
-                    batch_id=batch_id,
-                    decision="challenge" if decision == "challenge" else "reject",
-                    error_code=error_code,
-                    point_count=len(points),
-                    batch_limit=limit,
-                    paid_batch_limit=paid_limit,
-                )
-                quote_payload = point_quote_payload
-                # Carry the verifier's own pricing and challenge so the caller
-                # can actually settle instead of guessing the amount.
-                context = verifier_payload.get("context")
-                if isinstance(context, dict) and context.get("pricing"):
-                    quote_payload["daedalmap_pricing"] = context["pricing"]
-                if denial["challenge"]:
-                    quote_payload["challenge"] = denial["challenge"]
-                if denial["payment_options"]:
-                    quote_payload["payment_options"] = denial["payment_options"]
-                quote_payload["error"] = {
-                    "code": error_code,
-                    "message": denial["message"],
-                }
-                _log_mcp_tool_usage_event(
-                    request,
-                    request_id=request_id or batch_id or "",
-                    tool_name=execution_tool_name,
-                    capability_id=capability_id,
-                    decision="challenge" if decision == "challenge" else "deny",
-                    started_at=started_at,
-                    row_count=len(points),
-                    query_granularity=f"bulk_{len(points)}",
-                    response_payload=quote_payload,
-                    error_code=error_code,
-                    payment_rail="commercial_access",
-                    metadata={
-                        "event": "point_lookup",
-                        "tool_mode": "bulk",
-                        "quantity": len(points),
-                        "batch_id": batch_id,
-                        "point_count": len(points),
-                        "batch_limit": limit,
-                        "paid_batch_limit": paid_limit,
-                        "quote": quote_payload.get("quote"),
-                        "challenge_reason": "over_free_limit",
-                    },
-                )
-                return _jsonrpc_response(_tool_result(quote_payload, is_error=True), rpc_request_id)
-
-        # Point resolvers are compact chain calls; shapes are fetched by
-        # get_geometry after the caller chooses which chain levels it needs.
-        include_geometry = False
-        results: list[dict[str, Any]] = []
-        resolved_count = 0
-        unresolved_count = 0
-        try:
-            from mapmover.geometry_handlers import resolve_points_to_locations
-        except Exception as exc:
-            _stamp_mcp_tool_analytics(
-                request,
-                event="mcp_tool",
-                tool_mode="bulk",
-                batch_id=batch_id,
-                decision="error",
-                error_code="resolve_failed",
-                point_count=len(points),
-                batch_limit=limit,
-            )
-            error_payload = _batch_error_payload(request_id=request_id, batch_id=batch_id, code="resolve_failed", message=str(exc))
-            _log_mcp_tool_usage_event(
-                request,
-                request_id=request_id or batch_id or "",
-                tool_name=execution_tool_name,
-                capability_id=capability_id,
-                decision="deny",
-                started_at=started_at,
-                row_count=len(points),
-                query_granularity=f"bulk_{len(points)}",
-                response_payload=error_payload,
-                error_code="resolve_failed",
-                metadata={"event": "point_lookup", "tool_mode": "bulk", "quantity": len(points), "batch_id": batch_id, "point_count": len(points), "batch_limit": limit},
-            )
-            return _jsonrpc_response(_tool_result(error_payload, is_error=True), rpc_request_id)
-
-        runtime_started = time.perf_counter()
-        valid_points: list[dict[str, Any]] = []
-        invalid_by_index: dict[int, dict[str, Any]] = {}
-        for index, point in enumerate(points):
-            if not isinstance(point, dict):
-                invalid_by_index[index] = {"index": index, "error": {"code": "invalid_point", "message": "point must be an object"}}
-                continue
-            row_index = point.get("row_index", index)
-            caller_point_id = point.get("id")
-            try:
-                lat = float(point.get("lat"))
-                lon = float(point.get("lon"))
-            except (TypeError, ValueError):
-                item = {"index": index, "row_index": row_index, "error": {"code": "invalid_point", "message": "lat and lon are required numbers"}}
-                if caller_point_id is not None:
-                    item["id"] = caller_point_id
-                invalid_by_index[index] = item
-                continue
-            if not (-90.0 <= lat <= 90.0) or not (-180.0 <= lon <= 180.0):
-                item = {
-                    "index": index,
-                    "row_index": row_index,
-                    "point": {"lat": lat, "lon": lon},
-                    "error": {"code": "invalid_point", "message": "lat must be within -90..90 and lon within -180..180"},
-                }
-                if caller_point_id is not None:
-                    item["id"] = caller_point_id
-                invalid_by_index[index] = item
-                continue
-            valid_points.append({"index": index, "row_index": row_index, "id": caller_point_id, "lat": lat, "lon": lon})
-        resolver_stages: dict[str, int] = {}
-        raw_results: list[dict[str, Any]] = []
-        family_results: list[dict[str, Any]] = []
-        if requested_family == "administrative":
-            try:
-                if point_scope_id == "GLOBAL":
-                    from mapmover.runtime.global_admin0_query import resolve_global_scope_points
-                    raw_results = await run_mcp_blocking(
-                        execution_tool_name, resolve_global_scope_points, valid_points,
-                        diagnostic_id=request_id,
-                    )
-                else:
-                    raw_results = await run_mcp_blocking(
-                        execution_tool_name,
-                        resolve_points_to_locations,
-                        valid_points,
-                        diagnostic_id=request_id,
-                        include_geometry=include_geometry,
-                        timing_ms=resolver_stages,
-                        target_admin_level=target_admin_level,
-                        max_admin_level=max_admin_level,
-                        country_scope=country_scope,
-                        admin_1_scope=admin_1_scope,
-                        include_marine_context=False,
-                        shallow_banks_only=lookup_mode == "standard",
-                        strict_scope=True,
-                    )
-            except (MCPExecutionCapacityError, MCPExecutionTimeoutError):
-                raise
-            except Exception as exc:
-                raw_results = [{"error": str(exc), "point": {"lat": point.get("lat"), "lon": point.get("lon")}} for point in valid_points]
-        elif valid_points:
-            family_started = time.perf_counter()
-            from mapmover.runtime.family_point_resolution import resolve_family_points, resolve_marine_points
-
-            if point_scope_id == "MARINE":
-                family_results = await run_mcp_blocking(
-                    execution_tool_name, resolve_marine_points, valid_points, requested_family, water_kind,
-                    diagnostic_id=request_id,
-                )
-            else:
-                stop_event = threading.Event()
-                family_results = await run_mcp_blocking(
-                    execution_tool_name,
-                    resolve_family_points,
-                    country_scope or "",
-                    [requested_family],
-                    valid_points,
-                    diagnostic_id=request_id,
-                    timeout_seconds=FAMILY_POINT_WORKER_TIMEOUT_SECONDS,
-                    stop_event=stop_event,
-                    cancellation_event=stop_event,
-                )
-            resolver_stages["family_resolver_ms"] = _elapsed_ms(family_started)
-
-        shaped_by_index: dict[int, dict[str, Any]] = dict(invalid_by_index)
-        for position, point in enumerate(valid_points):
-            try:
-                if requested_family == "administrative":
-                    raw = raw_results[position] if position < len(raw_results) else {
-                        "error": "point did not produce a result",
-                        "point": {"lat": point["lat"], "lon": point["lon"]},
-                    }
-                    shaped = _shape_resolve_point_payload(raw, request_id)
-                    shaped.pop("request_id", None)
-                else:
-                    family_result = (family_results[position] or {}).get(requested_family) or {}
-                    shaped = {
-                        "point": {"lat": point["lat"], "lon": point["lon"]},
-                        "shallow_loc_id": shallow_loc_id,
-                        "family": requested_family,
-                        "family_result": family_result,
-                    }
-                    if family_result.get("status") == "family_lookup_error":
-                        shaped["error"] = family_result.get("error")
-            except Exception as exc:
-                shaped = {"point": {"lat": point["lat"], "lon": point["lon"]}, "error": {"code": "resolve_failed", "message": str(exc)}}
-            item = {"index": point["index"], "row_index": point["row_index"], **shaped}
-            if point.get("id") is not None:
-                item["id"] = point.get("id")
-            shaped_by_index[point["index"]] = item
-        for index in range(len(points)):
-            item = shaped_by_index.get(index) or {"index": index, "error": {"code": "resolve_failed", "message": "point did not produce a result"}}
-            if item.get("error"):
-                unresolved_count += 1
-            else:
-                resolved_count += 1
-            results.append(item)
-        stages = {"point_resolver_ms": _elapsed_ms(runtime_started), **resolver_stages}
-
-        _stamp_mcp_tool_analytics(
-            request,
-            event="mcp_tool",
-            tool_mode="bulk",
-            batch_id=batch_id,
-            decision="allow",
-            point_count=len(points),
-            resolved_count=resolved_count,
-            unresolved_count=unresolved_count,
-            batch_limit=limit,
-        )
-        result_payload = {
-            "request_id": request_id,
-            "batch_id": batch_id,
-            "limit": paid_limit if settlement_id else included_limit,
-            "point_count": len(points),
-            "resolved_count": resolved_count,
-            "unresolved_count": unresolved_count,
-            "results": results,
-        }
-        if requested_family == "administrative":
-            result_payload["target_admin_level"] = (
-                f"admin_{target_admin_level}" if target_admin_level is not None
-                else (f"up_to_admin_{max_admin_level}" if max_admin_level is not None else "deepest")
-            )
-        if deep_lookup:
-            result_payload["shallow_loc_id"] = shallow_loc_id
-            result_payload["family"] = requested_family
-        settlement_payload = None
-        if settlement_id:
-            import asyncio
-
-            successful_coordinates = {
-                (float(item["point"]["lon"]), float(item["point"]["lat"]))
-                for item in results
-                if not item.get("error") and isinstance(item.get("point"), dict)
-            }
-            actual_quote = tool_quote(execution_tool_name, len(successful_coordinates))
-            meter_receipt = {
-                "tool_name": execution_tool_name,
-                "requested_items": len(points),
-                "successful_distinct_items": len(successful_coordinates),
-                "duplicate_items_collapsed": max(0, resolved_count - len(successful_coordinates)),
-                "quote": actual_quote,
-            }
-            settled, settlement_payload = await asyncio.to_thread(
-                settle_commercial_access,
-                request_id or batch_id or "",
-                settlement_id,
-                success=True,
-                request_fingerprint=str((settlement_context or {}).get("request_fingerprint") or ""),
-                caller_binding=str((settlement_context or {}).get("caller_binding") or ""),
-                actual_pricing=actual_quote,
-                meter_receipt=meter_receipt,
-            )
-            if not settled:
-                error_payload = {
-                    "request_id": request_id,
-                    "error": {
-                        "code": str((settlement_payload or {}).get("code") or "commercial_access_settlement_failed"),
-                        "message": str((settlement_payload or {}).get("message") or "Commercial settlement failed."),
-                    },
-                }
-                return _jsonrpc_response(_tool_result(error_payload, is_error=True), rpc_request_id)
-            result_payload["meter_receipt"] = meter_receipt
-            result_payload["settlement_receipt"] = (settlement_payload or {}).get("context") or {}
-        _log_mcp_tool_usage_event(
-            request,
-            request_id=request_id or batch_id or "",
-            tool_name=execution_tool_name,
-            capability_id=capability_id,
-            decision="allow",
-            started_at=started_at,
-            row_count=len(points),
-            query_granularity=f"bulk_{len(points)}",
-            response_payload=result_payload,
-            metadata={
-                "event": "point_lookup",
-                "tool_mode": "bulk",
-                "quantity": len(points),
-                "batch_id": batch_id,
-                "point_count": len(points),
-                "resolved_count": resolved_count,
-                "unresolved_count": unresolved_count,
-                "batch_limit": limit,
-                "paid_batch_limit": paid_limit,
-                "included_batch_limit": included_limit,
-                "included_account_bulk": caller_identity.can_use_included_bulk,
-                "access_tier": caller_identity.access_tier,
-                "access_lane": _request_access_lane(request, trusted_token),
-                "artifact_token_id": trusted_token_id,
-                "target_admin_level": (
-                    f"admin_{target_admin_level}" if target_admin_level is not None else "deepest"
-                ) if requested_family == "administrative" else "not_applicable",
-                "country_scope": country_scope,
-                "settlement_id": settlement_id,
-                **_compute_metadata(
-                    response_payload=result_payload,
-                    stages=stages,
-                    input_count=len(points),
-                    output_count=resolved_count,
-                    include_polygon=include_geometry,
-                    batch_limit=limit,
-                ),
-            },
-            # A settled bulk call is paid usage, not free usage. Trusted-token
-            # QA traffic still outranks both so it never lands in revenue.
-            payment_rail=_request_access_lane(request, trusted_token, paid=bool(settlement_id)),
-            artifact_token_id=trusted_token_id,
-        )
-        response = _jsonrpc_response(_tool_result(result_payload), rpc_request_id)
-        if settlement_id:
-            for key, value in settlement_headers(settlement_payload).items():
-                response.headers[key] = value
-        return response
 
     try:
         lat = float(payload.get("lat"))

@@ -48,7 +48,7 @@ from .pack_state import build_active_catalog
 from contracts.pack_registry import pack_profile, pack_routing_hints
 from .paths import CATALOG_PATH, DATA_ROOT, WIP_CATALOG_PATH
 from .request_risk_gate import block_gate, safe_gate
-from .runtime_config import get_data_plane_mode
+from .paths import get_data_plane_mode
 
 logger = logging.getLogger("mapmover")
 
@@ -495,25 +495,6 @@ def _public_browser_artifact_metadata(raw_value: dict | None) -> dict | None:
     sanitized = deepcopy(raw_value)
     sanitized.pop("local_artifact_path", None)
     return sanitized
-
-
-def source_data_version(metadata: dict | None) -> str | None:
-    """
-    Best-available per-source content version for the app-facing/frontend
-    payloads (Task L5 activation). Value is source metadata's
-    live_watermark_utc if present, else last_updated, else None (omit).
-    Callers must already hold the metadata dict (no fresh load here) --
-    this is a pure lookup, safe to call in loops.
-    """
-    if not isinstance(metadata, dict) or not metadata:
-        return None
-    live_watermark = metadata.get("live_watermark_utc")
-    if live_watermark:
-        return str(live_watermark)
-    last_updated = metadata.get("last_updated")
-    if last_updated:
-        return str(last_updated)
-    return None
 
 
 def _hydrate_api_pack_detail_from_source_metadata(payload: dict | None) -> dict | None:
@@ -1176,14 +1157,3 @@ def clear_catalog_cache():
     _full_catalog_cache_time = 0.0
     _full_catalog_missing_time = 0.0
     logger.info("Catalog caches cleared")
-
-
-def fetch_geometries_by_loc_ids(loc_ids: list) -> dict:
-    """Fetch simplified shapes for the map's ``show borders`` action.
-
-    All browser geometry now shares the same Display-family resolver. Exact
-    geometry remains available through geometry tools and query endpoints.
-    """
-    from .geometry_handlers import get_display_geometries
-
-    return get_display_geometries(loc_ids)
