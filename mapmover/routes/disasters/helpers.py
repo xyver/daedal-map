@@ -2,25 +2,6 @@
 
 from __future__ import annotations
 
-from fastapi import Response
-import msgpack
-
-
-def msgpack_response(data: dict, status_code: int = 200, headers: dict | None = None) -> Response:
-    """Standard MessagePack response for API endpoints."""
-    return Response(
-        content=msgpack.packb(data, use_bin_type=True),
-        media_type="application/msgpack",
-        status_code=status_code,
-        headers=headers,
-    )
-
-
-def msgpack_error(message: str, status_code: int = 500) -> Response:
-    """Standard MessagePack error response."""
-    return msgpack_response({"error": message}, status_code)
-
-
 def ensure_year_column(df):
     """Extract year from timestamp column if needed."""
     import pandas as pd
@@ -176,8 +157,3 @@ def build_geojson_features(df, property_builders: dict, lat_col: str = "latitude
         )
 
     return features
-
-
-async def decode_request_body(request) -> dict:
-    """Decode a MessagePack request body."""
-    return msgpack.unpackb(await request.body(), raw=False)

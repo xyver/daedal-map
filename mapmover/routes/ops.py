@@ -43,15 +43,16 @@ from mapmover.ops_point_feeds import (
 from mapmover.auth_context import get_authenticated_user
 from mapmover.catalog_surface import request_uses_wip_catalog
 from mapmover.orchestrator_registry import get_orchestrator
-from mapmover.routes.chat_shared import build_chat_error_payload, build_provider_error_payload, decode_request_body
-from mapmover.routes.disasters.helpers import msgpack_error, msgpack_response
+from mapmover.routes.chat_shared import build_chat_error_payload, build_provider_error_payload
+from mapmover.msgpack_transport import decode_request_body
+from mapmover.msgpack_transport import msgpack_error, msgpack_response
 from mapmover.runtime.chat_route_support import (
     anonymous_turn_limit_rejection_payload,
     build_chat_gate_log_metadata,
     build_usage_recorder,
     register_anonymous_chat_turn,
 )
-from mapmover.runtime.sse import SSE_HEADERS, encode_sse, stage_payload
+from mapmover.msgpack_transport import STREAM_HEADERS, encode_stream_frame, stage_payload
 from mapmover.openaq_station_details import get_station_detail
 
 
@@ -901,7 +902,7 @@ async def ops_chat_stream_endpoint(req: Request):
         try:
             query = body.get("query", "")
             if not query:
-                yield encode_sse(stage_payload("complete", result={"type": "error", "message": "No query provided"}))
+                yield encode_stream_frame(stage_payload("complete", result={"type": "error", "message": "No query provided"}))
                 return
             route_context, route_error, rejection_payload, _rejection_status, _rejection_headers = await prepare_ops_chat_route_context(
                 req,
@@ -922,11 +923,11 @@ async def ops_chat_stream_endpoint(req: Request):
                             gate_kind="anonymous_daily_budget",
                         ),
                     )
-                yield encode_sse(stage_payload("complete", result=payload))
+                yield encode_stream_frame(stage_payload("complete", result=payload))
                 return
             assert route_context is not None
             if not route_context.allowed_feeds:
-                yield encode_sse(stage_payload("complete", result={
+                yield encode_stream_frame(stage_payload("complete", result={
                     "type": "chat",
                     "message": setup_required_ops_message(route_context.auth_user),
                     "watch_id": route_context.watch.get("watch_id"),
@@ -940,7 +941,7 @@ async def ops_chat_stream_endpoint(req: Request):
                 selected_popup=body.get("selectedPopup"),
             )
             if orientation is not None:
-                yield encode_sse(stage_payload("complete", result=orientation))
+                yield encode_stream_frame(stage_payload("complete", result=orientation))
                 return
             turn_limit_payload, _turn_limit_status, _turn_limit_headers = anonymous_turn_limit_rejection_payload(
                 session_id=route_context.session_id,
@@ -959,7 +960,7 @@ async def ops_chat_stream_endpoint(req: Request):
                         gate_kind="anonymous_turn_limit",
                     ),
                 )
-                yield encode_sse(stage_payload("complete", result=turn_limit_payload))
+                yield encode_stream_frame(stage_payload("complete", result=turn_limit_payload))
                 return
             register_anonymous_chat_turn(
                 session_id=route_context.session_id,
@@ -976,8 +977,8 @@ async def ops_chat_stream_endpoint(req: Request):
                 qa_suite_metadata=route_context.qa_suite_metadata,
             )
             try:
-                yield encode_sse(stage_payload("analyzing", message="Reviewing the Ops watch..."))
-                yield encode_sse(stage_payload("thinking", message="Reading the current Ops report..."))
+                yield encode_stream_frame(stage_payload("analyzing", message="Reviewing the Ops watch..."))
+                yield encode_stream_frame(stage_payload("thinking", message="Reading the current Ops report..."))
                 result = await ops_orchestrator.run(
                     query=query,
                     chat_history=body.get("chatHistory", []),
@@ -990,11 +991,11 @@ async def ops_chat_stream_endpoint(req: Request):
                 )
             finally:
                 usage_recorder.flush()
-            yield encode_sse(stage_payload("complete", result=result))
+            yield encode_stream_frame(stage_payload("complete", result=result))
         except Exception as exc:
             logger.exception("Ops streaming chat error")
             log_app_error(type(exc).__name__, str(exc), surface="human_app", path="/chat/ops/stream")
-            yield encode_sse(
+            yield encode_stream_frame(
                 stage_payload(
                     "complete",
                     result=build_provider_error_payload(
@@ -1014,7 +1015,7 @@ async def ops_chat_stream_endpoint(req: Request):
                 )
             )
 
-    return StreamingResponse(generate_events(), media_type="text/event-stream", headers=SSE_HEADERS)
+    return StreamingResponse(generate_events(), media_type="application/msgpack", headers=STREAM_HEADERS)
 
 
 @router.get("/api/ops/openaq/stations/{location_id}")

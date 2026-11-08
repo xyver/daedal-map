@@ -1,6 +1,4 @@
-async function readMsgpack(response) {
-  return MessagePack.decode(new Uint8Array(await response.arrayBuffer()));
-}
+import { NetworkTransport } from './transport.js';
 
 const scenarioId = "default";
 let lakeCountyView = { center: [39.08, -122.76], zoom: 10 };
@@ -134,8 +132,8 @@ function selectedText(properties) {
 async function cycle(feature, layer) {
   const id = encodeURIComponent(feature.properties.segment_id);
   const response = await fetch(`/api/scenarios/${scenarioId}/segments/${id}/cycle`, { method: "POST" });
-  if (!response.ok) throw new Error((await readMsgpack(response)).detail || "Could not change segment state");
-  const result = await readMsgpack(response);
+  if (!response.ok) throw new Error((await NetworkTransport.decode(response)).detail || "Could not change segment state");
+  const result = await NetworkTransport.decode(response);
   feature.properties.scenario_state = result.state;
   layer.setStyle(style(feature));
   updateScenarioMarker(feature);
@@ -149,7 +147,7 @@ async function cycle(feature, layer) {
 async function clearRoadChanges() {
   if (!window.confirm("Reset every edited road in this scenario to its normal baseline state?")) return;
   const response = await fetch(`/api/scenarios/${scenarioId}/clear`, { method: "POST" });
-  if (!response.ok) throw new Error((await readMsgpack(response)).detail || "Could not clear road changes.");
+  if (!response.ok) throw new Error((await NetworkTransport.decode(response)).detail || "Could not clear road changes.");
   await loadRoads();
   document.querySelector("#selection").textContent = "All road changes cleared; every segment is back to its normal baseline state.";
 }
@@ -157,8 +155,8 @@ async function loadRoads() {
   const bounds = map.getBounds();
   const bbox = [bounds.getWest(), bounds.getSouth(), bounds.getEast(), bounds.getNorth()].join(",");
   const response = await fetch(`/api/network?scenario_id=${scenarioId}&zoom=${map.getZoom()}&bbox=${bbox}`);
-  if (!response.ok) throw new Error((await readMsgpack(response)).detail || "Could not load roads for this map area.");
-  const network = await readMsgpack(response);
+  if (!response.ok) throw new Error((await NetworkTransport.decode(response)).detail || "Could not load roads for this map area.");
+  const network = await NetworkTransport.decode(response);
   const types = selectedRoadTypes();
   network.features = network.features.filter(feature => types.has(feature.properties.highway));
   if (roads) map.removeLayer(roads);
@@ -272,13 +270,13 @@ function updateShelterChangesSummary() {
 }
 async function loadScenarioShelterChanges() {
   const response = await fetch(`/api/scenarios/${scenarioId}/shelters`);
-  if (!response.ok) throw new Error((await readMsgpack(response)).detail || "Could not load shelter changes.");
-  scenarioShelterChanges = await readMsgpack(response);
+  if (!response.ok) throw new Error((await NetworkTransport.decode(response)).detail || "Could not load shelter changes.");
+  scenarioShelterChanges = await NetworkTransport.decode(response);
   const existingNumbers = scenarioShelterChanges.added.map(item => Number((item.name || "").match(/^New Shelter (\d+)$/)?.[1] || 0));
   addedShelterCount = Math.max(0, ...existingNumbers);
 }
 async function loadShelters() {
-  const payload = await readMsgpack(await fetch("/api/shelters"));
+  const payload = await NetworkTransport.decode(await fetch("/api/shelters"));
   if (shelters) map.removeLayer(shelters);
   shelters = L.markerClusterGroup({ disableClusteringAtZoom: 14, maxClusterRadius: 42, showCoverageOnHover: false });
   routeShelters.clear();
@@ -315,8 +313,8 @@ async function loadAddedShelters() {
 }
 async function loadLiveShelters() {
   const response = await fetch("/api/shelters/live");
-  if (!response.ok) throw new Error((await readMsgpack(response)).detail || "Could not load live FEMA shelter updates.");
-  const payload = await readMsgpack(response);
+  if (!response.ok) throw new Error((await NetworkTransport.decode(response)).detail || "Could not load live FEMA shelter updates.");
+  const payload = await NetworkTransport.decode(response);
   if (liveShelters) map.removeLayer(liveShelters);
   liveShelters = L.markerClusterGroup({ disableClusteringAtZoom: 14, maxClusterRadius: 42, showCoverageOnHover: false });
   payload.features.forEach(feature => {
@@ -333,7 +331,7 @@ async function loadLiveShelters() {
   document.querySelector("#live-shelter-status").textContent = `FEMA live: ${payload.features.length} open in road scope (checked ${checkedAt}).`;
 }
 async function loadStudyArea() {
-  const payload = await readMsgpack(await fetch("/api/study-area"));
+  const payload = await NetworkTransport.decode(await fetch("/api/study-area"));
   if (studyFog) map.removeLayer(studyFog);
   if (countyOutlines) map.removeLayer(countyOutlines);
   studyFog = L.geoJSON(payload.fog, {
@@ -389,9 +387,9 @@ async function addShelter(snap, name) {
     properties: { id, name: name || defaultName, status: "Scenario shelter", is_added: true },
   };
   const response = await fetch(`/api/scenarios/${scenarioId}/shelters`, {
-    method: "POST", headers: { "Content-Type": "application/msgpack" }, body: MessagePack.encode(routePointFromFeature(feature)),
+    method: "POST", ...NetworkTransport.body(routePointFromFeature(feature)),
   });
-  if (!response.ok) throw new Error((await readMsgpack(response)).detail || "Could not add shelter.");
+  if (!response.ok) throw new Error((await NetworkTransport.decode(response)).detail || "Could not add shelter.");
   await reloadScenarioShelters();
   map.closePopup();
   document.querySelector("#route-results").className = "route-results";
@@ -399,13 +397,13 @@ async function addShelter(snap, name) {
 }
 async function removeShelter(shelterId) {
   const response = await fetch(`/api/scenarios/${scenarioId}/shelters/${encodeURIComponent(shelterId)}/remove`, { method: "POST" });
-  if (!response.ok) throw new Error((await readMsgpack(response)).detail || "Could not remove shelter.");
+  if (!response.ok) throw new Error((await NetworkTransport.decode(response)).detail || "Could not remove shelter.");
   await reloadScenarioShelters();
   map.closePopup();
 }
 async function reopenShelter(shelterId) {
   const response = await fetch(`/api/scenarios/${scenarioId}/shelters/${encodeURIComponent(shelterId)}/reopen`, { method: "POST" });
-  if (!response.ok) throw new Error((await readMsgpack(response)).detail || "Could not reopen shelter.");
+  if (!response.ok) throw new Error((await NetworkTransport.decode(response)).detail || "Could not reopen shelter.");
   await reloadScenarioShelters();
   map.closePopup();
 }
@@ -415,7 +413,7 @@ async function toggleShelter(shelterId, isRemoved) {
 async function deleteShelter(shelterId) {
   if (!window.confirm("Delete this custom shelter permanently from the scenario?")) return;
   const response = await fetch(`/api/scenarios/${scenarioId}/shelters/${encodeURIComponent(shelterId)}/delete`, { method: "POST" });
-  if (!response.ok) throw new Error((await readMsgpack(response)).detail || "Could not delete custom shelter.");
+  if (!response.ok) throw new Error((await NetworkTransport.decode(response)).detail || "Could not delete custom shelter.");
   await reloadScenarioShelters();
   map.closePopup();
 }
@@ -430,13 +428,13 @@ function focusShelterChange(shelterId) {
 async function resetShelters() {
   if (!window.confirm("Remove all added shelters and restore every baseline shelter?")) return;
   const response = await fetch(`/api/scenarios/${scenarioId}/shelters/reset`, { method: "POST" });
-  if (!response.ok) throw new Error((await readMsgpack(response)).detail || "Could not reset shelters.");
+  if (!response.ok) throw new Error((await NetworkTransport.decode(response)).detail || "Could not reset shelters.");
   await reloadScenarioShelters();
 }
 async function loadSavedScenarios() {
   const response = await fetch("/api/saved-scenarios");
-  if (!response.ok) throw new Error((await readMsgpack(response)).detail || "Could not load saved scenarios.");
-  const payload = await readMsgpack(response);
+  if (!response.ok) throw new Error((await NetworkTransport.decode(response)).detail || "Could not load saved scenarios.");
+  const payload = await NetworkTransport.decode(response);
   const select = document.querySelector("#saved-scenarios");
   const selected = select.value;
   select.replaceChildren();
@@ -460,9 +458,9 @@ async function saveScenario() {
     return;
   }
   const response = await fetch(`/api/scenarios/${scenarioId}/save`, {
-    method: "POST", headers: { "Content-Type": "application/msgpack" }, body: MessagePack.encode({ name, start_point: startPoint }),
+    method: "POST", ...NetworkTransport.body({ name, start_point: startPoint }),
   });
-  if (!response.ok) throw new Error((await readMsgpack(response)).detail || "Could not save scenario.");
+  if (!response.ok) throw new Error((await NetworkTransport.decode(response)).detail || "Could not save scenario.");
   await loadSavedScenarios();
   document.querySelector("#saved-scenarios").value = name;
   document.querySelector("#route-results").className = "route-results";
@@ -477,8 +475,8 @@ async function loadScenario() {
   }
   if (!window.confirm(`Replace the current road, shelter, and start-point changes with “${name}”?`)) return;
   const response = await fetch(`/api/scenarios/${scenarioId}/load/${encodeURIComponent(name)}`, { method: "POST" });
-  if (!response.ok) throw new Error((await readMsgpack(response)).detail || "Could not load scenario.");
-  const saved = await readMsgpack(response);
+  if (!response.ok) throw new Error((await NetworkTransport.decode(response)).detail || "Could not load scenario.");
+  const saved = await NetworkTransport.decode(response);
   await loadRoads();
   await reloadScenarioShelters();
   if (saved.start_point) {
@@ -507,8 +505,8 @@ async function showMapActionPopup(latlng) {
   content.innerHTML = "<strong>Checking nearby road…</strong>";
   const popup = L.popup({ closeButton: true, autoClose: true }).setLatLng(latlng).setContent(content).openOn(map);
   const response = await fetch(`/api/snap?longitude=${encodeURIComponent(latlng.lng)}&latitude=${encodeURIComponent(latlng.lat)}`);
-  if (!response.ok) throw new Error((await readMsgpack(response)).detail || "Could not check nearby roads.");
-  const snap = await readMsgpack(response);
+  if (!response.ok) throw new Error((await NetworkTransport.decode(response)).detail || "Could not check nearby roads.");
+  const snap = await NetworkTransport.decode(response);
   content.innerHTML = "<strong>What would you like to add?</strong>";
   if (snap.can_set_start) {
     const startButton = L.DomUtil.create("button", "", content);
@@ -549,11 +547,10 @@ async function calculateRoutes() {
   resultBox.textContent = "Calculating routes against the current road scenario…";
   const response = await fetch(`/api/scenarios/${scenarioId}/routes`, {
     method: "POST",
-    headers: { "Content-Type": "application/msgpack" },
-    body: MessagePack.encode({ origin: startPoint, shelters: [...routeShelters.values()], max_minutes: maxMinutes }),
+    ...NetworkTransport.body({ origin: startPoint, shelters: [...routeShelters.values()], max_minutes: maxMinutes }),
   });
-  if (!response.ok) throw new Error((await readMsgpack(response)).detail || "Could not calculate routes.");
-  const result = await readMsgpack(response);
+  if (!response.ok) throw new Error((await NetworkTransport.decode(response)).detail || "Could not calculate routes.");
+  const result = await NetworkTransport.decode(response);
   const reachable = result.results.filter(item => item.reachable);
   drawRouteOverlay(result.route_features);
   const details = reachable.length ? `<ul class="route-list">${reachable.map(item => `<li><button class="route-link" type="button" data-shelter-id="${item.id}">${item.name}: ${item.minutes} min</button></li>`).join("")}</ul>` : "";
@@ -594,9 +591,9 @@ function focusRoute(result, shelterId) {
   map.fitBounds(bounds, { padding: [55, 55], maxZoom: 14 });
 }
 async function load() {
-  const health = await readMsgpack(await fetch("/api/health"));
+  const health = await NetworkTransport.decode(await fetch("/api/health"));
   if (!health.baseline_ready) throw new Error("Baseline is not prepared. Run the Docker prep command in the README.");
-  const scope = await readMsgpack(await fetch("/api/scope"));
+  const scope = await NetworkTransport.decode(await fetch("/api/scope"));
   const [minLon, minLat, maxLon, maxLat] = scope.display_bounds || scope.bounds;
   const scopeBounds = L.latLngBounds([[minLat, minLon], [maxLat, maxLon]]);
   const minimumZoom = map.getBoundsZoom(scopeBounds);

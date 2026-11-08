@@ -1,3 +1,5 @@
+import { NetworkTransport } from './transport.js';
+
 const map = L.map("map", { preferCanvas: true }).setView([38.9, -121.7], 9);
 NetworkBasemap.setup(map, "network");
 
@@ -25,13 +27,6 @@ function style(feature) {
     weight: id === selected ? 5 : 2.5, opacity: 0.88 };
 }
 
-async function readMsgpack(url, options) {
-  const response = await fetch(url, { ...options, headers: { Accept: 'application/msgpack', ...options?.headers } });
-  const payload = MessagePack.decode(new Uint8Array(await response.arrayBuffer()));
-  if (!response.ok) throw new Error(payload.detail || response.statusText);
-  return payload;
-}
-
 async function loadPack() {
   activePack = selector.value;
   selected = null;
@@ -46,18 +41,18 @@ async function loadPack() {
   featureBox.textContent = "Click a network line.";
   resultBox.textContent = "No analysis yet.";
   if (layer) map.removeLayer(layer);
-  const manifest = (await readMsgpack("/api/packs")).packs.find(item => item.pack_id === activePack);
+  const manifest = (await NetworkTransport.fetch("/api/packs")).packs.find(item => item.pack_id === activePack);
   if (!manifest) return;
   saveButton.disabled = !manifest.capabilities.includes("close_feature");
   closeButton.textContent = manifest.network_type === "river" ? "Exclude reach from trace" : "Close selected feature";
   sourceBox.textContent = `${manifest.network_type} · ${manifest.source.name} · ${manifest.source.snapshot} · ${manifest.source.licence}`;
-  const collection = await readMsgpack(`/api/packs/${encodeURIComponent(activePack)}/features`);
+  const collection = await NetworkTransport.fetch(`/api/packs/${encodeURIComponent(activePack)}/features`);
   layer = L.geoJSON(collection, { style, onEachFeature(feature, line) {
     line.on("click", async () => {
       selected = feature.properties.feature_id;
       layer.setStyle(style);
       try {
-        const details = await readMsgpack(`/api/packs/${encodeURIComponent(activePack)}/features/${encodeURIComponent(selected)}`);
+        const details = await NetworkTransport.fetch(`/api/packs/${encodeURIComponent(activePack)}/features/${encodeURIComponent(selected)}`);
         featureBox.textContent = JSON.stringify({ properties: details.feature.properties, links: details.links }, null, 2);
         closeButton.disabled = !manifest.capabilities.includes("close_feature");
         routeButton.disabled = !manifest.capabilities.includes("route_distance") || details.links.length !== 1;
@@ -75,7 +70,7 @@ async function loadPack() {
 }
 
 async function refreshScenarios() {
-  const payload = await readMsgpack(`/api/packs/${encodeURIComponent(activePack)}/scenarios`);
+  const payload = await NetworkTransport.fetch(`/api/packs/${encodeURIComponent(activePack)}/scenarios`);
   savedScenarios.replaceChildren(...payload.scenario_ids.map(id => {
     const option = document.createElement("option"); option.value = id; option.textContent = id; return option;
   }));
@@ -92,18 +87,16 @@ closeButton.onclick = () => {
 document.getElementById("clear").onclick = () => { closed.clear(); if (layer) layer.setStyle(style); resultBox.textContent = "Changes cleared."; };
 routeButton.onclick = async () => {
   try {
-    const payload = await readMsgpack(`/api/packs/${encodeURIComponent(activePack)}/route`, {
-      method: "POST", headers: { "Content-Type": "application/msgpack" },
-      body: MessagePack.encode({ start_node: routeButton.dataset.start, end_node: routeButton.dataset.end, closed_features: [...closed] }),
+    const payload = await NetworkTransport.fetch(`/api/packs/${encodeURIComponent(activePack)}/route`, {
+      method: "POST", ...NetworkTransport.body({ start_node: routeButton.dataset.start, end_node: routeButton.dataset.end, closed_features: [...closed] }),
     });
     resultBox.textContent = JSON.stringify(payload, null, 2);
   } catch (error) { resultBox.textContent = error.message; }
 };
 async function trace(direction, startNode) {
   try {
-    const payload = await readMsgpack(`/api/packs/${encodeURIComponent(activePack)}/trace`, {
-      method: "POST", headers: { "Content-Type": "application/msgpack" },
-      body: MessagePack.encode({ start_node: startNode, direction, closed_features: [...closed] }),
+    const payload = await NetworkTransport.fetch(`/api/packs/${encodeURIComponent(activePack)}/trace`, {
+      method: "POST", ...NetworkTransport.body({ start_node: startNode, direction, closed_features: [...closed] }),
     });
     resultBox.textContent = JSON.stringify({ direction, reached_nodes: payload.node_ids.length,
       traversed_features: payload.feature_ids.length, feature_ids: payload.feature_ids }, null, 2);
@@ -114,9 +107,8 @@ upstreamButton.onclick = () => trace("upstream", upstreamButton.dataset.start);
 saveButton.onclick = async () => {
   try {
     const id = scenarioName.value.trim();
-    const payload = await readMsgpack(`/api/packs/${encodeURIComponent(activePack)}/scenarios/${encodeURIComponent(id)}`, {
-      method: "PUT", headers: { "Content-Type": "application/msgpack" },
-      body: MessagePack.encode({ closed_features: [...closed] }),
+    const payload = await NetworkTransport.fetch(`/api/packs/${encodeURIComponent(activePack)}/scenarios/${encodeURIComponent(id)}`, {
+      method: "PUT", ...NetworkTransport.body({ closed_features: [...closed] }),
     });
     await refreshScenarios();
     savedScenarios.value = payload.scenario_id;
@@ -125,7 +117,7 @@ saveButton.onclick = async () => {
 };
 loadButton.onclick = async () => {
   try {
-    const payload = await readMsgpack(`/api/packs/${encodeURIComponent(activePack)}/scenarios/${encodeURIComponent(savedScenarios.value)}`);
+    const payload = await NetworkTransport.fetch(`/api/packs/${encodeURIComponent(activePack)}/scenarios/${encodeURIComponent(savedScenarios.value)}`);
     closed.clear();
     payload.closed_features.forEach(id => closed.add(id));
     layer.setStyle(style);
@@ -136,13 +128,13 @@ loadButton.onclick = async () => {
 deleteButton.onclick = async () => {
   try {
     const id = savedScenarios.value;
-    await readMsgpack(`/api/packs/${encodeURIComponent(activePack)}/scenarios/${encodeURIComponent(id)}`, { method: "DELETE" });
+    await NetworkTransport.fetch(`/api/packs/${encodeURIComponent(activePack)}/scenarios/${encodeURIComponent(id)}`, { method: "DELETE" });
     await refreshScenarios();
     resultBox.textContent = `Deleted saved scenario ${id}. Current browser changes remain.`;
   } catch (error) { resultBox.textContent = error.message; }
 };
 selector.onchange = () => loadPack().catch(error => { resultBox.textContent = error.message; });
-readMsgpack("/api/packs").then(({ packs }) => {
+NetworkTransport.fetch("/api/packs").then(({ packs }) => {
   selector.replaceChildren(...packs.map(pack => {
     const option = document.createElement("option"); option.value = pack.pack_id;
     option.textContent = `${pack.network_type}: ${pack.pack_id}`; return option;

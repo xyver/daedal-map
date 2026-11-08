@@ -10,7 +10,6 @@ import time
 from pathlib import Path
 from urllib.parse import urlparse
 
-import msgpack
 from fastapi import APIRouter, Request, Response
 from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, RedirectResponse
 
@@ -28,12 +27,12 @@ from mapmover.prewarm_status import begin_prewarm, prewarm_readiness, run_prewar
 from mapmover.catalog_cache_policy import CONTROL_CATALOG_CACHE_TTL_SECONDS
 from mapmover.runtime_config import cloud_internal_api_token, get_runtime_config
 from mapmover.runtime_build_info import runtime_build_info
-from mapmover.routes.disasters.helpers import msgpack_error, msgpack_response
+from mapmover.msgpack_transport import msgpack_error, msgpack_response
 from mapmover.security import get_client_ip, rate_limiter, is_loopback_host
 from mapmover.order_queue import order_queue
 from mapmover.prewarm_status import _now
 from mapmover.paths import docs_url, public_app_url, public_site_url
-from mapmover.routes.disasters.helpers import decode_request_body
+from mapmover.msgpack_transport import decode_request_body
 
 
 router = APIRouter()
@@ -1787,9 +1786,7 @@ async def readiness_check():
 
 @router.post("/api/feedback")
 async def submit_feedback(request: Request):
-    """Accept anonymous feedback and write it through the private feedback bridge.
-    Accepts both msgpack (map app) and JSON (the .com site).
-    """
+    """Accept map feedback and write it through the private feedback bridge."""
     from mapmover.paths import APP_URL
 
     client_ip = get_client_ip(request)
@@ -1800,12 +1797,7 @@ async def submit_feedback(request: Request):
         return response
 
     try:
-        content_type = request.headers.get("content-type", "")
-        raw = await request.body()
-        if "application/json" in content_type:
-            body = json.loads(raw)
-        else:
-            body = msgpack.unpackb(raw, raw=False)
+        body = await decode_request_body(request)
     except Exception:
         return msgpack_error("Invalid request body", 400)
 

@@ -94,7 +94,7 @@ from mapmover.routes.ops import router as ops_router
 from mapmover.routes.private_mcp import router as private_mcp_router
 from mapmover.prewarm_status import begin_prewarm, run_prewarm_task, run_prewarm_task_after
 from mapmover.routes.system import prewarm_public_pack_catalog, router as system_router
-from mapmover.routes.disasters.helpers import msgpack_response
+from mapmover.msgpack_transport import msgpack_response
 from contracts.tool_access import HOSTED_MCP_SURFACE_RATE_LIMIT_DEFAULTS
 from mapmover.routes.weather import router as weather_router
 from mapmover.runtime_build_info import runtime_build_info

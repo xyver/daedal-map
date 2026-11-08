@@ -17,7 +17,8 @@ from mapmover.queries.events import select_filtered_event_rows, select_peak_posi
 from mapmover.logging_analytics import logger
 from mapmover.paths import GLOBAL_DIR
 
-from .helpers import add_display_lifecycle_properties, filter_by_time_range, msgpack_error, msgpack_response
+from .helpers import add_display_lifecycle_properties, filter_by_time_range
+from mapmover.msgpack_transport import msgpack_error, msgpack_response
 
 
 router = APIRouter()

@@ -67,8 +67,7 @@
   <script src="/static/js/dm-visitor.js"></script>
   <script>
     window.DAEDALMAP_VENDOR = {
-      maplibreJs: '/static/vendor/maplibre-gl/maplibre-gl.js',
-      msgpackJs: '/static/vendor/msgpack/msgpack.min.js'
+      maplibreJs: '/static/vendor/maplibre-gl/maplibre-gl.js'
     };
 
 
@@ -127,23 +126,16 @@
       // (which follows it) always wins without needing !important overrides.
       // JS assets still use CDN-with-vendor-fallback for offline/self-host support.
       //
-      // These three libraries do not depend on each other, so they load
+      // Independent browser libraries load
       // concurrently. Loading them in sequence cost roughly 250ms of pure
       // round-trip latency before any application module could start.
       if (window.DAEDALMAP_LOCAL_WRAPPER) {
-        await Promise.all([
-          loadScriptWithFallback(window.DAEDALMAP_VENDOR.maplibreJs, null),
-          loadScriptWithFallback(window.DAEDALMAP_VENDOR.msgpackJs, null)
-        ]);
+        await loadScriptWithFallback(window.DAEDALMAP_VENDOR.maplibreJs, null);
       } else {
         await Promise.all([
           loadScriptWithFallback(
             'https://unpkg.com/maplibre-gl@5.0.0/dist/maplibre-gl.js',
             window.DAEDALMAP_VENDOR.maplibreJs
-          ),
-          loadScriptWithFallback(
-            'https://unpkg.com/@msgpack/msgpack@3.0.0-beta2/dist.es5+umd/msgpack.min.js',
-            window.DAEDALMAP_VENDOR.msgpackJs
           ),
           loadScriptWithFallback(
             'https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2',

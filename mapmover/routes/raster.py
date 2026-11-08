@@ -11,7 +11,7 @@ from mapmover.data_loading import get_source_path, load_full_catalog, load_sourc
 from mapmover.duckdb_helpers import is_cloud_mode
 from mapmover.logging_analytics import logger
 from mapmover.paths import COUNTRIES_DIR, GEOMETRY_DIR, GLOBAL_DIR
-from mapmover.routes.disasters.helpers import msgpack_error, msgpack_response
+from mapmover.msgpack_transport import decode_request_body, msgpack_error, msgpack_response
 from mapmover.runtime_config import get_runtime_config
 from mapmover.runtime.published_artifacts import read_artifact_bytes
 
@@ -251,11 +251,6 @@ def _load_clip_bundle_payload(source_id: str, catalog: dict | None, period: str)
     return payload if isinstance(payload, dict) else None
 
 
-async def _decode_msgpack_request(req: Request) -> dict:
-    body_bytes = await req.body()
-    return msgpack.unpackb(body_bytes, raw=False)
-
-
 @router.get("/api/raster/resolve/{source_id}")
 async def resolve_raster_source(source_id: str):
     """Resolve a source or its pack sibling to the raster-capable source id."""
@@ -383,7 +378,7 @@ async def get_raster_clip_bundle(source_id: str, period: str, req: Request):
 async def get_raster_clips(source_id: str, req: Request):
     """Return loc_id-specific raster clips for a given source and scene period."""
     try:
-        body = await _decode_msgpack_request(req)
+        body = await decode_request_body(req)
         period = str(body.get("period") or "").strip()
         loc_ids = [str(value).strip() for value in (body.get("loc_ids") or []) if str(value).strip()]
         if not period:

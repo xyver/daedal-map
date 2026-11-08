@@ -7,7 +7,7 @@
 
 import { readAccountContextCache, writeAccountContextCache } from './shared/account-context-cache.js';
 import { OverlaySelector } from './overlay-selector.js';
-import { postMsgpack } from './utils/fetch.js';
+import { fetchMsgpack, postMsgpack } from './utils/fetch.js';
 
 const AUTH_EVENT = 'countymap-auth-changed';
 const AUTH_BOOT_EVENT = 'countymap-auth-boot-settled';
@@ -96,12 +96,7 @@ async function restoreCatalogSurfacePreference() {
     window.localStorage.setItem(localWipPreferenceKey(lane), '0');
   }
   try {
-    const response = await fetch('/api/local/catalog-surface', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/msgpack' },
-      body: window.MessagePack.encode({ use_wip: useWip, lane })
-    });
-    if (!response.ok) throw new Error(`HTTP ${response.status}`);
+    await postMsgpack('/api/local/catalog-surface', { use_wip: useWip, lane }, { silent: true });
   } catch (error) {
     console.warn('Could not restore local catalog surface', error);
   }
@@ -112,12 +107,7 @@ async function applyCatalogSurface(catalogSurface, lane = currentCatalogLane()) 
   if (useWip && !accountCanUseWipCatalog()) {
     throw new Error('WIP catalog access requires a master or admin account');
   }
-  const response = await fetch('/api/local/catalog-surface', {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/msgpack' },
-    body: window.MessagePack.encode({ use_wip: useWip, lane })
-  });
-  if (!response.ok) throw new Error(`HTTP ${response.status}`);
+  await postMsgpack('/api/local/catalog-surface', { use_wip: useWip, lane });
   window.localStorage.setItem(localWipPreferenceKey(lane), useWip ? '1' : '0');
   window.dispatchEvent(new CustomEvent('local-catalog-surface-changed', {
     detail: { catalogSurface: useWip ? 'wip' : 'published', lane }
@@ -161,16 +151,9 @@ async function fetchProfile({ forceRefresh = false } = {}) {
         return;
       }
     }
-    const resp = await fetch('/api/auth/me', {
-      headers: { Authorization: `Bearer ${token}` }
+    currentProfile = await fetchMsgpack('/api/auth/me', {
+      headers: { Authorization: `Bearer ${token}` }, silent: true
     });
-    if (!resp.ok) {
-      currentProfile = null;
-      return;
-    }
-    const buf = await resp.arrayBuffer();
-    const mp = window.MessagePack || {};
-    currentProfile = mp.decode ? mp.decode(new Uint8Array(buf)) : null;
     if (currentProfile?.user_id) {
       await writeAccountContextCache({
         ...currentProfile,
@@ -516,12 +499,7 @@ function markAuthBootSettled() {
 }
 
 async function loadConfig() {
-  const response = await fetch('/api/auth/config', { headers: { Accept: 'application/msgpack' } });
-  if (!response.ok) {
-    throw new Error(`Failed to load auth config: ${response.status}`);
-  }
-  const buffer = await response.arrayBuffer();
-  return window.MessagePack.decode(new Uint8Array(buffer));
+  return fetchMsgpack('/api/auth/config', { silent: true });
 }
 
 function getBrowserSupabase() {

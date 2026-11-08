@@ -100,6 +100,11 @@ def msgpack_browser_library() -> FileResponse:
     return FileResponse(Path(__file__).parent / "app/static/msgpack.min.js", media_type="application/javascript")
 
 
+@app.get("/static/transport.js", include_in_schema=False)
+def network_transport_script() -> FileResponse:
+    return FileResponse(Path(__file__).parent / "app/static/transport.js", media_type="application/javascript")
+
+
 @app.get("/api/packs")
 def list_packs() -> list[dict]:
     root = packs_root()

@@ -1,12 +1,11 @@
 /**
  * Chat API Communication
  * Handles all HTTP communication with the chat backend.
- * Supports both msgpack and streaming SSE endpoints.
+ * Uses MessagePack for requests, responses, and stream frames.
  * Reusable across map app and admin dashboard.
  */
 
-import { postMsgpack, decodeMsgpackErrorBody } from '../utils/fetch.js';
-import { getAccessToken } from '../auth.js';
+import { postMsgpack, postMsgpackStream } from '../utils/fetch.js';
 
 /**
  * Send a chat request via msgpack.
@@ -18,101 +17,27 @@ export async function sendChatRequest(payload, path = '/chat') {
   return await postMsgpack(url, payload);
 }
 
-/**
- * Send a streaming chat request via SSE.
- * Parses Server-Sent Events and calls onProgress for each stage.
- * @param {Object} payload - Full request payload
- * @param {Function} onProgress - Callback: (stage, message) => void
- * @returns {Promise<Object|null>} Final result object, or null if no result
- */
+/** Send a chat request and report each MessagePack stream stage. */
 export async function sendStreamingRequest(payload, onProgress, path = '/chat/stream') {
-  const url = path;
-  const token = getAccessToken();
-
-  const response = await fetch(url, {
-    method: 'POST',
-    headers: {
-      'Content-Type': 'application/msgpack',
-      ...(token ? { Authorization: `Bearer ${token}` } : {})
-    },
-    body: window.MessagePack.encode(payload)
-  });
-
-  if (!response.ok) {
-    let payload = null;
-    let message = `HTTP ${response.status}: ${response.statusText}`;
-    try {
-      // Pre-stream errors from /chat/stream are msgpack_error bodies.
-      payload = await decodeMsgpackErrorBody(response);
-      if (payload && typeof payload === 'object') {
-        message = payload.message || payload.error || message;
-      }
-    } catch (error) {
-      // Fall back to the default HTTP status message.
-    }
-    const err = new Error(message);
-    err.status = response.status;
-    if (payload && typeof payload === 'object') {
-      err.data = payload;
-    }
-    throw err;
-  }
-
-  const reader = response.body.getReader();
-  const decoder = new TextDecoder();
   let result = null;
-  let buffer = '';
   let deltaText = '';
-
-  const processSseLine = (line) => {
-    if (!line.startsWith('data: ')) return;
-    try {
-      const data = JSON.parse(line.slice(6));
-
-      if (data.stage === 'complete') {
-        result = data.result;
-        if (deltaText && result && result.type === 'chat') {
-          result.message = deltaText;
-          result._streamed = true;
-        }
-      } else if (data.stage === 'delta') {
-        const text = data.text || data.message || '';
-        deltaText += text;
-        if (onProgress) {
-          onProgress(data.stage, text, deltaText, data);
-        }
-      } else if (data.stage === 'answer_start') {
-        if (onProgress) {
-          onProgress(data.stage, data.message || '', deltaText, data);
-        }
-      } else if (onProgress) {
-        onProgress(data.stage, data.message, deltaText, data);
+  await postMsgpackStream(path, payload, (data) => {
+    if (data.stage === 'complete') {
+      result = data.result;
+      if (deltaText && result && result.type === 'chat') {
+        result.message = deltaText;
+        result._streamed = true;
       }
-    } catch (e) {
-      console.warn('Failed to parse SSE data:', line);
+    } else if (data.stage === 'delta') {
+      const text = data.text || data.message || '';
+      deltaText += text;
+      onProgress?.(data.stage, text, deltaText, data);
+    } else if (data.stage === 'answer_start') {
+      onProgress?.(data.stage, data.message || '', deltaText, data);
+    } else {
+      onProgress?.(data.stage, data.message, deltaText, data);
     }
-  };
-
-  while (true) {
-    const { done, value } = await reader.read();
-    if (done) break;
-
-    buffer += decoder.decode(value, { stream: true });
-
-    // Process complete SSE events
-    const lines = buffer.split('\n');
-    buffer = lines.pop() || '';  // Keep incomplete line in buffer
-
-    for (const line of lines) {
-      processSseLine(line);
-    }
-  }
-
-  const trailingLine = buffer.trim();
-  if (trailingLine) {
-    processSseLine(trailingLine);
-  }
-
+  });
   return result;
 }
 

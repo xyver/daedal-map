@@ -5,12 +5,12 @@ from __future__ import annotations
 import asyncio
 import json
 
-import msgpack
 from collections import deque
 
 from starlette.requests import Request
 
 from mapmover.response_format import is_json_contract_path
+from mapmover.msgpack_transport import MEDIA_TYPE, encode_payload
 from mapmover.runtime_config import env_int
 from mapmover.security import is_local_loopback_request
 
@@ -98,8 +98,8 @@ class RequestBodyLimitMiddleware:
             body = json.dumps(payload, separators=(",", ":")).encode("utf-8")
             content_type = b"application/json"
         else:
-            body = msgpack.packb(payload, use_bin_type=True)
-            content_type = b"application/msgpack"
+            body = encode_payload(payload)
+            content_type = MEDIA_TYPE.encode("ascii")
         await send({
             "type": "http.response.start",
             "status": status,

@@ -2,13 +2,19 @@
  * MessagePack fetch utilities
  * All API calls should use these instead of raw fetch()
  *
- * MessagePack library loaded via CDN, available as window.MessagePack
+ * The vendored codec is imported before these helpers run
  */
 
 import { getAccessToken } from '../auth.js';
+import { readMsgpackFrames } from './msgpack-stream.js';
+import '../../vendor/msgpack/msgpack.min.js';
 
-// Get MessagePack from global scope (loaded via CDN)
-const msgpack = window.MessagePack || {};
+// The vendored module attaches its codec to globalThis.
+function msgpackCodec() {
+  const codec = window.MessagePack;
+  if (!codec?.encode || !codec?.decode) throw new Error('MessagePack codec is unavailable');
+  return codec;
+}
 let activeRequestCount = 0;
 let loadingIndicatorTimer = null;
 const activeLoadingLabels = [];
@@ -119,7 +125,7 @@ export function logExecutedOrder(order) {
  */
 export async function decodeMsgpackErrorBody(response) {
   const buffer = await response.arrayBuffer();
-  return msgpack.decode(new Uint8Array(buffer));
+  return msgpackCodec().decode(new Uint8Array(buffer));
 }
 
 export async function fetchMsgpack(url, options = {}) {
@@ -162,7 +168,7 @@ export async function fetchMsgpack(url, options = {}) {
       try {
         const decoded = await decodeMsgpackErrorBody(response);
         errorPayload = decoded;
-        errorMsg = decoded.message || decoded.error || errorMsg;
+        errorMsg = decoded.message || decoded.error || decoded.detail || errorMsg;
       } catch (e) {
         errorMsg = response.statusText;
       }
@@ -177,7 +183,7 @@ export async function fetchMsgpack(url, options = {}) {
 
     if (typeof onResponse === 'function') onResponse(response);
     const buffer = await response.arrayBuffer();
-    return msgpack.decode(new Uint8Array(buffer));
+    return msgpackCodec().decode(new Uint8Array(buffer));
   } finally {
     activeAbortControllers.delete(requestController);
     if (!silent) {
@@ -207,7 +213,35 @@ export async function postMsgpack(url, data, options = {}) {
       ...buildAuthHeaders(),
       ...options.headers,
     },
-    body: msgpack.encode(data)
+    body: msgpackCodec().encode(data)
   });
 }
 
+
+/** Send an internal request and decode length-prefixed MessagePack stream frames. */
+export async function postMsgpackStream(url, payload, onFrame, options = {}) {
+  const response = await fetch(url, {
+    ...options,
+    method: 'POST',
+    headers: {
+      Accept: 'application/msgpack',
+      'Content-Type': 'application/msgpack',
+      ...buildAuthHeaders(),
+      ...options.headers,
+    },
+    body: msgpackCodec().encode(payload),
+  });
+  if (!response.ok) {
+    const errorPayload = await decodeMsgpackErrorBody(response);
+    const error = new Error(errorPayload.message || errorPayload.error || `HTTP ${response.status}`);
+    error.status = response.status;
+    error.data = errorPayload;
+    throw error;
+  }
+  if (!response.headers.get('content-type')?.startsWith('application/msgpack')) {
+    throw new Error('Expected a MessagePack stream');
+  }
+  if (!response.body) throw new Error('MessagePack stream has no body');
+
+  await readMsgpackFrames(response.body, bytes => msgpackCodec().decode(bytes), onFrame);
+}

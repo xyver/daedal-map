@@ -8,14 +8,13 @@ import hashlib
 import os
 import time
 
-import msgpack
 
 from fastapi.responses import Response
 from starlette.background import BackgroundTask
 
 from mapmover.logging_analytics import logger
 from mapmover.catalog_surface import normalize_catalog_surface, request_can_use_wip_catalog
-from mapmover.routes.disasters.helpers import msgpack_response
+from mapmover.msgpack_transport import msgpack_response
 from mapmover.security import get_client_ip, rate_limiter
 
 try:
@@ -334,8 +333,3 @@ def _set_chat_analytics(
         "force_refetch": force_refetch,
         "result_type": result_type,
     }
-
-
-async def decode_request_body(request) -> dict:
-    body_bytes = await request.body()
-    return msgpack.unpackb(body_bytes, raw=False)

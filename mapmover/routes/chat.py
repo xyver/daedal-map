@@ -5,7 +5,7 @@ from fastapi.responses import StreamingResponse
 
 from mapmover.logging_analytics import logger
 from mapmover.runtime.order_executor_runtime import execute_geometry_overlay
-from mapmover.routes.disasters.helpers import msgpack_error, msgpack_response
+from mapmover.msgpack_transport import msgpack_error, msgpack_response
 from mapmover.logging_analytics import hash_ip_for_analytics, log_app_error, log_conversation
 from mapmover.data_loading import fetch_geometries_by_loc_ids, load_source_metadata, load_source_reference
 from mapmover.runtime.chat_route_support import anonymous_budget_rejection_payload
@@ -45,16 +45,9 @@ from mapmover.runtime.chat_route_support import (
     register_anonymous_chat_turn,
 )
 from mapmover.orchestrator_registry import get_orchestrator
-from mapmover.routes.chat_shared import (
-    build_chat_error_payload,
-    build_provider_error_payload,
-    _chat_log_timing,
-    _confirmed_order_rate_limit,
-    _maybe_attach_memory_relief,
-    _set_chat_analytics,
-    decode_request_body,
-)
-from mapmover.runtime.sse import SSE_HEADERS, encode_sse, progress_payload, stage_payload
+from mapmover.routes.chat_shared import build_chat_error_payload, build_provider_error_payload, _chat_log_timing, _confirmed_order_rate_limit, _maybe_attach_memory_relief, _set_chat_analytics
+from mapmover.msgpack_transport import decode_request_body
+from mapmover.msgpack_transport import STREAM_HEADERS, encode_stream_frame, stage_payload, progress_payload
 
 router = APIRouter()
 explore_orchestrator = get_orchestrator("explore")
@@ -287,7 +280,7 @@ async def chat_endpoint(req: Request):
 
 @router.post("/chat/stream")
 async def chat_stream_endpoint(req: Request):
-    """Streaming chat endpoint - sends progress updates via SSE."""
+    """Streaming chat endpoint - sends MessagePack progress frames."""
     import asyncio
     import time
 
@@ -304,7 +297,7 @@ async def chat_stream_endpoint(req: Request):
                 request_started_at=time.perf_counter(),
             )
             if route_error:
-                yield encode_sse(stage_payload("complete", result={"type": "error", "message": "WIP catalog access is limited to admin accounts."}))
+                yield encode_stream_frame(stage_payload("complete", result={"type": "error", "message": "WIP catalog access is limited to admin accounts."}))
                 return
             assert route_context is not None
             confirmed_order_rate_limit = None
@@ -313,11 +306,11 @@ async def chat_stream_endpoint(req: Request):
             if confirmed_order_rate_limit:
                 retry_after = int(confirmed_order_rate_limit.headers.get("Retry-After", "1"))
                 message = "Too many direct order executions. Please slow down and try again shortly."
-                yield encode_sse(stage_payload("complete", result={"type": "error", "message": message, "retry_after": retry_after}))
+                yield encode_stream_frame(stage_payload("complete", result={"type": "error", "message": message, "retry_after": retry_after}))
                 return
 
             if body.get("confirmed_order"):
-                yield encode_sse(stage_payload("fetching", message="Fetching data..."))
+                yield encode_stream_frame(stage_payload("fetching", message="Fetching data..."))
                 try:
                     response = execute_confirmed_order_stream(
                         req=req,
@@ -325,11 +318,11 @@ async def chat_stream_endpoint(req: Request):
                         body=body,
                         explore_orchestrator=explore_orchestrator,
                     )
-                    yield encode_sse(stage_payload("complete", result=response))
+                    yield encode_stream_frame(stage_payload("complete", result=response))
                 except Exception as e:
                     logger.exception("Streaming order execution error")
                     log_app_error(type(e).__name__, str(e), surface="human_app", path="/chat/stream")
-                    yield encode_sse(stage_payload("complete", result={"type": "error", "message": "Order execution failed. Please try again."}))
+                    yield encode_stream_frame(stage_payload("complete", result={"type": "error", "message": "Order execution failed. Please try again."}))
                 return
 
             prepared_request = prepare_explore_request(
@@ -354,21 +347,21 @@ async def chat_stream_endpoint(req: Request):
             shortcut_payload = prepared_request["shortcut_payload"]
 
             if not query:
-                yield encode_sse(stage_payload("complete", result={"type": "error", "message": "No query provided"}))
+                yield encode_stream_frame(stage_payload("complete", result={"type": "error", "message": "No query provided"}))
                 return
 
             t_preprocess_start = time.time()
-            yield encode_sse(stage_payload("analyzing", message="Analyzing your request..."))
+            yield encode_stream_frame(stage_payload("analyzing", message="Analyzing your request..."))
             await asyncio.sleep(0)
             t_preprocess_end = time.time()
             logger.info(f"[TIMING] Preprocessing: {(t_preprocess_end - t_preprocess_start) * 1000:.0f}ms")
 
             if shortcut_payload is not None:
-                yield encode_sse(stage_payload("complete", result=shortcut_payload))
+                yield encode_stream_frame(stage_payload("complete", result=shortcut_payload))
                 return
 
             t_llm_start = time.time()
-            yield encode_sse(stage_payload("thinking", message="Understanding your intent..."))
+            yield encode_stream_frame(stage_payload("thinking", message="Understanding your intent..."))
             await asyncio.sleep(0)
             # Run the synchronous LLM call in a thread so we do not block
             # the event loop. Pipe real progress events back through a
@@ -393,7 +386,7 @@ async def chat_stream_endpoint(req: Request):
                         gate_kind="anonymous_turn_limit",
                     ),
                 )
-                yield encode_sse(stage_payload("complete", result=rejection_payload))
+                yield encode_stream_frame(stage_payload("complete", result=rejection_payload))
                 return
             rejection_payload, _rejection_status, _rejection_headers = anonymous_budget_rejection_payload(route_context.caller_ctx)
             if rejection_payload is not None:
@@ -410,7 +403,7 @@ async def chat_stream_endpoint(req: Request):
                         gate_kind="anonymous_daily_budget",
                     ),
                 )
-                yield encode_sse(stage_payload("complete", result=rejection_payload))
+                yield encode_stream_frame(stage_payload("complete", result=rejection_payload))
                 return
             register_anonymous_chat_turn(
                 session_id=route_context.session_id,
@@ -437,7 +430,7 @@ async def chat_stream_endpoint(req: Request):
                     heartbeat_seconds=4.0,
                     heartbeat=explore_orchestrator.heartbeat,
                 ):
-                    yield encode_sse(progress_payload(event))
+                    yield encode_stream_frame(progress_payload(event))
                 result = await llm_task
             finally:
                 usage_recorder.flush()
@@ -445,7 +438,7 @@ async def chat_stream_endpoint(req: Request):
             logger.info(f"[TIMING] LLM call: {(t_llm_end - t_llm_start) * 1000:.0f}ms")
 
             if result["type"] == "order":
-                yield encode_sse(stage_payload("preparing", message="Preparing your order..."))
+                yield encode_stream_frame(stage_payload("preparing", message="Preparing your order..."))
                 await asyncio.sleep(0)
             _response_tag, final_result, chat_msg = build_explore_final_result(
                 result=result,
@@ -477,7 +470,7 @@ async def chat_stream_endpoint(req: Request):
                     ip_hash=hash_ip_for_analytics(route_context.client_ip),
                     user_agent=(req.headers.get("user-agent") or "")[:300] or None,
                 )
-            yield encode_sse(stage_payload("complete", result=final_result))
+            yield encode_stream_frame(stage_payload("complete", result=final_result))
         except Exception as e:
             logger.exception("Chat stream error")
             log_app_error(type(e).__name__, str(e), surface="human_app", path="/chat/stream")
@@ -486,10 +479,10 @@ async def chat_stream_endpoint(req: Request):
                 "message": "Sorry, I encountered an error. Please try again.",
                 "geojson": {"type": "FeatureCollection", "features": []},
             }
-            yield encode_sse(stage_payload("complete", result=error_result))
+            yield encode_stream_frame(stage_payload("complete", result=error_result))
 
     return StreamingResponse(
         generate_events(),
-        media_type="text/event-stream",
-        headers=SSE_HEADERS,
+        media_type="application/msgpack",
+        headers=STREAM_HEADERS,
     )
