@@ -24,7 +24,7 @@ import json
 import pandas as pd
 from pathlib import Path
 from .paths import GLOBAL_DIR
-from .duckdb_helpers import is_cloud_mode, parquet_available
+from .duckdb_helpers import parquet_available
 from .queries.events import select_distinct_event_ids
 from .runtime.geography_reference import translate_loc_id_to_geometry_id
 
@@ -40,12 +40,7 @@ def _resolve_event_areas_path(disaster_type: str, affected_loc_id: str) -> Path:
     if normalized_type == "wildfires":
         source = "usa" if normalized_loc.startswith("USA") else "can" if normalized_loc.startswith("CAN") else None
         if source:
-            canonical = GLOBAL_DIR / "disasters" / "wildfires" / "sources" / source / "event_areas.parquet"
-            compatibility = GLOBAL_DIR / "disasters" / "event_areas" / f"wildfires_{source}.parquet"
-            if is_cloud_mode() or canonical.exists():
-                return canonical
-            if compatibility.exists():
-                return compatibility
+            return GLOBAL_DIR / "disasters" / "wildfires" / "sources" / source / "event_areas.parquet"
     return GLOBAL_DIR / "disasters" / "event_areas" / f"{normalized_type}.parquet"
 
 

@@ -156,14 +156,6 @@ def parquet_available(path: Path) -> bool:
     return path.exists()
 
 
-def resolve_flood_events_path(global_dir: Path) -> Path:
-    canonical_path = global_dir / "disasters/floods/events.parquet"
-    if is_cloud_mode() or canonical_path.exists():
-        return canonical_path
-    legacy_enriched_path = global_dir / "disasters/floods/events_enriched.parquet"
-    return legacy_enriched_path if legacy_enriched_path.exists() else canonical_path
-
-
 def _configure_httpfs(con) -> None:
     """Configure object-storage access via httpfs on an existing connection."""
     # httpfs is installed with the engine at build time (Dockerfile, venv setup).

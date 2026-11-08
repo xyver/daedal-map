@@ -935,27 +935,6 @@ def resolve_public_loc_id(loc_id: str) -> dict[str, Any]:
         return {"ok": True, "status": "unchanged", **base}
     rows = queries.public_aliases_by_external_ids(alias_paths, [requested])
     if not rows:
-        # ZCTA public IDs originally used ``USA-Z-12345``. Current releases
-        # publish opaque preferred-public IDs, but the exact Census reference
-        # remains durable. Resolve the retired namespace through that official
-        # identifier rather than fabricating a canonical loc_id from the code.
-        legacy_zcta = re.fullmatch(r"USA-Z-(\d{5})", requested)
-        if legacy_zcta:
-            rows = resolve_alias(
-                "usa.census.2020.zcta5.geoid",
-                legacy_zcta.group(1),
-                iso3="USA",
-                limit=25,
-            )
-        legacy_tribal = re.fullmatch(r"USA-TRIBAL-(\d{4})", requested)
-        if legacy_tribal:
-            rows = resolve_alias(
-                "usa.census.2025.aiannhce",
-                legacy_tribal.group(1),
-                iso3="USA",
-                limit=25,
-            )
-    if not rows:
         return {"ok": True, "status": "unchanged", **base}
 
     targets = sorted({str(row.get("loc_id") or "").strip() for row in rows if str(row.get("loc_id") or "").strip()})
@@ -1033,25 +1012,6 @@ def resolve_public_loc_ids(loc_ids: list[str]) -> list[dict[str, Any]]:
         for item in queries.public_aliases_by_external_ids(alias_paths, values):
             aliases_by_id.setdefault(str(item.get("external_id") or "").upper(), []).append(item)
 
-    legacy_zcta = {
-        match.group(1): value for value in remaining
-        if not aliases_by_id.get(value) and (match := re.fullmatch(r"USA-Z-(\d{5})", value))
-    }
-    legacy_tribal = {
-        match.group(1): value for value in remaining
-        if not aliases_by_id.get(value) and (match := re.fullmatch(r"USA-TRIBAL-(\d{4})", value))
-    }
-    for system, values in (
-        ("usa.census.2020.zcta5.geoid", legacy_zcta),
-        ("usa.census.2025.aiannhce", legacy_tribal),
-    ):
-        if not values:
-            continue
-        for row in identify_aliases(list(values), iso3="USA", reference_system=system, limit=max(25, len(values) * 5)):
-            requested_id = values.get(str(row.get("external_id") or ""))
-            if requested_id:
-                aliases_by_id[requested_id].append(row)
-
     target_ids = list(dict.fromkeys(
         str(row.get("loc_id") or "").strip()
         for rows in aliases_by_id.values() for row in rows
@@ -1119,22 +1079,6 @@ def indexed_public_alias_candidates(loc_ids: list[str]) -> dict[str, list[dict[s
             external_id = str(row.get("external_id") or "").upper()
             if external_id in rows and str(row.get("country_scope") or "").upper() == country:
                 rows[external_id].append(row)
-        legacy_keys: dict[tuple[str, str], str] = {}
-        if country == "USA":
-            for value in values:
-                if rows[value]:
-                    continue
-                zcta = re.fullmatch(r"USA-Z-(\d{5})", value)
-                tribal = re.fullmatch(r"USA-TRIBAL-(\d{4})", value)
-                if zcta:
-                    legacy_keys[(zcta.group(1), "usa.census.2020.zcta5.geoid")] = value
-                elif tribal:
-                    legacy_keys[(tribal.group(1), "usa.census.2025.aiannhce")] = value
-        for row in queries.public_aliases_by_legacy_keys(index_path, list(legacy_keys)):
-            key = (str(row.get("external_id") or ""), str(row.get("reference_system") or "").lower())
-            requested_id = legacy_keys.get(key)
-            if requested_id and str(row.get("country_scope") or "").upper() == country:
-                rows[requested_id].append(row)
     return rows
 
 

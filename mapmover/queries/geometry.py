@@ -217,18 +217,6 @@ def physical_columns(path: Path, columns: list[str], *, raw_geoparquet: bool = F
     return select_available(available, columns)
 
 
-def compat_physical_columns(path: Path, columns: list[str]) -> list[str]:
-    """Explicit read list for a compatibility bank; ``loc_id`` is kept first."""
-    available = sorted(parquet_columns(path))
-    if FILE_SCHEMA in columns:
-        selected = list(available)
-    else:
-        selected = [column for column in columns if column in available]
-    if "loc_id" in available and "loc_id" not in selected:
-        selected.insert(0, "loc_id")
-    return selected
-
-
 def bbox_compare_filters(
     bbox: tuple,
     available=None,
@@ -536,30 +524,6 @@ def level_coverage_counts(source: Path, from_level: int) -> pd.DataFrame:
 
 
 # --- released-id compatibility banks ------------------------------------------------
-
-
-def read_compat_rows(path: Path, columns: list[str], in_filters: dict | None = None) -> pd.DataFrame:
-    """Rows of a compatibility or global bank, empty when it is not available.
-
-    A local file reads unguarded; a bank that exists only in object storage is
-    best-effort and an unreadable one is empty.
-    """
-    exists = path.exists()
-    if not exists and not is_cloud_mode():
-        return pd.DataFrame()
-
-    def read() -> pd.DataFrame:
-        selected = compat_physical_columns(path, columns)
-        if not selected:
-            return pd.DataFrame()
-        return select_bank(path, selected, in_filters=in_filters)
-
-    if exists:
-        return read()
-    try:
-        return read()
-    except Exception:
-        return pd.DataFrame()
 
 
 # --- reference-graph shape banks ------------------------------------------------------

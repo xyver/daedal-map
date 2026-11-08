@@ -43,7 +43,7 @@ from mapmover.ops_point_feeds import (
 from mapmover.auth_context import get_authenticated_user
 from mapmover.catalog_surface import request_uses_wip_catalog
 from mapmover.orchestrator_registry import get_orchestrator
-from mapmover.routes.chat_shared import build_chat_error_payload, build_provider_error_payload, decode_json_or_msgpack_body, decode_request_body
+from mapmover.routes.chat_shared import build_chat_error_payload, build_provider_error_payload, decode_request_body
 from mapmover.routes.disasters.helpers import msgpack_error, msgpack_response
 from mapmover.runtime.chat_route_support import (
     anonymous_turn_limit_rejection_payload,
@@ -895,7 +895,7 @@ async def ops_chat_endpoint(req: Request):
 
 @router.post("/chat/ops/stream")
 async def ops_chat_stream_endpoint(req: Request):
-    body = await decode_json_or_msgpack_body(req)
+    body = await decode_request_body(req)
 
     async def generate_events():
         try:

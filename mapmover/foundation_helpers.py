@@ -32,7 +32,6 @@ from .runtime.result_cap import (
     merge_cap_info,
 )
 from .runtime.published_artifacts import read_artifact_bytes, read_artifact_json
-from .runtime_config import force_remote_data_reads
 
 logger = logging.getLogger("mapmover")
 
@@ -87,19 +86,6 @@ _GLOBAL_COUNTRY_DISPLAY_METADATA_CACHE = None
 _WORLD_FACTBOOK_STATIC_CACHE = None
 
 
-def clear_foundation_helper_cache() -> None:
-    """Clear helper frames whose backing lane can change in local QA."""
-    global _GLOBAL_COUNTRIES_CACHE, _WORLD_FACTBOOK_STATIC_CACHE
-    global _GLOBAL_COUNTRY_NAMES_CACHE, _GLOBAL_COUNTRY_DISPLAY_METADATA_CACHE
-    _REFERENCE_JSON_CACHE.clear()
-    _COUNTRY_CROSSWALK_CACHE.clear()
-    _COUNTRY_JSON_ASSET_CACHE.clear()
-    _GLOBAL_COUNTRIES_CACHE = None
-    _GLOBAL_COUNTRY_NAMES_CACHE = None
-    _GLOBAL_COUNTRY_DISPLAY_METADATA_CACHE = None
-    _WORLD_FACTBOOK_STATIC_CACHE = None
-
-
 # One read ladder for every runtime-owned geometry helper artifact. These
 # artifacts have to agree with each other - the Admin0 Display bank, the exact
 # Admin0 bank, and the per-country crosswalks all describe the same universe -
@@ -109,16 +95,11 @@ def clear_foundation_helper_cache() -> None:
 #
 # Order, strongest first:
 #
-#   1. localhost explicitly selected strict cloud reads, so ignore local files;
-#   2. the local artifact exists, so use it;
-#   3. local verification posture (DEPLOYMENT=local + STORAGE_MODE=local), which
+#   1. the local artifact exists, so use it;
+#   2. local verification posture (DEPLOYMENT=local + STORAGE_MODE=local), which
 #      must never reach the network for a missing artifact;
-#   4. cloud mode, so read the published lane;
-#   5. nothing to read.
-#
-# Step 3 cannot fire while step 4 would have succeeded, because
-# `prefer_local_geometry_reads()` is false whenever the data plane is cloud. It
-# is stated anyway so the posture is visible at the seam instead of implied.
+#   3. cloud mode, so read the published lane;
+#   4. nothing to read.
 READ_LOCAL = "local"
 READ_REMOTE = "remote"
 READ_UNAVAILABLE = "unavailable"
@@ -126,10 +107,7 @@ READ_UNAVAILABLE = "unavailable"
 
 def resolve_artifact_read(local_path: Path) -> str:
     """Return which lane a runtime helper artifact should be read from."""
-    forced_remote = force_remote_data_reads()
-    if forced_remote and is_cloud_mode():
-        return READ_REMOTE
-    if not forced_remote and local_path.exists():
+    if local_path.exists():
         return READ_LOCAL
     if prefer_local_geometry_reads():
         return READ_UNAVAILABLE
@@ -263,9 +241,7 @@ def load_country_json_asset(iso3: str, filename: str) -> Any:
 def _admin0_exact_source():
     """Return (source, label) for the exact Admin0 bank on the active read lane, or (None, None)."""
     remote_path = global_admin0_exact_relative()
-    full_file = global_admin0_exact_path_from_geometry_root(
-        GEOMETRY_DIR, cloud_mode=is_cloud_mode(),
-    )
+    full_file = global_admin0_exact_path_from_geometry_root(GEOMETRY_DIR)
     lane = resolve_artifact_read(full_file)
     if lane == READ_LOCAL:
         return full_file, str(full_file)
@@ -331,9 +307,7 @@ def load_global_country_names():
 def _admin0_display_source():
     """Return (source, label) for the Admin0 Display bank on the active read lane, or (None, None)."""
     remote_path = global_admin0_display_relative()
-    display_file = global_admin0_display_path_from_geometry_root(
-        GEOMETRY_DIR, cloud_mode=is_cloud_mode(),
-    )
+    display_file = global_admin0_display_path_from_geometry_root(GEOMETRY_DIR)
     lane = resolve_artifact_read(display_file)
     if lane == READ_LOCAL:
         return display_file, str(display_file)

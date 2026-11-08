@@ -22,7 +22,7 @@ from datetime import datetime
 from pathlib import Path, PurePosixPath, PureWindowsPath
 from typing import Any, Literal
 
-from ..runtime_config import env_bool, force_remote_data_reads, get_data_plane_mode, get_runtime_config
+from ..runtime_config import env_bool, get_data_plane_mode, get_runtime_config
 from import_kit.hashing import sha256_file
 
 
@@ -113,7 +113,6 @@ def artifact_ref(
     relative = _normalize_relative_path(relative_path)
     prefix = artifact_prefix(lane)
     if (lane == "active" and get_data_plane_mode() == "cloud"
-            and not force_remote_data_reads()
             and prefix != artifact_prefix("published")):
         raise RuntimeError("Hosted cloud tools require the published artifact lane")
     key = f"{prefix}/{relative}" if prefix else relative

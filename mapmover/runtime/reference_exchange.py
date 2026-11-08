@@ -21,7 +21,6 @@ from .admin_hierarchy import infer_admin_level_from_loc_id
 from .geography_reference import (
     canonicalize_loc_id,
     classify_loc_id_family,
-    legacy_geometry_ids_for_local_id,
     translate_geometry_id_to_local_id,
     translate_loc_id_to_geometry_id,
 )
@@ -2097,8 +2096,6 @@ def loc_id_references(
     local_id = translate_geometry_id_to_local_id(canonical)
     if geometry_id and geometry_id != canonical:
         references.append({"system": "admin_geometry", "value": geometry_id, "role": "geometry_join_id"})
-    for legacy_geometry_id in legacy_geometry_ids_for_local_id(canonical):
-        references.append({"system": "legacy_admin_geometry", "value": legacy_geometry_id, "role": "accepted_storage_alias"})
     if local_id and local_id != canonical:
         references.append({"system": "admin_local", "value": local_id, "role": "preferred_local_id"})
 
@@ -2719,14 +2716,6 @@ def get_geometry_references(
     # is unchanged.  Inputs that miss the exact bank still go through the graph
     # resolver, which preserves preferred-public-loc_id aliases.
     requested_ids = [canonicalize_loc_id(str(loc_id)) for loc_id in loc_ids if str(loc_id).strip()]
-    retired_public_ids = {
-        value for value in requested_ids
-        if (
-            value.startswith("USA-Z-") and len(value) == 11 and value[6:].isdigit()
-        ) or (
-            value.startswith("USA-TRIBAL-") and len(value) == 15 and value[11:].isdigit()
-        )
-    }
     direct_features: list[dict[str, Any]] = []
     if include_polygon:
         direct_features = (get_selection_geometries(requested_ids) or {}).get("features") or []
@@ -2758,7 +2747,7 @@ def get_geometry_references(
         })
     pending_resolution_ids = [
         requested for requested in requested_ids
-        if requested not in direct_ids or requested in retired_public_ids
+        if requested not in direct_ids
     ]
     pending_resolutions = iter(resolve_loc_id_inputs(pending_resolution_ids))
     resolutions = [
@@ -2769,7 +2758,7 @@ def get_geometry_references(
             "loc_id": requested,
             "resolved_from_public_alias": False,
         }
-        if requested in direct_ids and requested not in retired_public_ids else next(pending_resolutions)
+        if requested in direct_ids else next(pending_resolutions)
         for requested in requested_ids
     ]
     canonical_ids = [str(item.get("loc_id")) for item in resolutions if item.get("ok") and item.get("loc_id")]
@@ -2851,14 +2840,6 @@ def get_geometry_references(
 def get_geometry_availability(loc_ids: list[str]) -> dict[str, Any]:
     """Return a lightweight shape-availability preflight for one or more loc_ids."""
     requested_ids = [canonicalize_loc_id(str(loc_id)) for loc_id in loc_ids if str(loc_id).strip()]
-    retired_public_ids = {
-        value for value in requested_ids
-        if (
-            value.startswith("USA-Z-") and len(value) == 11 and value[6:].isdigit()
-        ) or (
-            value.startswith("USA-TRIBAL-") and len(value) == 15 and value[11:].isdigit()
-        )
-    }
     rows = get_selection_geometry_metadata(requested_ids)
     direct_ids = {
         canonicalize_loc_id(str(row.get("loc_id") or row.get("source_loc_id") or ""))
@@ -2866,7 +2847,7 @@ def get_geometry_availability(loc_ids: list[str]) -> dict[str, Any]:
     }
     pending_resolution_ids = [
         requested for requested in requested_ids
-        if requested not in direct_ids or requested in retired_public_ids
+        if requested not in direct_ids
     ]
     pending_resolutions = iter(resolve_loc_id_inputs(pending_resolution_ids))
     resolutions = [
@@ -2877,7 +2858,7 @@ def get_geometry_availability(loc_ids: list[str]) -> dict[str, Any]:
             "loc_id": requested,
             "resolved_from_public_alias": False,
         }
-        if requested in direct_ids and requested not in retired_public_ids else next(pending_resolutions)
+        if requested in direct_ids else next(pending_resolutions)
         for requested in requested_ids
     ]
     canonical_ids = [str(item.get("loc_id")) for item in resolutions if item.get("ok") and item.get("loc_id")]

@@ -32,10 +32,10 @@ export async function sendStreamingRequest(payload, onProgress, path = '/chat/st
   const response = await fetch(url, {
     method: 'POST',
     headers: {
-      'Content-Type': 'application/json',
+      'Content-Type': 'application/msgpack',
       ...(token ? { Authorization: `Bearer ${token}` } : {})
     },
-    body: JSON.stringify(payload)
+    body: window.MessagePack.encode(payload)
   });
 
   if (!response.ok) {

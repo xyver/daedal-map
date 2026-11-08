@@ -52,7 +52,6 @@ from mapmover.routes.chat_shared import (
     _confirmed_order_rate_limit,
     _maybe_attach_memory_relief,
     _set_chat_analytics,
-    decode_json_or_msgpack_body,
     decode_request_body,
 )
 from mapmover.runtime.sse import SSE_HEADERS, encode_sse, progress_payload, stage_payload
@@ -105,12 +104,10 @@ async def chat_endpoint(req: Request):
             load_source_reference_func=load_source_reference,
             build_chat_response_func=build_chat_response,
         )
-        request_context = prepared_request["request_context"]
         query = prepared_request["query"]
         chat_history = prepared_request["chat_history"]
         hints = prepared_request["hints"]
         shortcut_payload = prepared_request["shortcut_payload"]
-        tutorial_mode = request_context["tutorial_mode"]
 
         if not query:
             return msgpack_error("No query provided", 400)
@@ -295,7 +292,7 @@ async def chat_stream_endpoint(req: Request):
     import time
 
     t_start = time.time()
-    body = await decode_json_or_msgpack_body(req)
+    body = await decode_request_body(req)
     t_parse = time.time()
     logger.debug(f"[TIMING] Body parse: {(t_parse - t_start) * 1000:.0f}ms")
 
@@ -351,7 +348,6 @@ async def chat_stream_endpoint(req: Request):
                 load_source_reference_func=load_source_reference,
                 build_chat_response_func=build_chat_response,
             )
-            request_context = prepared_request["request_context"]
             query = prepared_request["query"]
             chat_history = prepared_request["chat_history"]
             hints = prepared_request["hints"]

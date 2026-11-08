@@ -67,34 +67,6 @@ def ensure_empty_catalog(data_root: Path) -> bool:
     return True
 
 
-def _legacy_package(extract_root: Path, version: dict) -> dict:
-    """Translate a verified older ZIP into source mappings; never admit its catalog."""
-    legacy = _json(extract_root / "data" / "catalog.json")
-    pack_id = str(version.get("pack_id") or "")
-    sources = [source for source in legacy.get("sources") or [] if isinstance(source, dict)]
-    if not sources or any(source.get("pack_id") != pack_id for source in sources):
-        raise ValueError("Legacy pack catalog identity differs from published download")
-    files = []
-    source_ids = []
-    for source in sources:
-        source_id = str(source.get("source_id") or "")
-        source_root = _relative(source.get("path"))
-        archive_root = extract_root / "data" / "sources" / source_id
-        if (not TOKEN.fullmatch(source_id) or source_root.parts[0] not in {"global", "countries"}
-                or not (archive_root / "metadata.json").is_file()):
-            raise ValueError("Legacy pack has invalid source mapping")
-        source_ids.append(source_id)
-        for member in archive_root.rglob("*"):
-            if member.is_file():
-                relative = member.relative_to(archive_root)
-                files.append({"source_id": source_id,
-                              "source_path": (source_root / relative).as_posix(),
-                              "archive_path": member.relative_to(extract_root).as_posix()})
-    return {"pack_id": pack_id, "pack_version": version.get("version"),
-            "pack_name": pack_id.replace("_", " ").title(),
-            "source_ids": source_ids, "files": files}
-
-
 def _extract_verified(archive_path: Path, extract_root: Path, version: dict) -> dict:
     with zipfile.ZipFile(archive_path) as archive:
         names: set[str] = set()
@@ -126,8 +98,6 @@ def _extract_verified(archive_path: Path, extract_root: Path, version: dict) -> 
     package_path = extract_root / "data" / "manifest.json"
     if package_path.is_file():
         return _json(package_path)
-    if version.get("legacy_catalog_archive") and (extract_root / "data" / "catalog.json").is_file():
-        return _legacy_package(extract_root, version)
     raise ValueError("Pack ZIP has no supported source manifest")
 
 
@@ -157,7 +127,7 @@ def install_verified_data_zip(archive_path: Path, storage_root: Path, *, pack_id
     manifest = {"pack_id": pack_id, "version": version,
                 "artifact": {"sha256": expected_sha, "size_bytes": expected_size,
                              "download_url": archive_path.as_uri()},
-                "files": members, "legacy_catalog_archive": True}
+                "files": members}
     pointer = {"pack_id": pack_id, "current_version": version,
                "version_manifest_url": "local-verified-version"}
     return install_data_pack("local-verified-current", storage_root,

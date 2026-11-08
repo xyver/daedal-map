@@ -18,7 +18,6 @@ from mapmover.duckdb_helpers import (
     hurricane_track_join_columns,
     is_cloud_mode,
     make_preload_cache_key,
-    resolve_flood_events_path,
 )
 from mapmover.queries.events import select_filtered_event_rows
 from mapmover.routes.disasters.earthquakes import EARTHQUAKE_MAP_COLUMNS as earthquake_columns
@@ -98,7 +97,7 @@ def prewarm_disaster_sources(global_dir: Path) -> None:
             failures.append("tsunamis")
 
     # --- floods (default preset is severity 2+, data currently ends in 2019) --
-    fl_path = resolve_flood_events_path(global_dir)
+    fl_path = global_dir / "disasters/floods/events.parquet"
     flood_preload_end_year = min(preload_end_year, 2019)
     if preload_start_year <= flood_preload_end_year:
         preload_ck = make_preload_cache_key("floods", min_severity=2, include_geometry=True)

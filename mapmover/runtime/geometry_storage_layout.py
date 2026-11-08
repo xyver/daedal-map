@@ -145,33 +145,12 @@ def global_admin0_display_relative() -> str:
     return "geometry/global/display/admin_0.parquet"
 
 
-def _global_admin0_path(
-    geometry_root: Path, relative: str, legacy_local: str, *, cloud_mode: bool,
-) -> Path:
-    """Resolve a clean Published path with an explicit local-authoring fallback."""
-    clean = geometry_root.joinpath(*PurePosixPath(relative).parts[1:])
-    if cloud_mode or clean.is_file():
-        return clean
-    legacy = geometry_root.joinpath(*PurePosixPath(legacy_local).parts[1:])
-    return legacy if legacy.is_file() else clean
+def global_admin0_exact_path_from_geometry_root(geometry_root: Path) -> Path:
+    return geometry_root / "global/exact/admin_0.parquet"
 
 
-def global_admin0_exact_path_from_geometry_root(
-    geometry_root: Path, *, cloud_mode: bool,
-) -> Path:
-    return _global_admin0_path(
-        geometry_root, global_admin0_exact_relative(), "geometry/admin0/full.parquet",
-        cloud_mode=cloud_mode,
-    )
-
-
-def global_admin0_display_path_from_geometry_root(
-    geometry_root: Path, *, cloud_mode: bool,
-) -> Path:
-    return _global_admin0_path(
-        geometry_root, global_admin0_display_relative(), "geometry/admin0/display.parquet",
-        cloud_mode=cloud_mode,
-    )
+def global_admin0_display_path_from_geometry_root(geometry_root: Path) -> Path:
+    return geometry_root / "global/display/admin_0.parquet"
 
 
 def global_admin0_point_path(data_root: Path, record: Any, *, cloud_mode: bool) -> Path | None:

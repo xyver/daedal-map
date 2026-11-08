@@ -98,8 +98,8 @@ async function restoreCatalogSurfacePreference() {
   try {
     const response = await fetch('/api/local/catalog-surface', {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ use_wip: useWip, lane })
+      headers: { 'Content-Type': 'application/msgpack' },
+      body: window.MessagePack.encode({ use_wip: useWip, lane })
     });
     if (!response.ok) throw new Error(`HTTP ${response.status}`);
   } catch (error) {
@@ -114,8 +114,8 @@ async function applyCatalogSurface(catalogSurface, lane = currentCatalogLane()) 
   }
   const response = await fetch('/api/local/catalog-surface', {
     method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ use_wip: useWip, lane })
+    headers: { 'Content-Type': 'application/msgpack' },
+    body: window.MessagePack.encode({ use_wip: useWip, lane })
   });
   if (!response.ok) throw new Error(`HTTP ${response.status}`);
   window.localStorage.setItem(localWipPreferenceKey(lane), useWip ? '1' : '0');

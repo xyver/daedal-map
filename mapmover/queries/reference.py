@@ -334,22 +334,6 @@ def public_aliases_by_external_ids(
         )
 
 
-def public_aliases_by_legacy_keys(
-    index_path: Path, keys: list[tuple[str, str]],
-) -> list[dict[str, Any]]:
-    """Discovery-index rows for (external_id, lower-case reference_system) pairs."""
-    if not keys:
-        return []
-    predicates = " OR ".join("(external_id = ? AND lower(reference_system) = ?)" for _ in keys)
-    with lease_query_connection() as connection:
-        return _fetch_dicts(
-            connection,
-            f"""SELECT {', '.join(DISCOVERY_ALIAS_COLUMNS)}
-                FROM read_parquet(?) WHERE {predicates}""",
-            [path_to_uri(index_path), *(item for key in keys for item in key)],
-        )
-
-
 def discovery_aliases(
     index_path: Path,
     external_ids: list[str],

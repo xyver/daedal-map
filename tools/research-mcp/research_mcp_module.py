@@ -872,21 +872,10 @@ def ask_research_sources(
     pack_ids: list[str] | str | None = None,
     source_ids: list[str] | str | None = None,
     question: str | None = None,
-    execute: bool = False,
-    force_large_display: bool = False,
 ) -> dict[str, Any]:
     prepared = _prepare_source_bound_request(pack_ids=pack_ids, source_ids=source_ids, question=question)
     if prepared.get("outcome") == OUTCOME_ERROR:
         return prepared
-    if execute:
-        prepared["execute_requested"] = True
-        prepared["execute_deprecated"] = True
-        prepared["message"] = (
-            "The source-list corpus is prepared. The execute option is retained "
-            "temporarily for client compatibility but does not hydrate an app "
-            "Research session. Use query_research_source_data with this exact "
-            "source_ids boundary, then reason in the calling client model."
-        )
     return prepared
 
 
@@ -959,15 +948,11 @@ async def ask_research_sources_async(
     pack_ids: list[str] | str | None = None,
     source_ids: list[str] | str | None = None,
     question: str | None = None,
-    execute: bool = False,
-    force_large_display: bool = False,
 ) -> dict[str, Any]:
     return ask_research_sources(
         pack_ids=pack_ids,
         source_ids=source_ids,
         question=question,
-        execute=execute,
-        force_large_display=force_large_display,
     )
 
 

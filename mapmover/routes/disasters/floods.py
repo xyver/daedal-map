@@ -8,7 +8,6 @@ from mapmover.duckdb_helpers import (
     make_cache_key,
     make_preload_cache_key,
     parquet_available,
-    resolve_flood_events_path,
 )
 from mapmover.queries.events import (
     select_event_row_by_id,
@@ -70,7 +69,7 @@ async def get_floods_geojson(
         min_year = get_default_min_year("floods", fallback=1985)
 
     try:
-        events_path = resolve_flood_events_path(GLOBAL_DIR)
+        events_path = GLOBAL_DIR / "disasters/floods/events.parquet"
         if not parquet_available(events_path):
             return msgpack_error("Flood data not available", 404)
 
@@ -226,7 +225,7 @@ async def get_flood_geometry(event_id: str):
             with open(geom_file, "r") as f:
                 return msgpack_response(json_lib.load(f))
 
-        events_path = resolve_flood_events_path(GLOBAL_DIR)
+        events_path = GLOBAL_DIR / "disasters/floods/events.parquet"
         if not parquet_available(events_path):
             return msgpack_error("Flood data not available", 404)
 

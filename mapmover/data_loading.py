@@ -47,7 +47,7 @@ from .pack_state import build_active_catalog
 from contracts.pack_registry import pack_profile, pack_routing_hints
 from .paths import CATALOG_PATH, DATA_ROOT, WIP_CATALOG_PATH
 from .request_risk_gate import block_gate, safe_gate
-from .runtime_config import force_remote_data_reads, get_data_plane_mode
+from .runtime_config import get_data_plane_mode
 
 logger = logging.getLogger("mapmover")
 
@@ -235,8 +235,6 @@ def _requested_product_surface() -> str | None:
 
 def _allow_local_source_fallback() -> bool:
     """Allow local source file fallback only for deliberate WIP/dev surfaces."""
-    if force_remote_data_reads():
-        return False
     return _requested_catalog_surface() == "wip"
 
 
@@ -315,7 +313,7 @@ def load_catalog(*, force_refresh: bool = False):
             if force_refresh:
                 raise RuntimeError("published catalog refresh failed") from e
             logger.warning(f"catalog.json S3 fetch failed: {e}")
-            local_catalog_path = None if force_remote_data_reads() else get_catalog_path()
+            local_catalog_path = get_catalog_path()
             if local_catalog_path and local_catalog_path.exists():
                 try:
                     with open(local_catalog_path, 'r', encoding='utf-8-sig') as f:
@@ -407,8 +405,6 @@ def load_api_guide(*, force_refresh: bool = False) -> dict:
 def load_api_pack_detail(
     pack_id: str, *, hydrate_source_metadata: bool = True, force_refresh: bool = False,
 ) -> dict | None:
-    global _api_pack_cache, _api_pack_cache_time, _api_pack_missing_time
-
     pack_id = str(pack_id or "").strip()
     if not pack_id:
         return None
@@ -650,7 +646,7 @@ def load_full_catalog(*, force_refresh: bool = False):
             if force_refresh:
                 raise RuntimeError("WIP catalog refresh failed") from e
             logger.warning(f"wip_catalog.json S3 fetch failed, falling back to local/runtime catalogs: {e}")
-            local_wip_path = None if force_remote_data_reads() else get_wip_catalog_path()
+            local_wip_path = get_wip_catalog_path()
             if local_wip_path and local_wip_path.exists():
                 try:
                     with open(local_wip_path, "r", encoding="utf-8-sig") as f:

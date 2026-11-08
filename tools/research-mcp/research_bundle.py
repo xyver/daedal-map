@@ -215,14 +215,6 @@ def _research_tool_definitions() -> list[dict[str, Any]]:
                         "description": "Concrete source ids when source-level control is needed.",
                     },
                     "question": {"type": "string"},
-                    "execute": {
-                        "type": "boolean",
-                        "description": "Deprecated compatibility option. The source-list corpus is prepared without app-session hydration.",
-                    },
-                    "force_large_display": {
-                        "type": "boolean",
-                        "description": "Reserved for future deterministic display/data tools. Ignored by this source-bound preparation step.",
-                    },
                 },
                 "required": ["question"],
                 "additionalProperties": False,

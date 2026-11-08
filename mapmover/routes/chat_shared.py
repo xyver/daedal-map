@@ -5,7 +5,6 @@ from __future__ import annotations
 import ctypes
 import gc
 import hashlib
-import json
 import os
 import time
 
@@ -340,14 +339,3 @@ def _set_chat_analytics(
 async def decode_request_body(request) -> dict:
     body_bytes = await request.body()
     return msgpack.unpackb(body_bytes, raw=False)
-
-
-async def decode_json_or_msgpack_body(request) -> dict:
-    body_bytes = await request.body()
-    content_type = str(request.headers.get("content-type") or "").lower()
-    if "application/msgpack" in content_type or "application/x-msgpack" in content_type:
-        return msgpack.unpackb(body_bytes, raw=False)
-    try:
-        return json.loads(body_bytes.decode("utf-8"))
-    except (UnicodeDecodeError, json.JSONDecodeError):
-        return msgpack.unpackb(body_bytes, raw=False)

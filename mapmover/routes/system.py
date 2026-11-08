@@ -2209,66 +2209,14 @@ async def set_local_catalog_surface(req: Request):
     if runtime_mode != "local":
         return msgpack_error("Local catalog switching is unavailable in hosted runtime.", 404)
     try:
-        body = msgpack.unpackb(await req.body(), raw=False)
+        body = await decode_request_body(req)
     except Exception:
-        try:
-            body = await req.json()
-        except Exception:
-            body = {}
+        return msgpack_error("Invalid MessagePack request body", 400)
     use_wip = bool((body or {}).get("use_wip"))
     lane = str((body or {}).get("lane") or "").strip().lower()
     if lane not in {"explore", "ops"}:
         return msgpack_error("A valid local catalog lane is required", 400)
     return msgpack_response({"catalog_surface": "wip" if use_wip else "published", "lane": lane})
-
-
-@router.post("/api/local/data-plane")
-async def set_local_data_plane(req: Request):
-    """Keep local desktop reads on installed files, including old callers."""
-    from mapmover.duckdb_helpers import cache_clear, reset_thread_connection_pool
-    from mapmover.foundation_helpers import clear_foundation_helper_cache
-    from mapmover.geometry_handlers import clear_cache as clear_geometry_cache
-    from mapmover.paths import RUNTIME_MODE
-    from mapmover.ops_feed_registry import clear_ops_feed_registry_cache
-    from mapmover.runtime.geometry_catalog import clear_geometry_catalog_cache
-    from mapmover.routes.mcp import clear_catalog_derived_mcp_caches
-    from mapmover.runtime_config import get_data_plane_mode, set_local_data_plane_mode
-
-    _context, error = _require_local_or_admin(req)
-    if error:
-        return error
-    if str(RUNTIME_MODE).strip().lower() != "local":
-        return msgpack_error("Local data-plane switching is unavailable in hosted runtime.", 404)
-    try:
-        body = msgpack.unpackb(await req.body(), raw=False)
-    except Exception:
-        try:
-            body = await req.json()
-        except Exception:
-            body = {}
-    if str((body or {}).get("mode") or "").strip().lower() != "local":
-        return msgpack_error("Explore Map reads installed local data only.", 400)
-    previous_mode = get_data_plane_mode()
-    try:
-        mode = set_local_data_plane_mode((body or {}).get("mode"))
-    except ValueError as exc:
-        return msgpack_error(str(exc), 400)
-
-    if mode == previous_mode:
-        return msgpack_response({"ok": True, "changed": False, "data_plane_mode": mode})
-
-    import mapmover.data_loading as _dl
-
-    _dl.clear_catalog_cache()
-    _dl.clear_api_discovery_cache()
-    clear_ops_feed_registry_cache()
-    clear_geometry_catalog_cache()
-    clear_catalog_derived_mcp_caches()
-    clear_foundation_helper_cache()
-    clear_geometry_cache()
-    cache_clear()
-    reset_thread_connection_pool()
-    return msgpack_response({"ok": True, "changed": True, "data_plane_mode": mode})
 
 
 @router.get("/api/local-wrapper/catalog/discovered")
@@ -2668,18 +2616,10 @@ def _settings_launcher_redirect(request: Request) -> HTMLResponse:
 
 
 def _settings_page_hero() -> str:
-    """Header block with the connection-status badge."""
+    """Settings page heading."""
     return """            <section class="page-hero">
-                <div class="page-hero-head">
-                    <div>
-                        <h1>DaedalMap Settings</h1>
-                    </div>
-                    <div id="pageConnectionStatus" class="page-connection-status">
-                        <span class="status-indicator status-warn-dot"></span>
-                        Checking connection...
-                    </div>
-                </div>
-                <p class="subtitle">The launcher gets you into the local runtime. After that, this browser settings surface should feel like the main control panel, with the same tabbed pattern as the hosted account page.</p>
+                <h1>DaedalMap Settings</h1>
+                <p class="subtitle">Local runtime links, provider setup, and paths.</p>
             </section>"""
 
 
@@ -2687,7 +2627,6 @@ def _settings_page_tab_nav() -> str:
     """Tab strip; panel ids below must match the data-tab values."""
     return """                <nav class="settings-tabs" id="settingsTabNav" role="tablist">
                     <button class="settings-tab is-active" data-tab="settings" role="tab" aria-selected="true">Settings</button>
-                    <button class="settings-tab" data-tab="library" role="tab" aria-selected="false">Library</button>
                     <button class="settings-tab" data-tab="llm" role="tab" aria-selected="false">LLM Setup</button>
                     <button class="settings-tab" data-tab="self-host" role="tab" aria-selected="false">Self Host</button>
                     <button class="settings-tab" data-tab="runtime" role="tab" aria-selected="false">Runtime</button>
@@ -2695,7 +2634,7 @@ def _settings_page_tab_nav() -> str:
 
 
 def _settings_panel_settings(hosted_account_url: str) -> str:
-    """Settings tab: app link, hosted account link, storage root form, runtime paths."""
+    """Settings tab: app link, hosted account link, and runtime paths."""
     from mapmover.paths import CONFIG_DIR, DATA_ROOT, LOGS_DIR, PACKS_ROOT, RUNTIME_CONFIG_PATH, SETTINGS_PATH, STATE_DIR
     return f"""                <div class="settings-panel" id="tabPanel-settings" role="tabpanel">
                     <div class="settings-grid">
@@ -2715,23 +2654,9 @@ def _settings_panel_settings(hosted_account_url: str) -> str:
                                 {f'<a href="{hosted_account_url}" class="btn-primary">Open Hosted Account</a>' if hosted_account_url else '<span>Hosted account not configured.</span>'}
                             </div>
                         </article>
-                        <article class="settings-panel-card">
-                            <p class="settings-eyebrow">Storage</p>
-                            <h2>Local storage root</h2>
-                            <p>Choose where local data, packs, cache, state, and logs should live. The launcher has the native folder picker; this page can save a manual path for the next launch.</p>
-                            <label class="account-label-block" for="storageRootInput">Storage root path</label>
-                            <input id="storageRootInput" class="account-input" type="text" placeholder="C:\\DaedalMapData">
-                            <div class="settings-actions">
-                                <button type="button" class="btn-secondary" id="reloadStorageConfigBtn">Reload</button>
-                                <button type="button" class="btn-primary" id="saveStorageConfigBtn">Save For Next Launch</button>
-                            </div>
-                            <p id="storageConfigStatus" class="account-note">Loading storage settings...</p>
-                        </article>
                         <article class="settings-panel-card span-2">
                             <p class="settings-eyebrow">Current State</p>
                             <h2>Local runtime paths</h2>
-                            <div class="settings-row"><span class="settings-label">Storage root</span><span class="settings-value"><code id="storageRootCurrentValue">{DATA_ROOT.parent}</code></span></div>
-                            <div class="settings-row"><span class="settings-label">Next-launch root</span><span class="settings-value"><code id="storageRootNextValue">{DATA_ROOT.parent}</code></span></div>
                             <div class="settings-row"><span class="settings-label">DATA_ROOT</span><span class="settings-value"><code>{DATA_ROOT}</code></span></div>
                             <div class="settings-row"><span class="settings-label">PACKS_ROOT</span><span class="settings-value"><code>{PACKS_ROOT}</code></span></div>
                             <div class="settings-row"><span class="settings-label">CONFIG_DIR</span><span class="settings-value"><code>{CONFIG_DIR}</code></span></div>
@@ -2740,37 +2665,6 @@ def _settings_panel_settings(hosted_account_url: str) -> str:
                             <div class="settings-row"><span class="settings-label">SETTINGS_PATH</span><span class="settings-value"><code>{SETTINGS_PATH}</code></span></div>
                             <div class="settings-row"><span class="settings-label">RUNTIME_CONFIG_PATH</span><span class="settings-value"><code>{RUNTIME_CONFIG_PATH}</code></span></div>
                         </article>
-                    </div>
-                </div>"""
-
-
-def _settings_panel_library(hosted_packs_url: str) -> str:
-    """Library tab: pack store containers filled by settings.js."""
-    from mapmover.paths import PACKS_ROOT
-    return f"""                <div class="settings-panel hidden" id="tabPanel-library" role="tabpanel">
-                    <div class="settings-panel-card">
-                        <div class="section">
-                            <h2>Pack Store</h2>
-                            <p class="description">Download curated DaedalMap packs from the public catalog, then manage what is installed locally for this runtime.</p>
-                        </div>
-                        <div class="section">
-                            <h2>Available Catalog</h2>
-                            <p class="description">Packs available from the shared catalog. Installed packs are stored under <code>{PACKS_ROOT}</code>. Each card should tell you the download size before you install it.</p>
-                            <div id="libraryAvailablePacks" class="pack-grid">
-                                <div class="empty-state">Loading downloadable pack catalog...</div>
-                            </div>
-                        </div>
-                        <div class="section">
-                            <h2>Installed Local Packs</h2>
-                            <p class="description">Managed packs currently present in your local runtime. Cyan means active in the local app.</p>
-                            <div id="libraryLocalPacks" class="pack-grid">
-                                <div class="loading">Loading local packs...</div>
-                            </div>
-                        </div>
-                        <div class="settings-actions">
-                            <button type="button" class="btn-secondary" id="refreshLibraryStoreBtn">Refresh Store</button>
-                            {f'<a href="{hosted_packs_url}" class="btn-secondary">Open Hosted Pack Library</a>' if hosted_packs_url else ''}
-                        </div>
                     </div>
                 </div>"""
 
@@ -2855,7 +2749,6 @@ def _render_settings_page() -> str:
     )
     hosted_account_url = f"{SITE_URL}/account" if SITE_URL and not _is_localish_url(SITE_URL) else ""
     hosted_self_host_url = f"{hosted_account_url}?tab=self-host" if hosted_account_url else ""
-    hosted_packs_url = f"{SITE_URL}/packs" if SITE_URL and not _is_localish_url(SITE_URL) else ""
     css = (_SETTINGS_TEMPLATE_DIR / "settings.css").read_text(encoding="utf-8")
     js = (_SETTINGS_TEMPLATE_DIR / "settings.js").read_text(encoding="utf-8")
 
@@ -2878,8 +2771,6 @@ def _render_settings_page() -> str:
 
 {_settings_panel_settings(hosted_account_url)}
 
-{_settings_panel_library(hosted_packs_url)}
-
 {_settings_panel_llm(hosted_account_url, llm_ready, llm_status, llm_note)}
 
 {_settings_panel_self_host(hosted_self_host_url)}
@@ -2899,7 +2790,7 @@ def _render_settings_page() -> str:
 @router.get("/settings", response_class=HTMLResponse)
 async def serve_settings_page(request: Request):
     """Serve the local browser settings hub for launcher-driven runtime use."""
-    runtime_mode = str(get_runtime_config().get("mode", "") or os.getenv("RUNTIME_MODE", "")).strip().lower()
+    runtime_mode = str(get_runtime_config().get("runtime_mode", "")).strip().lower()
     if runtime_mode and runtime_mode != "local":
         return HTMLResponse("<h1>Not Found</h1>", status_code=404)
 

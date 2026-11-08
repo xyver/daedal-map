@@ -11,7 +11,6 @@ from ..foundation_helpers import load_country_crosswalk
 from .geometry_catalog import load_geometry_catalog
 from ..paths import COUNTRY_GEOMETRY_DIR, GEOMETRY_DIR
 from .read_posture import prefer_local_geometry_reads
-from ..runtime_config import force_remote_data_reads
 from .published_artifacts import read_artifact_json
 
 
@@ -19,7 +18,7 @@ def parquet_accessible(path: Path | None) -> bool:
     """Return True when a parquet path exists locally or is cloud-readable."""
     if path is None:
         return False
-    if path.exists() and not force_remote_data_reads():
+    if path.exists():
         return True
     if prefer_local_geometry_reads():
         return False
@@ -35,7 +34,7 @@ def parquet_accessible(path: Path | None) -> bool:
 def _read_active_json(relative_path: str) -> dict[str, Any] | None:
     """Read one active-lane JSON control, preferring a coherent local tree."""
     local_path = GEOMETRY_DIR.parent / relative_path
-    if local_path.exists() and not force_remote_data_reads():
+    if local_path.exists():
         try:
             payload = json.loads(local_path.read_text(encoding="utf-8"))
             return payload if isinstance(payload, dict) else None

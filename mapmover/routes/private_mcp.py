@@ -44,8 +44,6 @@ PRIVATE_MCP_PROXY_TIMEOUT = (
     PRIVATE_MCP_PROXY_CONNECT_TIMEOUT_SECONDS,
     PRIVATE_MCP_PROXY_READ_TIMEOUT_SECONDS,
 )
-# Backward-compatible alias (read timeout) for any importer expecting the scalar.
-PRIVATE_MCP_PROXY_TIMEOUT_SECONDS = PRIVATE_MCP_PROXY_READ_TIMEOUT_SECONDS
 PROXY_RESPONSE_HEADERS = (
     "Cache-Control",
     "Content-Type",
