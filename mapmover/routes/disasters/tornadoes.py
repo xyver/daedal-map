@@ -248,6 +248,30 @@ async def get_tornado_detail(event_id: str):
         return msgpack_error(str(e), 500)
 
 
+def load_tornado_sequence_rows(event_id: str):
+    """Read one storm-system sequence for map and MCP projections."""
+    import pandas as pd
+
+    events_path = GLOBAL_DIR / "disasters/tornadoes/events.parquet"
+    seed = select_rows_by_exact_value(events_path, "event_id", str(event_id), columns=TORNADO_EVENT_COLUMNS)
+    if seed.empty:
+        return None
+    seed_row = seed.iloc[0]
+    sequence_id = seed_row.get("sequence_id")
+    if pd.isna(sequence_id) or sequence_id is None:
+        sequence_df = seed.copy()
+    else:
+        sequence_df = select_rows_by_exact_value(events_path, "sequence_id", sequence_id, columns=TORNADO_EVENT_COLUMNS, order_by="sequence_position")
+    if "sequence_position" in sequence_df.columns and sequence_df["sequence_position"].notna().any():
+        sequence_df = sequence_df.sort_values("sequence_position")
+    elif "timestamp" in sequence_df.columns:
+        sequence_df = sequence_df.sort_values("timestamp")
+    if "year" not in sequence_df.columns and "timestamp" in sequence_df.columns:
+        sequence_df["timestamp"] = pd.to_datetime(sequence_df["timestamp"], errors="coerce")
+        sequence_df["year"] = sequence_df["timestamp"].dt.year
+    return seed_row, sequence_id, sequence_df
+
+
 @router.get("/api/tornadoes/{event_id}/sequence")
 async def get_tornado_sequence(event_id: str):
     """Get a sequence of linked tornadoes (same storm system)."""
@@ -258,25 +282,10 @@ async def get_tornado_sequence(event_id: str):
         if not parquet_available(events_path):
             return msgpack_error("Tornado data not available", 404)
 
-        seed = select_rows_by_exact_value(events_path, "event_id", str(event_id), columns=TORNADO_EVENT_COLUMNS)
-        if len(seed) == 0:
+        loaded = load_tornado_sequence_rows(event_id)
+        if loaded is None:
             return msgpack_error("Tornado not found", 404)
-
-        seed_row = seed.iloc[0]
-        sequence_id = seed_row.get("sequence_id")
-        if pd.isna(sequence_id) or sequence_id is None:
-            sequence_df = seed.copy()
-        else:
-            sequence_df = select_rows_by_exact_value(events_path, "sequence_id", sequence_id, columns=TORNADO_EVENT_COLUMNS, order_by="sequence_position")
-
-        if "sequence_position" in sequence_df.columns and sequence_df["sequence_position"].notna().any():
-            sequence_df = sequence_df.sort_values("sequence_position")
-        elif "timestamp" in sequence_df.columns:
-            sequence_df = sequence_df.sort_values("timestamp")
-
-        if "year" not in sequence_df.columns and "timestamp" in sequence_df.columns:
-            sequence_df["timestamp"] = pd.to_datetime(sequence_df["timestamp"], errors="coerce")
-            sequence_df["year"] = sequence_df["timestamp"].dt.year
+        seed_row, sequence_id, sequence_df = loaded
 
         features = []
         for pos, (_, row) in enumerate(sequence_df.iterrows(), 1):

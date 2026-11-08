@@ -24,14 +24,15 @@ from mapmover.execution.event_loading import resolve_event_parquet_path_for_sour
 
 from .helpers import DISPLAY_LIFECYCLE_FIELDS
 from mapmover.msgpack_transport import msgpack_error, msgpack_response
-from .earthquakes import EARTHQUAKE_EVENT_COLUMNS, get_earthquake_property_builders
+from .earthquakes import EARTHQUAKE_EVENT_COLUMNS, get_earthquake_property_builders, load_earthquake_aftershock_rows
 from .floods import FLOOD_EVENT_COLUMNS
 from .hurricanes import HURRICANE_MAP_STORM_COLUMNS
+from mapmover.queries.disaster_frames import load_hurricane_positions
 from .landslides import LANDSLIDE_EVENT_COLUMNS, get_landslide_property_builders
-from .tornadoes import TORNADO_EVENT_COLUMNS
-from .tsunamis import TSUNAMI_EVENT_COLUMNS, get_tsunami_property_builders
+from .tornadoes import TORNADO_EVENT_COLUMNS, load_tornado_sequence_rows
+from .tsunamis import TSUNAMI_EVENT_COLUMNS, get_tsunami_property_builders, load_tsunami_runup_rows, tsunami_runups_available
 from .volcanoes import VOLCANO_EVENT_COLUMNS, get_eruption_property_builders
-from .wildfires import WILDFIRE_EVENT_COLUMNS
+from .wildfires import WILDFIRE_EVENT_COLUMNS, load_wildfire_progression_matches
 
 
 router = APIRouter()
@@ -805,60 +806,68 @@ def _event_observations(candidate: dict, row: dict, *, limit: int) -> dict:
     pack_id = str(candidate.get("pack_id") or "").strip().lower()
     event_id = str(row.get("event_id") or "").strip()
     effective_limit = max(1, min(int(limit or 100), EVENT_DETAIL_LIMIT))
-    path: Path | None = None
-    filters: dict = {"event_id": event_id}
-    columns: list[str] = []
-    kind = "none"
-    order_by: str | None = None
-
     if pack_id == "hurricanes":
-        path = GLOBAL_DIR / "disasters/hurricanes/positions.parquet"
-        columns = ["event_id", "frame_id", "storm_id", "observed_at", "timestamp", "latitude", "longitude", "wind_kt", "pressure_mb", "category", "status"]
-        kind, order_by = "track_positions", "timestamp"
+        storm_id = str(row.get("storm_id") or event_id)
+        rows = load_hurricane_positions(storm_id, limit=effective_limit + 1)
+        truncated = len(rows) > effective_limit
+        rows = rows[:effective_limit]
+        return {"kind": "track_positions", "rows": rows, "count": len(rows),
+                "truncated": truncated, "available": True}
     elif pack_id == "tsunamis":
-        path = GLOBAL_DIR / "disasters/tsunamis/runups.parquet"
-        columns = ["event_id", "runup_id", "timestamp", "latitude", "longitude", "location", "water_height_m", "horizontal_inundation_m", "dist_from_source_km", "arrival_travel_time_min", "deaths", "loc_id"]
-        kind, order_by = "runups", "timestamp"
+        frame = load_tsunami_runup_rows(event_id, limit=effective_limit + 1)
+        truncated = len(frame) > effective_limit
+        rows = [
+            {str(key): json_safe(value) for key, value in item.items()
+             if json_safe(value) is not None}
+            for item in frame.head(effective_limit).to_dict(orient="records")
+        ]
+        return {"kind": "runups", "rows": rows, "count": len(rows),
+                "truncated": truncated, "available": tsunami_runups_available()}
     elif pack_id == "earthquakes":
-        path, _ = _resolve_exact_event_parquet_for_candidate(candidate)
-        anchor_id = str(row.get("mainshock_id") or event_id).strip()
-        filters = {"mainshock_id": anchor_id}
-        columns = ["event_id", "mainshock_id", "sequence_id", "is_mainshock", "timestamp", "latitude", "longitude", "magnitude", "depth_km", "place", "loc_id"]
-        kind, order_by = "aftershocks", "timestamp"
+        loaded = load_earthquake_aftershock_rows(event_id, limit=effective_limit + 1)
+        if loaded is None:
+            return {"kind": "aftershocks", "rows": [], "count": 0,
+                    "truncated": False, "available": False}
+        _, frame = loaded
+        truncated = len(frame) > effective_limit
+        rows = [
+            {str(key): json_safe(value) for key, value in item.items()
+             if json_safe(value) is not None}
+            for item in frame.head(effective_limit).to_dict(orient="records")
+        ]
+        return {"kind": "aftershocks", "rows": rows, "count": len(rows),
+                "truncated": truncated, "available": True}
     elif pack_id == "wildfires":
         year = row.get("year")
-        if year is None:
-            match = re.search(r"(?:^|-)((?:19|20)\d{2})(?:-|$)", event_id)
-            year = int(match.group(1)) if match else None
-        if year is not None:
-            path = GLOBAL_DIR / f"disasters/wildfires/fire_progression_{int(year)}.parquet"
-            columns = ["event_id", "frame_id", "frame_part_id", "date", "day_num", "area_km2", "loc_id", "source"]
-            kind, order_by = "progression_frames", "date"
-    elif pack_id == "tornadoes" and row.get("sequence_id"):
-        path, _ = _resolve_exact_event_parquet_for_candidate(candidate)
-        filters = {"sequence_id": row["sequence_id"]}
-        columns = ["event_id", "sequence_id", "sequence_position", "sequence_count", "timestamp", "latitude", "longitude", "end_latitude", "end_longitude", "magnitude", "loc_id"]
-        kind, order_by = "event_sequence", "timestamp"
+        matches = load_wildfire_progression_matches(event_id, resolved_year=int(year) if year is not None else None, include_perimeter=False, limit=effective_limit + 1)
+        if not matches:
+            return {"kind": "progression_frames", "rows": [], "count": 0,
+                    "truncated": False, "available": False}
+        _, frame = matches[0]
+        truncated = len(frame) > effective_limit
+        rows = [
+            {str(key): json_safe(value) for key, value in item.items()
+             if json_safe(value) is not None}
+            for item in frame.head(effective_limit).to_dict(orient="records")
+        ]
+        return {"kind": "progression_frames", "rows": rows, "count": len(rows),
+                "truncated": truncated, "available": True}
+    elif pack_id == "tornadoes":
+        loaded = load_tornado_sequence_rows(event_id)
+        if loaded is None:
+            return {"kind": "event_sequence", "rows": [], "count": 0,
+                    "truncated": False, "available": False}
+        _, _, frame = loaded
+        truncated = len(frame) > effective_limit
+        rows = [
+            {str(key): json_safe(value) for key, value in item.items()
+             if json_safe(value) is not None}
+            for item in frame.head(effective_limit).to_dict(orient="records")
+        ]
+        return {"kind": "event_sequence", "rows": rows, "count": len(rows),
+                "truncated": truncated, "available": True}
 
-    if path is None or not parquet_available(path):
-        return {"kind": kind, "rows": [], "count": 0, "truncated": False, "available": False}
-    rows = select_rows(
-        path,
-        columns=columns,
-        exact_filters=filters,
-        order_by=order_by,
-        limit=effective_limit + 1,
-    )
-    truncated = len(rows) > effective_limit
-    shaped = [
-        {
-            str(key): json_safe(value)
-            for key, value in item.items()
-            if json_safe(value) is not None
-        }
-        for item in rows.head(effective_limit).to_dict(orient="records")
-    ]
-    return {"kind": kind, "rows": shaped, "count": len(shaped), "truncated": truncated, "available": True}
+    return {"kind": "none", "rows": [], "count": 0, "truncated": False, "available": False}
 
 
 def _parse_event_geometry(value):
@@ -900,13 +909,8 @@ def _event_geometry(candidate: dict, row: dict, *, mode: str, limit: int) -> dic
     if pack_id == "wildfires" and mode == "timeline":
         if progression_path is not None and parquet_available(progression_path):
             effective_limit = max(1, min(int(limit or 100), EVENT_DETAIL_LIMIT))
-            frames = select_rows(
-                progression_path,
-                columns=["event_id", "frame_id", "frame_part_id", "date", "day_num", "area_km2", "perimeter"],
-                exact_filters={"event_id": event_id},
-                order_by="date",
-                limit=effective_limit + 1,
-            )
+            matches = load_wildfire_progression_matches(event_id, resolved_year=int(year) if year is not None else None, limit=effective_limit + 1)
+            frames = matches[0][1] if matches else pd.DataFrame()
             features = []
             for item in frames.head(effective_limit).to_dict(orient="records"):
                 geometry = _parse_event_geometry(item.pop("perimeter", None))

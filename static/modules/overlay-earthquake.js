@@ -1,4 +1,5 @@
 import EventAnimator, { AnimationMode } from './event-animator.js';
+import { loadFocusedEvent } from './overlay-data-loader.js';
 import { beginFocusedAnimationSession, selectEarthquakeSequenceFeatures } from './overlay-disaster-common.js';
 import { ModelRegistry } from './models/model-registry.js';
 import { OverlaySelector } from './overlay-selector.js';
@@ -22,7 +23,7 @@ export async function handleSequenceChange(controller, sequenceId, eventId, deps
     let endpoint;
     if (eventId) endpoint = `/api/earthquakes/aftershocks/${encodeURIComponent(eventId)}`;
     else endpoint = `/api/earthquakes/sequence/${encodeURIComponent(sequenceId)}`;
-    const data = await fetchMsgpack(endpoint);
+    const data = await loadFocusedEvent(endpoint, { fetcher: fetchMsgpack });
     seqEvents = data.features || [];
   } catch (error) {
     console.error('OverlayController: Error fetching sequence data:', error);

@@ -1,6 +1,6 @@
 import { CONFIG } from './config.js';
-import { DetailedEventCache } from './cache.js';
-import { MultiTrackAnimator, TrackAnimator } from './track-animator.js';
+import { loadFocusedEvent } from './overlay-data-loader.js';
+import { TrackAnimator } from './track-animator.js';
 import { addGenericExitButton } from './overlay-disaster-common.js';
 import { TimeSlider } from './time-slider.js';
 import { ModelRegistry } from './models/model-registry.js';
@@ -27,14 +27,6 @@ function buildStormTrackGeojson(stormId, stormName, positions, data = {}) {
       }
     }))
   };
-}
-
-async function fetchCachedStormTrack(stormId, fetcher, url) {
-  const cached = DetailedEventCache.get(stormId);
-  if (cached) return cached.data;
-  const data = await fetcher(url);
-  DetailedEventCache.set(stormId, data, 'hurricane');
-  return data;
 }
 
 function normalizeStormPositions(data) {
@@ -69,7 +61,7 @@ export async function handleHurricaneDrillDown(controller, stormId, stormName, d
   const trackUrl = overlayEndpoints.hurricanes.trackEndpoint.replace('{storm_id}', stormId);
   let data;
   try {
-    data = await fetchCachedStormTrack(stormId, fetcher, trackUrl);
+    data = await loadFocusedEvent(trackUrl, { cacheKey: stormId, eventType: 'hurricane', fetcher });
   } catch (err) {
     console.error('OverlayController: Error fetching hurricane track:', err);
     return;
@@ -79,10 +71,6 @@ export async function handleHurricaneDrillDown(controller, stormId, stormName, d
   hideHurricaneOverlay();
   TrackAnimator.start(stormId, positions, { stormName, onExit: () => { restoreHurricaneOverlay(controller, { dataCache }, returnViewState); } });
   addGenericExitButton('track-exit-btn', 'Exit Track View', '#9c27b0', () => exitTrackDrillDown(controller, { dataCache, returnViewState }));
-}
-
-export function stopHurricaneRollingAnimation() {
-  MultiTrackAnimator.stopAll();
 }
 
 export function exitTrackDrillDown(controller, deps) {
@@ -99,7 +87,7 @@ export function exitTrackDrillDown(controller, deps) {
 export async function drillDownHurricane(stormId, stormName, deps) {
   const { fetcher, hideHurricaneOverlay, onAddAnimateTrackButton, onSetupTrackPositionClickHandler } = deps;
   hideHurricaneOverlay();
-  const data = await fetchCachedStormTrack(stormId, fetcher, `/api/storms/${encodeURIComponent(stormId)}/track`);
+  const data = await loadFocusedEvent(`/api/storms/${encodeURIComponent(stormId)}/track`, { cacheKey: stormId, eventType: 'hurricane', fetcher });
   const positions = normalizeStormPositions(data);
   if (!positions.length) return console.warn(`OverlayController: No positions found for storm ${stormId}`);
   const trackGeojson = buildStormTrackGeojson(stormId, stormName, positions, data);

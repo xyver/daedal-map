@@ -9,7 +9,7 @@
  * 4. When TimeSlider changes -> filter cached data and update display
  */
 
-import { TrackAnimator, MultiTrackAnimator } from './track-animator.js';
+import { TrackAnimator } from './track-animator.js';
 import EventAnimator, { AnimationMode } from './event-animator.js';
 import {
   OverlaySelector,
@@ -63,7 +63,6 @@ import {
   hideHurricaneOverlay,
   restoreHurricaneOverlay,
   setupTrackPositionClickHandler as bindTrackPositionClickHandler,
-  stopHurricaneRollingAnimation as stopRollingHurricanes,
   startTrackAnimation as startHurricaneTrackAnimation
 } from './overlay-hurricane.js';
 import {
@@ -2866,14 +2865,6 @@ export const OverlayController = {
   },
 
   /**
-   * Cleanup any stray MultiTrackAnimator animations when overlay is disabled.
-   * Note: Rolling mode is deprecated - progressive tracks now handled by filterByLifecycle.
-   */
-  stopHurricaneRollingAnimation() {
-    stopRollingHurricanes();
-  },
-
-  /**
    * Handle aftershock sequence selection/deselection.
    * Fetches full sequence data from API (not filtered by magnitude).
    * Uses unified EventAnimator with EARTHQUAKE mode.
@@ -4385,11 +4376,6 @@ export const OverlayController = {
     const skipRestore = true;
 
     switch (overlayId) {
-      case 'hurricanes':
-      case 'hurricanes_live':
-        this.stopHurricaneRollingAnimation();
-        break;
-
       case 'wildfires':
         // Exit any active wildfire animations (skip restore - overlay is being disabled)
         if (this._wildfireImpactState) this._exitWildfireImpact(skipRestore);

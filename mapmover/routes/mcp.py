@@ -5166,7 +5166,7 @@ async def _execute_get_event_tool(
         )
     try:
         include = [str(value).strip().lower() for value in (payload.get("include") or [])]
-        requested_limit = int(payload.get("limit") or 100)
+        explicit_limit = payload.get("limit")
         base_limit = _tool_batch_item_limit("get_event", default=500)
         geometry_policy = tool_sub_limit("get_event", "geometry")
         geometry_limit_env = str(geometry_policy.get("limit_env") or "").strip()
@@ -5175,6 +5175,8 @@ async def _execute_get_event_tool(
             or int(geometry_policy.get("free_item_limit") or base_limit)
         )
         effective_limit = min(base_limit, geometry_limit) if "geometry" in include else base_limit
+        default_limit = effective_limit if pack_id_hint == "hurricanes" and set(include) & {"observations", "geometry"} else 100
+        requested_limit = int(explicit_limit) if explicit_limit is not None else default_limit
         if requested_limit < 1 or requested_limit > effective_limit:
             limit_kind = "geometry expansion" if "geometry" in include else "event companion rows"
             return _jsonrpc_response(

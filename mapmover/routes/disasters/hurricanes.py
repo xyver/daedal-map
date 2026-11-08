@@ -13,6 +13,7 @@ from mapmover.duckdb_helpers import (
     parquet_available,
 )
 from mapmover.queries.tables import select_rows_by_exact_value
+from mapmover.queries.disaster_frames import load_hurricane_positions
 from mapmover.queries.events import select_filtered_event_rows, select_peak_positions_by_storm_ids
 from mapmover.logging_analytics import logger
 from mapmover.paths import GLOBAL_DIR
@@ -33,13 +34,6 @@ HURRICANE_MAP_STORM_COLUMNS = (
     "display_animation_kind",
 )
 HURRICANE_TRACK_POSITION_COLUMNS = ("storm_id", "timestamp", "latitude", "longitude")
-HURRICANE_POSITION_COLUMNS = (
-    "storm_id", "timestamp", "latitude", "longitude", "wind_kt", "pressure_mb",
-    "category", "status",
-    "r34_ne", "r34_se", "r34_sw", "r34_nw",
-    "r50_ne", "r50_se", "r50_sw", "r50_nw",
-    "r64_ne", "r64_se", "r64_sw", "r64_nw",
-)
 HURRICANE_STORM_NAME_COLUMNS = ("storm_id", "name")
 
 
@@ -213,38 +207,12 @@ async def get_storm_track(storm_id: str):
         if not parquet_available(positions_path):
             return msgpack_error("Storm data not available", 404)
 
-        storm_positions = select_rows_by_exact_value(positions_path, "storm_id", storm_id, columns=HURRICANE_POSITION_COLUMNS, order_by="timestamp")
-        if len(storm_positions) == 0:
+        positions = load_hurricane_positions(storm_id)
+        if not positions:
             return msgpack_error(f"Storm {storm_id} not found", 404)
 
         storm_meta = select_rows_by_exact_value(storms_path, "storm_id", storm_id, columns=HURRICANE_STORM_NAME_COLUMNS)
         storm_name = storm_meta.iloc[0]["name"] if len(storm_meta) > 0 and pd.notna(storm_meta.iloc[0]["name"]) else storm_id
-
-        positions = []
-        for _, pos in storm_positions.iterrows():
-            positions.append(
-                {
-                    "timestamp": str(pos["timestamp"]) if pd.notna(pos["timestamp"]) else None,
-                    "latitude": float(pos["latitude"]),
-                    "longitude": float(pos["longitude"]),
-                    "wind_kt": int(pos["wind_kt"]) if pd.notna(pos["wind_kt"]) else None,
-                    "pressure_mb": int(pos["pressure_mb"]) if pd.notna(pos["pressure_mb"]) else None,
-                    "category": pos["category"],
-                    "status": pos.get("status") if pd.notna(pos.get("status")) else None,
-                    "r34_ne": int(pos["r34_ne"]) if pd.notna(pos.get("r34_ne")) else None,
-                    "r34_se": int(pos["r34_se"]) if pd.notna(pos.get("r34_se")) else None,
-                    "r34_sw": int(pos["r34_sw"]) if pd.notna(pos.get("r34_sw")) else None,
-                    "r34_nw": int(pos["r34_nw"]) if pd.notna(pos.get("r34_nw")) else None,
-                    "r50_ne": int(pos["r50_ne"]) if pd.notna(pos.get("r50_ne")) else None,
-                    "r50_se": int(pos["r50_se"]) if pd.notna(pos.get("r50_se")) else None,
-                    "r50_sw": int(pos["r50_sw"]) if pd.notna(pos.get("r50_sw")) else None,
-                    "r50_nw": int(pos["r50_nw"]) if pd.notna(pos.get("r50_nw")) else None,
-                    "r64_ne": int(pos["r64_ne"]) if pd.notna(pos.get("r64_ne")) else None,
-                    "r64_se": int(pos["r64_se"]) if pd.notna(pos.get("r64_se")) else None,
-                    "r64_sw": int(pos["r64_sw"]) if pd.notna(pos.get("r64_sw")) else None,
-                    "r64_nw": int(pos["r64_nw"]) if pd.notna(pos.get("r64_nw")) else None,
-                }
-            )
 
         return msgpack_response({"storm_id": storm_id, "name": storm_name, "positions": positions, "count": len(positions)})
     except Exception as e:

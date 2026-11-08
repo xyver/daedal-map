@@ -19,6 +19,19 @@ import {
   yearRangeCache
 } from './overlay-cache.js';
 import { fetchMsgpack } from './utils/fetch.js';
+import { DetailedEventCache } from './cache.js';
+
+/** Load one focused event payload, with optional immutable-event caching. */
+export async function loadFocusedEvent(url, { cacheKey = null, eventType = null, fetcher = fetchMsgpack } = {}) {
+  if (cacheKey) {
+    const cached = DetailedEventCache.get(cacheKey);
+    if (cached) return cached.data;
+  }
+  const data = await fetcher(url);
+  if (!data || typeof data !== 'object') throw new Error(`Invalid focused event payload: ${url}`);
+  if (cacheKey) DetailedEventCache.set(cacheKey, data, eventType);
+  return data;
+}
 
 function getUtcYear(timestampMs) {
   return new Date(timestampMs).getUTCFullYear();

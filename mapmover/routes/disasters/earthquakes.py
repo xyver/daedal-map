@@ -19,6 +19,7 @@ from mapmover.duckdb_helpers import (
     parquet_columns,
     select_compatible_preload_slice,
 )
+from mapmover.queries.tables import select_rows
 from mapmover.queries.events import (
     select_earthquake_event_slice,
     select_earthquakes_in_box,
@@ -50,6 +51,7 @@ EARTHQUAKE_MAP_COLUMNS = (
     "longitude",
     "mainshock_id",
     "sequence_id",
+    "is_mainshock",
 )
 
 # Map columns plus source_event_id (used to resolve aftershock anchors).
@@ -167,24 +169,38 @@ def _resolve_aftershock_anchor_event_id(event_id: str) -> tuple[str | None, str 
     return str(anchor["event_id"]), str(source_id) if pd.notna(source_id) and source_id else str(anchor["event_id"]), main_df
 
 
-def _build_aftershock_feature_collection(event_id: str, min_magnitude: float = None) -> dict | None:
+def load_earthquake_aftershock_rows(event_id: str, min_magnitude: float = None, *, limit: int | None = None):
+    """Read one anchored aftershock sequence for both map and MCP."""
     events_path = _earthquake_events_path()
     if not parquet_available(events_path):
         return None
-
     anchor_event_id, anchor_source_id, mainshock_df = _resolve_aftershock_anchor_event_id(event_id)
-    if not anchor_event_id or len(mainshock_df) == 0:
+    if not anchor_event_id or mainshock_df.empty:
         return None
-
-    aftershocks_df = _load_earthquakes_duckdb(mainshock_id=anchor_source_id, min_magnitude=min_magnitude)
-    if anchor_source_id != anchor_event_id:
-        legacy_df = _load_earthquakes_duckdb(mainshock_id=anchor_event_id, min_magnitude=min_magnitude)
-        aftershocks_df = pd.concat([aftershocks_df, legacy_df], ignore_index=True)
+    if limit is None:
+        aftershocks_df = _load_earthquakes_duckdb(mainshock_id=anchor_source_id, min_magnitude=min_magnitude)
+        if anchor_source_id != anchor_event_id:
+            alternate_df = _load_earthquakes_duckdb(mainshock_id=anchor_event_id, min_magnitude=min_magnitude)
+            aftershocks_df = pd.concat([aftershocks_df, alternate_df], ignore_index=True)
+    else:
+        aftershocks_df = select_rows(
+            events_path, columns=EARTHQUAKE_EVENT_COLUMNS,
+            in_filters={"mainshock_id": list(dict.fromkeys((anchor_source_id, anchor_event_id)))},
+            compare_filters=[("magnitude", ">=", min_magnitude)] if min_magnitude is not None else None,
+            order_by="timestamp", limit=limit,
+        )
     result_df = pd.concat([mainshock_df, aftershocks_df], ignore_index=True)
     if min_magnitude is not None:
         result_df = result_df[(result_df["event_id"] == anchor_event_id) | (result_df["magnitude"] >= min_magnitude)]
-
     result_df = ensure_year_column(result_df.drop_duplicates(subset=["event_id"]))
+    return anchor_event_id, result_df.sort_values("timestamp", kind="stable", na_position="last")
+
+
+def _build_aftershock_feature_collection(event_id: str, min_magnitude: float = None) -> dict | None:
+    loaded = load_earthquake_aftershock_rows(event_id, min_magnitude=min_magnitude)
+    if loaded is None:
+        return None
+    anchor_event_id, result_df = loaded
     features = build_geojson_features(result_df, get_earthquake_property_builders())
 
     return {

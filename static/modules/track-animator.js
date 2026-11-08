@@ -13,7 +13,6 @@
  *   TrackAnimator.start(stormId, positions);
  *   TrackAnimator.stop();
  *
- * Note: Rolling mode (MultiTrackAnimator) is deprecated.
  * Progressive track display during time playback is now handled by
  * filterByLifecycle() in overlay-controller.js, which trims LineString
  * coordinates based on timestamp progress.
@@ -27,32 +26,6 @@ import { TimeSlider } from './time-slider.js';
 
 
 
-/**
- * Generate unique layer IDs for a storm.
- * @param {string} stormId - Storm identifier (will be shortened to 8 chars)
- * @returns {Object} Layer ID mapping
- */
-function generateLayerIds(stormId) {
-  const shortId = stormId.substring(0, 8);
-  return {
-    trackLine: `track-anim-${shortId}-line`,
-    trackLineSource: `track-anim-${shortId}-line-source`,
-    trackDots: `track-anim-${shortId}-dots`,
-    trackDotsSource: `track-anim-${shortId}-dots-source`,
-    currentMarker: `track-anim-${shortId}-current`,
-    currentMarkerSource: `track-anim-${shortId}-current-source`,
-    currentGlow: `track-anim-${shortId}-glow`,
-    windR34: `track-anim-${shortId}-wind-r34`,
-    windR50: `track-anim-${shortId}-wind-r50`,
-    windR64: `track-anim-${shortId}-wind-r64`,
-    windSource: `track-anim-${shortId}-wind-source`
-  };
-}
-
-/**
- * Build category color expression for MapLibre.
- * @returns {Array} MapLibre match expression
- */
 function buildCategoryColorExpr() {
   return [
     'match',
@@ -114,350 +87,7 @@ function buildWindPolygon(center, ne, se, sw, nw) {
   return coords;
 }
 
-// ============================================================================
-// TrackAnimationInstance - Single storm animation state and rendering
-// ============================================================================
-
-/**
- * Individual track animation instance.
- * Each storm gets its own instance with unique layer IDs.
- */
-class TrackAnimationInstance {
-  constructor(stormId, positions, options = {}) {
-    this.stormId = stormId;
-    this.stormName = options.stormName || stormId;
-    this.positions = [...positions].sort((a, b) =>
-      new Date(a.timestamp) - new Date(b.timestamp)
-    );
-    this.currentIndex = 0;
-    this.trackCoords = [];
-    this.layers = generateLayerIds(stormId);
-    this.isInitialized = false;
-
-    // Calculate time range
-    this.startTime = new Date(this.positions[0].timestamp).getTime();
-    this.endTime = new Date(this.positions[this.positions.length - 1].timestamp).getTime();
-  }
-
-  /**
-   * Initialize map layers for this storm.
-   */
-  initializeLayers() {
-    if (!MapAdapter.map || this.isInitialized) return;
-
-    const map = MapAdapter.map;
-    const categoryColorExpr = buildCategoryColorExpr();
-
-    // Track line source (grows during animation)
-    map.addSource(this.layers.trackLineSource, {
-      type: 'geojson',
-      data: { type: 'FeatureCollection', features: [] }
-    });
-
-    // Track line layer
-    map.addLayer({
-      id: this.layers.trackLine,
-      type: 'line',
-      source: this.layers.trackLineSource,
-      paint: {
-        'line-color': '#ffffff',
-        'line-width': 3,
-        'line-opacity': 0.8
-      }
-    });
-
-    // Track dots source (past positions)
-    map.addSource(this.layers.trackDotsSource, {
-      type: 'geojson',
-      data: { type: 'FeatureCollection', features: [] }
-    });
-
-    // Track dots layer
-    map.addLayer({
-      id: this.layers.trackDots,
-      type: 'circle',
-      source: this.layers.trackDotsSource,
-      paint: {
-        'circle-radius': 4,
-        'circle-color': categoryColorExpr,
-        'circle-opacity': 0.7
-      }
-    });
-
-    // Wind radii source
-    map.addSource(this.layers.windSource, {
-      type: 'geojson',
-      data: { type: 'FeatureCollection', features: [] }
-    });
-
-    // Wind radii layers (64kt innermost, 34kt outermost)
-    map.addLayer({
-      id: this.layers.windR34,
-      type: 'fill',
-      source: this.layers.windSource,
-      filter: ['==', ['get', 'windLevel'], 'r34'],
-      paint: {
-        'fill-color': '#3498db',
-        'fill-opacity': 0.15
-      }
-    });
-
-    map.addLayer({
-      id: this.layers.windR50,
-      type: 'fill',
-      source: this.layers.windSource,
-      filter: ['==', ['get', 'windLevel'], 'r50'],
-      paint: {
-        'fill-color': '#f39c12',
-        'fill-opacity': 0.2
-      }
-    });
-
-    map.addLayer({
-      id: this.layers.windR64,
-      type: 'fill',
-      source: this.layers.windSource,
-      filter: ['==', ['get', 'windLevel'], 'r64'],
-      paint: {
-        'fill-color': '#e74c3c',
-        'fill-opacity': 0.25
-      }
-    });
-
-    // Current position source
-    map.addSource(this.layers.currentMarkerSource, {
-      type: 'geojson',
-      data: { type: 'FeatureCollection', features: [] }
-    });
-
-    // Current position glow
-    map.addLayer({
-      id: this.layers.currentGlow,
-      type: 'circle',
-      source: this.layers.currentMarkerSource,
-      paint: {
-        'circle-radius': 20,
-        'circle-color': categoryColorExpr,
-        'circle-opacity': 0.4,
-        'circle-blur': 1
-      }
-    });
-
-    // Current position marker
-    map.addLayer({
-      id: this.layers.currentMarker,
-      type: 'circle',
-      source: this.layers.currentMarkerSource,
-      paint: {
-        'circle-radius': 10,
-        'circle-color': categoryColorExpr,
-        'circle-stroke-color': '#ffffff',
-        'circle-stroke-width': 3
-      }
-    });
-
-    this.isInitialized = true;
-    console.log(`TrackAnimationInstance: Initialized layers for ${this.stormName}`);
-  }
-
-  /**
-   * Set animation to a specific position index.
-   * @param {number} index - Position index
-   */
-  setPosition(index) {
-    if (index < 0 || index >= this.positions.length) return;
-    if (!MapAdapter.map || !this.isInitialized) return;
-
-    this.currentIndex = index;
-    const pos = this.positions[index];
-    const map = MapAdapter.map;
-
-    // Build track line up to current position
-    this.trackCoords = this.positions.slice(0, index + 1).map(p => [p.longitude, p.latitude]);
-
-    // Update track line
-    const lineSource = map.getSource(this.layers.trackLineSource);
-    if (lineSource) {
-      lineSource.setData({
-        type: 'Feature',
-        geometry: {
-          type: 'LineString',
-          coordinates: this.trackCoords
-        }
-      });
-    }
-
-    // Update track dots (past positions)
-    const dotsSource = map.getSource(this.layers.trackDotsSource);
-    if (dotsSource) {
-      dotsSource.setData({
-        type: 'FeatureCollection',
-        features: this.positions.slice(0, index).map(p => ({
-          type: 'Feature',
-          geometry: { type: 'Point', coordinates: [p.longitude, p.latitude] },
-          properties: { category: p.category }
-        }))
-      });
-    }
-
-    // Update current position marker
-    const currentSource = map.getSource(this.layers.currentMarkerSource);
-    if (currentSource) {
-      currentSource.setData({
-        type: 'FeatureCollection',
-        features: [{
-          type: 'Feature',
-          geometry: { type: 'Point', coordinates: [pos.longitude, pos.latitude] },
-          properties: { category: pos.category, wind_kt: pos.wind_kt }
-        }]
-      });
-    }
-
-    // Update wind radii
-    this.updateWindRadii(pos);
-  }
-
-  /**
-   * Set animation to a specific timestamp.
-   * @param {number} timestamp - Unix timestamp in ms
-   */
-  setTimestamp(timestamp) {
-    // Find closest position to timestamp
-    let closestIndex = 0;
-    let closestDiff = Infinity;
-
-    for (let i = 0; i < this.positions.length; i++) {
-      const posTime = new Date(this.positions[i].timestamp).getTime();
-      const diff = Math.abs(posTime - timestamp);
-      if (diff < closestDiff) {
-        closestDiff = diff;
-        closestIndex = i;
-      }
-    }
-
-    this.setPosition(closestIndex);
-  }
-
-  /**
-   * Update wind radii circles for a position.
-   * @param {Object} pos - Position with r34/r50/r64 quadrant data
-   */
-  updateWindRadii(pos) {
-    const map = MapAdapter.map;
-    const windSource = map.getSource(this.layers.windSource);
-    if (!windSource) return;
-
-    const features = [];
-    const center = [pos.longitude, pos.latitude];
-
-    // Build wind radii polygons for each level
-    for (const level of ['r64', 'r50', 'r34']) {
-      const ne = pos[`${level}_ne`];
-      const se = pos[`${level}_se`];
-      const sw = pos[`${level}_sw`];
-      const nw = pos[`${level}_nw`];
-
-      // Only draw if we have data
-      if (ne || se || sw || nw) {
-        const polygon = buildWindPolygon(center, ne || 0, se || 0, sw || 0, nw || 0);
-        features.push({
-          type: 'Feature',
-          geometry: { type: 'Polygon', coordinates: [polygon] },
-          properties: { windLevel: level }
-        });
-      }
-    }
-
-    windSource.setData({
-      type: 'FeatureCollection',
-      features
-    });
-  }
-
-  /**
-   * Clear all layers for this instance.
-   */
-  clearLayers() {
-    if (!MapAdapter.map) return;
-
-    const map = MapAdapter.map;
-
-    // Remove layers
-    const layerIds = [
-      this.layers.trackLine,
-      this.layers.trackDots,
-      this.layers.currentMarker,
-      this.layers.currentGlow,
-      this.layers.windR34,
-      this.layers.windR50,
-      this.layers.windR64
-    ];
-
-    for (const layerId of layerIds) {
-      if (map.getLayer(layerId)) {
-        map.removeLayer(layerId);
-      }
-    }
-
-    // Remove sources
-    const sourceIds = [
-      this.layers.trackLineSource,
-      this.layers.trackDotsSource,
-      this.layers.currentMarkerSource,
-      this.layers.windSource
-    ];
-
-    for (const sourceId of sourceIds) {
-      if (map.getSource(sourceId)) {
-        map.removeSource(sourceId);
-      }
-    }
-
-    this.isInitialized = false;
-    console.log(`TrackAnimationInstance: Cleared layers for ${this.stormName}`);
-  }
-}
-
-// ============================================================================
-// MultiTrackAnimator - Manages multiple concurrent storm animations
-// ============================================================================
-
-/**
- * Manager for multiple concurrent track animations.
- * Used during rolling time playback when multiple storms can be active.
- */
-export const MultiTrackAnimator = {
-  // Map of stormId -> TrackAnimationInstance
-  activeAnimations: new Map(),
-
-  // Pending fetches that can be aborted
-  pendingFetches: new Map(),
-
-  /**
-   * Stop all active animations.
-   */
-  stopAll() {
-    // Cancel all pending fetches
-    for (const [stormId, abortController] of this.pendingFetches) {
-      abortController.abort();
-    }
-    this.pendingFetches.clear();
-
-    // Clear all animations
-    for (const [stormId, instance] of this.activeAnimations) {
-      instance.clearLayers();
-    }
-    this.activeAnimations.clear();
-    console.log('MultiTrackAnimator: Stopped all animations');
-  },
-
-};
-
-// ============================================================================
-// TrackAnimator - Single focused storm animation (original API preserved)
-// ============================================================================
-
-// Fixed layer IDs for focused mode (maintains backward compatibility)
+// Fixed layers for focused storm animation.
 const FOCUSED_LAYERS = {
   trackLine: 'track-anim-line',
   trackLineSource: 'track-anim-line-source',
@@ -475,7 +105,6 @@ const FOCUSED_LAYERS = {
 export const TrackAnimator = {
   // Current animation state
   isActive: false,
-  rollingMode: false,  // True when driven by global TimeSlider (no zoom, no scale takeover)
   stormId: null,
   stormName: null,
   positions: [],
@@ -854,35 +483,19 @@ export const TrackAnimator = {
    * Stop track animation and cleanup.
    */
   stop() {
-    console.log(`TrackAnimator: Stopping${this.rollingMode ? ' (rolling mode)' : ''}`);
+    console.log('TrackAnimator: Stopping');
 
     this.clearLayers();
 
-    // Only do TimeSlider cleanup if NOT in rolling mode (focused mode created its own scale)
-    if (!this.rollingMode) {
-      // Remove exit button
-      const exitBtn = document.getElementById('track-exit-btn');
-      if (exitBtn) exitBtn.remove();
-
-      // Remove TimeSlider scale and listener. Unlike EventAnimator, TrackAnimator
-      // restores speed via TimeSlider.exitEventAnimation() before the scale is
-      // removed, rather than resetting a fixed preset after returning to primary.
-      releaseTimeSliderScale(TimeSlider, { scaleId: this.scaleId, timeChangeHandler: this._timeChangeHandler }, {
-        beforeRemoveScale: (ts) => {
-          if (ts.exitEventAnimation) ts.exitEventAnimation();
-        }
-      });
-      this._timeChangeHandler = null;
-      this.scaleId = null;
-
-      // Call exit callback (only for focused mode)
-      if (this.onExit) {
-        this.onExit();
-      }
-    }
+    document.getElementById('track-exit-btn')?.remove();
+    releaseTimeSliderScale(TimeSlider, { scaleId: this.scaleId, timeChangeHandler: this._timeChangeHandler }, {
+      beforeRemoveScale: (ts) => ts.exitEventAnimation?.()
+    });
+    this._timeChangeHandler = null;
+    this.scaleId = null;
+    this.onExit?.();
 
     this.isActive = false;
-    this.rollingMode = false;
     this.stormId = null;
     this.positions = [];
     this.trackCoords = [];

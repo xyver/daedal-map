@@ -59,9 +59,11 @@ TSUNAMI_RUNUP_COLUMNS = (
     "country",
     "location",
     "water_height_m",
+    "horizontal_inundation_m",
     "dist_from_source_km",
     "arrival_travel_time_min",
     "deaths",
+    "loc_id",
     "latitude",
     "longitude",
 )
@@ -107,6 +109,18 @@ def get_tsunami_property_builders():
         "longitude": lambda r: safe_float(r, "longitude"),
         "is_source": lambda r: True,
     }
+
+
+def tsunami_runups_available() -> bool:
+    return parquet_available(_tsunami_file("runups.parquet"))
+
+
+def load_tsunami_runup_rows(event_id: str, *, limit: int | None = None):
+    """Read ordered runups for map displays and MCP observations."""
+    return select_rows_by_exact_value(
+        _tsunami_file("runups.parquet"), "event_id", event_id,
+        columns=TSUNAMI_RUNUP_COLUMNS, order_by="timestamp", limit=limit,
+    )
 
 
 @router.get("/api/tsunamis/geojson")
@@ -212,7 +226,7 @@ async def get_tsunami_runups(event_id: str):
         if not parquet_available(runups_path):
             return msgpack_error("Runup data not available", 404)
 
-        runups_df = select_rows_by_exact_value(runups_path, "event_id", event_id, columns=TSUNAMI_RUNUP_COLUMNS)
+        runups_df = load_tsunami_runup_rows(event_id)
         if len(runups_df) == 0:
             return msgpack_error(f"No runups found for event {event_id}", 404)
 
@@ -311,7 +325,7 @@ async def get_tsunami_animation_data(event_id: str):
             }
         ]
 
-        runups_df = select_rows_by_exact_value(runups_path, "event_id", event_id, columns=TSUNAMI_RUNUP_COLUMNS)
+        runups_df = load_tsunami_runup_rows(event_id)
         for _, rrow in runups_df.iterrows():
             if pd.isna(rrow["latitude"]) or pd.isna(rrow["longitude"]):
                 continue

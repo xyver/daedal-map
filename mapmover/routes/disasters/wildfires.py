@@ -62,7 +62,7 @@ WILDFIRE_EVENT_RECORD_COLUMNS = (
     "source",
     "loc_id",
 )
-WILDFIRE_PROGRESSION_COLUMNS = ("event_id", "day_num", "date", "area_km2", "perimeter")
+WILDFIRE_PROGRESSION_COLUMNS = ("event_id", "frame_id", "frame_part_id", "day_num", "date", "area_km2", "loc_id", "source", "perimeter")
 
 
 def _resolve_first_existing(*paths):
@@ -740,6 +740,36 @@ async def get_wildfire_perimeter(event_id: str, year: int = None):
         return msgpack_error(str(e), 500)
 
 
+def load_wildfire_progression_matches(event_id: str, *, resolved_year: int | None = None, include_perimeter: bool = True, limit: int | None = None):
+    """Read matching year-partitioned progression frames for map and MCP."""
+    progression_path = GLOBAL_DIR / "disasters/wildfires"
+    if resolved_year is None:
+        resolved_year = _resolve_wildfire_event_year(event_id)
+    primary_years, fallback_years = _split_wildfire_detail_years(resolved_year)
+    candidate_groups = []
+    if primary_years:
+        candidate_groups.append([progression_path / f"fire_progression_{candidate_year}.parquet" for candidate_year in primary_years])
+    if fallback_years:
+        candidate_groups.append([progression_path / f"fire_progression_{candidate_year}.parquet" for candidate_year in fallback_years])
+    if not candidate_groups:
+        candidate_groups = [sorted(progression_path.glob("fire_progression_*.parquet"), reverse=True)]
+    columns = WILDFIRE_PROGRESSION_COLUMNS if include_perimeter else tuple(name for name in WILDFIRE_PROGRESSION_COLUMNS if name != "perimeter")
+    matches = []
+    for candidate_files in candidate_groups:
+        for prog_file in candidate_files:
+            if not is_cloud_mode() and not prog_file.exists():
+                continue
+            frame = select_rows(
+                prog_file, columns=columns, exact_filters={"event_id": str(event_id)},
+                order_by="date", limit=limit,
+            )
+            if not frame.empty:
+                matches.append((wildfire_year_from_path(prog_file), frame))
+        if matches:
+            break
+    return matches
+
+
 @router.get("/api/wildfires/{event_id}/progression")
 async def get_wildfire_progression(event_id: str, year: int = None):
     """Get daily fire progression snapshots for animation."""
@@ -785,29 +815,7 @@ async def get_wildfire_progression(event_id: str, year: int = None):
                 }
             )
 
-        primary_years, fallback_years = _split_wildfire_detail_years(resolved_year)
-        matches = []
-        candidate_groups = []
-        if primary_years:
-            candidate_groups.append([progression_path / f"fire_progression_{candidate_year}.parquet" for candidate_year in primary_years])
-        if fallback_years:
-            candidate_groups.append([progression_path / f"fire_progression_{candidate_year}.parquet" for candidate_year in fallback_years])
-        if not candidate_groups:
-            candidate_groups = [sorted(progression_path.glob("fire_progression_*.parquet"), reverse=True)]
-
-        for candidate_files in candidate_groups:
-            for prog_file in candidate_files:
-                if not is_cloud_mode() and not prog_file.exists():
-                    continue
-                current_df = select_rows(
-                    prog_file,
-                    columns=WILDFIRE_PROGRESSION_COLUMNS,
-                    exact_filters={"event_id": str(event_id)},
-                )
-                if not current_df.empty:
-                    matches.append((wildfire_year_from_path(prog_file), current_df))
-            if matches:
-                break
+        matches = load_wildfire_progression_matches(event_id, resolved_year=resolved_year)
 
         if len(matches) > 1 and year is None:
             years = [y for y, _ in matches if y is not None]
