@@ -27,7 +27,7 @@ BBOX = pa.struct([
 GEOMETRY_TYPES = ("polygon", "line", "point", "none")
 TOPOLOGIES = ("coverage", "independent")
 SHAPE_FORMS = ("exact", "display")
-EDITION_OUTCOMES = ("created", "unchanged", "renamed", "redrawn", "reused", "recoded",
+EDITION_OUTCOMES = ("created", "unchanged", "renamed", "redrawn", "datum_shift", "reused", "recoded",
                     "split", "merged", "dissolved")
 WEIGHT_BASES = ("area", "length", "count", "population", "official")
 TIME_PRECISIONS = ("year", "month", "week", "day", "instant")
