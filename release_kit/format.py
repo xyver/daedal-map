@@ -58,6 +58,7 @@ def manifest_relative_path(version: str) -> str:
 def normalize_inventory(files: Iterable[dict[str, Any]]) -> list[dict[str, Any]]:
     """Every file inside the artifact as path, size_bytes, sha256, sorted by path."""
     normalized: dict[str, dict[str, Any]] = {}
+    folded: set[str] = set()
     for item in files:
         if not isinstance(item, dict):
             raise ReleaseFormatError("inventory entries must be objects")
@@ -67,6 +68,9 @@ def normalize_inventory(files: Iterable[dict[str, Any]]) -> list[dict[str, Any]]
             raise ReleaseFormatError(f"inventory path must be a relative file path: {path!r}")
         if path in normalized:
             raise ReleaseFormatError(f"inventory lists {path} twice")
+        if path.casefold() in folded:
+            raise ReleaseFormatError(f"inventory has a case-insensitive path collision: {path}")
+        folded.add(path.casefold())
         sha256 = str(item.get("sha256") or "").lower()
         size = item.get("size_bytes")
         if not is_sha256(sha256):

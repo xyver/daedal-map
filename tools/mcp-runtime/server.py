@@ -28,16 +28,16 @@ DEFAULT_PORTS = {"geometry": 7010, "research": 7011}
 
 def packaged_services() -> set[str]:
     """Return services selected by the exported bundle, or source defaults."""
-    manifest_path = BUNDLE_ROOT / "BUNDLE-MANIFEST.json"
-    if not manifest_path.is_file():
+    config_path = BUNDLE_ROOT / "bundle_config.json"
+    if not config_path.is_file():
         return set(SUPPORTED_SERVICES)
     try:
-        manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+        config = json.loads(config_path.read_text(encoding="utf-8"))
     except (OSError, ValueError) as exc:
-        raise ValueError(f"Invalid bundle manifest: {manifest_path}") from exc
-    if not isinstance(manifest, dict) or not isinstance(manifest.get("services"), list):
-        raise ValueError(f"Bundle manifest has no valid services list: {manifest_path}")
-    return _services(manifest["services"])
+        raise ValueError(f"Invalid bundle config: {config_path}") from exc
+    if not isinstance(config, dict) or not isinstance(config.get("services"), list):
+        raise ValueError(f"Bundle config has no valid services list: {config_path}")
+    return _services(config["services"])
 
 
 def default_port(services: str | Iterable[str]) -> int:

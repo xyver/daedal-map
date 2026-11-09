@@ -66,6 +66,8 @@ def _artifact_issues(artifact_path: Path, manifest: dict[str, Any]) -> tuple[lis
     program = changelog = None
     with zipfile.ZipFile(artifact_path) as archive:
         names = [info.filename for info in archive.infolist() if not info.is_dir()]
+        if len(names) != len(set(names)) or len(names) != len({name.casefold() for name in names}):
+            issues.append("artifact has duplicate or case-colliding file paths")
         for name in sorted(set(names) - set(expected)):
             issues.append(f"artifact holds {name}, which the manifest does not list")
         for name in sorted(set(expected) - set(names)):
@@ -99,6 +101,39 @@ def _artifact_issues(artifact_path: Path, manifest: dict[str, Any]) -> tuple[lis
                 if program.get("version") != manifest["version"]:
                     issues.append(f"{PROGRAM_FILE} version does not match the release version")
     return issues, program
+
+
+def verify_release_metadata(pointer_bytes: bytes, manifest_bytes: bytes) -> tuple[dict[str, Any], dict[str, Any]]:
+    """Verify the exact pointer and manifest bytes before downloading an artifact."""
+    issues: list[str] = []
+    try:
+        pointer = json.loads(pointer_bytes)
+    except ValueError as exc:
+        raise ReleaseCheckError([f"pointer is not JSON: {exc}"]) from exc
+    issues += pointer_issues(pointer)
+    try:
+        manifest = json.loads(manifest_bytes)
+    except ValueError as exc:
+        raise ReleaseCheckError([f"manifest is not JSON: {exc}"]) from exc
+    issues += manifest_issues(manifest) + pointer_issues(pointer, manifest)
+    if not issues and sha256_bytes(manifest_bytes) != pointer["manifest_sha256"]:
+        issues.append("the manifest's bytes do not match the pointer's manifest_sha256")
+    if issues:
+        raise ReleaseCheckError(issues)
+    return pointer, manifest
+
+
+def verify_release_payload(pointer_bytes: bytes, manifest_bytes: bytes, artifact_path: Path) -> tuple[dict[str, Any], dict[str, Any] | None]:
+    """Verify one downloaded release through its pointer, manifest, and ZIP.
+
+    The caller owns transport and URL origin checks. Local and Launcher reads
+    use this same content gate.
+    """
+    _, manifest = verify_release_metadata(pointer_bytes, manifest_bytes)
+    more, program = _artifact_issues(artifact_path, manifest)
+    if more:
+        raise ReleaseCheckError(more)
+    return manifest, program
 
 
 def read_release(package_root: Path, channel: str = "stable") -> Release:

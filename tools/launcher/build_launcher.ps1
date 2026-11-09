@@ -6,6 +6,7 @@ param(
 
 $ErrorActionPreference = 'Stop'
 $wrapperRoot = Split-Path -Parent $MyInvocation.MyCommand.Path
+$publicRoot = (Resolve-Path (Join-Path $wrapperRoot '..\..')).Path
 $uvPin = Get-Content -LiteralPath (Join-Path $wrapperRoot 'uv_pin.json') -Raw | ConvertFrom-Json
 $output = [System.IO.Path]::GetFullPath($OutputRoot)
 $dist = Join-Path $output 'dist'
@@ -30,6 +31,7 @@ $brandData = "$brandAsset;assets"
 New-Item -ItemType Directory -Force -Path $output | Out-Null
 & $BuildPython -m PyInstaller --noconfirm --clean --onedir --windowed `
     --name DaedalMapLauncher --collect-all tkinterdnd2 `
+    --paths $publicRoot `
     --add-data $brandData `
     --distpath $dist --workpath $build --specpath $spec `
     (Join-Path $wrapperRoot 'launcher.py')

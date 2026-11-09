@@ -21,7 +21,7 @@ from release_kit.format import ReleaseFormatError
 
 CHANGELOG_FILE = "CHANGELOG.md"
 DEFAULT_SECTION = "Changes"
-_VERSION = re.compile(r"\d+(?:\.\d+)+(?:-[0-9A-Za-z.-]+)?")
+_VERSION = re.compile(r"\d+(?:\.\d+)+(?:-[0-9A-Za-z.-]+)?|local-dev")
 
 
 def parse_changelog(text: str) -> list[dict[str, Any]]:

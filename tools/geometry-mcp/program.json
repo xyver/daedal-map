@@ -2,6 +2,8 @@
   "schema_version": "1.0.0",
   "product": "daedalmap-geometry-mcp",
   "title": "DaedalMap Geometry MCP",
+  "description": "Query installed geometry packages through the local Geometry MCP service.",
+  "info_url": "https://www.daedalmap.com/devs",
   "version": "1.0.4",
   "kind": "mcp_service",
   "start": {

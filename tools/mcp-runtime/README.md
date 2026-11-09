@@ -35,10 +35,10 @@ the services actually included in this download: startup, MCP initialization and
 discovery; and all current Geometry and Research tool dispatch paths. Run it
 after every fresh install or upgrade before attaching a client.
 
-When `BUNDLE-MANIFEST.json` is present, its `services` list is authoritative:
+The program release manifest verifies every packaged file. The bundled
+`bundle_config.json` selects its `services`:
 the server exposes only those services and rejects requests for omitted
-domains. A source checkout without that manifest keeps the Geometry + Research
-default for development compatibility.
+domains. A source checkout without a bundle config starts both services.
 
 The default endpoints are:
 

@@ -64,6 +64,8 @@ def _start_issues(program: dict[str, Any], kind: str, files: set[str] | None) ->
         issues.append("start.port must be a TCP port number")
     if any("{port}" in part for part in command) and port is None:
         issues.append("start.command uses {port}, so start.port is required")
+    if kind in STARTED_KINDS and port is None:
+        issues.append(f"a {kind} program needs start.port for readiness checking")
     if files is not None:
         scripts = [part for part in command if part.endswith(".py") and "{" not in part]
         issues += [f"start.command runs {script}, which the package does not contain"
@@ -83,6 +85,10 @@ def _runtime_issues(program: dict[str, Any], files: set[str] | None) -> list[str
             return [f"runtime.requirements names {requirements}, which the package does not contain"]
     elif requirements is not None:
         return ["runtime.requirements is only for a shared_python runtime"]
+    start = program.get("start")
+    command = start.get("command", []) if isinstance(start, dict) else []
+    if runtime["type"] == "none" and isinstance(command, list) and any(isinstance(part, str) and "{python}" in part for part in command):
+        return ["start.command uses {python} without a shared_python runtime"]
     return []
 
 
@@ -105,6 +111,12 @@ def program_issues(program: Any, files: Iterable[str] | None = None) -> list[str
             issues.append(str(exc))
     if not str(program.get("title") or "").strip():
         issues.append("title is required")
+    for field in ("description", "info_url"):
+        value = program.get(field)
+        if value is not None and (not isinstance(value, str) or not value.strip()):
+            issues.append(f"{field} must be a non-empty string when provided")
+    if isinstance(program.get("info_url"), str) and not program["info_url"].startswith(("https://", "http://")):
+        issues.append("info_url must be HTTP or HTTPS")
     kind = program.get("kind")
     if kind not in KINDS:
         return issues + [f"kind must be one of {sorted(KINDS)}"]

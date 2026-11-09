@@ -10,13 +10,19 @@ import urllib.parse
 import urllib.request
 import uuid
 from pathlib import Path
+import sys
+
+PUBLIC_ROOT = Path(__file__).resolve().parents[2]
+if not getattr(sys, "frozen", False) and str(PUBLIC_ROOT) not in sys.path:
+    sys.path.insert(0, str(PUBLIC_ROOT))
+from release_kit.verify import ReleaseCheckError, verify_release_metadata, verify_release_payload
 
 LAUNCHER_VERSION = "0.1.6"
 PRODUCT = "daedalmap-launcher"
 PLATFORM = "windows-x86_64"
 CHANNEL = "stable"
 PUBLIC_BASE_URL = "https://downloads.daedalmap.com"
-RELEASE_PREFIX = f"downloadable/launcher/{PLATFORM}/{CHANNEL}"
+RELEASE_PREFIX = f"downloadable/software/{PRODUCT}/{CHANNEL}"
 
 
 class LauncherReleaseError(ValueError):
@@ -61,34 +67,26 @@ def check_release(base_url: str = PUBLIC_BASE_URL) -> dict:
     pointer_raw = _read(current_url(base_url))
     if len(pointer_raw) > 1024 * 1024:
         raise LauncherReleaseError("Launcher release pointer is too large")
-    pointer = json.loads(pointer_raw)
-    if pointer.get("product") != PRODUCT or pointer.get("platform") != PLATFORM or pointer.get("channel") != CHANNEL:
-        raise LauncherReleaseError("Launcher release pointer has the wrong identity")
-    version = str(pointer.get("current_version") or "")
-    if not version or not all(c.isalnum() or c in ".-_" for c in version):
-        raise LauncherReleaseError("Launcher release version is invalid")
-    manifest_name = str(pointer.get("release_manifest") or "")
-    if manifest_name != f"{version}/manifest.json":
-        raise LauncherReleaseError("Launcher release pointer has an unexpected manifest path")
+    try:
+        pointer = json.loads(pointer_raw)
+        manifest_name = str(pointer["manifest"])
+        if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]*/manifest\.json", manifest_name):
+            raise ValueError("invalid manifest path")
+    except (ValueError, KeyError) as exc:
+        raise LauncherReleaseError(f"Launcher release pointer is invalid: {exc}") from exc
     manifest_url = _same_origin(f"{base_url}/{RELEASE_PREFIX}/{manifest_name}", base_url)
     manifest_raw = _read(manifest_url)
-    expected_hash = str(pointer.get("release_manifest_sha256") or "").lower()
-    if hashlib.sha256(manifest_raw).hexdigest() != expected_hash:
-        raise LauncherReleaseError("Launcher release manifest checksum mismatch")
-    manifest = json.loads(manifest_raw)
-    if manifest.get("product") != PRODUCT or manifest.get("platform") != PLATFORM or manifest.get("version") != version:
-        raise LauncherReleaseError("Launcher release manifest has the wrong identity")
-    artifact = manifest.get("artifact") or {}
-    filename = str(artifact.get("filename") or "")
-    if filename != f"DaedalMapLauncher-{version}-{PLATFORM}.zip":
-        raise LauncherReleaseError("Launcher release filename is invalid")
-    artifact_url = _same_origin(str(artifact.get("download_url") or ""), base_url)
-    if not artifact_url.endswith(f"/{RELEASE_PREFIX}/{version}/{filename}"):
-        raise LauncherReleaseError("Launcher release artifact path is invalid")
-    if not isinstance(artifact.get("size_bytes"), int) or artifact["size_bytes"] <= 0:
-        raise LauncherReleaseError("Launcher release size is invalid")
-    if len(str(artifact.get("sha256") or "")) != 64:
-        raise LauncherReleaseError("Launcher release checksum is invalid")
+    try:
+        pointer, manifest = verify_release_metadata(pointer_raw, manifest_raw)
+    except ReleaseCheckError as exc:
+        raise LauncherReleaseError("Launcher release metadata failed: " + "; ".join(exc.issues)) from exc
+    if manifest["package_id"] != PRODUCT or manifest["profile"] != "program" or manifest["channel"] != CHANNEL:
+        raise LauncherReleaseError("Launcher release has the wrong identity")
+    artifact = manifest["artifact"]
+    artifact_url = _same_origin(f"{base_url}/{RELEASE_PREFIX}/{manifest['version']}/{artifact['filename']}", base_url)
+    manifest["artifact"] = dict(artifact, download_url=artifact_url)
+    manifest["_pointer_bytes"] = pointer_raw
+    manifest["_manifest_bytes"] = manifest_raw
     return manifest
 
 
@@ -111,6 +109,10 @@ def download_release(manifest: dict, destination: Path) -> Path:
                 output.write(chunk)
         if size != artifact["size_bytes"] or digest.hexdigest() != artifact["sha256"]:
             raise LauncherReleaseError("Launcher download checksum or size mismatch")
+        try:
+            verify_release_payload(manifest["_pointer_bytes"], manifest["_manifest_bytes"], pending)
+        except ReleaseCheckError as exc:
+            raise LauncherReleaseError("Launcher download failed package verification: " + "; ".join(exc.issues)) from exc
         pending.replace(target)
     finally:
         pending.unlink(missing_ok=True)

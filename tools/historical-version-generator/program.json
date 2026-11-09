@@ -2,6 +2,7 @@
   "schema_version": "1.0.0",
   "product": "daedalmap-historical-version-generator",
   "title": "DaedalMap Historical Version Generator",
+  "description": "Create a historical geometry ZIP from a verified local release and its content objects.",
   "version": "1.0.3",
   "kind": "cli_tool",
   "runtime": {"type": "none"},

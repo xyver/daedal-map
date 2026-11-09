@@ -2,6 +2,8 @@
   "schema_version": "1.0.0",
   "product": "daedalmap-research-mcp",
   "title": "DaedalMap Research MCP",
+  "description": "Query installed data packs through the local Research MCP service.",
+  "info_url": "https://www.daedalmap.com/research",
   "version": "1.0.4",
   "kind": "mcp_service",
   "start": {

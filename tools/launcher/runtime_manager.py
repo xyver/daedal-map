@@ -13,7 +13,6 @@ from pathlib import Path
 from typing import Callable
 
 PYTHON_VERSION = "3.13.16"
-STANDALONE_CLI_PRODUCTS = {"daedalmap-historical-version-generator"}
 
 
 class RuntimeSetupError(RuntimeError):
@@ -86,9 +85,23 @@ def _write_json_atomic(path: Path, value: dict) -> None:
 
 def _selected_programs(programs: list[dict]) -> tuple[list[dict], list[Path], str]:
     # The registry is append ordered: the newest installed release of each tool wins.
-    latest = {str(item.get("product")): item for item in programs
-              if str(item.get("product")) not in STANDALONE_CLI_PRODUCTS}
-    selected = [latest[product] for product in sorted(latest)]
+    latest = {str(item.get("product")): item for item in programs}
+    selected = []
+    for product in sorted(latest):
+        entry = latest[product]
+        install_dir = Path(str(entry.get("install_dir") or ""))
+        manifest = install_dir / "program.json"
+        if (not manifest.is_file() and product == "daedalmap-mapping"
+                and entry.get("version") == "local-source"):
+            manifest = install_dir / "tools" / "mapping" / "program.json"
+        try:
+            program = json.loads(manifest.read_text(encoding="utf-8"))
+        except (OSError, ValueError) as exc:
+            raise RuntimeSetupError(f"Installed program contract is missing or invalid: {install_dir}: {exc}") from exc
+        if program.get("product") != product:
+            raise RuntimeSetupError(f"Installed program identity differs from registry: {install_dir}")
+        if (program.get("runtime") or {}).get("type") == "shared_python":
+            selected.append(entry)
     if not selected:
         raise RuntimeSetupError("Install a program before preparing its Python runtime")
     digest = hashlib.sha256(PYTHON_VERSION.encode("ascii"))
@@ -100,7 +113,12 @@ def _selected_programs(programs: list[dict]) -> tuple[list[dict], list[Path], st
         digest.update(str(entry.get("product")).encode("utf-8"))
         digest.update(str(entry.get("version")).encode("utf-8"))
         digest.update(str(entry.get("sha256") or entry.get("source_commit") or "").encode("utf-8"))
-        req = install_dir / "requirements.txt"
+        manifest = install_dir / "program.json"
+        if (not manifest.is_file() and entry.get("product") == "daedalmap-mapping"
+                and entry.get("version") == "local-source"):
+            manifest = install_dir / "tools" / "mapping" / "program.json"
+        program = json.loads(manifest.read_text(encoding="utf-8"))
+        req = install_dir / program["runtime"]["requirements"]
         if not req.is_file():
             raise RuntimeSetupError(f"Installed program is missing requirements.txt: {install_dir}")
         digest.update(req.read_bytes())

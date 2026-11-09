@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import hashlib
 import json
 import sys
 import tempfile
@@ -16,26 +15,6 @@ if str(BUNDLE_ROOT) not in sys.path:
     sys.path.insert(0, str(BUNDLE_ROOT))
 
 from server import create_app, packaged_services  # noqa: E402
-
-
-def _verify_bundle_manifest() -> int:
-    manifest_path = BUNDLE_ROOT / "BUNDLE-MANIFEST.json"
-    if not manifest_path.is_file():
-        return 0
-    manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
-    files = manifest.get("files")
-    if not isinstance(files, list) or manifest.get("file_count") != len(files):
-        raise RuntimeError("Bundle manifest has an invalid file count")
-    for record in files:
-        path = BUNDLE_ROOT / record["path"]
-        if not path.is_file():
-            raise RuntimeError(f"Bundled file is missing: {record['path']}")
-        content = path.read_bytes()
-        if len(content) != record["size_bytes"]:
-            raise RuntimeError(f"Bundled file has the wrong size: {record['path']}")
-        if hashlib.sha256(content).hexdigest() != record["sha256"]:
-            raise RuntimeError(f"Bundled file has the wrong digest: {record['path']}")
-    return len(files)
 
 
 def _post(client: TestClient, endpoint: str, method: str, params: dict | None = None) -> dict:
@@ -86,7 +65,6 @@ def _downloaded_fixture(root: Path) -> None:
 
 
 def main() -> int:
-    verified_files = _verify_bundle_manifest()
     geometry_calls = {
         "get_tool_help": {"tool_name": "resolve_point"},
         "get_catalog": {},
@@ -193,7 +171,6 @@ def main() -> int:
 
     print(json.dumps({
         "status": "PASS",
-        "verified_files": verified_files,
         "modes": modes,
         "dispatched_calls": dispatched_calls,
         "downloaded_geometry_calls": downloaded_calls,

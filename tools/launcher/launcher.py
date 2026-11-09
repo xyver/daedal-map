@@ -57,6 +57,13 @@ from tkinter import (
     filedialog,
 )
 
+# Source runs and the frozen Launcher use the same public release contract.
+PUBLIC_SOURCE_ROOT = Path(__file__).resolve().parents[2]
+if not getattr(sys, "frozen", False) and str(PUBLIC_SOURCE_ROOT) not in sys.path:
+    sys.path.insert(0, str(PUBLIC_SOURCE_ROOT))
+from release_kit.program import program_issues
+from release_kit.verify import ReleaseCheckError, read_release, verify_release_metadata, verify_release_payload
+
 try:
     from tkinterdnd2 import DND_FILES, TkinterDnD
 except ImportError:
@@ -72,9 +79,8 @@ from geometry_store import (GEOMETRY_TIERS, GeometryStoreError, geometry_info_ur
 from styled_dialog import messagebox
 
 
-DEFAULT_PRODUCT = "daedalmap"
+DEFAULT_PRODUCT = "daedalmap-mapping"
 NETWORK_PRODUCT = "daedalmap-network"
-NETWORK_EDITOR_PORT = 8124
 
 
 @dataclass(frozen=True)
@@ -635,7 +641,7 @@ def configure_local_mapping_trial() -> None:
         return
     test_python = WRAPPER_ROOT.parent / ".venv" / "Scripts" / "python.exe"
     if ((PUBLIC_REPO_ROOT / "app.py").is_file() and
-            (WRAPPER_ROOT / "build" / "export_downloadable_engine.py").is_file() and
+            (WRAPPER_ROOT / "build" / "software" / "program_release.py").is_file() and
             test_python.is_file()):
         os.environ["DAEDALMAP_LAUNCHER_DEV"] = "1"
         os.environ["DAEDALMAP_MAPPING_LOCAL_PACKAGES"] = "1"
@@ -647,7 +653,18 @@ def has_usable_installed_engine(state: EngineState | None = None) -> bool:
         return True
     current = state or load_state()
     install_dir = engine_install_path(current)
-    return bool(current.version and current.install_dir and (install_dir / "app.py").exists())
+    if not (current.version and current.install_dir and (install_dir / "app.py").is_file()):
+        return False
+    entry = next((item for item in load_program_state()["installed_programs"]
+                  if item.get("product") == DEFAULT_PRODUCT and item.get("version") == current.version
+                  and item.get("install_dir") == str(install_dir)), None)
+    if entry is None:
+        return False
+    try:
+        installed_program_contract(entry)
+    except LauncherError:
+        return False
+    return True
 
 
 def visible_launcher_tabs(mapping_installed: bool, installed_products: set[str]) -> set[str]:
@@ -845,7 +862,7 @@ def _with_retries(operation_name: str, fn, *, log=None, attempts: int = HTTP_RET
             delay *= 2
 
 
-def read_json_url(url: str, *, log=None, attempts: int = HTTP_RETRY_ATTEMPTS) -> dict:
+def read_url_bytes(url: str, *, log=None, attempts: int = HTTP_RETRY_ATTEMPTS) -> bytes:
     require_connected_mode()
     def fetch() -> bytes:
         request = urllib.request.Request(url, headers={"User-Agent": HTTP_USER_AGENT})
@@ -853,12 +870,16 @@ def read_json_url(url: str, *, log=None, attempts: int = HTTP_RETRY_ATTEMPTS) ->
             return response.read()
 
     try:
-        raw = _with_retries(f"Fetch {url}", fetch, log=log, attempts=attempts)
-        data = json.loads(raw.decode("utf-8"))
+        return _with_retries(f"Fetch {url}", fetch, log=log, attempts=attempts)
     except urllib.error.URLError as exc:
         raise LauncherError(f"Could not fetch {url}: {exc}") from exc
     except (TimeoutError, ConnectionError) as exc:
         raise LauncherError(f"Could not fetch {url}: {exc}") from exc
+
+
+def read_json_url(url: str, *, log=None, attempts: int = HTTP_RETRY_ATTEMPTS) -> dict:
+    try:
+        data = json.loads(read_url_bytes(url, log=log, attempts=attempts))
     except json.JSONDecodeError as exc:
         raise LauncherError(f"Invalid JSON at {url}: {exc}") from exc
     if not isinstance(data, dict):
@@ -989,6 +1010,9 @@ def sha256_file(path: Path) -> str:
 def safe_extract_zip(zip_path: Path, dest_dir: Path) -> None:
     dest_root = dest_dir.resolve()
     with zipfile.ZipFile(zip_path) as archive:
+        names = [member.filename for member in archive.infolist() if not member.is_dir()]
+        if len(names) != len(set(names)) or len(names) != len({name.casefold() for name in names}):
+            raise LauncherError("Program ZIP has duplicate or case-colliding file paths")
         for member in archive.infolist():
             member_name = member.filename
             member_path = Path(member_name)
@@ -1098,8 +1122,8 @@ def public_base_url() -> str:
     if explicit:
         return explicit
     engine_url = os.environ.get("DAEDALMAP_ENGINE_CURRENT_URL", "").strip()
-    if engine_url and "/downloadable/engine/" in engine_url:
-        return engine_url.split("/downloadable/engine/", 1)[0].rstrip("/")
+    if engine_url and "/downloadable/software/" in engine_url:
+        return engine_url.split("/downloadable/software/", 1)[0].rstrip("/")
     return DEFAULT_PUBLIC_BASE_URL
 
 
@@ -1107,7 +1131,7 @@ def engine_current_url() -> str:
     explicit = os.environ.get("DAEDALMAP_ENGINE_CURRENT_URL", "").strip()
     if explicit:
         return explicit
-    return f"{public_base_url()}/downloadable/engine/{DEFAULT_PRODUCT}/stable/current.json"
+    return f"{public_base_url()}/downloadable/software/{DEFAULT_PRODUCT}/stable/current.json"
 
 
 def storefront_catalog_url() -> str:
@@ -1318,7 +1342,8 @@ def prepare_local_custom_sources() -> Path:
 
 def installed_runtime_entries(mapping_state: EngineState | None = None) -> list[dict]:
     """Resolve every installed service and Mapping into one shared environment."""
-    entries = list(load_program_state()["installed_programs"])
+    entries = [item for item in load_program_state()["installed_programs"]
+               if item.get("product") != DEFAULT_PRODUCT]
     state = mapping_state or load_state()
     source = local_mapping_source_root() if local_custom_mode() else None
     if source is not None:
@@ -1396,20 +1421,56 @@ def program_cards_for_filter(programs: list[AvailableProgram], installed_entries
     return rows
 
 
-def program_kind_label(product: str) -> str:
-    if product == NETWORK_PRODUCT:
-        return "NETWORK EXPANSION"
-    if product in MCP_PRODUCTS:
-        return "MCP SERVICE"
-    if product == "daedalmap-historical-version-generator":
-        return "CLI TOOL"
-    return "TOOL"
+def installed_program_contract(entry: dict, *, verify_files: bool = False) -> dict:
+    path = Path(str(entry.get("install_dir") or "")) / "program.json"
+    if verify_files:
+        inventory = entry.get("files")
+        if not isinstance(inventory, list) or not inventory:
+            raise LauncherError(f"Installed program has no verified file inventory: {path.parent}")
+        actual = {item.relative_to(path.parent).as_posix() for item in path.parent.rglob("*") if item.is_file()}
+        declared = {record.get("path") for record in inventory if isinstance(record, dict)}
+        if actual != declared or len(declared) != len(inventory):
+            raise LauncherError(f"Installed program files differ from verified inventory: {path.parent}")
+        for record in inventory:
+            member = path.parent / record["path"]
+            if sha256_file(member) != record.get("sha256"):
+                raise LauncherError(f"Installed program file changed: {record['path']}")
+    try:
+        contract = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError) as exc:
+        raise LauncherError(f"Installed program contract is missing or invalid: {path}: {exc}") from exc
+    if contract.get("product") != entry.get("product") or contract.get("version") != entry.get("version"):
+        raise LauncherError(f"Installed program contract differs from its registry entry: {path}")
+    return contract
 
 
-def program_use_label(product: str, running: bool, *, mapping_installed: bool = False) -> str:
-    if product == NETWORK_PRODUCT:
+def command_from_program(contract: dict, install_dir: Path, python: Path | None,
+                         data_root: Path, host: str = DEFAULT_HOST) -> tuple[list[str], int]:
+    """Expand the verified program command without product-specific launch rules."""
+    start = contract.get("start") or {}
+    port = start.get("port")
+    if not isinstance(port, int) or not 1 <= port <= 65535:
+        raise LauncherError("Program has no valid readiness port")
+    values = {"python": str(python) if python else "", "install_dir": str(install_dir),
+              "data_root": str(data_root), "host": host, "port": str(port)}
+    if not values["python"] and any("{python}" in part for part in start["command"]):
+        raise LauncherError("Program needs a Python runtime before it can start")
+    command = [part.format_map(values) for part in start["command"]]
+    return command, port
+
+
+def program_kind_label(product: str, contract: dict | None = None) -> str:
+    labels = {"launcher": "LAUNCHER", "map_app": "MAP APP", "map_extension": "MAP EXTENSION",
+              "mcp_service": "MCP SERVICE", "cli_tool": "CLI TOOL"}
+    return labels.get((contract or {}).get("kind"), "PROGRAM")
+
+
+def program_use_label(product: str, running: bool, *, mapping_installed: bool = False,
+                      contract: dict | None = None) -> str:
+    kind = (contract or {}).get("kind")
+    if kind == "map_extension":
         return "Open with Mapping"
-    if product in MCP_PRODUCTS:
+    if kind in {"mcp_service", "map_app"}:
         return "Stop" if running else "Start"
     return "Open Files"
 
@@ -1420,19 +1481,30 @@ def mapping_available_for_network() -> bool:
     return has_usable_installed_engine()
 
 
-def verify_program_release(program: AvailableProgram, log) -> None:
-    """Recheck the immutable Cloudflare release before using catalog update data."""
-    release = read_json_url(program.manifest_url, log=log)
-    if not isinstance(release, dict):
-        raise LauncherError(f"Published release manifest is invalid for {program.title}")
-    artifact = release.get("artifact") if isinstance(release.get("artifact"), dict) else {}
-    manifest_url = urllib.parse.urljoin(program.manifest_url, str(artifact.get("download_url") or artifact.get("filename") or ""))
-    if (str(release.get("product") or "") != program.product or
-            str(release.get("version") or "") != program.version or
-            manifest_url != program.artifact_url or
-            str(artifact.get("sha256") or "").lower() != program.sha256 or
-            artifact.get("size_bytes") != program.size_bytes):
-        raise LauncherError(f"Published release manifest no longer matches {program.title} {program.version}; refresh Programs")
+def verify_program_release(program: AvailableProgram, log) -> tuple[bytes, bytes]:
+    """Bind the storefront selection to the current pointer and immutable manifest."""
+    pointer_url = urllib.parse.urljoin(program.manifest_url, "../current.json")
+    parsed = [urllib.parse.urlsplit(url) for url in (pointer_url, program.manifest_url, program.artifact_url)]
+    if any(item.scheme not in {"http", "https"} or not item.netloc or item.username or item.password
+           for item in parsed):
+        raise LauncherError("Program release URLs must be HTTP or HTTPS without embedded credentials")
+    origins = {(item.scheme, item.netloc) for item in parsed}
+    if len(origins) != 1:
+        raise LauncherError("Program release URLs must have the same origin")
+    pointer_bytes = read_url_bytes(pointer_url, log=log)
+    manifest_bytes = read_url_bytes(program.manifest_url, log=log)
+    try:
+        pointer, release = verify_release_metadata(pointer_bytes, manifest_bytes)
+    except ReleaseCheckError as exc:
+        raise LauncherError(f"Program release metadata failed: {'; '.join(exc.issues)}") from exc
+    artifact = release["artifact"]
+    if (urllib.parse.urljoin(pointer_url, pointer["manifest"]) != program.manifest_url or
+            urllib.parse.urljoin(program.manifest_url, artifact["filename"]) != program.artifact_url or
+            release["profile"] != "program" or release["package_id"] != program.product or
+            release["version"] != program.version or artifact["sha256"] != program.sha256 or
+            artifact["size_bytes"] != program.size_bytes):
+        raise LauncherError(f"Published release no longer matches {program.title} {program.version}; refresh Programs")
+    return pointer_bytes, manifest_bytes
 
 
 def install_program_zip(zip_path: Path, program: AvailableProgram) -> Path:
@@ -1450,6 +1522,7 @@ def install_program_zip(zip_path: Path, program: AvailableProgram) -> Path:
                          if item.get("product") == program.product and item.get("version") == program.version
                          and item.get("sha256") == program.sha256 and item.get("install_dir") == str(install_dir)), None)
         if matching is not None:
+            installed_program_contract(matching, verify_files=True)
             state["installed_programs"].remove(matching)
             state["installed_programs"].append(matching)
             save_program_state(state)
@@ -1461,12 +1534,24 @@ def install_program_zip(zip_path: Path, program: AvailableProgram) -> Path:
         safe_extract_zip(zip_path, stage)
         if not any(stage.iterdir()):
             raise LauncherError("Program ZIP is empty")
+        manifest_path = stage / "program.json"
+        try:
+            installed_program = json.loads(manifest_path.read_text(encoding="utf-8"))
+        except (OSError, ValueError) as exc:
+            raise LauncherError(f"Program ZIP has no valid program.json: {exc}") from exc
+        included = [path.relative_to(stage).as_posix() for path in stage.rglob("*") if path.is_file()]
+        file_inventory = [{"path": name, "sha256": sha256_file(stage / name)} for name in sorted(included)]
+        issues = program_issues(installed_program, included)
+        if installed_program.get("product") != program.product or installed_program.get("version") != program.version:
+            issues.append("program.json identity differs from the selected release")
+        if issues:
+            raise LauncherError("Program ZIP contract failed: " + "; ".join(issues))
         state = load_program_state()
         shutil.move(str(stage), str(install_dir))
         moved = True
         entry = {"product": program.product, "title": program.title, "version": program.version,
                  "install_dir": str(install_dir), "sha256": program.sha256,
-                 "release_manifest_url": program.manifest_url}
+                 "release_manifest_url": program.manifest_url, "files": file_inventory}
         state["installed_programs"] = [item for item in state["installed_programs"]
                                        if item.get("product") != program.product or item.get("version") != program.version]
         state["installed_programs"].append(entry)
@@ -1483,7 +1568,7 @@ def install_program_zip(zip_path: Path, program: AvailableProgram) -> Path:
 
 def install_published_program(program: AvailableProgram, log, prepare_runtime) -> Path:
     """Activate a verified release only after its shared runtime is ready."""
-    verify_program_release(program, log)
+    pointer_bytes, manifest_bytes = verify_program_release(program, log)
     CACHE_ROOT.mkdir(parents=True, exist_ok=True)
     zip_path = CACHE_ROOT / f"{program.product}-{program.version}.zip"
     if not zip_path.is_file() or zip_path.stat().st_size != program.size_bytes or sha256_file(zip_path) != program.sha256:
@@ -1491,12 +1576,16 @@ def install_published_program(program: AvailableProgram, log, prepare_runtime) -
             zip_path.unlink()
         download_file(program.artifact_url, zip_path, log=log,
                       progress=_make_download_progress_reporter(log))
+    try:
+        _, contract = verify_release_payload(pointer_bytes, manifest_bytes, zip_path)
+    except ReleaseCheckError as exc:
+        raise LauncherError("Program release failed verification: " + "; ".join(exc.issues)) from exc
     previous_state = load_program_state()
     install_dir = PROGRAMS_ROOT / program.product / program.version
     existed = install_dir.exists()
     installed = install_program_zip(zip_path, program)
     try:
-        if program.product != "daedalmap-historical-version-generator":
+        if contract["runtime"]["type"] == "shared_python":
             prepare_runtime()
     except Exception:
         save_program_state(previous_state)
@@ -1603,12 +1692,18 @@ def build_runtime_env() -> dict[str, str]:
 
 
 def fetch_release_info(log) -> tuple[dict, dict]:
-    current = read_json_url(engine_current_url(), log=log)
-    release_url = str(current.get("release_manifest_url") or "").strip()
-    if not release_url:
-        raise LauncherError("Engine current manifest is missing release_manifest_url")
-    release = read_json_url(release_url, log=log)
-    log("Fetched engine manifests via public HTTP URL")
+    pointer_url = engine_current_url()
+    pointer_bytes = read_url_bytes(pointer_url, log=log)
+    try:
+        pointer = json.loads(pointer_bytes)
+        manifest_url = urllib.parse.urljoin(pointer_url, pointer["manifest"])
+        manifest_bytes = read_url_bytes(manifest_url, log=log)
+        current, release = verify_release_metadata(pointer_bytes, manifest_bytes)
+    except (KeyError, ValueError, ReleaseCheckError) as exc:
+        raise LauncherError(f"Mapping release metadata failed: {exc}") from exc
+    if release["package_id"] != DEFAULT_PRODUCT or release["profile"] != "program":
+        raise LauncherError("Mapping pointer does not name a Mapping program release")
+    log("Verified Mapping pointer and manifest")
     return current, release
 
 
@@ -1616,165 +1711,114 @@ def install_engine(log) -> EngineState:
     ensure_dirs()
     load_public_env()
     current, release = fetch_release_info(log)
-
-    version = str(release.get("version") or "").strip()
-    source_commit = str(release.get("source_commit") or "").strip()
-    release_url = str(current.get("release_manifest_url") or "").strip()
-    artifact = release.get("artifact") or {}
-    artifact_url = str(artifact.get("download_url") or "").strip()
-    expected_sha = str(artifact.get("sha256") or "").strip().lower()
-    expected_size = artifact.get("size_bytes")
-    if not version or not artifact_url or not expected_sha:
-        raise LauncherError("Release manifest is missing version, artifact URL, or sha256")
-    if str(release.get("product") or "") != DEFAULT_PRODUCT or str(current.get("current_version") or "") != version:
-        raise LauncherError("Engine current pointer and versioned release do not match")
-    if not isinstance(expected_size, int) or expected_size <= 0:
-        raise LauncherError("Engine release is missing a valid artifact size")
-
-    install_dir = ENGINE_ROOT / version
-    if (install_dir / "app.py").exists():
-        log(f"Engine {version} already installed at {install_dir}")
-        state = EngineState(
-            version=version,
-            install_dir=str(install_dir),
-            source_commit=source_commit,
-            release_manifest_url=release_url,
-        )
-        save_state(state)
-        return state
-
-    cache_zip = CACHE_ROOT / f"{DEFAULT_PRODUCT}-engine-{version}.zip"
-    log(f"Downloading engine {version}")
-    download_file(artifact_url, cache_zip, log=log, progress=_make_download_progress_reporter(log))
-    log("Downloaded engine artifact via public HTTP URL")
-
-    log("Verifying SHA256")
-    if cache_zip.stat().st_size != expected_size:
-        raise LauncherError("Engine artifact size does not match its release manifest")
-    actual_sha = sha256_file(cache_zip).lower()
-    if actual_sha != expected_sha:
-        try:
-            cache_zip.unlink()
-            log(f"Deleted cached artifact after hash mismatch: {cache_zip}")
-        except OSError as exc:
-            log(f"Could not delete cached artifact {cache_zip}: {exc}")
-        raise LauncherError(
-            "Engine artifact hash mismatch. "
-            f"Expected {expected_sha}, got {actual_sha}."
-        )
-
-    with tempfile.TemporaryDirectory(prefix="daedalmap-engine-") as temp_dir:
-        extract_root = Path(temp_dir) / "extract"
-        extract_root.mkdir(parents=True, exist_ok=True)
-        log("Extracting engine")
-        safe_extract_zip(cache_zip, extract_root)
-        if not (extract_root / "app.py").exists():
-            raise LauncherError("Extracted engine does not contain app.py at the root")
-        if install_dir.exists():
-            shutil.rmtree(install_dir)
-        shutil.move(str(extract_root), str(install_dir))
-
-    state = EngineState(
-        version=version,
-        install_dir=str(install_dir),
-        source_commit=source_commit,
-        release_manifest_url=release_url,
-    )
+    pointer_url = engine_current_url()
+    release_url = urllib.parse.urljoin(pointer_url, current["manifest"])
+    artifact = release["artifact"]
+    program = AvailableProgram(DEFAULT_PRODUCT, "Mapping", release["version"],
+                               release_url, urllib.parse.urljoin(release_url, artifact["filename"]),
+                               artifact["sha256"], artifact["size_bytes"], "", (), "")
+    install_dir = install_published_program(program, log, lambda: None)
+    if not (install_dir / "app.py").is_file():
+        raise LauncherError("Mapping release has no app.py")
+    source = release.get("source") or {}
+    state = EngineState(version=release["version"], install_dir=str(install_dir),
+                        source_commit=str(source.get("commit") or ""),
+                        release_manifest_url=release_url)
     save_state(state)
-    log(f"Installed engine {version} to {install_dir}")
+    log(f"Installed Mapping {state.version} to {install_dir}")
     return state
 
 
 def build_and_install_local_mapping(log, *, before_replace=None) -> EngineState:
-    """Refresh one reusable local test package and keep one previous install."""
+    """Replace the local Mapping test slot with a verified program release."""
     output_root = local_mapping_packages_root()
     if output_root is None or getattr(sys, "frozen", False):
         raise LauncherError("Local Mapping packages require the source launcher in development mode")
     source = PUBLIC_REPO_ROOT.resolve()
-    exporter = WRAPPER_ROOT / "build" / "export_downloadable_engine.py"
+    builder = WRAPPER_ROOT / "build" / "software" / "program_release.py"
     python = Path(os.environ.get("DAEDALMAP_MAPPING_TEST_PYTHON", "") or sys.executable).resolve()
-    if not (source / "app.py").is_file() or not exporter.is_file() or not python.is_file():
-        raise LauncherError("Local Mapping source, exporter, or Python is missing")
-    version = "local-dev"
-    APP_ROOT.mkdir(parents=True, exist_ok=True)
-    ENGINE_ROOT.mkdir(parents=True, exist_ok=True)
+    if not (source / "app.py").is_file() or not builder.is_file() or not python.is_file():
+        raise LauncherError("Local Mapping source, builder, or Python is missing")
+    ensure_dirs()
     with tempfile.TemporaryDirectory(prefix=".mapping-package-", dir=APP_ROOT) as temporary:
-        temporary_root = Path(temporary)
-        command = [str(python), str(exporter), "--source-root", str(source),
-                   "--local-output", str(temporary_root), "--version", version]
-        log("Packaging current Mapping source into the local test slot")
+        candidate = Path(temporary) / "downloadable" / "software"
+        command = [str(python), str(builder), "mapping", "--output-root", str(candidate),
+                   "--version", "local-dev", "--source-root", str(source)]
+        log("Packaging current Mapping source through the shared release kit")
         result = subprocess.run(command, cwd=str(WRAPPER_ROOT.parent), capture_output=True,
                                 text=True, encoding="utf-8", errors="replace")
         if result.returncode:
             raise LauncherError(f"Local Mapping package failed: {(result.stderr or result.stdout)[-1200:]}")
-        release_path = temporary_root / "downloadable" / "engine" / DEFAULT_PRODUCT / "stable" / version / "release.json"
-        release = json.loads(release_path.read_text(encoding="utf-8"))
-        artifact = release.get("artifact") if isinstance(release.get("artifact"), dict) else {}
-        filename = str(artifact.get("filename") or "")
-        archive = (release_path.parent / filename).resolve()
-        if not filename or archive.parent != release_path.parent.resolve() or not archive.is_file():
-            raise LauncherError("Local Mapping release has no safe ZIP artifact")
-        expected_size = artifact.get("size_bytes")
-        expected_sha = str(artifact.get("sha256") or "").lower()
-        if (release.get("product") != DEFAULT_PRODUCT or release.get("version") != version or
-                release.get("release_status") != "local_test_candidate" or
-                not isinstance(expected_size, int) or archive.stat().st_size != expected_size or
-                sha256_file(archive) != expected_sha):
-            raise LauncherError("Local Mapping ZIP does not match its release manifest")
-        staging = Path(tempfile.mkdtemp(prefix=".local-dev-stage-", dir=ENGINE_ROOT))
+        release = read_release(candidate / DEFAULT_PRODUCT)
+        if release.version != "local-dev" or release.program is None:
+            raise LauncherError("Local Mapping candidate is not a verified program")
+        source_fingerprint = local_mapping_source_fingerprint()
+        if before_replace is not None:
+            before_replace()
+        program_root = PROGRAMS_ROOT / DEFAULT_PRODUCT
+        program_root.mkdir(parents=True, exist_ok=True)
+        installed = program_root / "local-dev"
+        backup = program_root / ".local-dev.previous"
+        stage = Path(tempfile.mkdtemp(prefix=".local-dev-stage-", dir=program_root))
+        prior_programs = load_program_state()
+        prior_mapping = load_state()
         try:
-            safe_extract_zip(archive, staging)
-            if not (staging / "app.py").is_file() or not (staging / "requirements.txt").is_file():
+            safe_extract_zip(release.artifact_path, stage)
+            if not (stage / "app.py").is_file() or not (stage / "requirements.txt").is_file():
                 raise LauncherError("Local Mapping ZIP is missing its runtime entry or requirements")
-            if before_replace is not None:
-                before_replace()
-            install_dir = ENGINE_ROOT / version
-            backup = ENGINE_ROOT / ".local-dev.previous"
-            if backup.exists() and not install_dir.exists():
-                os.replace(backup, install_dir)  # Recover an interrupted prior swap.
+            if backup.exists() and not installed.exists():
+                os.replace(backup, installed)
             if backup.exists():
                 shutil.rmtree(backup)
-            old_installed = install_dir.exists()
-            old_moved = False
-            new_installed = False
+            moved_old = False
+            moved_new = False
             try:
-                if old_installed:
-                    os.replace(install_dir, backup)
-                    old_moved = True
-                os.replace(staging, install_dir)
-                new_installed = True
-                output_root.mkdir(parents=True, exist_ok=True)
-                package_copy = output_root / "local-dev.zip"
-                release_copy = output_root / "local-dev-release.json"
-                shutil.copy2(archive, package_copy.with_suffix(".zip.tmp"))
-                os.replace(package_copy.with_suffix(".zip.tmp"), package_copy)
-                release["artifact"] = {**artifact, "filename": package_copy.name,
-                                       "download_url": package_copy.as_uri()}
-                release_copy.with_suffix(".json.tmp").write_text(json.dumps(release, indent=2), encoding="utf-8")
-                os.replace(release_copy.with_suffix(".json.tmp"), release_copy)
-                state = EngineState(version=version, install_dir=str(install_dir),
-                                    source_commit=str(release.get("source_commit") or ""),
-                                    release_manifest_url=release_copy.as_uri())
+                if installed.exists():
+                    os.replace(installed, backup)
+                    moved_old = True
+                os.replace(stage, installed)
+                moved_new = True
+                entry = {"product": DEFAULT_PRODUCT, "title": "Mapping", "version": "local-dev",
+                         "install_dir": str(installed),
+                         "sha256": release.manifest["artifact"]["sha256"],
+                         "release_manifest_url": release.manifest_path.as_uri(),
+                         "files": [{"path": row["path"], "sha256": row["sha256"]}
+                                   for row in release.manifest["files"]]}
+                program_state = load_program_state()
+                program_state["installed_programs"] = [
+                    row for row in program_state["installed_programs"]
+                    if row.get("product") != DEFAULT_PRODUCT or row.get("version") != "local-dev"]
+                program_state["installed_programs"].append(entry)
+                save_program_state(program_state)
+                state = EngineState(version="local-dev", install_dir=str(installed),
+                                    source_commit=str((release.manifest.get("source") or {}).get("commit") or ""),
+                                    release_manifest_url=release.manifest_path.as_uri())
                 save_state(state)
+                output_root.mkdir(parents=True, exist_ok=True)
+                fingerprint_path = output_root / "mapping-source-sha256.txt"
+                fingerprint_path.write_text(source_fingerprint + "\n", encoding="ascii")
+                installed_program_contract(entry, verify_files=True)
             except Exception:
-                if new_installed and install_dir.exists():
-                    shutil.rmtree(install_dir)
-                if old_moved and backup.exists():
-                    os.replace(backup, install_dir)
+                save_program_state(prior_programs)
+                save_state(prior_mapping)
+                if moved_new and installed.exists():
+                    shutil.rmtree(installed)
+                if moved_old and backup.exists():
+                    os.replace(backup, installed)
                 raise
-            log(f"Installed local Mapping test build at {install_dir} (SHA-256 {expected_sha})")
+            log(f"Installed local Mapping test build at {installed}")
             return state
         finally:
-            if staging.exists() and staging.resolve().is_relative_to(ENGINE_ROOT.resolve()):
-                shutil.rmtree(staging)
+            if stage.exists() and stage.resolve().is_relative_to(PROGRAMS_ROOT.resolve()):
+                shutil.rmtree(stage)
 
 
 def local_mapping_source_fingerprint() -> str:
-    exporter = WRAPPER_ROOT / "build" / "export_downloadable_engine.py"
+    selector = WRAPPER_ROOT / "build" / "software" / "mapping_content.py"
     source = PUBLIC_REPO_ROOT.resolve()
     python = Path(os.environ.get("DAEDALMAP_MAPPING_TEST_PYTHON", "") or sys.executable).resolve()
-    result = subprocess.run([str(python), str(exporter), "--source-root", str(source),
-                             "--source-fingerprint"], capture_output=True, text=True,
+    result = subprocess.run([str(python), str(selector), "--source-root", str(source),
+                             "--fingerprint"], capture_output=True, text=True,
                             encoding="utf-8", errors="replace", cwd=str(WRAPPER_ROOT.parent))
     fingerprint = result.stdout.strip()
     if result.returncode or not re.fullmatch(r"[0-9a-f]{64}", fingerprint):
@@ -1786,12 +1830,11 @@ def local_mapping_installed_fingerprint() -> str:
     release = local_mapping_packages_root()
     if release is None:
         return ""
-    path = release / "local-dev-release.json"
+    path = release / "mapping-source-sha256.txt"
     try:
-        data = json.loads(path.read_text(encoding="utf-8"))
-        fingerprint = str(data.get("source_fingerprint") or "")
+        fingerprint = path.read_text(encoding="ascii").strip()
         return fingerprint if re.fullmatch(r"[0-9a-f]{64}", fingerprint) else ""
-    except (OSError, ValueError):
+    except OSError:
         return ""
 
 
@@ -2292,7 +2335,7 @@ class LauncherApp:
                       pady=8)
 
     def _configure_program_drop(self) -> None:
-        if DND_FILES is None:
+        if DND_FILES is None or not hasattr(self.root, "drop_target_register"):
             self.program_drop_label.configure(text="Use Import ZIP to add an existing program download")
             return
         self.root.drop_target_register(DND_FILES)
@@ -3866,6 +3909,12 @@ class LauncherApp:
             Label(self.program_cards, text="No installed programs yet.", **label_kwargs("muted")).grid(
                 row=0, column=0, sticky="w", pady=12)
         for index, (item, installed_entry, update_available) in enumerate(cards):
+            contract = None
+            if installed_entry:
+                try:
+                    contract = installed_program_contract(installed_entry)
+                except LauncherError as exc:
+                    self.append_log(str(exc))
             local_source = bool(local_network and item.product == NETWORK_PRODUCT)
             local_trial = bool(installed_entry and str(installed_entry.get("version") or "").startswith("local-dev-")
                                and os.environ.get("DAEDALMAP_LAUNCHER_DEV") == "1"
@@ -3876,7 +3925,8 @@ class LauncherApp:
                              if candidate.product == item.product and candidate.version == installed_entry["version"]), item)
                 update_available = False
             running = self.program_processes.get(item.product)
-            status = ("local source" if local_source else
+            status = ("needs repair" if installed_entry and contract is None else
+                      "local source" if local_source else
                       "running" if running is not None and running.poll() is None else
                       "local test" if local_trial else
                       "update available" if update_available else
@@ -3884,13 +3934,12 @@ class LauncherApp:
             card = self._catalog_card(self.program_cards)
             slot = index + int(show_mapping)
             card.grid(row=slot // 2, column=slot % 2, sticky="nsew", padx=(0, 8) if slot % 2 == 0 else (8, 0), pady=8)
-            Label(card, text=program_kind_label(item.product) + "  /  " + status.upper(), bg=THEME["colors"]["card_bg"],
+            Label(card, text=program_kind_label(item.product, contract) + "  /  " + status.upper(), bg=THEME["colors"]["card_bg"],
                   fg=THEME["colors"]["program_accent"], font=THEME["fonts"]["mono"]).pack(anchor="w", padx=14, pady=(12, 3))
             Label(card, text=item.title, bg=THEME["colors"]["card_bg"],
                   fg=THEME["colors"]["text"], font=THEME["fonts"]["card"],
                   wraplength=370, justify=LEFT, anchor="nw", height=2).pack(fill="x", padx=14)
-            description = ("Expand Mapping with network layers, or edit network tables on their own."
-                           if item.product == NETWORK_PRODUCT else item.description or "Local DaedalMap tool.")
+            description = (contract or {}).get("description") or item.description or "Local program."
             Label(card, text=description, bg=THEME["colors"]["card_bg"],
                   fg=THEME["colors"]["muted_text"], font=THEME["fonts"]["body"],
                   justify=LEFT, anchor="nw", wraplength=370, height=2).pack(fill="x", padx=14, pady=(5, 5))
@@ -3945,11 +3994,11 @@ class LauncherApp:
                     install_action.configure(state=DISABLED)
             is_running = running is not None and running.poll() is None
             use_action = Button(actions, text=program_use_label(item.product, is_running,
-                                                               mapping_installed=mapping_installed),
+                                                               mapping_installed=mapping_installed, contract=contract),
                                 command=(lambda value=item: self.stop_selected_program_clicked(value))
                                 if is_running else (lambda value=item: self.run_selected_program_clicked(value)),
                                 **button_kwargs("primary"))
-            if installed_entry and not local_source:
+            if installed_entry and contract is not None and not local_source:
                 use_action.pack(side=LEFT, padx=(0, 8))
                 if item.product != NETWORK_PRODUCT or mapping_installed:
                     self.program_action_buttons.append(use_action)
@@ -3986,6 +4035,9 @@ class LauncherApp:
         self._bind_program_scroll(self.program_cards)
 
     def show_program_about(self, program: AvailableProgram) -> None:
+        entry = next((item for item in reversed(load_program_state()["installed_programs"])
+                      if item.get("product") == program.product), None)
+        contract = installed_program_contract(entry) if entry else {}
         dialogs = getattr(self, "program_about_dialogs", None)
         if dialogs is None:
             dialogs = self.program_about_dialogs = {}
@@ -4014,20 +4066,8 @@ class LauncherApp:
         Label(panel, text=program.title, bg=THEME["colors"]["panel_bg"],
               fg=THEME["colors"]["text"], font=THEME["fonts"]["card"]).pack(
                   anchor="w", padx=18)
-        if program.product == NETWORK_PRODUCT:
-            paragraphs = (
-                "Network is an optional expansion for Mapping. Open with Mapping to see network layers and inspect nodes, links, and features on the map.",
-                "Open Network Editor to work with network tables in a standalone spreadsheet. It runs without Mapping. Network data packs are separate downloads.",
-            )
-        elif program.product == "daedalmap-historical-version-generator":
-            paragraphs = (
-                "For version-specific research projects and to match someone else's work precisely, "
-                "send a geometry data pack back in time to a previous version number.",
-                "The tool creates a new ZIP from that release's locked manifest and saved content objects. "
-                "A current pack download alone is not enough; the changelog helps identify the version you need.",
-            )
-        else:
-            paragraphs = (program.description.strip() or "A DaedalMap program in your launcher library.",)
+        paragraphs = ((contract.get("description") or program.description.strip()
+                       or "A program in your launcher library."),)
         for index, paragraph in enumerate(paragraphs):
             Label(panel, text=paragraph, bg=THEME["colors"]["panel_bg"],
                   fg=THEME["colors"]["text" if index == 0 else "muted_text"],
@@ -4035,10 +4075,11 @@ class LauncherApp:
                       anchor="w", padx=18, pady=(12 if index == 0 else 0, 8 if index == 0 else 12))
         buttons = Frame(panel, bg=THEME["colors"]["panel_bg"])
         buttons.pack(anchor="e", padx=18, pady=(0, 18))
-        page_path = program_page_path(program.product)
-        if page_path:
+        info_url = contract.get("info_url") or ("https://www.daedalmap.com" + program_page_path(program.product)
+                                                if program_page_path(program.product) else "")
+        if info_url:
             Button(buttons, text="More info",
-                   command=lambda url="https://www.daedalmap.com" + page_path: webbrowser.open(url),
+                   command=lambda url=info_url: webbrowser.open(url),
                    **button_kwargs("primary")).pack(side=LEFT, padx=(0, 8))
         Button(buttons, text="Close", command=dialog.destroy, **button_kwargs("accent")).pack(side=LEFT)
         dialog.bind("<Escape>", lambda _event: dialog.destroy())
@@ -4095,6 +4136,11 @@ class LauncherApp:
     def import_program_path(self, zip_path: Path) -> None:
         def work():
             program = identify_program_zip(zip_path, programs_for_import(self.append_log))
+            pointer_bytes, manifest_bytes = verify_program_release(program, self.append_log)
+            try:
+                _, contract = verify_release_payload(pointer_bytes, manifest_bytes, zip_path)
+            except ReleaseCheckError as exc:
+                raise LauncherError("Program ZIP failed release verification: " + "; ".join(exc.issues)) from exc
             decision = {"approved": False}
             ready = threading.Event()
 
@@ -4113,7 +4159,7 @@ class LauncherApp:
             installed = install_program_zip(zip_path, program)
             self.append_log(f"Imported {program.title} v{program.version} from {zip_path} to {installed}")
             self.root.after(0, self.update_program_list)
-            if program.product != "daedalmap-historical-version-generator":
+            if contract["runtime"]["type"] == "shared_python":
                 self.prepare_program_runtime()
 
         self.run_worker("Checking program ZIP", work)
@@ -4126,15 +4172,30 @@ class LauncherApp:
             raise LauncherError(f"Program files are installed, but runtime setup is incomplete: {exc}") from exc
 
     def open_network_editor_clicked(self) -> None:
-        source = local_network_source_root() or installed_network_root()
+        local_source = local_network_source_root()
+        source = local_source or installed_network_root()
         if source is None:
             messagebox.showinfo("Network editor unavailable", "Install Network or link a Network source checkout first.")
             return
+        if local_source is not None:
+            contract_path = source / "tools" / "network" / "program.json"
+            contract = json.loads(contract_path.read_text(encoding="utf-8"))
+        else:
+            entry = next((item for item in reversed(load_program_state()["installed_programs"])
+                          if item.get("product") == NETWORK_PRODUCT and item.get("install_dir") == str(source)), None)
+            if entry is None:
+                raise LauncherError("Installed Network has no registered release")
+            contract = installed_program_contract(entry, verify_files=True)
+        if contract.get("kind") != "map_extension" or contract.get("extends", {}).get("product") != DEFAULT_PRODUCT:
+            raise LauncherError("Network editor requires a Mapping extension contract")
+        editor_port = contract.get("start", {}).get("port")
+        if not isinstance(editor_port, int) or not 1 <= editor_port <= 65535:
+            raise LauncherError("Network editor contract has no valid port")
         editor_root = source / "network"
         if not (editor_root / "spreadsheet_editor.py").is_file():
             messagebox.showinfo("Network editor unavailable", "This Network source has no spreadsheet editor.")
             return
-        url = f"http://{DEFAULT_HOST}:{NETWORK_EDITOR_PORT}/?editor=spreadsheet&opened={time.time_ns()}"
+        url = f"http://{DEFAULT_HOST}:{editor_port}/?editor=spreadsheet&opened={time.time_ns()}"
         running = self.program_processes.get("network-editor")
         if running is not None and running.poll() is None:
             webbrowser.open_new_tab(url)
@@ -4142,8 +4203,8 @@ class LauncherApp:
         if self.worker and self.worker.is_alive():
             messagebox.showinfo("Launcher Busy", "The launcher is already doing work.")
             return
-        if wait_for_port(DEFAULT_HOST, NETWORK_EDITOR_PORT, timeout_seconds=0.1):
-            messagebox.showerror("Network editor port in use", f"Port {NETWORK_EDITOR_PORT} is already used outside this launcher. Stop that server before opening the editor.")
+        if wait_for_port(DEFAULT_HOST, editor_port, timeout_seconds=0.1):
+            messagebox.showerror("Network editor port in use", f"Port {editor_port} is already used outside this launcher. Stop that server before opening the editor.")
             return
 
         def work() -> None:
@@ -4154,11 +4215,10 @@ class LauncherApp:
             env = build_runtime_env()
             source_packs = editor_root / "data" / "packs"
             library_packs = RUNTIME_DATA_ROOT / "networks" / "packs"
-            env["NETWORK_PACKS_DIR"] = str(source_packs if local_network_source_root() and
+            env["NETWORK_PACKS_DIR"] = str(source_packs if local_source is not None and
                                             any(source_packs.glob("*/manifest.json")) else library_packs)
             env["NETWORK_EDITOR_DRAFTS_DIR"] = str(RUNTIME_DATA_ROOT / "networks" / "editor_drafts")
-            command = [str(python), "-m", "uvicorn", "network.spreadsheet_editor:app", "--host", DEFAULT_HOST,
-                       "--port", str(NETWORK_EDITOR_PORT)]
+            command, port = command_from_program(contract, source, python, RUNTIME_DATA_ROOT)
             try:
                 process = subprocess.Popen(command, cwd=str(source), env=env,
                                            stdout=handle, stderr=subprocess.STDOUT,
@@ -4168,7 +4228,7 @@ class LauncherApp:
                 raise
             self.program_processes["network-editor"] = process
             self.program_log_handles["network-editor"] = handle
-            if not wait_for_port(DEFAULT_HOST, NETWORK_EDITOR_PORT, timeout_seconds=20.0):
+            if not wait_for_port(DEFAULT_HOST, port, timeout_seconds=20.0):
                 code = process.poll()
                 if code is None:
                     process.terminate()
@@ -4182,50 +4242,33 @@ class LauncherApp:
 
 
     def run_selected_program_clicked(self, program: AvailableProgram) -> None:
-        if program.product == NETWORK_PRODUCT:
-            if local_network_source_root() is None and installed_network_root() is None:
-                messagebox.showinfo("Network unavailable", "The installed Network expansion is missing or incompatible. Reinstall it before opening Mapping.")
-                return
-            if mapping_available_for_network():
-                self.launch_clicked(open_network=True)
-                return
-            messagebox.showinfo("Mapping required", "Install Mapping to open Network layers on the map. The Network Editor works without Mapping.")
-            return
         entries = load_program_state()["installed_programs"]
         entry = next((item for item in reversed(entries) if item.get("product") == program.product), None)
         if entry is None:
             messagebox.showinfo("Install program", "Install or import this program before running it.")
             return
+        contract = installed_program_contract(entry, verify_files=True)
+        kind = contract["kind"]
+        if kind == "map_extension":
+            if contract["extends"]["product"] == "daedalmap-mapping" and mapping_available_for_network():
+                self.launch_clicked(open_network=True)
+            else:
+                messagebox.showinfo("Mapping required", "Install Mapping before opening this map extension.")
+            return
 
         def work():
             install_dir = Path(entry["install_dir"])
-            if program.product == NETWORK_PRODUCT:
-                python = self.prepare_program_runtime()
-                output = RUNTIME_DATA_ROOT / "networks" / "exports" / "parquet"
-                result = subprocess.run(
-                    [str(python), "-m", "network.cli", "export-all", "--output", str(output)],
-                    cwd=str(install_dir), env=build_runtime_env(), capture_output=True, text=True)
-                if result.returncode:
-                    raise LauncherError((result.stderr or result.stdout).strip() or "Network table export failed")
-                self.append_log(result.stdout.strip())
-                self.root.after(0, lambda: os.startfile(output))
-                return
-            if program.product not in MCP_PRODUCTS:
+            if kind not in {"mcp_service", "map_app"}:
                 self.append_log(f"Opening {program.title} files at {install_dir}")
                 os.startfile(install_dir)
                 return
-            server = install_dir / "server.py"
-            if not server.is_file():
-                raise LauncherError(f"{program.title} is missing server.py; reinstall the tool")
-            if program.product == "daedalmap-geometry-mcp" and not any(RUNTIME_DATA_ROOT.rglob("geometry.json")):
-                raise LauncherError("Geometry MCP needs a Geometry package. Add one in the Geometry tab, then start it again.")
             running = self.program_processes.get(program.product)
             if running is not None and running.poll() is None:
                 self.append_log(f"{program.title} is already running (PID {running.pid})")
                 return
-            python = self.prepare_program_runtime()
+            python = self.prepare_program_runtime() if contract["runtime"]["type"] == "shared_python" else None
             initialize_runtime_root(self.append_log)
-            port = 7011 if program.product == "daedalmap-research-mcp" else 7010
+            command, port = command_from_program(contract, install_dir, python, RUNTIME_DATA_ROOT)
             if wait_for_port(DEFAULT_HOST, port, timeout_seconds=0.1):
                 raise LauncherError(f"Port {port} is already in use; stop that service before starting {program.title}")
             log_path = LOGS_ROOT / f"{program.product}.log"
@@ -4233,8 +4276,6 @@ class LauncherApp:
             self.program_log_handles[program.product] = handle
             env = build_runtime_env()
             env["DAEDALMAP_DISABLE_RUNTIME_ANALYTICS"] = "1"
-            command = [str(python), str(server), "--data-root", str(RUNTIME_DATA_ROOT),
-                       "--host", DEFAULT_HOST, "--port", str(port)]
             process = subprocess.Popen(command, cwd=str(install_dir), env=env,
                                        stdout=handle, stderr=subprocess.STDOUT,
                                        creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
@@ -4246,7 +4287,7 @@ class LauncherApp:
                 self.program_processes.pop(program.product, None)
                 self.program_log_handles.pop(program.product, None).close()
                 raise LauncherError(f"{program.title} did not become ready on port {port}; exit={code}. See {log_path}")
-            self.append_log(f"{program.title} ready at http://{DEFAULT_HOST}:{port}/mcp/{'research' if port == 7011 else 'geometry'} (PID {process.pid})")
+            self.append_log(f"{program.title} ready on http://{DEFAULT_HOST}:{port} (PID {process.pid})")
             self.root.after(0, self.update_program_list)
 
         self.run_worker("Starting program", work)
@@ -4523,6 +4564,20 @@ class LauncherApp:
         install_dir = Path(state.install_dir)
         if not (install_dir / "app.py").exists():
             raise LauncherError(f"Installed engine is missing app.py: {install_dir}")
+        if state.version == "local-source":
+            contract_path = install_dir / "program.json"
+            if not contract_path.is_file():
+                contract_path = install_dir / "tools" / "mapping" / "program.json"
+            contract = json.loads(contract_path.read_text(encoding="utf-8"))
+        else:
+            entry = next((item for item in load_program_state()["installed_programs"]
+                          if item.get("product") == DEFAULT_PRODUCT and item.get("version") == state.version
+                          and item.get("install_dir") == str(install_dir)), None)
+            if entry is None:
+                raise LauncherError("Installed Mapping has no registered release")
+            contract = installed_program_contract(entry, verify_files=True)
+        if contract.get("kind") != "map_app":
+            raise LauncherError("Mapping program must declare map_app")
 
         initialize_runtime_root(self.append_log)
         if not (install_dir / "requirements.txt").is_file():
@@ -4541,16 +4596,9 @@ class LauncherApp:
             python = prepare_shared_environment(
                 APP_ROOT, installed_runtime_entries(state), self.append_log
             )
-        command = [
-            str(python),
-            "-m",
-            "uvicorn",
-            "app:app",
-            "--host",
-            DEFAULT_HOST,
-            "--port",
-            str(DEFAULT_PORT),
-        ]
+        command, port = command_from_program(contract, install_dir, python, RUNTIME_DATA_ROOT)
+        if port != DEFAULT_PORT:
+            raise LauncherError(f"Mapping readiness port must be {DEFAULT_PORT}")
         env = build_runtime_env()
         stdout_log = LOGS_ROOT / "runtime.stdout.log"
         stderr_log = LOGS_ROOT / "runtime.stderr.log"
