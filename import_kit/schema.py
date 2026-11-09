@@ -27,6 +27,8 @@ BBOX = pa.struct([
 GEOMETRY_TYPES = ("polygon", "line", "point", "none")
 TOPOLOGIES = ("coverage", "independent")
 SHAPE_FORMS = ("exact", "display")
+EDITION_OUTCOMES = ("created", "unchanged", "renamed", "redrawn", "reused", "recoded",
+                    "split", "merged", "dissolved")
 WEIGHT_BASES = ("area", "length", "count", "population", "official")
 TIME_PRECISIONS = ("year", "month", "week", "day", "instant")
 GEOPARQUET_GEOMETRY_TYPES = {
@@ -91,6 +93,10 @@ _COLUMN_LIST = [
     # shape_history
     _c("first_edition", pa.string(), False, "First edition of the run."),
     _c("last_edition", pa.string(), False, "Last edition of the run."),
+    _c("outcome", pa.string(), False, "Reviewed result for one code in one source edition.", EDITION_OUTCOMES),
+    _c("previous_shape_hash", pa.string(), True, "Exact shape hash in the preceding series edition."),
+    _c("current_shape_hash", pa.string(), True, "Exact shape hash in this source edition."),
+    _c("evidence_url", pa.string(), True, "Evidence for a reviewed edition transition."),
     _c("anchor_loc_id", pa.string(), True, "Spine place the shape is anchored at for this run."),
     _c("size_level", pa.int8(), True, "Spine depth matching the shape's size or containment."),
     # shapes
@@ -178,6 +184,10 @@ TABLES: dict[str, TableSpec] = {spec.name: spec for spec in (
                                 "last_edition", "anchor_loc_id", "size_level", "valid_from",
                                 "valid_to"),
               sort=("loc_id", "first_edition")),
+    TableSpec("edition_decisions", ("source_id", "series_id", "edition_id", "loc_id",
+                                    "outcome", "previous_shape_hash", "current_shape_hash",
+                                    "evidence_url"),
+              sort=("series_id", "edition_id", "loc_id")),
     TableSpec("shapes", ("shape_hash", "form", "geometry", "bbox"),
               sort=(), geometry_column="geometry",
               note="Sorted by the loc_id of the first history row that uses each shape."),
