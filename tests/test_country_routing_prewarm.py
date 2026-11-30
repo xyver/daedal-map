@@ -81,7 +81,8 @@ class CountryRoutingPrewarmTests(unittest.TestCase):
                                  "sha256": digest(payloads["geometry/runtime/global_admin0_2_point/releases/1.1.2/preferred_lookup.parquet"])},
         }, "global_admin0_point": {
             "layout_id": "global_admin0_point_query_v3",
-            "full_release": {"version": "1.1.1"},
+            # Global 1.2.0 intentionally inherits the pinned 1.1.1 index.
+            "full_release": {"version": "1.2.0"},
             "component_bbox_index": {
                 "path": "geometry/runtime/global_admin0_point/releases/1.1.1/component_bbox_index.parquet",
                 "sha256": digest(payloads["geometry/runtime/global_admin0_point/releases/1.1.1/component_bbox_index.parquet"]),
@@ -132,6 +133,39 @@ class CountryRoutingPrewarmTests(unittest.TestCase):
                 self.assertEqual(result["pinned_bytes"], 43)
                 self.assertEqual(len(pin.call_args.args[0]), 13)
                 self.assertTrue(reference_prewarm.country_routing_selection_is_warm(catalog))
+                # Marine 1.1.0 selects a pinned partitioned graph, not the old flat Reference files.
+                marine_release = catalog["domain_profiles"][0]["active_release"]
+                graph_path = "geometry/marine/releases/1.1.0/reference_graph/manifest.json"
+                graph_root = "geometry/marine/releases/1.1.0/reference_graph/"
+                graph_files = {
+                    "identity_routes.parquet": b"marine identity routes",
+                    "relationship_partitions.parquet": b"marine relationship partitions",
+                }
+                graph_manifest = {
+                    "scope_id": "MARINE", "release_id": "marine_geometry_1_1_0",
+                    "output_hashes": {name: digest(data) for name, data in graph_files.items()},
+                }
+                controls[graph_path] = graph_manifest
+                for name, data in graph_files.items():
+                    local = root / (graph_root + name)
+                    local.parent.mkdir(parents=True, exist_ok=True)
+                    local.write_bytes(data)
+                marine_release.update({
+                    "release_id": "marine_geometry_1_1_0", "release_version": "1.1.0",
+                    "runtime_artifacts": {"reference_graph": {
+                        "path": graph_path, "sha256": digest(json.dumps(graph_manifest).encode()),
+                    }},
+                })
+                graph_result = reference_prewarm.prewarm_country_routing_indexes()
+                self.assertEqual(graph_result["marine_reference_bytes"], sum(map(len, graph_files.values())))
+                (root / (graph_root + "identity_routes.parquet")).write_bytes(b"wrong")
+                with self.assertRaisesRegex(ValueError, "Marine Reference artifact hash mismatch"):
+                    reference_prewarm.prewarm_country_routing_indexes()
+                marine_release.pop("runtime_artifacts")
+                catalog["runtime_query_layouts"]["global_admin0_point"]["full_release"]["version"] = "1.1.0"
+                with self.assertRaisesRegex(ValueError, "admitted path or hash pin"):
+                    reference_prewarm.prewarm_country_routing_indexes()
+                catalog["runtime_query_layouts"]["global_admin0_point"]["full_release"]["version"] = "1.2.0"
                 changed = json.loads(json.dumps(catalog))
                 changed["runtime_query_layouts"]["global_admin0_point"]["component_bbox_index"]["sha256"] = "0" * 64
                 self.assertFalse(reference_prewarm.country_routing_selection_is_warm(changed))

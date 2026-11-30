@@ -149,13 +149,44 @@ def prewarm_country_routing_indexes(catalog: dict[str, Any] | None = None) -> di
         if not manifest.startswith("geometry/domains/MARINE/") or not manifest.endswith("/manifest.json"):
             raise ValueError("Selected Marine release has no safe Reference manifest path")
         marine_root = PurePosixPath(manifest).parent
-        for name in ("identities.parquet", "relationships.parquet"):
-            relative = str(marine_root / "reference" / name)
-            local = resolve_artifact_path(relative, lane="active", max_bytes=1024 * 1024)
-            if local is None:
-                raise RuntimeError(f"Selected Marine Reference artifact could not be cached: {relative}")
-            marine_reference_bytes += local.stat().st_size
-            warm_paths.append(relative)
+        graph_pin = (marine_release.get("runtime_artifacts") or {}).get("reference_graph")
+        if isinstance(graph_pin, dict):
+            version = str(marine_release.get("release_version") or "")
+            graph_manifest_path = str(graph_pin.get("path") or "")
+            expected_graph_path = f"geometry/marine/releases/{version}/reference_graph/manifest.json"
+            if (not re.fullmatch(r"\d+\.\d+\.\d+", version)
+                    or graph_manifest_path != expected_graph_path
+                    or not re.fullmatch(r"[0-9a-f]{64}", str(graph_pin.get("sha256") or ""))):
+                raise ValueError("Selected Marine Reference graph lacks its admitted manifest pin")
+            graph_bytes = read_artifact_bytes(graph_manifest_path, lane="active")
+            if hashlib.sha256(graph_bytes).hexdigest() != graph_pin["sha256"]:
+                raise ValueError("Selected Marine Reference graph manifest hash mismatch")
+            graph = json.loads(graph_bytes)
+            if (graph.get("scope_id") != "MARINE"
+                    or graph.get("release_id") != marine_release.get("release_id")):
+                raise ValueError("Selected Marine Reference graph owner mismatch")
+            warm_paths.append(graph_manifest_path)
+            graph_root = PurePosixPath(graph_manifest_path).parent
+            for name in ("identity_routes.parquet", "relationship_partitions.parquet"):
+                relative = str(graph_root / name)
+                expected_hash = str((graph.get("output_hashes") or {}).get(name) or "")
+                if not re.fullmatch(r"[0-9a-f]{64}", expected_hash):
+                    raise ValueError(f"Selected Marine Reference graph lacks a hash pin: {relative}")
+                local = resolve_artifact_path(relative, lane="active", max_bytes=2 * 1024 * 1024)
+                if local is None:
+                    raise RuntimeError(f"Selected Marine Reference artifact could not be cached: {relative}")
+                if hashlib.sha256(local.read_bytes()).hexdigest() != expected_hash:
+                    raise ValueError(f"Selected Marine Reference artifact hash mismatch: {relative}")
+                marine_reference_bytes += local.stat().st_size
+                warm_paths.append(relative)
+        else:
+            for name in ("identities.parquet", "relationships.parquet"):
+                relative = str(marine_root / "reference" / name)
+                local = resolve_artifact_path(relative, lane="active", max_bytes=1024 * 1024)
+                if local is None:
+                    raise RuntimeError(f"Selected Marine Reference artifact could not be cached: {relative}")
+                marine_reference_bytes += local.stat().st_size
+                warm_paths.append(relative)
     global_component_bbox_bytes = 0
     global_layout = (selected_catalog.get("runtime_query_layouts") or {}).get("global_admin0_point") or {}
     if global_layout.get("layout_id") == "global_admin0_point_query_v3":
@@ -163,10 +194,14 @@ def prewarm_country_routing_indexes(catalog: dict[str, Any] | None = None) -> di
         relative = str(component.get("path") or "")
         expected_hash = str(component.get("sha256") or "")
         full_version = str((global_layout.get("full_release") or {}).get("version") or "")
-        expected_path = (f"geometry/runtime/global_admin0_point/releases/"
-                         f"{full_version}/component_bbox_index.parquet")
+        versioned_path = re.fullmatch(
+            r"geometry/runtime/global_admin0_point/releases/(\d+\.\d+\.\d+)/component_bbox_index\.parquet",
+            relative,
+        )
         if (not re.fullmatch(r"\d+\.\d+\.\d+", full_version)
-                or relative != expected_path
+                or versioned_path is None
+                or tuple(map(int, versioned_path.group(1).split(".")))
+                   > tuple(map(int, full_version.split(".")))
                 or not re.fullmatch(r"[0-9a-f]{64}", expected_hash)):
             raise ValueError("Global Admin0 component index lacks its admitted path or hash pin")
         local = resolve_artifact_path(relative, lane="active", max_bytes=2 * 1024 * 1024)
