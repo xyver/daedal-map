@@ -108,6 +108,26 @@ class PublishedArtifactTests(unittest.TestCase):
             Bucket="bucket", Key="published/graph/metadata.json"
         )
 
+    def test_mutable_geometry_catalog_bypasses_immutable_disk_cache(self) -> None:
+        client = mock.Mock()
+        client.get_object.side_effect = [
+            {"Body": io.BytesIO(b'{"version":1}')},
+            {"Body": io.BytesIO(b'{"version":2}')},
+        ]
+        with mock.patch.dict(os.environ, {
+            "S3_BUCKET": "bucket", "S3_PUBLISHED_PREFIX": "published",
+            "PUBLISHED_ARTIFACT_CACHE_ENABLED": "true",
+        }, clear=True), mock.patch.object(
+            published_artifacts, "get_runtime_config", return_value=self._config()
+        ), mock.patch.object(published_artifacts, "_object_store_client", return_value=client):
+            first = published_artifacts.read_artifact_json(
+                "geometry/geometry_catalog.json", lane="active")
+            second = published_artifacts.read_artifact_json(
+                "geometry/geometry_catalog.json", lane="active")
+        self.assertEqual([first["version"], second["version"]], [1, 2])
+        client.head_object.assert_not_called()
+        self.assertEqual(client.get_object.call_count, 2)
+
     def test_duckdb_path_translation_uses_shared_artifact_identity(self) -> None:
         with tempfile.TemporaryDirectory() as temp_dir, mock.patch.dict(os.environ, {
             "S3_BUCKET": "bucket", "S3_PREFIX": "active",

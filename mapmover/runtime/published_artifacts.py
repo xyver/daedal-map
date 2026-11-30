@@ -220,7 +220,21 @@ def artifact_cache_eviction_grace_seconds() -> int:
         return 120
 
 
+_MUTABLE_GEOMETRY_CONTROLS = frozenset({
+    "geometry/geometry_catalog.json",
+    "geometry/catalog.json",
+    "geometry/index.json",
+    "geometry/crosswalk_catalog.json",
+    "geometry/global/index.json",
+    "geometry/marine/index.json",
+})
+
+
 def _cache_eligible(ref: PublishedArtifactRef) -> bool:
+    # Shared selectors are replaced in place during release activation. Their
+    # in-process control cache already owns the visibility window.
+    if ref.relative_path in _MUTABLE_GEOMETRY_CONTROLS:
+        return False
     if not artifact_cache_enabled():
         _CACHE_STATS["bypassed_disabled"] += 1
         return False
