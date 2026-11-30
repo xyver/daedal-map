@@ -20,12 +20,15 @@ from mapmover.runtime.geography_reference import is_named_water_loc_id
 
 
 class MarineGeometryRuntimeTests(unittest.TestCase):
-    def test_selected_marine_family_filters_bbox_before_exact_read(self):
+    def test_selected_maritime_zone_reads_each_matching_subtype_bank(self):
         bbox_path = Path("marine/predicate/bbox_index.parquet")
-        bank_path = Path("marine/predicate/high_seas.parquet")
+        high_seas_path = Path("marine/predicate/high_seas.parquet")
+        eez_path = Path("marine/predicate/exclusive_economic_zone.parquet")
         with (
             patch.object(marine_runtime, "_active_domain_paths", return_value={
-                "bbox_index": bbox_path, "point_banks": {"high_seas": bank_path},
+                "bbox_index": bbox_path,
+                "point_banks": {"high_seas": high_seas_path,
+                                "exclusive_economic_zone": eez_path},
                 "canonical_geoparquet": False,
             }),
             patch.object(marine_runtime, "parquet_available", return_value=True),
@@ -35,18 +38,24 @@ class MarineGeometryRuntimeTests(unittest.TestCase):
                              {"point_position": 0, "loc_id": "XOP-EEZ", "subtype": "exclusive_economic_zone"},
                          ])) as bbox,
             patch.object(marine_runtime, "read_rows_by_ids",
-                         return_value=pd.DataFrame([{"loc_id": "XOP-HS", "name": "High Seas"}])) as exact,
+                         side_effect=[
+                             pd.DataFrame([{"loc_id": "XOP-HS", "name": "High Seas", "subtype": "high_seas"}]),
+                             pd.DataFrame([{"loc_id": "XOP-EEZ", "name": "Example EEZ", "subtype": "exclusive_economic_zone"}]),
+                         ]) as exact,
             patch.object(marine_runtime, "_exact_jurisdiction_matches",
-                         return_value={0: {"XOP-HS"}}),
+                         return_value={0: {"XOP-HS", "XOP-EEZ"}}),
         ):
             result = marine_runtime.resolve_marine_family_points(
-                [{"lon": -130, "lat": 35}], "high_seas",
+                [{"lon": -130, "lat": 35}], "maritime_zone",
             )
-        self.assertEqual(result[0]["matches"][0]["loc_id"], "XOP-HS")
+        assert {row["loc_id"] for row in result[0]["matches"]} == {"XOP-HS", "XOP-EEZ"}
+        assert {row["subtype"] for row in result[0]["matches"]} == {"high_seas", "exclusive_economic_zone"}
+        assert {row["family"] for row in result[0]["matches"]} == {"maritime_zone"}
         self.assertEqual(bbox.call_args.args[0], bbox_path)
-        self.assertEqual(exact.call_args.args[0], bank_path)
-        self.assertEqual(exact.call_args.args[1], {"XOP-HS"})
-        self.assertEqual(exact.call_count, 1)
+        self.assertEqual(exact.call_count, 2)
+        self.assertEqual({call.args[0] for call in exact.call_args_list}, {high_seas_path, eez_path})
+        self.assertEqual({frozenset(call.args[1]) for call in exact.call_args_list},
+                         {frozenset({"XOP-HS"}), frozenset({"XOP-EEZ"})})
 
     def test_unscoped_point_reader_rejects_family_split_release(self):
         with patch.object(marine_runtime, "_active_domain_paths", return_value={
@@ -66,7 +75,7 @@ class MarineGeometryRuntimeTests(unittest.TestCase):
             relationships = root / "relationships.parquet"
             pq.write_table(pa.Table.from_pylist([{
                 "loc_id": "ABW-EEZ", "name": "Example EEZ",
-                "family": "marine_jurisdiction", "subtype": "exclusive_economic_zone", "level": "eez",
+                "family": "maritime_zone", "subtype": "exclusive_economic_zone", "level": "eez",
             }]), identities)
             pq.write_table(pa.Table.from_pylist([{
                 "source_loc_id": "ABW-EEZ", "target_loc_id": "ABW",
@@ -76,7 +85,7 @@ class MarineGeometryRuntimeTests(unittest.TestCase):
                 "reference_identities": identities, "reference_relationships": relationships,
             }):
                 result = graph_info_items(["ABW-EEZ"])[0]
-        self.assertEqual(result["family"], "exclusive_economic_zone")
+        self.assertEqual(result["family"], "maritime_zone")
         self.assertEqual(result["connections"][0]["relationship_type"], "marine_zone_country_association")
 
     def test_physical_land_reader_passes_path_to_cloud_uri_resolver(self):

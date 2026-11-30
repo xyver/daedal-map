@@ -83,7 +83,13 @@ def graph_info_items(loc_ids: list[str]) -> list[dict[str, Any]]:
     unique = list(dict.fromkeys(requested))
     from .marine_geometry import is_marine_loc_id
 
-    marine_ids = [value for value in unique if is_marine_loc_id(value)]
+    from .geometry_catalog import load_geometry_catalog
+    from .reference_graph import marine_reference_graph_root
+    selected_marine = next((row for row in load_geometry_catalog().get("domain_profiles") or []
+                            if isinstance(row, dict) and row.get("release_unit_id") == "MARINE"), {})
+    marine_1_1 = ((selected_marine.get("active_release") or {}).get("release_version") == "1.1.0"
+                  and marine_reference_graph_root() is not None)
+    marine_ids = [] if marine_1_1 else [value for value in unique if is_marine_loc_id(value)]
     if marine_ids:
         marine = _marine_info_items(marine_ids)
         country_ids = [value for value in requested if value not in marine]

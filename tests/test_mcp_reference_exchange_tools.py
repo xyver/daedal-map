@@ -150,11 +150,11 @@ class McpReferenceExchangeToolsTests(unittest.TestCase):
 
     def test_marine_point_selects_one_family(self) -> None:
         result = _tool_call(self.client, "resolve_point", {
-            "lat": 35, "lon": -130, "scope_id": "MARINE", "family": "high_seas",
+            "lat": 35, "lon": -130, "scope_id": "MARINE", "family": "maritime_zone",
         })
-        self.assertEqual(result["family"], "high_seas")
+        self.assertEqual(result["family"], "maritime_zone")
         self.assertEqual(result["family_result"]["status"], "matched")
-        self.assertEqual(result["family_result"]["matches"][0]["family"], "high_seas")
+        self.assertEqual(result["family_result"]["matches"][0]["family"], "maritime_zone")
 
     def test_geometry_lineage_analytics_is_bounded_and_material_specific(self) -> None:
         metadata = _geometry_lineage_analytics_metadata({

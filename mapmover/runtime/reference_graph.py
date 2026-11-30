@@ -86,6 +86,7 @@ def _require_candidate_admission(root: Path, profile: dict[str, Any]) -> None:
 #: a time without touching the runtime.
 COUNTRY_GRAPH_GLOB = "geometry/countries/*/reference_graph"
 GLOBAL_GRAPH_RELATIVE = Path("geometry/global/reference_graph")
+MARINE_GRAPH_RELATIVE = Path("geometry/marine/reference_graph")
 COUNTRY_REQUIRED_FILES = (
     "identity_partitions.parquet", "endpoint_families.parquet", "manifest.json",
 )
@@ -412,6 +413,34 @@ def global_reference_graph_root() -> Path | None:
     return root
 
 
+def marine_reference_graph_root() -> Path | None:
+    """Return the selected Marine graph, including a local candidate override."""
+    candidate = str(os.getenv("GEOGRAPHY_MARINE_REFERENCE_GRAPH_ROOT", "")).strip()
+    if candidate and not is_cloud_mode():
+        root = Path(candidate).resolve()
+        if not root.is_relative_to(DATA_ROOT.resolve()):
+            raise ValueError("candidate Marine graph root escaped DATA_ROOT")
+    else:
+        root = (DATA_ROOT / MARINE_GRAPH_RELATIVE).resolve()
+    manifest = _graph_json(root / "manifest.json") or {}
+    if manifest.get("graph_scope") != "marine":
+        return None
+    if str(manifest.get("completeness_status") or "").startswith("partial"):
+        return None
+    if _missing_graph_files(str(root), is_cloud_mode(), FULL_GRAPH_FILES):
+        return None
+    return root
+
+
+def all_reference_graph_roots() -> list[Path]:
+    """Enumerate selected country, Global, and Marine graphs once."""
+    roots = list(reference_graph_roots().values())
+    for root in (global_reference_graph_root(), marine_reference_graph_root()):
+        if root is not None and root not in roots:
+            roots.append(root)
+    return roots
+
+
 def graph_root_for_loc_id(loc_id: str | None) -> Path | None:
     """Pick the graph owning a loc_id, using its country prefix."""
     roots = graph_roots_for_loc_id(loc_id)
@@ -421,6 +450,9 @@ def graph_root_for_loc_id(loc_id: str | None) -> Path | None:
 def graph_roots_for_loc_id(loc_id: str | None) -> list[Path]:
     """Select the owning country graph, or the global graph for unknown IDs."""
     prefix = str(loc_id or "").split("-", 1)[0].strip().upper()
+    if prefix == "MARINE":
+        marine_root = marine_reference_graph_root()
+        return [marine_root] if marine_root is not None else []
     if is_cloud_mode() and len(prefix) == 3 and prefix.isalpha():
         # Published catalog selection is already the country authority. An
         # exact country ID must not scan or depend on discovery of every other
@@ -461,7 +493,7 @@ def graph_roots_for_loc_id(loc_id: str | None) -> list[Path]:
 def active_reference_graph_root() -> Path | None:
     """Kept for callers that still expect a single root."""
     roots = reference_graph_roots()
-    return next(iter(roots.values()), None) or global_reference_graph_root()
+    return next(iter(roots.values()), None) or global_reference_graph_root() or marine_reference_graph_root()
 
 
 def _partition_records(root: Path, table: str) -> list[dict[str, Any]]:
@@ -659,7 +691,7 @@ def _table_source(table: str, *, loc_id: str | None = None) -> str:
     roots = (
         graph_roots_for_loc_id(loc_id)
         if loc_id else
-        [*reference_graph_roots().values(), *([global_reference_graph_root()] if global_reference_graph_root() else [])]
+        all_reference_graph_roots()
     )
     return _table_source_for_roots(table, roots)
 
@@ -707,10 +739,7 @@ def _table_source_for_roots(
 
 def _identity_columns(loc_id: str | None = None) -> str:
     """Select the stable identity surface even when every partition omits a field."""
-    roots = graph_roots_for_loc_id(loc_id) if loc_id else [
-        *reference_graph_roots().values(),
-        *([global_reference_graph_root()] if global_reference_graph_root() else []),
-    ]
+    roots = graph_roots_for_loc_id(loc_id) if loc_id else all_reference_graph_roots()
     return _identity_columns_for_roots(roots)
 
 
@@ -747,7 +776,7 @@ def _identity_columns_for_roots(
 
 
 def reference_graph_available() -> bool:
-    return bool(reference_graph_roots() or global_reference_graph_root())
+    return bool(reference_graph_roots() or global_reference_graph_root() or marine_reference_graph_root())
 
 
 def where_is_geography_data(loc_id: str | None = None) -> dict[str, Any]:
@@ -762,6 +791,7 @@ def where_is_geography_data(loc_id: str | None = None) -> dict[str, Any]:
         "graph_root": str(root) if root else None,
         "country_graph_roots": {country: str(path) for country, path in reference_graph_roots().items()},
         "global_graph_root": str(global_reference_graph_root()) if global_reference_graph_root() else None,
+        "marine_graph_root": str(marine_reference_graph_root()) if marine_reference_graph_root() else None,
         "selection_variable": ENV_NAME,
         "local_data_uploaded": False,
         "missing_files": list(_missing_graph_files(str(root), is_cloud_mode())) if root else list(COUNTRY_REQUIRED_FILES),
@@ -789,13 +819,22 @@ def where_is_geography_data(loc_id: str | None = None) -> dict[str, Any]:
                 "publication_status": global_manifest.get("publication_status"),
                 "totals": global_manifest.get("metrics"),
             }
+        marine_root = marine_reference_graph_root()
+        if marine_root:
+            marine_manifest = _graph_json(marine_root / "manifest.json") or {}
+            result["marine"] = {
+                "release_id": marine_manifest.get("release_id"),
+                "status": marine_manifest.get("status"),
+                "publication_status": marine_manifest.get("publication_status"),
+                "totals": marine_manifest.get("metrics"),
+            }
         primary = countries.get(_country_for_root(root), {}) if root else {}
         if not primary and global_root:
             primary = result.get("global", {})
         result.update({
             "release_id": primary.get("release_id"),
             "status": primary.get("status"),
-            "scope": ",".join([*sorted(countries), *(["GLOBAL"] if global_root else [])]),
+            "scope": ",".join([*sorted(countries), *(["GLOBAL"] if global_root else []), *(["MARINE"] if marine_root else [])]),
             "totals": primary.get("totals"),
         })
     return result
@@ -846,10 +885,7 @@ def reference_graph_families() -> list[dict[str, Any]]:
             if complete:
                 scope_by_family[family_id]["partial"].discard(country_code)
                 scope_by_family[family_id]["complete"].add(country_code)
-    roots = list(reference_graph_roots().values())
-    global_root = global_reference_graph_root()
-    if global_root:
-        roots.append(global_root)
+    roots = all_reference_graph_roots()
     for root in roots:
         index_path = root / PARTITION_INDEXES["identities"]
         try:
@@ -1128,6 +1164,9 @@ def resolve_alias(
     global_root = global_reference_graph_root()
     if global_root and not country:
         selected_roots.append(global_root)
+    marine_root = marine_reference_graph_root()
+    if marine_root and not country:
+        selected_roots.append(marine_root)
     source = _table_source_for_roots(
         "aliases", selected_roots, reference_system=str(reference_system),
     )
@@ -1168,6 +1207,9 @@ def resolve_public_loc_id(loc_id: str) -> dict[str, Any]:
         return {"ok": True, "status": "canonical", **base}
 
     roots = graph_roots_for_loc_id(requested)
+    marine_root = marine_reference_graph_root()
+    if marine_root is not None and marine_root not in roots:
+        roots.append(marine_root)
     source = _table_source_for_roots("aliases", roots)
     if not source:
         return {"ok": True, "status": "unchanged", **base}
@@ -1280,7 +1322,11 @@ def resolve_public_loc_ids(loc_ids: list[str]) -> list[dict[str, Any]]:
     aliases_by_id: dict[str, list[dict[str, Any]]] = {value: [] for value in remaining}
     groups: dict[tuple[Path, ...], list[str]] = {}
     for value in remaining:
-        groups.setdefault(tuple(graph_roots_for_loc_id(value)), []).append(value)
+        roots = graph_roots_for_loc_id(value)
+        marine_root = marine_reference_graph_root()
+        if marine_root is not None and marine_root not in roots:
+            roots.append(marine_root)
+        groups.setdefault(tuple(roots), []).append(value)
 
     connection = _connection()
     try:
@@ -1377,6 +1423,10 @@ def indexed_public_alias_candidates(loc_ids: list[str]) -> dict[str, list[dict[s
     for value in requested:
         by_country.setdefault(value.split("-", 1)[0], []).append(value)
     global_values = by_country.pop("GLOBAL", [])
+    marine_values = by_country.pop("MARINE", [])
+    marine_root = marine_reference_graph_root()
+    if marine_values and marine_root is None:
+        return None
     if global_values and global_reference_graph_root() is None:
         return None
     global_root = global_reference_graph_root()
@@ -1392,10 +1442,13 @@ def indexed_public_alias_candidates(loc_ids: list[str]) -> dict[str, list[dict[s
         )
         if selected_country:
             return None
-        if global_root is None:
+        if global_root is None and marine_root is None:
             raise ReferenceRouteUnavailable(
                 f"No selected country route for {country}; Global reference graph is unavailable"
             )
+        if global_root is None:
+            by_country.pop(country)
+            continue
         # Non-country IDs use the existing Global exact route. A healthy index
         # can answer an empty lookup; there is no country alias index to require.
         # Strict mode preserves unavailable/malformed indexes as route failures.
@@ -1452,6 +1505,25 @@ def indexed_public_alias_candidates(loc_ids: list[str]) -> dict[str, list[dict[s
                     requested_id = legacy_keys.get(key)
                     if requested_id and str(row.get("country_scope") or "").upper() == country:
                         rows[requested_id].append(row)
+        if marine_root is not None:
+            source = _table_source_for_roots("aliases", [marine_root])
+            if not source:
+                raise ReferenceRouteUnavailable("Marine public alias partition is unavailable")
+            placeholders = ", ".join("?" for _ in requested)
+            cursor = connection.execute(
+                f"""SELECT external_id, reference_system, loc_id
+                    FROM read_parquet({source}, union_by_name=True)
+                    WHERE upper(external_id) IN ({placeholders})
+                      AND lower(alias_type) = ?
+                      AND lower(reference_system) LIKE ?""",
+                [*requested, PUBLIC_ALIAS_TYPE, f"{PUBLIC_REFERENCE_PREFIX}%"],
+            )
+            columns = [item[0] for item in cursor.description]
+            for values in cursor.fetchall():
+                item = dict(zip(columns, values))
+                external_id = str(item.get("external_id") or "").upper()
+                if external_id in rows:
+                    rows[external_id].append(item)
         return rows
     finally:
         connection.close()

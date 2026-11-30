@@ -22,7 +22,7 @@ from ..duckdb_helpers import (
     select_columns_from_parquet,
 )
 from ..paths import DATA_ROOT, GEOMETRY_DIR
-from mcp_surface_shared import MARINE_JURISDICTION_FAMILIES
+from mcp_surface_shared import MARINE_ZONE_SUBTYPES
 from .geography_reference import (
     is_marine_jurisdiction_loc_id,
     is_named_water_loc_id,
@@ -95,11 +95,11 @@ def _active_domain_paths() -> Optional[dict[str, Any]]:
         return None
     point_banks = artifacts.get("point_banks")
     if point_banks is not None:
-        if not isinstance(point_banks, dict) or set(point_banks) != set(MARINE_JURISDICTION_FAMILIES):
+        if not isinstance(point_banks, dict) or set(point_banks) != set(MARINE_ZONE_SUBTYPES):
             return None
         resolved_point_banks = {
             family: catalog_artifact_path(GEOMETRY_DIR.parent, point_banks[family])
-            for family in MARINE_JURISDICTION_FAMILIES
+            for family in MARINE_ZONE_SUBTYPES
         }
         if any(path is None for path in resolved_point_banks.values()):
             return None
@@ -345,6 +345,90 @@ def load_marine_geometry_for_points(
     }
 
 
+
+def _marine_1_1_point_paths() -> Optional[dict[str, Any]]:
+    """Read the catalog-selected 1.1 point layout, including local Gate 5."""
+    catalog = load_geometry_catalog()
+    profile = next((row for row in catalog.get("domain_profiles") or []
+                    if isinstance(row, dict) and row.get("release_unit_id") == "MARINE"), None)
+    active = (profile or {}).get("active_release") or {}
+    if str(active.get("release_version") or "") != "1.1.0":
+        return None
+    if active.get("publication_status") not in {
+        "unpublished_local_candidate", "approved_for_publication", "published",
+    }:
+        return None
+    if is_cloud_mode() and active.get("publication_status") == "unpublished_local_candidate":
+        return None
+    from .reference_graph import marine_reference_graph_root
+    root = marine_reference_graph_root()
+    if root is None:
+        return None
+    manifest = root / "manifest.json"
+    if not is_cloud_mode() and active.get("version_manifest_sha256"):
+        import hashlib
+        with manifest.open("rb") as stream:
+            if hashlib.file_digest(stream, "sha256").hexdigest() != active["version_manifest_sha256"]:
+                raise ValueError("Marine 1.1 graph selection hash differs")
+    artifacts = active.get("runtime_artifacts") or {}
+    bbox = catalog_artifact_path(DATA_ROOT, artifacts.get("bbox_index"))
+    banks = {family: catalog_artifact_path(DATA_ROOT, record)
+             for family, record in (artifacts.get("family_shape_banks") or {}).items()}
+    if bbox is None or not banks or any(path is None for path in banks.values()):
+        return None
+    return {"bbox": bbox, "banks": banks}
+
+
+def _resolve_marine_1_1_points(
+    point_items: list[dict[str, Any]], family: str, water_kind: str | None,
+    layout: dict[str, Any],
+) -> list[dict[str, Any]]:
+    """Use compact bbox rows, then exact selected WKB; preserve dateline wraps."""
+    from shapely import Point, wkb
+    from ..mcp_execution import mark_mcp_stage, record_mcp_artifact_io, record_mcp_file
+    if family not in layout["banks"]:
+        raise ValueError(f"Marine 1.1 has no point route for family {family}")
+    if family == "water_body" and water_kind is not None:
+        raise ValueError("Marine 1.1 water_body is one spine; omit water_kind")
+    if not point_items:
+        return []
+    bbox, bank = layout["bbox"], layout["banks"][family]
+    if not parquet_available(bbox) or not parquet_available(bank):
+        raise ValueError(f"Selected Marine 1.1 {family} point layout is unavailable")
+    record_mcp_file(bbox)
+    mark_mcp_stage("marine_1_1_bbox_index_read")
+    candidates = read_bbox_candidates_for_points(
+        bbox, point_items, columns=["loc_id", "family", "name", "query_lon_shift"],
+    )
+    candidates = candidates[candidates["family"] == family]
+    ids = set(candidates["loc_id"].astype(str)) if not candidates.empty else set()
+    if len(ids) > 1000:
+        raise ValueError("family_point_shape_budget_exceeded")
+    record_mcp_artifact_io("marine_1_1_bbox_candidate_ids", len(ids))
+    if ids:
+        record_mcp_file(bank)
+        mark_mcp_stage("marine_1_1_exact_row_read")
+        rows = read_rows_by_ids(bank, ids, id_column="loc_id", columns=["name", "geometry"], raw_geoparquet=True)
+        if len(rows) != len(ids):
+            raise ValueError("family_point_exact_shapes_missing")
+        shapes = {str(row["loc_id"]): wkb.loads(bytes(row["geometry"])) for row in rows.to_dict("records")}
+        names = {str(row["loc_id"]): str(row["name"]) for row in rows.to_dict("records")}
+    else:
+        shapes, names = {}, {}
+    found: list[dict[str, dict[str, Any]]] = [dict() for _ in point_items]
+    mark_mcp_stage("marine_1_1_shape_test")
+    for row in candidates.to_dict("records"):
+        position = int(row["point_position"])
+        loc_id = str(row["loc_id"])
+        point = point_items[position]
+        shifted = Point(float(point["lon"]) + float(row["query_lon_shift"]), float(point["lat"]))
+        if loc_id in shapes and shapes[loc_id].covers(shifted):
+            found[position][loc_id] = {"loc_id": loc_id, "name": names[loc_id], "family": family}
+    return [{"family": family, "status": "matched" if matches else "no_point_overlap",
+             "matches": [matches[key] for key in sorted(matches)]}
+            for matches in found]
+
+
 def resolve_marine_family_points(
     points: Iterable[dict[str, Any]], family: str, water_kind: str | None = None,
 ) -> list[dict[str, Any]]:
@@ -353,44 +437,52 @@ def resolve_marine_family_points(
 
     mark_mcp_stage("marine_catalog_route")
     point_items = list(points)
+    candidate_layout = _marine_1_1_point_paths()
+    if candidate_layout is not None:
+        return _resolve_marine_1_1_points(point_items, family, water_kind, candidate_layout)
     domain = _active_domain_paths()
     if domain is None:
         raise ValueError("The selected Marine query layout is unavailable")
-    bank_key = (
-        family if family in MARINE_JURISDICTION_FAMILIES else
-        {"zone": "water_bodies", "named": "named_water_areas"}.get(water_kind)
-        if family == "water_body" else None
-    )
-    if bank_key is None:
+    is_zone = family == "maritime_zone"
+    bank_key = {"zone": "water_bodies", "named": "named_water_areas"}.get(water_kind) if family == "water_body" else None
+    if not is_zone and bank_key is None:
         raise ValueError(f"Marine has no point route for family {family}")
     if not point_items:
         return []
-    path = (domain["point_banks"][bank_key] if "point_banks" in domain else domain["point_bank"]
-            ) if bank_key in MARINE_JURISDICTION_FAMILIES else domain[bank_key]
-    if not parquet_available(path):
+    zone_paths = (domain["point_banks"] if "point_banks" in domain
+                  else {"all": domain["point_bank"]}) if is_zone else {}
+    paths = list(zone_paths.values()) if is_zone else [domain[bank_key]]
+    if any(not parquet_available(path) for path in paths):
         raise ValueError(f"Selected Marine {family} bank is unavailable")
-    if bank_key in MARINE_JURISDICTION_FAMILIES:
+    if is_zone:
         bbox_path = domain["bbox_index"]
         if not parquet_available(bbox_path):
-            raise ValueError("Selected Marine jurisdiction bbox index is unavailable")
+            raise ValueError("Selected Marine zone bbox index is unavailable")
         record_mcp_file(bbox_path)
         mark_mcp_stage("marine_bbox_index_read")
         bbox = read_bbox_candidates_for_points(
             bbox_path, point_items, columns=["loc_id", "subtype"],
         )
-        bbox = bbox[bbox["subtype"] == family]
+        bbox = bbox[bbox["subtype"].isin(MARINE_ZONE_SUBTYPES)]
         candidate_ids = set(bbox["loc_id"].astype(str)) if not bbox.empty else set()
         record_mcp_artifact_io("marine_bbox_candidate_ids", len(candidate_ids))
         geometry_column = "geometry" if domain.get("canonical_geoparquet") else "geometry_wkb"
-        if candidate_ids:
+        frames = []
+        for subtype, path in zone_paths.items():
+            selected_ids = (candidate_ids if subtype == "all" else
+                            set(bbox.loc[bbox["subtype"] == subtype, "loc_id"].astype(str)))
+            if not selected_ids:
+                continue
             record_mcp_file(path)
             mark_mcp_stage("marine_exact_row_read")
-        rows = read_rows_by_ids(
-            path, candidate_ids, id_column="loc_id",
-            columns=["name", geometry_column, "area_km2",
-                     "bbox_min_lon", "bbox_min_lat", "bbox_max_lon", "bbox_max_lat"],
-            raw_geoparquet=domain.get("canonical_geoparquet", False),
-        ) if candidate_ids else pd.DataFrame(columns=["loc_id", "name", geometry_column])
+            frames.append(read_rows_by_ids(
+                path, selected_ids, id_column="loc_id",
+                columns=["name", "subtype", geometry_column, "area_km2",
+                         "bbox_min_lon", "bbox_min_lat", "bbox_max_lon", "bbox_max_lat"],
+                raw_geoparquet=domain.get("canonical_geoparquet", False),
+            ))
+        rows = pd.concat(frames, ignore_index=True) if frames else pd.DataFrame(
+            columns=["loc_id", "name", "subtype", geometry_column])
         record_mcp_artifact_io("marine_exact_rows", len(rows))
         record_mcp_artifact_io(
             "marine_selected_geometry_bytes",
@@ -402,7 +494,7 @@ def resolve_marine_family_points(
         candidates = pd.concat([
             rows[rows["loc_id"].astype(str).isin(loc_ids)].assign(point_position=position)
             for position, loc_ids in exact.items() if loc_ids
-        ], ignore_index=True) if exact else pd.DataFrame(columns=["point_position", "loc_id", "name"])
+        ], ignore_index=True) if exact else pd.DataFrame(columns=["point_position", "loc_id", "name", "subtype"])
     elif domain.get("canonical_geoparquet"):
         geometry_column = "geometry" if domain.get("canonical_geoparquet") else "geometry_wkb"
         record_mcp_file(path)
@@ -431,7 +523,8 @@ def resolve_marine_family_points(
         {"family": family,
          "status": "matched" if not rows.empty else "no_point_overlap",
          "matches": [
-             {"loc_id": str(row["loc_id"]), "name": row.get("name"), "family": family}
+             {"loc_id": str(row["loc_id"]), "name": row.get("name"), "family": family,
+              **({"subtype": row.get("subtype")} if is_zone else {})}
              for row in rows.to_dict("records")
          ]}
         for position in range(len(point_items))

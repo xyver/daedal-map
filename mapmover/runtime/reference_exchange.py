@@ -9,6 +9,7 @@ their own ZIP, NWS, tribal, or admin-specific conversion logic.
 from __future__ import annotations
 
 import math
+import os
 import re
 from datetime import datetime, timezone
 from pathlib import Path
@@ -371,7 +372,7 @@ def gers_primary_loc_ids(values: Any) -> dict[str, list[str]]:
 
 
 def _reference_family(loc_id: str, *, admin_level: Any = None) -> str | None:
-    if admin_level is not None:
+    if admin_level is not None and not str(loc_id).upper().startswith("MARINE"):
         return classify_loc_id_family(loc_id)
     try:
         from .reference_graph import identity as graph_identity
@@ -1224,9 +1225,30 @@ def list_reference_systems(
     })
 
 
+def _marine_local_candidate_selected(catalog: dict[str, Any]) -> bool:
+    """True only for an explicitly selected local Marine graph/catalog pair."""
+    return (
+        not is_cloud_mode()
+        and bool(os.getenv("GEOGRAPHY_GEOMETRY_CATALOG_CANDIDATE"))
+        and bool(os.getenv("GEOGRAPHY_MARINE_REFERENCE_GRAPH_ROOT"))
+        and any(
+            isinstance(row, dict)
+            and row.get("release_unit_id") == "MARINE"
+            and row.get("release_status") == "unpublished_local_candidate"
+            and (row.get("active_release") or {}).get("publication_status") == "unpublished_local_candidate"
+            and (row.get("active_release") or {}).get("release_version") == "1.1.0"
+            for row in catalog.get("domain_profiles") or []
+        )
+    )
+
+
 def _public_catalog_records(catalog: dict[str, Any], key: str) -> list[dict[str, Any]]:
-    """Return the MCP published lane, excluding every candidate lifecycle."""
-    return published_geometry_catalog_records(catalog, key)
+    """Return published MCP rows plus the explicitly selected local Marine candidate."""
+    rows = published_geometry_catalog_records(catalog, key)
+    if key == "domain_profiles" and _marine_local_candidate_selected(catalog):
+        rows.extend(row for row in catalog.get(key) or []
+                    if isinstance(row, dict) and row.get("release_unit_id") == "MARINE")
+    return rows
 
 
 def _geometry_catalog_records(
@@ -1499,9 +1521,9 @@ def _published_geometry_family_index(catalog: dict[str, Any]) -> dict[str, dict[
         scope = str(profile.get("release_unit_id") or "").strip().upper()
         active = profile.get("active_release") if isinstance(profile.get("active_release"), dict) else {}
         publication_status = str(active.get("publication_status") or profile.get("release_status") or "").lower()
-        if not scope or publication_status not in {
+        if not scope or (publication_status not in {
             "published", "approved_for_publication", "active", "current",
-        }:
+        } and not (scope == "MARINE" and _marine_local_candidate_selected(catalog))):
             continue
         for family_id in profile.get("family_ids") or []:
             family_id = str(family_id or "").strip()

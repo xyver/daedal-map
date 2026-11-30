@@ -6,7 +6,7 @@ from mcp_discovery_shared import data_access_workflow
 from mcp_geometry_contract_shared import decorate_geometry_tool_definition
 
 
-MARINE_JURISDICTION_FAMILIES = (
+MARINE_ZONE_SUBTYPES = (
     "exclusive_economic_zone",
     "territorial_seas",
     "contiguous_zones",
@@ -15,13 +15,13 @@ MARINE_JURISDICTION_FAMILIES = (
     "archipelagic_waters",
     "high_seas",
 )
-MARINE_POINT_FAMILIES = (*MARINE_JURISDICTION_FAMILIES, "water_body")
+MARINE_POINT_FAMILIES = ("ice_body", "maritime_zone", "named_feature", "physiographic_region", "water_body")
 
 
 def public_geometry_family_id(family: str | None, subtype: str | None = None) -> str | None:
     """Map an identity/storage label to the shared public family vocabulary."""
-    if family == "marine_jurisdiction":
-        return subtype if subtype in MARINE_JURISDICTION_FAMILIES else None
+    if family == "marine_jurisdiction" or family in MARINE_ZONE_SUBTYPES:
+        return None
     if isinstance(family, str) and family.startswith("admin_"):
         return "administrative"
     return family
@@ -313,13 +313,13 @@ def build_tool_definitions(*, include_paused: bool = False) -> list[dict]:
         {
             "name": "resolve_point",
             "title": "Resolve Point(s) in One Scope",
-            "description": "Resolve WGS84 coordinates in one scope and family. Pass scope_id and family explicitly for connector compatibility. Omitted scope_id and family select GLOBAL GeoBoundaries administrative, returning its Admin 0-2 chain. Supply a published ISO3 country to read that country's own Admin 0-3 geometry and loc_ids. MARINE requires one specific jurisdiction family (for example exclusive_economic_zone or high_seas), or water_body with water_kind=named or zone. The broad marine_jurisdiction category has no point route. No call crosses scopes or opens another family's bank. get_tool_help lists country scopes.",
+            "description": "Resolve WGS84 coordinates in one scope and family. Pass scope_id and family explicitly for connector compatibility. Omitted scope_id and family select GLOBAL GeoBoundaries administrative, returning its Admin 0-2 chain. Supply a published ISO3 country to read that country's own Admin 0-3 geometry and loc_ids. MARINE family routes follow the selected catalog; the published 1.0.5 water_body route requires water_kind=named or zone, while Marine 1.1 uses one water_body spine. No call crosses scopes or opens another family's bank. get_tool_help lists country scopes.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
                     "scope_id": {"type": "string", "minLength": 3, "default": "GLOBAL", "description": "GLOBAL (default), MARINE, or one published ISO3 country. No automatic fallback into another scope."},
                     "family": {"type": "string", "enum": ["administrative", *MARINE_POINT_FAMILIES], "default": "administrative", "description": "One exact family within the selected scope; defaults to administrative."},
-                    "water_kind": {"type": "string", "enum": ["named", "zone"], "description": "Required only for MARINE water_body: named seas or water zones."},
+                    "water_kind": {"type": "string", "enum": ["named", "zone"], "description": "Required for Marine 1.0.5 water_body only; omit for the Marine 1.1 water_body spine."},
                     "lat": {"type": "number", "minimum": -90, "maximum": 90, "description": "Latitude in WGS84 decimal degrees."},
                     "lon": {"type": "number", "minimum": -180, "maximum": 180, "description": "Longitude in WGS84 decimal degrees."},
                     "points": {
