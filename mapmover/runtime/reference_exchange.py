@@ -1666,6 +1666,30 @@ def geography_directory() -> dict[str, Any]:
     }
 
 
+def _scope_spine_metadata(profile: dict[str, Any], coverage: dict[str, Any]) -> dict[str, Any]:
+    """Shared country/domain spine contract; domain profiles carry their own coverage."""
+    spine = profile.get("spine_coverage") if isinstance(profile.get("spine_coverage"), dict) else coverage
+    family_id = spine.get("spine_family_id") or (
+        "administrative" if profile.get("country_code") else None)
+    result = {
+        "spine_family_id": family_id,
+        "release_unit_kind": profile.get("release_unit_kind") or (
+            "country" if profile.get("country_code") else None),
+        "description": profile.get("description"),
+        "release_version": profile.get("release_version"),
+        "admin_levels": profile.get("admin_levels") or spine.get("admin_levels") or [],
+        "active_admin_depth": spine.get("active_admin_depth"),
+        "max_admin_level": spine.get("max_admin_level"),
+        "hierarchy_levels": spine.get("admin_hierarchy_levels"),
+        "hierarchy_node_count": spine.get("admin_hierarchy_node_count"),
+        "hierarchy_coverage_status": spine.get("admin_hierarchy_coverage_status"),
+    }
+    for key in ("root_loc_id", "strict_parent_count", "nodes", "graph_manifest_sha256"):
+        if key in spine:
+            result[key] = spine[key]
+    return result
+
+
 def geography_detail(*, family_id: str | None = None, scope_id: str | None = None,
                      year: int | None = None) -> dict[str, Any]:
     """Bounded metadata projection from the selected public catalog only."""
@@ -1690,6 +1714,10 @@ def geography_detail(*, family_id: str | None = None, scope_id: str | None = Non
     public_banks = _public_catalog_records(catalog, "geometry_banks")
     country_coverage = {str(item.get("country_code") or "").upper(): item
                         for item in _public_catalog_records(catalog, "country_family_coverage")}
+    domain_profiles = {
+        str(item.get("release_unit_id") or "").upper(): item
+        for item in _public_catalog_records(catalog, "domain_profiles")
+    }
     admitted_index = catalog.get("family_edition_index")
     has_edition_index = isinstance(admitted_index, list)
     admitted_rows = [item for item in admitted_index or [] if isinstance(item, dict)
@@ -1703,6 +1731,12 @@ def geography_detail(*, family_id: str | None = None, scope_id: str | None = Non
         for unit in sorted(set(units)):
             if scope and unit != scope:
                 continue
+            domain_profile = domain_profiles.get(unit)
+            domain_coverage = {
+                str(item.get("family_id") or ""): item
+                for item in (domain_profile or {}).get("family_coverage") or []
+                if isinstance(item, dict)
+            }
             # Bank vintages are hints; the catalog does not yet prove an
             # admitted edition timeline or effective year intervals.
             banks = [bank for bank in public_banks
@@ -1716,11 +1750,18 @@ def geography_detail(*, family_id: str | None = None, scope_id: str | None = Non
                     vintage_years.add(int(match.group()))
             family_coverage = next((item for item in country_coverage.get(unit, {}).get("families") or []
                                     if item.get("family_id") == fid), {})
+            if unit == scope and domain_profile:
+                family_coverage = domain_coverage.get(fid, {})
             row = {"family_id": fid, "scope_id": unit, "label": entry["label"],
                    "coverage_status": family_coverage.get("coverage_status"),
                    "available_levels": family_coverage.get("hierarchy_levels") or family_coverage.get("native_tier_names"),
                    "known_vintage_years": sorted(vintage_years), "effective_year_ranges": None,
                    "edition_index_status": "available" if has_edition_index else "not_published"}
+            if domain_profile:
+                row["source_editions"] = family_coverage.get("source_editions") or []
+                row["release_version"] = domain_profile.get("release_version")
+                if fid == (domain_profile.get("spine_coverage") or {}).get("spine_family_id") and family_coverage.get("hierarchy_levels"):
+                    row["available_levels"] = family_coverage["hierarchy_levels"]
             editions = [item for item in admitted_rows
                         if str(item.get("scope_id") or "").upper() == unit
                         and str(item.get("family_id") or "") == fid
@@ -1750,6 +1791,13 @@ def geography_detail(*, family_id: str | None = None, scope_id: str | None = Non
                     "double_check": selected is not None and selected != selection_year,
                     "editions": [item for item in editions if item["edition_year"] == selected],
                 }
+            if domain_profile and not years and row.get("source_editions"):
+                row["edition_index_status"] = "source_editions_only"
+                row["year_selection"] = {"status": "no_dated_edition",
+                                         "requested_year": selection_year,
+                                         "year_defaulted": year is None,
+                                         "selected_edition_year": None, "double_check": False,
+                                         "editions": []}
             pairs.append(row)
     result = {"ok": True, "catalog": "geometry", "family_id": family or None,
               "scope_id": scope or None, "requested_year": selection_year,
@@ -1759,15 +1807,13 @@ def geography_detail(*, family_id: str | None = None, scope_id: str | None = Non
         result["external_bridges"] = country_bridge_coverage(scope)
         coverage = country_coverage.get(scope)
         if coverage:
-            result["admin_spine"] = {"active_admin_depth": coverage.get("active_admin_depth"),
-                                     "max_admin_level": coverage.get("max_admin_level"),
-                                     "hierarchy_levels": coverage.get("admin_hierarchy_levels")}
+            profile = next((item for item in _public_catalog_records(catalog, "country_profiles")
+                            if str(item.get("country_code") or "").upper() == scope), {})
+            result["admin_spine"] = _scope_spine_metadata(profile, coverage)
         else:
-            profile = next((item for item in _public_catalog_records(catalog, "domain_profiles")
-                            if str(item.get("release_unit_id") or "").upper() == scope), None)
+            profile = domain_profiles.get(scope)
             if profile:
-                result["admin_spine"] = {"release_unit_kind": profile.get("release_unit_kind"),
-                                         "description": profile.get("description")}
+                result["admin_spine"] = _scope_spine_metadata(profile, {})
     return _clean_json(result)
 
 

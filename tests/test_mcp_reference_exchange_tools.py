@@ -3,6 +3,7 @@ from __future__ import annotations
 import base64
 import gzip
 import io
+import copy
 import json
 import unittest
 from datetime import date, datetime
@@ -1687,6 +1688,45 @@ class McpReferenceExchangeToolsTests(unittest.TestCase):
         self.assertTrue(payload["ok"])
         self.assertTrue(any(row["family_id"] == "exclusive_economic_zone" for row in payload["coverage"]))
         self.assertEqual(payload["admin_spine"]["release_unit_kind"], "global_domain")
+
+    def test_shared_spine_discovery_projects_marine_and_country_metadata(self) -> None:
+        catalog = copy.deepcopy(load_geometry_catalog())
+        marine = next(row for row in catalog["domain_profiles"]
+                      if row.get("release_unit_id") == "MARINE")
+        marine["family_ids"] = ["water_body"]
+        marine["release_version"] = "1.1.0"
+        marine["admin_levels"] = [{"level": 0, "label": "Marine 0"}]
+        marine["family_coverage"] = [{
+            "family_id": "water_body", "available": True,
+            "coverage_status": "published_selected_scope",
+            "hierarchy_levels": [{"admin_level": 0, "node_count": 1}],
+            "source_editions": [{"source_system": "SeaVoX", "source_edition": "v19",
+                                "node_count": 1}],
+        }]
+        marine["spine_coverage"] = {
+            "spine_family_id": "water_body", "root_loc_id": "MARINE",
+            "active_admin_depth": 0, "max_admin_level": 0,
+            "admin_hierarchy_node_count": 1,
+            "admin_hierarchy_coverage_status": "complete_declared_scope",
+            "admin_hierarchy_levels": [{"admin_level": 0, "node_count": 1}],
+            "strict_parent_count": 1,
+            "nodes": [{"loc_id": "MARINE-XOP", "name": "Pacific Ocean",
+                       "level": 0, "parent_loc_id": "MARINE"}],
+        }
+        with mock.patch("mapmover.runtime.reference_exchange.load_geometry_catalog",
+                        return_value=catalog):
+            marine_result = geography_detail(scope_id="MARINE")
+            country_result = geography_detail(scope_id="CAN")
+        self.assertEqual(marine_result["admin_spine"]["spine_family_id"], "water_body")
+        self.assertEqual(marine_result["admin_spine"]["hierarchy_node_count"], 1)
+        self.assertEqual(marine_result["admin_spine"]["nodes"][0]["parent_loc_id"], "MARINE")
+        water = next(row for row in marine_result["coverage"]
+                     if row["family_id"] == "water_body")
+        self.assertEqual(water["available_levels"][0]["admin_level"], 0)
+        self.assertEqual(water["source_editions"][0]["source_edition"], "v19")
+        self.assertEqual(water["year_selection"]["status"], "no_dated_edition")
+        self.assertEqual(country_result["admin_spine"]["spine_family_id"], "administrative")
+        self.assertGreater(country_result["admin_spine"]["hierarchy_node_count"], 0)
 
     def test_read_geometry_catalog_returns_agent_summary(self) -> None:
         with mock.patch(
