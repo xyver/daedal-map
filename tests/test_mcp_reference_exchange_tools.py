@@ -1724,9 +1724,16 @@ class McpReferenceExchangeToolsTests(unittest.TestCase):
                      if row["family_id"] == "water_body")
         self.assertEqual(water["available_levels"][0]["admin_level"], 0)
         self.assertEqual(water["source_editions"][0]["source_edition"], "v19")
+        self.assertEqual(water["edition_index_status"], "source_editions_only")
         self.assertEqual(water["year_selection"]["status"], "no_dated_edition")
         self.assertEqual(country_result["admin_spine"]["spine_family_id"], "administrative")
         self.assertGreater(country_result["admin_spine"]["hierarchy_node_count"], 0)
+        marine["family_coverage"][0]["source_editions"][0]["source_edition"] = None
+        with mock.patch("mapmover.runtime.reference_exchange.load_geometry_catalog",
+                        return_value=catalog):
+            undated = geography_detail(scope_id="MARINE", family_id="water_body")
+        self.assertEqual(undated["coverage"][0]["edition_index_status"],
+                         "source_edition_unrecorded")
 
     def test_read_geometry_catalog_returns_agent_summary(self) -> None:
         with mock.patch(

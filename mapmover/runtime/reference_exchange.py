@@ -1792,7 +1792,11 @@ def geography_detail(*, family_id: str | None = None, scope_id: str | None = Non
                     "editions": [item for item in editions if item["edition_year"] == selected],
                 }
             if domain_profile and not years and row.get("source_editions"):
-                row["edition_index_status"] = "source_editions_only"
+                row["edition_index_status"] = (
+                    "source_editions_only"
+                    if any(item.get("source_edition") for item in row["source_editions"])
+                    else "source_edition_unrecorded"
+                )
                 row["year_selection"] = {"status": "no_dated_edition",
                                          "requested_year": selection_year,
                                          "year_defaulted": year is None,
