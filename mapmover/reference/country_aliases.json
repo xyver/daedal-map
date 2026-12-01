@@ -27,5 +27,8 @@
     "usa": "united states of america",
     "uk": "united kingdom",
     "britain": "united kingdom"
+  },
+  "code_aliases": {
+    "XKX": "XKS"
   }
 }

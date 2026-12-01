@@ -699,16 +699,19 @@ def identify_reference_system(
     if not expected_system or expected_system == "geoboundaries.code":
         shaped = [value for value in values if re.fullmatch(r"[A-Za-z]{3}", value) and
                   (not country or country == "GLOBAL" or value.upper() == country)]
+        aliases = {}
         try:
             from .global_admin0_query import load_global_admin0_identities
+            from .geography_reference import load_country_code_aliases
 
-            identity_rows = load_global_admin0_identities(shaped) or {}
+            aliases = load_country_code_aliases()
+            identity_rows = load_global_admin0_identities([aliases.get(value.upper(), value.upper()) for value in shaped]) or {}
         except Exception:
             identity_rows = {}
         matches = {
-            value: [value.upper()]
+            value: [aliases.get(value.upper(), value.upper())]
             for value in shaped
-            if value.upper() in identity_rows
+            if aliases.get(value.upper(), value.upper()) in identity_rows
         }
         if matches:
             candidates.append(_candidate(

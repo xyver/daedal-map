@@ -22,6 +22,7 @@ from .admin_hierarchy import infer_admin_level_from_loc_id
 from .geography_reference import (
     canonicalize_loc_id,
     classify_loc_id_family,
+    load_country_code_aliases,
     legacy_geometry_ids_for_local_id,
     translate_geometry_id_to_local_id,
     translate_loc_id_to_geometry_id,
@@ -2259,7 +2260,8 @@ def _global_admin0_identity_result(
     identity: Any | None,
 ) -> dict[str, Any]:
     """Return the tiny exact-code result used by single and batch resolution."""
-    normalized = str(value or "").strip().upper()
+    requested = str(value or "").strip().upper()
+    normalized = load_country_code_aliases().get(requested, requested)
     if identity is None:
         return {
             "ok": False,
@@ -2279,7 +2281,7 @@ def _global_admin0_identity_result(
         "resolved_loc_id": normalized,
         "resolved_family": "admin_boundary",
         "admin_level": "admin_0",
-        "match_type": "admin_spine_exact",
+        "match_type": "admin_spine_code_alias" if requested != normalized else "admin_spine_exact",
         "name": identity.get("name") if hasattr(identity, "get") else None,
         "source_system": identity.get("source_system") if hasattr(identity, "get") else None,
     }
@@ -2388,7 +2390,7 @@ def resolve_reference(
         # a multi-second scan and adds no evidence.
         from .global_admin0_query import load_global_admin0_identities
 
-        normalized = text.upper()
+        normalized = load_country_code_aliases().get(text.upper(), text.upper())
         identities = load_global_admin0_identities([normalized])
         if identities is not None:
             return _clean_json(_global_admin0_identity_result(text, identities.get(normalized)))
@@ -2721,7 +2723,7 @@ def resolve_references_batch(requests: list[dict[str, Any]]) -> list[dict[str, A
         from .global_admin0_query import load_global_admin0_identities
 
         values = list(dict.fromkeys(
-            value.upper() for _, _, value in global_admin0_candidates if value
+            load_country_code_aliases().get(value.upper(), value.upper()) for _, _, value in global_admin0_candidates if value
         ))
         identities = load_global_admin0_identities(values)
         if identities is None:
@@ -2734,7 +2736,7 @@ def resolve_references_batch(requests: list[dict[str, Any]]) -> list[dict[str, A
                 )
         else:
             for index, request, value in global_admin0_candidates:
-                normalized = value.upper()
+                normalized = load_country_code_aliases().get(value.upper(), value.upper())
                 results[index] = _clean_json(
                     _global_admin0_identity_result(value, identities.get(normalized))
                 )

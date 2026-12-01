@@ -18,6 +18,7 @@ _ISO_CODES_CACHE: dict[str, Any] | None = None
 _USA_ADMIN_CACHE: dict[str, Any] | None = None
 _COUNTRY_METADATA_CACHE: dict[str, Any] | None = None
 _COUNTRY_NAME_TO_ISO3_CACHE: dict[str, str] | None = None
+_COUNTRY_CODE_ALIASES_CACHE: dict[str, str] | None = None
 _CAPITAL_TO_ISO3_CACHE: dict[str, str] | None = None
 _CAPITAL_COORDINATES_CACHE: dict[str, dict[str, Any]] | None = None
 _COUNTRY_SUBDIVISION_SLUG_CACHE: dict[tuple[str, str], str | None] = {}
@@ -371,6 +372,24 @@ def load_country_metadata() -> dict[str, Any]:
     return _COUNTRY_METADATA_CACHE
 
 
+def load_country_code_aliases() -> dict[str, str]:
+    """Return reviewed alternate country codes from the shared reference registry."""
+    global _COUNTRY_CODE_ALIASES_CACHE
+    if _COUNTRY_CODE_ALIASES_CACHE is not None:
+        return _COUNTRY_CODE_ALIASES_CACHE
+    payload = load_reference_json("country_aliases.json")
+    raw = payload.get("code_aliases") if isinstance(payload, dict) else {}
+    known = load_iso_codes().get("iso3_to_name") or {}
+    aliases: dict[str, str] = {}
+    for source, target in (raw or {}).items():
+        source_code = str(source or "").strip().upper()
+        target_code = str(target or "").strip().upper()
+        if re.fullmatch(r"[A-Z]{3}", source_code) and target_code in known:
+            aliases[source_code] = target_code
+    _COUNTRY_CODE_ALIASES_CACHE = aliases
+    return aliases
+
+
 def load_country_name_to_iso3_map() -> dict[str, str]:
     """Return the shared country-name alias map used by runtime location adapters."""
     global _COUNTRY_NAME_TO_ISO3_CACHE
@@ -389,6 +408,7 @@ def load_country_name_to_iso3_map() -> dict[str, str]:
             if clean_name.endswith(suffix):
                 mapping.setdefault(clean_name[: -len(suffix)].strip(), clean_iso3)
 
+    mapping.update({source.lower(): target for source, target in load_country_code_aliases().items()})
     mapping.update(
         {
             "usa": "USA",
