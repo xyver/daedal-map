@@ -179,8 +179,14 @@ def graph_info_items(loc_ids: list[str]) -> list[dict[str, Any]]:
                 "valid_to": edge.get("valid_to"),
                 "authority": edge.get("authority"),
             })
+        from .detail_temporal_mcp import coverage as temporal_detail_coverage
+        source_year_coverage = temporal_detail_coverage(
+            canonical, identity.get("admin_level") if identity.get("admin_level") is not None
+            else identity.get("geography_family") or identity.get("family")
+        )
         prepared[canonical] = {
             "loc_id": canonical,
+            **({"source_year_coverage": source_year_coverage} if source_year_coverage else {}),
             "name": identity.get("name"),
             "family": identity.get("geography_family") or identity.get("family"),
             "admin_level": identity.get("admin_level"),

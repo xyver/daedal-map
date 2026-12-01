@@ -5062,7 +5062,7 @@ async def _execute_compare_geographies_tool(request: Request, arguments: dict[st
 @_guard_mcp_execution("get_shape")
 async def _execute_get_geometry_tool(request: Request, arguments: dict[str, Any], rpc_request_id: Any) -> Response:
     started_at = time.perf_counter()
-    unknown = set(arguments) - {"loc_id", "loc_ids", "include_polygon", "batch_id", "request_id"}
+    unknown = set(arguments) - {"loc_id", "loc_ids", "include_polygon", "source_year", "as_of", "batch_id", "request_id"}
     if unknown:
         return _jsonrpc_error(rpc_request_id, -32602, f"get_shape does not accept: {', '.join(sorted(unknown))}")
     if "include_polygon" in arguments and type(arguments["include_polygon"]) is not bool:
@@ -5075,6 +5075,16 @@ async def _execute_get_geometry_tool(request: Request, arguments: dict[str, Any]
         ids = arguments["loc_ids"]
         if not isinstance(ids, list) or not ids or any(not isinstance(value, str) or not value.strip() for value in ids) or len(ids) != len(set(ids)):
             return _jsonrpc_error(rpc_request_id, -32602, "loc_ids must be a nonempty array of unique nonempty strings")
+    if "source_year" in arguments and type(arguments["source_year"]) is not int:
+        return _jsonrpc_error(rpc_request_id, -32602, "source_year must be an integer")
+    if "as_of" in arguments:
+        from datetime import date
+        try:
+            date.fromisoformat(arguments["as_of"])
+        except (TypeError, ValueError):
+            return _jsonrpc_error(rpc_request_id, -32602, "as_of must be an ISO date YYYY-MM-DD")
+    if "source_year" in arguments and "as_of" in arguments:
+        return _jsonrpc_error(rpc_request_id, -32602, "provide at most one of source_year or as_of")
     payload = _ensure_request_id(arguments, "get_shape")
     request_id = str(payload.get("request_id") or "")
     batch_id = str(payload.get("batch_id") or "").strip() or None
@@ -5103,6 +5113,7 @@ async def _execute_get_geometry_tool(request: Request, arguments: dict[str, Any]
     try:
         from mapmover.runtime.geometry_tool_jobs import resolve_geometry_selection
         from mapmover.runtime.reference_exchange import get_geometry_references
+        from mapmover.runtime.detail_temporal_mcp import access_rows as temporal_access_rows, references, declaration
 
         selection_started = time.perf_counter()
         loc_ids, scope_result = await run_mcp_blocking(
@@ -5178,11 +5189,23 @@ async def _execute_get_geometry_tool(request: Request, arguments: dict[str, Any]
     # free-only and blocked material are decided by the same catalog facts.
     from mapmover.geometry_handlers import get_selection_geometry_metadata
 
-    access_rows = await run_mcp_blocking(
-        "get_geometry_access_metadata",
-        get_selection_geometry_metadata,
-        loc_ids,
-    )
+    if (payload.get("source_year") is not None or payload.get("as_of") is not None) and any(
+        declaration(loc_id) is None for loc_id in loc_ids
+    ):
+        return _jsonrpc_error(rpc_request_id, -32602, "time selection unavailable for selected legacy release")
+    try:
+        access_rows = await run_mcp_blocking(
+            "get_geometry_access_metadata",
+            temporal_access_rows,
+            loc_ids,
+            source_year=payload.get("source_year"),
+            as_of=payload.get("as_of"),
+            legacy_reader=get_selection_geometry_metadata,
+        )
+    except ValueError as exc:
+        if str(exc) == "source edition unavailable":
+            return _jsonrpc_error(rpc_request_id, -32602, str(exc))
+        raise
     # Exact Admin0 can be hundreds of MB as WKB and several GB as inline
     # GeoJSON. Reject that representation before decoding a shape or charging
     # a caller; the exact geometry remains available in the Detail download.
@@ -5209,6 +5232,8 @@ async def _execute_get_geometry_tool(request: Request, arguments: dict[str, Any]
                 return _jsonrpc_response(_tool_result(error_payload, is_error=True), rpc_request_id)
 
         for row in access_rows or []:
+            if declaration(row.get("loc_id") or "") and int(row.get("admin_level") or 0) == 0:
+                return _jsonrpc_error(rpc_request_id, -32602, "exact temporal Admin 0 is too large for inline MCP response")
             country_id = str(row.get("loc_id") or "").strip().upper()
             if (len(country_id) != 3 or not country_id.isalpha()
                     or int(row.get("admin_level") or 0) != 0
@@ -5260,10 +5285,13 @@ async def _execute_get_geometry_tool(request: Request, arguments: dict[str, Any]
         runtime_started = time.perf_counter()
         result = await run_mcp_blocking(
             "get_shape",
-            get_geometry_references,
+            references,
             loc_ids,
+            source_year=payload.get("source_year"),
+            as_of=payload.get("as_of"),
             include_polygon=include_polygon,
-            include_info=False,
+            legacy_reader=get_geometry_references,
+            preselected_rows=access_rows,
         )
         stages["geometry_fetch_ms"] = _elapsed_ms(runtime_started)
     except (MCPExecutionCapacityError, MCPExecutionTimeoutError):

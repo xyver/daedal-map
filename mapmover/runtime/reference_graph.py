@@ -1505,18 +1505,23 @@ def indexed_public_alias_candidates(loc_ids: list[str]) -> dict[str, list[dict[s
                     requested_id = legacy_keys.get(key)
                     if requested_id and str(row.get("country_scope") or "").upper() == country:
                         rows[requested_id].append(row)
-        if marine_root is not None:
+        # Country-owned IDs use their selected country index. An unrelated
+        # Marine release must not make those lookups fail.
+        marine_lookup_values = [
+            value for value in requested if value.split("-", 1)[0] not in by_country
+        ]
+        if marine_root is not None and marine_lookup_values:
             source = _table_source_for_roots("aliases", [marine_root])
             if not source:
                 raise ReferenceRouteUnavailable("Marine public alias partition is unavailable")
-            placeholders = ", ".join("?" for _ in requested)
+            placeholders = ", ".join("?" for _ in marine_lookup_values)
             cursor = connection.execute(
                 f"""SELECT external_id, reference_system, loc_id
                     FROM read_parquet({source}, union_by_name=True)
                     WHERE upper(external_id) IN ({placeholders})
                       AND lower(alias_type) = ?
                       AND lower(reference_system) LIKE ?""",
-                [*requested, PUBLIC_ALIAS_TYPE, f"{PUBLIC_REFERENCE_PREFIX}%"],
+                [*marine_lookup_values, PUBLIC_ALIAS_TYPE, f"{PUBLIC_REFERENCE_PREFIX}%"],
             )
             columns = [item[0] for item in cursor.description]
             for values in cursor.fetchall():

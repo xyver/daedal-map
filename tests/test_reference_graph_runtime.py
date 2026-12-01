@@ -846,6 +846,23 @@ class ReferenceGraphRuntimeTests(unittest.TestCase):
         ):
             self.assertIsNone(reference_graph.indexed_public_alias_candidates(["TST-PUBLIC-A"]))
 
+    def test_country_public_alias_lookup_does_not_read_unrelated_marine_graph(self) -> None:
+        index = self.root / "geometry" / "countries" / "TST" / "reference_discovery" / "identifier_index.parquet"
+        index.parent.mkdir(parents=True, exist_ok=True)
+        pd.DataFrame([{
+            "external_id": "TST-PUBLIC-A", "reference_system": "public.tst.test_sidechain.v2",
+            "loc_id": "TST-A-001", "alias_type": "preferred_public_loc_id", "country_scope": "TST",
+        }]).to_parquet(index, index=False)
+        with (
+            mock.patch.object(reference_graph, "DATA_ROOT", self.root),
+            mock.patch.object(reference_graph, "reference_graph_roots", return_value={"TST": self.root}),
+            mock.patch.object(reference_graph, "_country_discovery_index_current", return_value=True),
+            mock.patch.object(reference_graph, "reference_graph_available", return_value=True),
+            mock.patch.object(reference_graph, "marine_reference_graph_root", return_value=self.root),
+            mock.patch.object(reference_graph, "_table_source_for_roots", side_effect=AssertionError("Marine alias read")),
+        ):
+            rows = reference_graph.indexed_public_alias_candidates(["TST-PUBLIC-A"])
+        self.assertEqual([row["loc_id"] for row in rows["TST-PUBLIC-A"]], ["TST-A-001"])
     def test_unknown_scope_uses_healthy_global_route_without_country_alias_index(self) -> None:
         from mapmover.runtime import loc_id_graph_info
 

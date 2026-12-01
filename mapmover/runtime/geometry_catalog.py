@@ -12,12 +12,12 @@ import os
 import re
 from fnmatch import fnmatchcase
 from functools import lru_cache
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 from typing import Any, Callable
 
 from ..paths import GEOMETRY_DIR
 from ..catalog_cache_policy import control_catalog_cache_epoch
-from ..runtime_config import get_data_plane_mode
+from ..runtime_config import get_data_plane_mode, force_remote_data_reads
 from .published_artifacts import read_artifact_json
 from geometry_catalog_shared import (
     build_geometry_capability_summary,
@@ -76,7 +76,14 @@ def _fetch_geometry_catalog_from_s3() -> dict[str, Any] | None:
     # The runtime-selected immutable lane is normally published. Release smoke
     # deliberately selects staging and must evaluate that catalog as one
     # coherent activation snapshot.
-    payload = read_artifact_json("geometry/geometry_catalog.json", lane="active")
+    key = os.environ.get("GEOGRAPHY_STAGING_CATALOG_KEY", "").strip()
+    if key:
+        normalized = PurePosixPath(key.replace("\\", "/"))
+        if (not force_remote_data_reads() or os.environ.get("S3_PREFIX") != "staging"
+                or normalized.is_absolute() or ".." in normalized.parts
+                or not key.startswith("geometry/units/") or not key.endswith(".json")):
+            raise ValueError("pinned staging catalog key is allowed only in strict staging QA")
+    payload = read_artifact_json(key or "geometry/geometry_catalog.json", lane="active")
     return payload if isinstance(payload, dict) else None
 
 
