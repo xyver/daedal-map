@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+from concurrent.futures import ThreadPoolExecutor
 from datetime import date
 from pathlib import Path
 
@@ -79,11 +80,12 @@ def load_release(root: Path) -> dict:
     root = root.resolve(strict=not is_cloud_mode())
     release = json.loads(_bytes(root / "release_manifest.json"))
     bundle = root / "manifest.json"
+    bundle_bytes = _bytes(bundle)
     if (release.get("contract") != "geometry_redo_detail_temporal_release_v1"
             or release.get("profile") != "detail_only" or release.get("unit") != "CAN"
-            or _sha(bundle) != release.get("source_bundle_manifest_sha256")):
+            or hashlib.sha256(bundle_bytes).hexdigest() != release.get("source_bundle_manifest_sha256")):
         raise ValueError("selected Canada Detail release differs")
-    index = json.loads(_bytes(bundle))
+    index = json.loads(bundle_bytes)
     packages_in_bundle = index.get("packages")
     if (index.get("contract") != "can_temporal_detail_source_bundle_v1"
             or not isinstance(packages_in_bundle, list) or not packages_in_bundle
@@ -97,12 +99,23 @@ def load_release(root: Path) -> dict:
         raise ValueError("release routes differ from source bundle")
     records = {level: [] for level in range(6)}
     packages = {}
-    for route in index["packages"]:
-        level, year = route["level"], route["year"]
+
+    def load_package(route: dict) -> dict:
         manifest = _selected(root, route["manifest"])
-        if _sha(manifest) != route["sha256"]:
+        payload = _bytes(manifest)
+        if hashlib.sha256(payload).hexdigest() != route["sha256"]:
             raise ValueError("source package manifest drift")
-        package = json.loads(_bytes(manifest))
+        return json.loads(payload)
+
+    # Each source manifest has an independent hash. Fetching all 84 over R2
+    # serially can exceed the hosted MCP request budget on a cold process.
+    if is_cloud_mode():
+        with ThreadPoolExecutor(max_workers=8) as executor:
+            selected_packages = list(executor.map(load_package, index["packages"]))
+    else:
+        selected_packages = [load_package(route) for route in index["packages"]]
+    for route, package in zip(index["packages"], selected_packages):
+        level, year = route["level"], route["year"]
         if package.get("status") != "PASS":
             raise ValueError("selected source package did not pass")
         provenance = package.get("release_provenance") or {}

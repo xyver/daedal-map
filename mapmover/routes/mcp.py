@@ -4178,6 +4178,13 @@ async def _execute_point_lookup_tool(
     return _jsonrpc_response(_tool_result(result), rpc_request_id)
 
 
+def _temporal_detail_timeout(loc_ids: list[str]) -> int | None:
+    """Give only selected temporal Detail releases a cold-load budget."""
+    from mapmover.runtime.detail_temporal_mcp import declaration
+
+    return 90 if any(declaration(loc_id) for loc_id in loc_ids) else None
+
+
 def _parse_children_by_level(value: Any) -> Any:
     if isinstance(value, str):
         try:
@@ -4259,6 +4266,7 @@ async def _execute_get_loc_id_info_tool(request: Request, arguments: dict[str, A
             _get_loc_id_info_items,
             loc_ids,
             payload,
+            timeout_seconds=_temporal_detail_timeout(loc_ids),
         )
         stages = {"metadata_fetch_ms": _elapsed_ms(runtime_started)}
         result_payload = {
@@ -4322,7 +4330,10 @@ async def _execute_get_loc_id_info_tool(request: Request, arguments: dict[str, A
             rpc_request_id,
         )
     runtime_started = time.perf_counter()
-    items = await run_mcp_blocking("get_loc_id_info", _get_loc_id_info_items, [loc_id], payload)
+    items = await run_mcp_blocking(
+        "get_loc_id_info", _get_loc_id_info_items, [loc_id], payload,
+        timeout_seconds=_temporal_detail_timeout([loc_id]),
+    )
     item = items[0]
     result = {"request_id": request_id, **item}
     stages = {"metadata_fetch_ms": _elapsed_ms(runtime_started)}
@@ -5115,12 +5126,15 @@ async def _execute_get_geometry_tool(request: Request, arguments: dict[str, Any]
         from mapmover.runtime.reference_exchange import get_geometry_references
         from mapmover.runtime.detail_temporal_mcp import access_rows as temporal_access_rows, references, declaration
 
+        requested_loc_ids = payload.get("loc_ids") or [payload.get("loc_id")]
+        temporal_timeout = _temporal_detail_timeout(requested_loc_ids)
         selection_started = time.perf_counter()
         loc_ids, scope_result = await run_mcp_blocking(
             "get_geometry_selection",
             resolve_geometry_selection,
             payload,
             scope_limit=None if unrestricted else limit,
+            timeout_seconds=temporal_timeout,
         )
         stages = {"selection_ms": _elapsed_ms(selection_started)}
     except (MCPExecutionCapacityError, MCPExecutionTimeoutError):
@@ -5201,6 +5215,7 @@ async def _execute_get_geometry_tool(request: Request, arguments: dict[str, Any]
             source_year=payload.get("source_year"),
             as_of=payload.get("as_of"),
             legacy_reader=get_selection_geometry_metadata,
+            timeout_seconds=temporal_timeout,
         )
     except ValueError as exc:
         if str(exc) == "source edition unavailable":
@@ -5292,6 +5307,7 @@ async def _execute_get_geometry_tool(request: Request, arguments: dict[str, Any]
             include_polygon=include_polygon,
             legacy_reader=get_geometry_references,
             preselected_rows=access_rows,
+            timeout_seconds=temporal_timeout,
         )
         stages["geometry_fetch_ms"] = _elapsed_ms(runtime_started)
     except (MCPExecutionCapacityError, MCPExecutionTimeoutError):
