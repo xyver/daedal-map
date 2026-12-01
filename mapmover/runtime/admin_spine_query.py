@@ -585,8 +585,11 @@ def resolve_point(
         deep_path = root / "deep" / f"{admin1}.parquet"
         needs_deep = target_admin_level is None or int(target_admin_level) > 3
         if needs_deep and _has_deep_partitions(iso3) and admin1 and (is_cloud_mode() or deep_path.is_file()):
+            # Upper and lower Admin levels may come from different source years.
+            # The current Admin 3 ID is then not a safe filter for deep rows.
+            deep_admin3 = "" if _layout_manifest(iso3).get("mixed_source_years") else admin3
             deep_candidates = _metadata_with_geometry(
-                connection, deep_path, lon, lat, admin3 if admin3 else "",
+                connection, deep_path, lon, lat, deep_admin3,
             )
             deep = _exact_candidate_rows(deep_candidates, lon, lat)
             deep.sort(key=lambda item: (int(item[0][2]), -item[2], str(item[0][0])))
