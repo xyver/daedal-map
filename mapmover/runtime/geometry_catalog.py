@@ -81,7 +81,8 @@ def _fetch_geometry_catalog_from_s3() -> dict[str, Any] | None:
         normalized = PurePosixPath(key.replace("\\", "/"))
         if (not force_remote_data_reads() or os.environ.get("S3_PREFIX") != "staging"
                 or normalized.is_absolute() or ".." in normalized.parts
-                or not key.startswith("geometry/units/") or not key.endswith(".json")):
+                or not (key.startswith("geometry/units/") or key.startswith("geometry/countries/"))
+                or not key.endswith(".json")):
             raise ValueError("pinned staging catalog key is allowed only in strict staging QA")
     payload = read_artifact_json(key or "geometry/geometry_catalog.json", lane="active")
     return payload if isinstance(payload, dict) else None

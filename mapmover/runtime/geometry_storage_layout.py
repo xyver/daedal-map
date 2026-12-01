@@ -45,6 +45,11 @@ def country_admin_spine_root(data_root: Path, country: str, profile: dict[str, A
 
 def country_reference_root(data_root: Path, country: str, profile: dict[str, Any]) -> Path:
     code = _country(country)
+    declared = catalog_artifact_path(data_root, {"path": profile.get("reference_graph_manifest")})
+    country_root = data_root / "geometry" / "countries" / code
+    if (declared is not None and declared.name == "manifest.json"
+            and declared.parent.is_relative_to(country_root)):
+        return declared.parent
     if profile.get("canonical_runtime_namespace_required") is True:
         return data_root / "geometry" / "countries" / code / "reference" / "graph"
     return data_root / "geometry" / "countries" / code / "reference" / country_release_id(profile)

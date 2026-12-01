@@ -332,8 +332,16 @@ def _release_paths(unit: str, scope: str = "country", release_id: str = "") -> d
         manifest = read_artifact_json(relative, lane="active") if is_cloud_mode() else _graph_json(DATA_ROOT / relative)
     except Exception:
         return {}
+    runtime = (manifest or {}).get("runtime") or {}
     expected_reference = f"geometry/countries/{unit}/reference/"
-    if str(((manifest or {}).get("runtime") or {}).get("reference") or "") != expected_reference:
+    declared_graph = str(profile.get("reference_graph_manifest") or "")
+    contained_graph = str(runtime.get("reference_graph") or "")
+    if contained_graph:
+        if (contained_graph != declared_graph
+                or manifest.get("release_id") != profile.get("release_id")
+                or manifest.get("version") != profile.get("release_version")):
+            return {}
+    elif str(runtime.get("reference") or "") != expected_reference:
         return {}
     return released_artifact_paths_by_hash(manifest or {})
 
@@ -366,6 +374,13 @@ def _published_partition_path(root: Path, source: Any, sha256: Any) -> Path:
 
 
 def _country_discovery_paths(country: str) -> tuple[Path, Path]:
+    # Release-scoped graphs may pin their own discovery derivative. Older
+    # published graphs retain the country-level index path.
+    root = reference_graph_roots().get(country)
+    release_root = DATA_ROOT / "geometry" / "countries" / country / "releases"
+    if root is not None and root.is_relative_to(release_root):
+        scoped = root / COUNTRY_DISCOVERY_DIRECTORY
+        return scoped / "identifier_index.parquet", scoped / "manifest.json"
     base = DATA_ROOT / "geometry" / "countries" / country / COUNTRY_DISCOVERY_DIRECTORY
     return base / "identifier_index.parquet", base / "manifest.json"
 

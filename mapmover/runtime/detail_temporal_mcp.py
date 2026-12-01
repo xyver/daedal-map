@@ -101,6 +101,10 @@ def _read(loc_id: str, source_year: int | None, as_of: str | None) -> tuple[dict
             raise ValueError("source edition unavailable")
     if len(matches) > 1:
         raise ValueError("Detail identity spans multiple Admin levels")
+    # The temporal component owns Admin only; current-time family geometry
+    # continues through its selected family banks.
+    if not matches and source_year is None and as_of is None:
+        return None
     return (matches[0] if matches else {}, spec)
 
 
@@ -139,7 +143,10 @@ def references(loc_ids: list[str], *, source_year=None, as_of=None,
             legacy.append(loc_id)
             continue
         metadata, spec = found
-        if not metadata:
+        if not metadata or "source_year_coverage" not in metadata:
+            if source_year is None and as_of is None:
+                legacy.append(loc_id)
+                continue
             rows[loc_id] = {"ok": False, "loc_id": loc_id, "has_shape": False,
                             "error": "no shape in selected source edition"}
             continue
