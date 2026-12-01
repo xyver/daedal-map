@@ -19,6 +19,7 @@ _USA_ADMIN_CACHE: dict[str, Any] | None = None
 _COUNTRY_METADATA_CACHE: dict[str, Any] | None = None
 _COUNTRY_NAME_TO_ISO3_CACHE: dict[str, str] | None = None
 _COUNTRY_CODE_ALIASES_CACHE: dict[str, str] | None = None
+_UN_M49_TO_ISO3_CACHE: dict[str, str] | None = None
 _CAPITAL_TO_ISO3_CACHE: dict[str, str] | None = None
 _CAPITAL_COORDINATES_CACHE: dict[str, dict[str, Any]] | None = None
 _COUNTRY_SUBDIVISION_SLUG_CACHE: dict[tuple[str, str], str | None] = {}
@@ -388,6 +389,24 @@ def load_country_code_aliases() -> dict[str, str]:
             aliases[source_code] = target_code
     _COUNTRY_CODE_ALIASES_CACHE = aliases
     return aliases
+
+
+def load_un_m49_to_iso3() -> dict[str, str]:
+    """Return reviewed UN M49 country/area IDs; never infer aggregates."""
+    global _UN_M49_TO_ISO3_CACHE
+    if _UN_M49_TO_ISO3_CACHE is not None:
+        return _UN_M49_TO_ISO3_CACHE
+    payload = load_reference_json("country_aliases.json")
+    raw = payload.get("un_m49_to_iso3") if isinstance(payload, dict) else {}
+    known = load_iso_codes().get("iso3_to_name") or {}
+    mapping: dict[str, str] = {}
+    for source, target in (raw or {}).items():
+        key = str(source or "").strip()
+        code = str(target or "").strip().upper()
+        if re.fullmatch(r"[0-9]{1,3}", key) and code in known:
+            mapping[str(int(key))] = code
+    _UN_M49_TO_ISO3_CACHE = mapping
+    return mapping
 
 
 def load_country_name_to_iso3_map() -> dict[str, str]:

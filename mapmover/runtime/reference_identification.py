@@ -695,6 +695,26 @@ def identify_reference_system(
                 country_scope=country or "USA",
             ))
 
+    if not expected_system or expected_system == "un.m49":
+        shaped = [value for value in values if re.fullmatch(r"[0-9]{1,3}", value)
+                  and (not country or country == "GLOBAL")]
+        try:
+            from .global_admin0_query import load_global_admin0_identities
+            from .geography_reference import load_un_m49_to_iso3
+
+            mapping = load_un_m49_to_iso3()
+            targets = {value: mapping.get(str(int(value))) for value in shaped}
+            identity_rows = load_global_admin0_identities([target for target in targets.values() if target]) or {}
+        except Exception:
+            targets, identity_rows = {}, {}
+        matches = {value: [target] for value, target in targets.items() if target in identity_rows}
+        if matches:
+            candidates.append(_candidate(
+                system="un.m49", identifiers=values, matches=matches,
+                levels={value: "admin_0" for value in matches},
+                method="exact_identifier_crosswalk", country_scope="GLOBAL",
+            ))
+
     geoboundaries_code_checked = False
     if not expected_system or expected_system == "geoboundaries.code":
         shaped = [value for value in values if re.fullmatch(r"[A-Za-z]{3}", value) and

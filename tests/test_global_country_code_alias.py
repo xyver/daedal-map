@@ -42,3 +42,45 @@ def test_kosovo_code_alias_uses_shared_global_identity(monkeypatch):
         {"identifier": "XKX", "loc_ids": ["XKS"], "geo_level": "admin_0"}
     ]
     assert requested_codes == [["XKS"], ["XKS"], ["XKS"]]
+
+def test_un_m49_is_scoped_to_reviewed_country_area_codes(monkeypatch):
+    from mapmover.runtime import global_admin0_query
+    from mapmover.runtime.geography_reference import load_un_m49_to_iso3
+
+    mapping = load_un_m49_to_iso3()
+    assert len(mapping) == 248
+    assert mapping["124"] == "CAN"
+    assert mapping["158"] == "TWN"
+    assert "30" not in mapping  # Eastern Asia is an aggregate, not a country.
+    assert "99041" not in mapping
+
+    requested = []
+
+    def identities(codes):
+        requested.append(list(codes))
+        return {code: {"name": code, "source_system": "global_full"} for code in codes}
+
+    monkeypatch.setattr(global_admin0_query, "load_global_admin0_identities", identities)
+    for value in ("124", "004", "158"):
+        resolved = resolve_reference(from_system="un.m49", value=value)
+        assert resolved["ok"] is True
+        assert resolved["from_system"] == "un.m49"
+        assert resolved["resolved_loc_id"] == {"124": "CAN", "004": "AFG", "158": "TWN"}[value]
+    missing = resolve_reference(from_system="un.m49", value="30")
+    assert missing["ok"] is False
+    assert missing["error"]["code"] == "admin_spine_match_not_found"
+
+    batch = resolve_references_batch([
+        {"from_system": "un.m49", "value": "124"},
+        {"from_system": "un.m49", "value": "30"},
+    ])
+    assert batch[0]["resolved_loc_id"] == "CAN"
+    assert batch[1]["ok"] is False
+    detected = identify_reference_system(
+        ["124", "4"],
+        expected={"system": "un.m49", "geo_level": "admin_0"},
+        country_scope="GLOBAL",
+    )
+    assert detected["status"] == "matched"
+    assert detected["candidates"][0]["system"] == "un.m49"
+    assert requested

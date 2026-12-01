@@ -23,6 +23,7 @@ from .geography_reference import (
     canonicalize_loc_id,
     classify_loc_id_family,
     load_country_code_aliases,
+    load_un_m49_to_iso3,
     legacy_geometry_ids_for_local_id,
     translate_geometry_id_to_local_id,
     translate_loc_id_to_geometry_id,
@@ -2258,14 +2259,18 @@ def _admin_text_result(value: str, *, country_hint: str | None, admin_level_hint
 def _global_admin0_identity_result(
     value: str,
     identity: Any | None,
+    *,
+    system: str = "geoboundaries.code",
+    resolved_code: str | None = None,
 ) -> dict[str, Any]:
     """Return the tiny exact-code result used by single and batch resolution."""
     requested = str(value or "").strip().upper()
-    normalized = load_country_code_aliases().get(requested, requested)
+    normalized = resolved_code or (load_country_code_aliases().get(requested, requested)
+                                   if system == "geoboundaries.code" else requested)
     if identity is None:
         return {
             "ok": False,
-            "from_system": "geoboundaries.code",
+            "from_system": system,
             "input": value,
             "normalized_input": normalized,
             "error": {
@@ -2275,7 +2280,7 @@ def _global_admin0_identity_result(
         }
     return {
         "ok": True,
-        "from_system": "geoboundaries.code",
+        "from_system": system,
         "input": value,
         "normalized_input": normalized,
         "resolved_loc_id": normalized,
@@ -2383,6 +2388,16 @@ def resolve_reference(
             "geometry": item,
             "source_vintage": "census_2020",
         })
+    if system == "un.m49":
+        from .global_admin0_query import load_global_admin0_identities
+
+        key = str(int(text)) if re.fullmatch(r"[0-9]{1,3}", text) else ""
+        target = load_un_m49_to_iso3().get(key)
+        identities = load_global_admin0_identities([target]) if target else {}
+        return _clean_json(_global_admin0_identity_result(
+            text, identities.get(target) if identities else None,
+            system=system, resolved_code=target,
+        ))
     if system == "geoboundaries.code":
         # geoBoundaries Admin0 codes are already canonical ISO3 loc_ids.  A
         # compact identity-index membership test is the entire conversion;
@@ -2563,6 +2578,7 @@ def resolve_references_batch(requests: list[dict[str, Any]]) -> list[dict[str, A
     groups: dict[tuple[Any, ...], list[tuple[int, dict[str, Any]]]] = {}
     census_candidates: list[tuple[int, dict[str, Any], str, str | None, str | None]] = []
     global_admin0_candidates: list[tuple[int, dict[str, Any], str]] = []
+    un_m49_candidates: list[tuple[int, dict[str, Any], str]] = []
     external_groups: dict[tuple[Any, ...], list[tuple[int, dict[str, Any], str]]] = {}
     native_admin_groups: dict[str, list[tuple[int, dict[str, Any], str]]] = {}
     unscoped_alias_groups: dict[str, list[tuple[int, dict[str, Any], str]]] = {}
@@ -2581,6 +2597,10 @@ def resolve_references_batch(requests: list[dict[str, Any]]) -> list[dict[str, A
         if system == "geoboundaries.code":
             value = str(request.get("value") or "").strip()
             global_admin0_candidates.append((index, request, value))
+            continue
+        if system == "un.m49":
+            value = str(request.get("value") or "").strip()
+            un_m49_candidates.append((index, request, value))
             continue
         if system == "admin.native_id":
             country = str(request.get("iso3") or "").strip().upper()
@@ -2719,14 +2739,21 @@ def resolve_references_batch(requests: list[dict[str, Any]]) -> list[dict[str, A
                     },
                 }
 
-    if global_admin0_candidates:
+    if global_admin0_candidates or un_m49_candidates:
         from .global_admin0_query import load_global_admin0_identities
 
+        m49_mapping = load_un_m49_to_iso3()
+        m49_targets = [m49_mapping.get(str(int(value))) for _, _, value in un_m49_candidates
+                       if re.fullmatch(r"[0-9]{1,3}", value)]
         values = list(dict.fromkeys(
-            load_country_code_aliases().get(value.upper(), value.upper()) for _, _, value in global_admin0_candidates if value
+            [load_country_code_aliases().get(value.upper(), value.upper())
+             for _, _, value in global_admin0_candidates if value]
+            + [target for target in m49_targets if target]
         ))
         identities = load_global_admin0_identities(values)
         if identities is None:
+            for index, request, value in un_m49_candidates:
+                results[index] = _clean_json(_global_admin0_identity_result(value, None, system="un.m49"))
             # MCP_UPGRADE_REMOVE: local layout without the compact identity
             # index retains the graph route. Delete when all supported local
             # and hosted layouts require the published compact identity index.
@@ -2740,6 +2767,13 @@ def resolve_references_batch(requests: list[dict[str, Any]]) -> list[dict[str, A
                 results[index] = _clean_json(
                     _global_admin0_identity_result(value, identities.get(normalized))
                 )
+            for index, request, value in un_m49_candidates:
+                key = str(int(value)) if re.fullmatch(r"[0-9]{1,3}", value) else ""
+                target = m49_mapping.get(key)
+                results[index] = _clean_json(_global_admin0_identity_result(
+                    value, identities.get(target) if target else None,
+                    system="un.m49", resolved_code=target,
+                ))
 
     if native_admin_groups:
         from .admin_spine_query import load_route_rows_by_loc_ids
@@ -3089,7 +3123,7 @@ def reference_source_admission_error(from_system: str, iso3: str) -> dict[str, s
     source = _normalize_system(from_system)
     known_sources = {
         LOC_ID_SYSTEM, "admin_local", "admin_geometry", "admin.native_id",
-        ADMIN_SYSTEM, "us_census_geoid", "geoboundaries.code",
+        ADMIN_SYSTEM, "us_census_geoid", "geoboundaries.code", "un.m49",
         "historical_country", "water_body", "marine_eez", "regional_base",
     }
     if source in known_sources or get_external_adapter(source):
