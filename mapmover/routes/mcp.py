@@ -3156,7 +3156,7 @@ def _point_tool_contract_error(request_id: str, rpc_request_id: Any, *, code: st
 def _point_tool_unexpected_fields(payload: dict[str, Any], *, deep: bool) -> list[str]:
     allowed = {"lat", "lon", "points", "batch_id", "request_id"}
     if deep:
-        allowed.update({"shallow_loc_id", "family", "target_admin_level"})
+        allowed.update({"shallow_loc_id", "family", "target_admin_level", "as_of"})
     else:
         allowed.update({"scope_id", "family", "water_kind", "as_of"})
     return sorted(set(payload) - allowed)
@@ -3188,7 +3188,7 @@ async def _execute_resolve_bbox_tool(request: Request, arguments: dict[str, Any]
 
     payload = dict(arguments or {})
     request_id = str(payload.get("request_id") or rpc_request_id or "")
-    unexpected = sorted(set(payload) - {"corners", "scope_id", "request_id"})
+    unexpected = sorted(set(payload) - {"corners", "scope_id", "as_of", "request_id"})
     if unexpected:
         return _point_tool_contract_error(request_id, rpc_request_id,
                                           code="bbox_contract_violation",
@@ -3203,7 +3203,26 @@ async def _execute_resolve_bbox_tool(request: Request, arguments: dict[str, Any]
         return _point_tool_contract_error(request_id, rpc_request_id,
                                           code="invalid_bbox_scope",
                                           message="scope_id must be GLOBAL or one published country listed by get_tool_help")
-    if scope == "GLOBAL":
+    as_of = payload.get("as_of")
+    if as_of is not None:
+        if not isinstance(as_of, str) or not re.fullmatch(r"\d{4}-\d{2}-\d{2}", as_of):
+            return _jsonrpc_error(rpc_request_id, -32602, "as_of must be an ISO date YYYY-MM-DD")
+        try:
+            date.fromisoformat(as_of)
+        except ValueError:
+            return _jsonrpc_error(rpc_request_id, -32602, "as_of must be an ISO date YYYY-MM-DD")
+        if scope == "GLOBAL":
+            return _point_tool_contract_error(request_id, rpc_request_id,
+                                              code="temporal_bbox_scope_unavailable",
+                                              message="Dated bbox lookup requires a country scope with a selected temporal index.")
+        from mapmover.runtime.temporal_admin_point_query import _catalog_index, resolve_bbox as resolve_temporal_bbox
+        if _catalog_index(scope) is None:
+            return _point_tool_contract_error(request_id, rpc_request_id,
+                                              code="temporal_bbox_index_unavailable",
+                                              message=f"The selected {scope} release has no admitted temporal index.")
+        result = await run_mcp_blocking("resolve_bbox", resolve_temporal_bbox,
+                                        scope, payload["corners"], as_of=as_of, diagnostic_id=request_id)
+    elif scope == "GLOBAL":
         result = await run_mcp_blocking("resolve_bbox", resolve_global_admin_bbox,
                                         payload["corners"], diagnostic_id=request_id)
     else:
@@ -3220,7 +3239,7 @@ async def _execute_resolve_deep_bbox_tool(request: Request, arguments: dict[str,
 
     payload = dict(arguments or {})
     request_id = str(payload.get("request_id") or rpc_request_id or "")
-    unexpected = sorted(set(payload) - {"corners", "shallow_loc_id", "request_id"})
+    unexpected = sorted(set(payload) - {"corners", "shallow_loc_id", "as_of", "request_id"})
     if unexpected:
         return _point_tool_contract_error(request_id, rpc_request_id,
                                           code="bbox_contract_violation",
@@ -3235,8 +3254,30 @@ async def _execute_resolve_deep_bbox_tool(request: Request, arguments: dict[str,
         return _point_tool_contract_error(request_id, rpc_request_id,
                                           code="shallow_loc_id_required",
                                           message="Supply deep_scope_loc_id from a country-scoped resolve_bbox result")
-    result = await run_mcp_blocking("resolve_deep_bbox", resolve_country_admin_bbox,
-                                    payload["corners"], shallow.strip().upper(), diagnostic_id=request_id)
+    as_of = payload.get("as_of")
+    if as_of is not None:
+        if not isinstance(as_of, str) or not re.fullmatch(r"\d{4}-\d{2}-\d{2}", as_of):
+            return _jsonrpc_error(rpc_request_id, -32602, "as_of must be an ISO date YYYY-MM-DD")
+        try:
+            date.fromisoformat(as_of)
+        except ValueError:
+            return _jsonrpc_error(rpc_request_id, -32602, "as_of must be an ISO date YYYY-MM-DD")
+        from mapmover.runtime.family_point_resolution import shallow_scope
+        country, owner, scope_error = shallow_scope(shallow.strip().upper())
+        if scope_error:
+            return _point_tool_contract_error(request_id, rpc_request_id,
+                                              code=scope_error["code"], message=scope_error["message"])
+        from mapmover.runtime.temporal_admin_deep_query import _catalog_deep_index, resolve_bbox as resolve_temporal_deep_bbox
+        if _catalog_deep_index(country) is None:
+            return _point_tool_contract_error(request_id, rpc_request_id,
+                                              code="temporal_deep_index_unavailable",
+                                              message=f"The selected {country} release has no admitted temporal deep index.")
+        result = await run_mcp_blocking("resolve_deep_bbox", resolve_temporal_deep_bbox,
+                                        country, owner, payload["corners"], as_of=as_of,
+                                        diagnostic_id=request_id)
+    else:
+        result = await run_mcp_blocking("resolve_deep_bbox", resolve_country_admin_bbox,
+                                        payload["corners"], shallow.strip().upper(), diagnostic_id=request_id)
     result["request_id"] = request_id
     return _jsonrpc_response(_tool_result(result, is_error=bool(result.get("error"))), rpc_request_id)
 
@@ -3406,6 +3447,23 @@ async def _execute_resolve_deep_point_tool(request: Request, arguments: dict[str
                 message=f"{country_scope} has no admitted Admin 4-6 partitions. Use resolve_point for its available shallow levels.",
             )
 
+    as_of = payload.get("as_of")
+    if as_of is not None:
+        if not isinstance(as_of, str) or not re.fullmatch(r"\d{4}-\d{2}-\d{2}", as_of):
+            return _jsonrpc_error(rpc_request_id, -32602, "as_of must be an ISO date YYYY-MM-DD")
+        try:
+            date.fromisoformat(as_of)
+        except ValueError:
+            return _jsonrpc_error(rpc_request_id, -32602, "as_of must be an ISO date YYYY-MM-DD")
+        if requested_family != "administrative":
+            return _point_tool_contract_error(request_id, rpc_request_id,
+                                              code="temporal_deep_family_unavailable",
+                                              message="Dated deep point lookup covers administrative Detail only; family editions are selected separately.")
+        from mapmover.runtime.temporal_admin_deep_query import _catalog_deep_index
+        if _catalog_deep_index(country_scope) is None:
+            return _point_tool_contract_error(request_id, rpc_request_id,
+                                              code="temporal_deep_index_unavailable",
+                                              message=f"The selected {country_scope} release has no admitted temporal deep index.")
     payload["lookup_mode"] = "deep"
     payload["family"] = requested_family
     payload["shallow_loc_id"] = shallow_loc_id
@@ -3466,6 +3524,7 @@ def _shape_resolve_point_payload(raw: Any, request_id: str) -> dict[str, Any]:
         "join_grain": raw.get("join_grain") or raw.get("deepest_resolved_admin_level"),
         "resolution_mode": raw.get("resolution_mode") or "latest_available_per_depth",
         **({"as_of": raw["as_of"]} if raw.get("as_of") else {}),
+        **({"selected_source_years": raw["selected_source_years"]} if raw.get("selected_source_years") else {}),
         "query_layout": raw.get("query_layout"),
         **({"admin2_systems": raw["admin2_systems"]} if raw.get("admin2_systems") else {}),
         "resolution_family": raw.get("resolution_family"),
@@ -3488,7 +3547,7 @@ async def _execute_point_lookup_tool(
     requested_family = str(payload.pop("family", "administrative") or "administrative")
     point_scope_id = str(payload.pop("point_scope_id", "") or "")
     water_kind = str(payload.pop("water_kind", "") or "") or None
-    as_of = payload.pop("as_of", None) if not deep_lookup else None
+    as_of = payload.pop("as_of", None)
     shallow_loc_id = str(payload.pop("shallow_loc_id", "") or "").strip() if deep_lookup else ""
     capability_id = "deep_point_lookup" if deep_lookup else "point_lookup"
     request_id = str(payload.get("request_id") or "")
@@ -3812,12 +3871,19 @@ async def _execute_point_lookup_tool(
         if requested_family == "administrative":
             try:
                 if as_of is not None:
-                    from mapmover.runtime.temporal_admin_point_query import resolve_points as resolve_temporal_points
-                    raw_results = await run_mcp_blocking(
-                        execution_tool_name, resolve_temporal_points,
-                        country_scope or "", valid_points, as_of=as_of,
-                        timeout_seconds=90,
-                    )
+                    if deep_lookup:
+                        from mapmover.runtime.temporal_admin_deep_query import resolve_points as resolve_temporal_points
+                        raw_results = await run_mcp_blocking(
+                            execution_tool_name, resolve_temporal_points,
+                            country_scope or "", admin_1_scope or "", valid_points,
+                            as_of=as_of, target_admin_level=target_admin_level, timeout_seconds=90,
+                        )
+                    else:
+                        from mapmover.runtime.temporal_admin_point_query import resolve_points as resolve_temporal_points
+                        raw_results = await run_mcp_blocking(
+                            execution_tool_name, resolve_temporal_points,
+                            country_scope or "", valid_points, as_of=as_of, timeout_seconds=90,
+                        )
                 elif point_scope_id == "GLOBAL":
                     from mapmover.runtime.global_admin0_query import resolve_global_scope_points
                     raw_results = await run_mcp_blocking(
@@ -4087,12 +4153,19 @@ async def _execute_point_lookup_tool(
         family_result: dict[str, Any] = {}
         if requested_family == "administrative":
             if as_of is not None:
-                from mapmover.runtime.temporal_admin_point_query import resolve_points as resolve_temporal_points
-                raw_results = await run_mcp_blocking(
-                    execution_tool_name, resolve_temporal_points,
-                    country_scope or "", [{"lon": lon, "lat": lat}], as_of=as_of,
-                    timeout_seconds=90,
-                )
+                if deep_lookup:
+                    from mapmover.runtime.temporal_admin_deep_query import resolve_points as resolve_temporal_points
+                    raw_results = await run_mcp_blocking(
+                        execution_tool_name, resolve_temporal_points,
+                        country_scope or "", admin_1_scope or "", [{"lon": lon, "lat": lat}],
+                        as_of=as_of, target_admin_level=target_admin_level, timeout_seconds=90,
+                    )
+                else:
+                    from mapmover.runtime.temporal_admin_point_query import resolve_points as resolve_temporal_points
+                    raw_results = await run_mcp_blocking(
+                        execution_tool_name, resolve_temporal_points,
+                        country_scope or "", [{"lon": lon, "lat": lat}], as_of=as_of, timeout_seconds=90,
+                    )
             elif point_scope_id == "GLOBAL":
                 from mapmover.runtime.global_admin0_query import resolve_global_scope_points
                 raw_results = await run_mcp_blocking(

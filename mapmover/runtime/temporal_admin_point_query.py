@@ -15,7 +15,8 @@ import pandas as pd
 import pyarrow as pa
 import pyarrow.parquet as pq
 from shapely import from_wkb
-from shapely.geometry import Point
+from shapely.geometry import Point, box
+from shapely.ops import transform
 
 from ..duckdb_helpers import is_cloud_mode
 from ..paths import DATA_ROOT
@@ -23,6 +24,7 @@ from .detail_temporal_release import read_shape, select_edition
 from .detail_temporal_mcp import selected
 from .geometry_catalog import load_geometry_catalog
 from .published_artifacts import read_artifact_bytes, relative_data_path
+from .bbox_geometry import _AREA_TRANSFORM, MAX_BBOX_CANDIDATES, overlap_percentages, rectangle_bounds
 
 
 def _catalog_index(country: str) -> tuple[str, str] | None:
@@ -127,3 +129,53 @@ def resolve_points(country: str, points: list[dict[str, Any]], *, as_of: str) ->
                         "as_of": as_of, "query_layout": True,
                         **({"geometry_review": {"issues": review}} if review else {})})
     return results
+
+
+def resolve_bbox(country: str, corners: list[dict[str, Any]], *, as_of: str, owner: str | None = None) -> dict[str, Any]:
+    """Rank selected historical Admin 0-3 Detail polygons against one viewport."""
+    country = str(country or "").strip().upper()
+    release_match = selected(country)
+    spec = _catalog_index(country)
+    if release_match is None or spec is None:
+        raise ValueError(f"selected {country} release has no temporal point index")
+    release, declaration = release_match
+    index = _open_index(spec[0], spec[1], declaration["sha256"], country)
+    west, south, east, north = rectangle_bounds(corners)
+    viewport = transform(_AREA_TRANSFORM, box(west, south, east, north))
+    if viewport.area <= 0:
+        raise ValueError("viewport has zero projected area")
+    editions = {level: select_edition(release, level, as_of=as_of) for level in range(4)}
+    matches: list[dict[str, Any]] = []
+    candidate_count = 0
+    for level, edition in editions.items():
+        rows = index.loc[(index.admin_level == level) & (index.source_year == edition["source_year"])]
+        if owner is not None:
+            rows = rows.loc[rows.loc_id.eq(owner) | rows.loc_id.str.startswith(owner + "-")]
+        candidates = rows.loc[(rows.bbox_min_lon < east) & (rows.bbox_max_lon > west)
+                              & (rows.bbox_min_lat < north) & (rows.bbox_max_lat > south)]
+        candidate_count += len(candidates)
+        if candidate_count > MAX_BBOX_CANDIDATES:
+            return {"error": {"code": "bbox_too_broad", "message": "Viewport intersects too many country admin candidates; zoom in"},
+                    "candidate_limit": MAX_BBOX_CANDIDATES}
+        for loc_id in candidates.loc_id:
+            try:
+                shape = read_shape(release, level, str(loc_id), as_of=as_of)
+            except KeyError:
+                continue
+            percentages = overlap_percentages(from_wkb(shape["geometry"]), viewport)
+            if percentages is None:
+                continue
+            matches.append({"loc_id": shape["loc_id"], "name": shape["name"],
+                            "admin_level": level, "parent_loc_id": shape["parent_loc_id"],
+                            "source_year": shape["source_year"], "source_edition": shape["source_edition"],
+                            "geometry_hash": shape["geometry_hash"], **percentages})
+    matches.sort(key=lambda row: (-row["intersection_over_union_pct"],
+                                  -row["view_coverage_pct"], row["loc_id"]))
+    return {"bbox": {"west": west, "south": south, "east": east, "north": north},
+            "scope_id": country, "as_of": as_of,
+            "selected_source_years": {str(level): edition["source_year"] for level, edition in editions.items()},
+            "best_match": matches[0] if matches else None,
+            "matches_by_admin_level": {str(level): [row for row in matches if row["admin_level"] == level][:5]
+                                       for level in range(4)},
+            "ranking": "highest equal-area intersection-over-union",
+            "query_layout": "country_admin_spine_temporal_shallow"}

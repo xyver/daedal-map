@@ -358,6 +358,7 @@ def build_tool_definitions(*, include_paused: bool = False) -> list[dict]:
                 "type": "object",
                 "properties": {
                     "scope_id": {"type": "string", "minLength": 3, "default": "GLOBAL", "description": "GLOBAL (default) or one published ISO3 country. No automatic cross-scope routing."},
+                    "as_of": {"type": "string", "format": "date", "description": "Optional YYYY-MM-DD date for a country Admin 0-3 Detail viewport; omit for the latest admitted layout."},
                     "corners": {
                         "type": "array", "minItems": 4, "maxItems": 4,
                         "items": {"type": "object", "properties": {
@@ -387,6 +388,7 @@ def build_tool_definitions(*, include_paused: bool = False) -> list[dict]:
                         "description": "Four distinct corners of one axis-aligned rectangle; no antimeridian crossing."},
                     "shallow_loc_id": {"type": "string", "minLength": 5,
                                        "description": "Use deep_scope_loc_id from the shallow result for a direct country-only read; its Admin 1 owner selects one deep partition."},
+                    "as_of": {"type": "string", "format": "date", "description": "Optional YYYY-MM-DD date for selected historical Admin 1-5 Detail geometry; omit for the latest admitted layout."},
                     "request_id": {"type": "string", "description": "Optional caller-supplied tracing ID."},
                 },
                 "required": ["corners", "shallow_loc_id"], "additionalProperties": False,
@@ -420,6 +422,7 @@ def build_tool_definitions(*, include_paused: bool = False) -> list[dict]:
                     },
                     "shallow_loc_id": {"type": "string", "minLength": 5, "description": "Pass deep_scope_loc_id from resolve_point for a direct country-only read, such as USA-NY."},
                     "target_admin_level": {"anyOf": [{"type": "string"}, {"type": "integer"}], "description": "Optional exact Admin 4-6 level. Omit for the deepest available match."},
+                    "as_of": {"type": "string", "format": "date", "description": "Optional YYYY-MM-DD date for selected historical Admin Detail; omit for the latest admitted layout. Dated family lookup is unavailable."},
                     "family": {"type": "string", "pattern": "^[a-z0-9_]+$", "default": "administrative", "description": "One family selector. Defaults to administrative; use marine for the direct Marine resolver, or a canonical country family such as postal_area, watershed, or land_management_region."},
                     "batch_id": {"type": "string", "description": "Optional caller-supplied batch id echoed for point arrays."},
                     "request_id": {"type": "string", "description": "Optional caller-supplied request id for tracing."},
