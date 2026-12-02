@@ -3274,7 +3274,7 @@ async def _execute_resolve_deep_bbox_tool(request: Request, arguments: dict[str,
                                               message=f"The selected {country} release has no admitted temporal deep index.")
         result = await run_mcp_blocking("resolve_deep_bbox", resolve_temporal_deep_bbox,
                                         country, owner, payload["corners"], as_of=as_of,
-                                        diagnostic_id=request_id)
+                                        timeout_seconds=60, diagnostic_id=request_id)
     else:
         result = await run_mcp_blocking("resolve_deep_bbox", resolve_country_admin_bbox,
                                         payload["corners"], shallow.strip().upper(), diagnostic_id=request_id)
