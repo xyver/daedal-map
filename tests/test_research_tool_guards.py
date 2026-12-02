@@ -32,6 +32,19 @@ class ResearchToolGuardTests(unittest.TestCase):
         self.assertIn("MiB", current)
         self.assertTrue(current.startswith("122.") or current.startswith("128."))
 
+    def test_build_guarded_connection_casts_utc_year_boundaries_consistently(self):
+        con = build_guarded_connection(database=":memory:", configure_cloud=False)
+        try:
+            timezone_name = con.execute("SELECT current_setting('TimeZone')").fetchone()[0]
+            selected_year = con.execute(
+                "SELECT EXTRACT(YEAR FROM CAST(TIMESTAMPTZ '2021-01-01 00:00:00+00' AS TIMESTAMP))"
+            ).fetchone()[0]
+        finally:
+            con.close()
+
+        self.assertEqual(timezone_name, "UTC")
+        self.assertEqual(selected_year, 2021)
+
     def test_build_display_subset_blocks_large_cached_artifact_before_flatten(self):
         original_cap = research_tools.RESEARCH_TOOL_MAX_INPUT_ROWS
         original_rows_from_result = research_tools._rows_from_result
