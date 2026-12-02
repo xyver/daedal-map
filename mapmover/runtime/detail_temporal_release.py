@@ -87,6 +87,29 @@ def _selected(root: Path, relative: str) -> Path:
     return path
 
 
+def _selected_package_routes(release: dict, bundle: dict) -> list[dict]:
+    """Use the release's pinned package routes; the source bundle is provenance.
+
+    An additive revision may replace identity manifests without rewriting the
+    earlier source bundle. The release manifest must pin every selected route.
+    """
+    source = {(row["level"], row["year"]) for row in bundle["packages"]}
+    selected = release["routes"]
+    files = {row["path"]: row["sha256"] for row in release["files"]}
+    if len(source) != len(bundle["packages"]) or len(selected) != len(source):
+        raise ValueError("selected Detail package route count differs")
+    routes = []
+    for row in selected:
+        key = (row["admin_level"], row["source_year"])
+        path, digest = row["source_package_manifest"], row["source_package_manifest_sha256"]
+        if key not in source or files.get(path) != digest:
+            raise ValueError("selected Detail package route is not pinned")
+        routes.append({"level": key[0], "year": key[1], "manifest": path, "sha256": digest})
+    if len({(row["level"], row["year"]) for row in routes}) != len(source):
+        raise ValueError("selected Detail package routes repeat an edition")
+    return routes
+
+
 def load_release(root: Path, manifest_name: str = "release_manifest.json") -> dict:
     root = root.resolve(strict=not is_cloud_mode())
     if not (manifest_name.startswith("release_manifest") and manifest_name.endswith(".json")
@@ -115,6 +138,7 @@ def load_release(root: Path, manifest_name: str = "release_manifest.json") -> di
             or {(r["admin_level"], r["source_year"]) for r in release["routes"]} != {
                 (r["level"], r["year"]) for r in packages_in_bundle}):
         raise ValueError("release routes differ from source bundle")
+    index = {**index, "packages": _selected_package_routes(release, index)}
     records = {level: [] for level in range(6)}
     packages = {}
 

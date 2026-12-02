@@ -37,5 +37,23 @@ class ManifestSelectionTests(unittest.TestCase):
             mcp._open.cache_clear()
 
 
+class RevisionRouteTests(unittest.TestCase):
+    def test_additive_identity_revision_overrides_prior_bundle_route(self):
+        from mapmover.runtime.detail_temporal_release import _selected_package_routes
+        old = "geometry/CAN/old/manifest.json"
+        new = "geometry/CAN/names_v13/manifest.json"
+        bundle = {"packages": [{"level": 1, "year": 2016,
+                                "manifest": old, "sha256": "a" * 64}]}
+        release = {"files": [{"path": new, "sha256": "b" * 64}],
+                   "routes": [{"admin_level": 1, "source_year": 2016,
+                               "source_package_manifest": new,
+                               "source_package_manifest_sha256": "b" * 64}]}
+        self.assertEqual(_selected_package_routes(release, bundle), [
+            {"level": 1, "year": 2016, "manifest": new, "sha256": "b" * 64}])
+        release["routes"][0]["source_package_manifest_sha256"] = "c" * 64
+        with self.assertRaisesRegex(ValueError, "not pinned"):
+            _selected_package_routes(release, bundle)
+
+
 if __name__ == "__main__":
     unittest.main()
