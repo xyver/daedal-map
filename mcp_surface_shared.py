@@ -353,7 +353,7 @@ def build_tool_definitions(*, include_paused: bool = False) -> list[dict]:
         {
             "name": "resolve_bbox",
             "title": "Resolve Map Viewport",
-            "description": "Compare one non-wrapping rectangular WGS84 viewport in one scope. Omit scope_id for Global GeoBoundaries Admin 0-2, or supply one published ISO3 country for its own Admin 0-3 geometry and loc_ids. Returns the best equal-area overlap plus nearby matches at each level and their shares of the viewport and loc_id. Large views may require zooming in. get_tool_help lists country scopes.",
+            "description": "Compare one non-wrapping rectangular WGS84 viewport in one scope. Omit scope_id for Global GeoBoundaries Admin 0-2, or supply one published ISO3 country for its own Admin 0-3 geometry and loc_ids. Country administrative releases with a temporal index accept optional as_of for selected historical Detail; omit it for the latest layout. Returns the best equal-area overlap plus nearby matches at each level and their shares of the viewport and loc_id. Large views may require zooming in. get_tool_help lists country scopes.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
@@ -375,7 +375,7 @@ def build_tool_definitions(*, include_paused: bool = False) -> list[dict]:
         {
             "name": "resolve_deep_bbox",
             "title": "Resolve Map Viewport (Deep)",
-            "description": "Second-pass rectangle overlap after a country-scoped resolve_bbox call. Supply its deep_scope_loc_id as shallow_loc_id for a direct country-only read. Routes to that country's one Admin 1-owned exact partition and compares its Admin 1-6 spine. Supply the original four WGS84 corners; broad views may require zooming in.",
+            "description": "Second-pass rectangle overlap after a country-scoped resolve_bbox call. Supply its deep_scope_loc_id as shallow_loc_id for a direct country-only read. Routes to that country's one Admin 1-owned exact partition and compares its Admin 1-6 spine. Optional as_of selects historical Admin Detail where a deep temporal index is published; omit it for the latest layout. Supply the original four WGS84 corners; broad views may require zooming in.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
@@ -398,7 +398,7 @@ def build_tool_definitions(*, include_paused: bool = False) -> list[dict]:
         {
             "name": "resolve_deep_point",
             "title": "Resolve Point(s) (Deep)",
-            "description": "Second-pass containment after a country-scoped resolve_point call. Supply the original WGS84 coordinate or a bounded point array, its returned deep_scope_loc_id as shallow_loc_id, and one canonical family from get_catalog(catalog='geometry'). family defaults to administrative; shape-backed families use direct bbox-to-exact-shape lookup without crosswalks. Single and bulk requests share this scoped contract.",
+            "description": "Second-pass containment after a country-scoped resolve_point call. Supply the original WGS84 coordinate or a bounded point array, its returned deep_scope_loc_id as shallow_loc_id, and one canonical family from get_catalog(catalog='geometry'). family defaults to administrative; shape-backed families use direct bbox-to-exact-shape lookup without crosswalks. Optional as_of selects historical administrative Detail where a deep temporal index is published; omit it for the latest layout. Dated family lookup is unavailable. Single and bulk requests share this scoped contract.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
