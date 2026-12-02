@@ -1,0 +1,129 @@
+"""Exact point lookup against a manifest-pinned temporal Admin Detail index.
+
+The index is only an envelope filter. A returned identity must pass the selected
+source edition's validity check and an exact WKB covers predicate.
+"""
+from __future__ import annotations
+
+import hashlib
+import json
+from functools import lru_cache
+from pathlib import Path
+from typing import Any
+
+import pandas as pd
+import pyarrow as pa
+import pyarrow.parquet as pq
+from shapely import from_wkb
+from shapely.geometry import Point
+
+from ..duckdb_helpers import is_cloud_mode
+from ..paths import DATA_ROOT
+from .detail_temporal_release import read_shape, select_edition
+from .detail_temporal_mcp import selected
+from .geometry_catalog import load_geometry_catalog
+from .published_artifacts import read_artifact_bytes, relative_data_path
+
+
+def _catalog_index(country: str) -> tuple[str, str] | None:
+    for profile in load_geometry_catalog().get("country_profiles") or []:
+        if str(profile.get("country_code") or "").upper() == country:
+            spec = profile.get("temporal_point_index") or {}
+            if spec:
+                return str(spec.get("path") or ""), str(spec.get("sha256") or "")
+    return None
+
+
+def _artifact(path: Path) -> bytes:
+    if is_cloud_mode():
+        return read_artifact_bytes(relative_data_path(path, data_root=DATA_ROOT), lane="active")
+    return path.read_bytes()
+
+
+@lru_cache(maxsize=4)
+def _open_index(relative: str, expected_sha: str, source_sha: str, country: str) -> pd.DataFrame:
+    base = DATA_ROOT.resolve(strict=not is_cloud_mode())
+    manifest_path = (base / relative).resolve(strict=not is_cloud_mode())
+    if not manifest_path.is_relative_to(base) or manifest_path.name != "manifest.json":
+        raise ValueError("unsafe temporal point index path")
+    payload = _artifact(manifest_path)
+    if hashlib.sha256(payload).hexdigest() != expected_sha:
+        raise ValueError("selected temporal point index manifest drift")
+    manifest = json.loads(payload)
+    if (manifest.get("contract") != "temporal_admin_point_index_v1"
+            or manifest.get("status") != "PASS"
+            or manifest.get("source_temporal_manifest_sha256") != source_sha
+            or manifest.get("unit") != country):
+        raise ValueError("selected temporal point index source differs")
+    spec = manifest.get("index") or {}
+    index_path = (manifest_path.parent / str(spec.get("path") or "")).resolve(strict=not is_cloud_mode())
+    if not index_path.is_relative_to(manifest_path.parent):
+        raise ValueError("temporal point index escapes manifest root")
+    data = _artifact(index_path)
+    if hashlib.sha256(data).hexdigest() != spec.get("sha256"):
+        raise ValueError("selected temporal point index bytes drift")
+    frame = pq.read_table(pa.BufferReader(data)).to_pandas()
+    if len(frame) != spec.get("rows") or frame[["bbox_min_lon", "bbox_min_lat", "bbox_max_lon", "bbox_max_lat"]].isnull().any().any():
+        raise ValueError("temporal point index coverage differs")
+    return frame
+
+
+def resolve_points(country: str, points: list[dict[str, Any]], *, as_of: str) -> list[dict[str, Any]]:
+    country = str(country or "").strip().upper()
+    if not as_of:
+        raise ValueError("as_of is required for temporal point lookup")
+    match = selected(country)
+    spec = _catalog_index(country)
+    if match is None or spec is None:
+        raise ValueError(f"selected {country} release has no temporal point index")
+    release, declaration = match
+    index = _open_index(spec[0], spec[1], declaration["sha256"], country)
+    editions = {level: select_edition(release, level, as_of=as_of) for level in range(4)}
+    slices = {level: index.loc[(index.admin_level == level)
+                               & (index.source_year == edition["source_year"])]
+              for level, edition in editions.items()}
+    results = []
+    shape_cache: dict[tuple[int, int, str], dict] = {}
+    for item in points:
+        lon, lat = float(item["lon"]), float(item["lat"])
+        point = Point(lon, lat)
+        stack = []
+        review = []
+        for level, rows in slices.items():
+            candidates = rows.loc[(rows.bbox_min_lon <= lon) & (rows.bbox_max_lon >= lon)
+                                  & (rows.bbox_min_lat <= lat) & (rows.bbox_max_lat >= lat)]
+            if len(candidates) > 32:
+                raise ValueError(f"temporal Admin {level} envelope is insufficiently selective")
+            matches = []
+            for loc_id in candidates.loc_id:
+                key = (level, editions[level]["source_year"], str(loc_id))
+                if key not in shape_cache:
+                    try:
+                        shape_cache[key] = read_shape(release, level, str(loc_id), as_of=as_of)
+                    except KeyError:
+                        continue
+                shape = shape_cache.get(key)
+                if shape is not None and from_wkb(shape["geometry"]).covers(point):
+                    matches.append(shape)
+            if len(matches) > 1:
+                review.append({"admin_level": level, "reason": "multiple_exact_matches",
+                               "loc_ids": sorted(row["loc_id"] for row in matches)})
+            if matches:
+                chosen = sorted(matches, key=lambda row: row["loc_id"])[0]
+                stack.append({"loc_id": chosen["loc_id"], "admin_level": level,
+                              "name": chosen["name"], "parent_id": chosen["parent_loc_id"],
+                              "source_year": chosen["source_year"],
+                              "source_edition": chosen["source_edition"],
+                              "geometry_hash": chosen["geometry_hash"]})
+        if not stack:
+            results.append({"country": country, "point": {"lon": lon, "lat": lat},
+                            "error": {"code": "selected_scope_no_match", "message": "No selected historical Admin polygon covers the point"}})
+            continue
+        matched = stack[-1]
+        results.append({"country": country, "point": {"lon": lon, "lat": lat},
+                        "matched": matched, "stack": stack,
+                        "deep_scope_loc_id": next((row["loc_id"] for row in stack if row["admin_level"] == 1), None),
+                        "resolution_mode": "selected_source_edition_exact",
+                        "as_of": as_of, "query_layout": True,
+                        **({"geometry_review": {"issues": review}} if review else {})})
+    return results

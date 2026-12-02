@@ -745,6 +745,46 @@ class McpReferenceExchangeToolsTests(unittest.TestCase):
         self.assertEqual(analytics["decision"], "challenge")
         self.assertEqual(analytics["payment_rail"], "commercial_access")
 
+    def test_dated_country_point_uses_temporal_exact_route(self) -> None:
+        with (
+            mock.patch("mapmover.runtime.temporal_admin_point_query._catalog_index", return_value=("index/manifest.json", "a" * 64)),
+            mock.patch("mapmover.runtime.temporal_admin_point_query.resolve_points", return_value=[{
+                "point": {"lon": -67.71172, "lat": 46.73989}, "country": "CAN",
+                "matched": {"loc_id": "CAN-NB-1312-006", "admin_level": 3},
+                "stack": [{"loc_id": "CAN", "admin_level": 0},
+                          {"loc_id": "CAN-NB-1312-006", "admin_level": 3}],
+                "as_of": "2021-06-01", "resolution_mode": "selected_source_edition_exact",
+            }]) as temporal,
+            mock.patch("mapmover.geometry_handlers.resolve_points_to_locations") as latest,
+        ):
+            payload = _tool_call(self.client, "resolve_point", {
+                "scope_id": "CAN", "family": "administrative",
+                "lat": 46.73989, "lon": -67.71172, "as_of": "2021-06-01",
+            })
+        self.assertEqual(payload["deepest_resolved_loc_id"], "CAN-NB-1312-006")
+        self.assertEqual(payload["as_of"], "2021-06-01")
+        self.assertEqual(payload["resolution_mode"], "selected_source_edition_exact")
+        temporal.assert_called_once()
+        latest.assert_not_called()
+
+    def test_dated_point_fails_closed_without_index_or_supported_scope(self) -> None:
+        with mock.patch("mapmover.runtime.temporal_admin_point_query._catalog_index", return_value=None):
+            missing = _tool_call(self.client, "resolve_point", {
+                "scope_id": "CAN", "family": "administrative",
+                "lat": 46.7, "lon": -67.7, "as_of": "2021-06-01",
+            })
+        self.assertEqual(missing["error"]["code"], "temporal_point_index_unavailable")
+        global_scope = _tool_call(self.client, "resolve_point", {
+            "scope_id": "GLOBAL", "family": "administrative",
+            "lat": 46.7, "lon": -67.7, "as_of": "2021-06-01",
+        })
+        self.assertEqual(global_scope["error"]["code"], "temporal_point_scope_unavailable")
+        invalid = _mcp_call(self.client, "tools/call", {"name": "resolve_point", "arguments": {
+            "scope_id": "CAN", "family": "administrative",
+            "lat": 46.7, "lon": -67.7, "as_of": "2021-02-30",
+        }})
+        self.assertIn("as_of must be", invalid["error"]["message"])
+
     def test_shallow_point_rejects_legacy_deep_fields(self) -> None:
         payload = _tool_call(
             self.client,

@@ -320,6 +320,7 @@ def build_tool_definitions(*, include_paused: bool = False) -> list[dict]:
                     "scope_id": {"type": "string", "minLength": 3, "default": "GLOBAL", "description": "GLOBAL (default), MARINE, or one published ISO3 country. No automatic fallback into another scope."},
                     "family": {"type": "string", "enum": ["administrative", *MARINE_POINT_FAMILIES], "default": "administrative", "description": "One exact family within the selected scope; defaults to administrative."},
                     "water_kind": {"type": "string", "enum": ["named", "zone"], "description": "Required for Marine 1.0.5 water_body only; omit for the Marine 1.1 water_body spine."},
+                    "as_of": {"type": "string", "format": "date", "description": "Optional YYYY-MM-DD date. Selects the published source edition for a country administrative point query; unavailable on scopes without a temporal point index. Omit for the latest admitted spatial layout."},
                     "lat": {"type": "number", "minimum": -90, "maximum": 90, "description": "Latitude in WGS84 decimal degrees."},
                     "lon": {"type": "number", "minimum": -180, "maximum": 180, "description": "Longitude in WGS84 decimal degrees."},
                     "points": {

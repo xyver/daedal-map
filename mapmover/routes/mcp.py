@@ -3158,7 +3158,7 @@ def _point_tool_unexpected_fields(payload: dict[str, Any], *, deep: bool) -> lis
     if deep:
         allowed.update({"shallow_loc_id", "family", "target_admin_level"})
     else:
-        allowed.update({"scope_id", "family", "water_kind"})
+        allowed.update({"scope_id", "family", "water_kind", "as_of"})
     return sorted(set(payload) - allowed)
 
 
@@ -3315,6 +3315,25 @@ async def _execute_resolve_point_tool(request: Request, arguments: dict[str, Any
     payload["family"] = family
     if water_kind:
         payload["water_kind"] = water_kind
+    if "as_of" in payload:
+        as_of = payload["as_of"]
+        if not isinstance(as_of, str) or not re.fullmatch(r"\d{4}-\d{2}-\d{2}", as_of):
+            return _jsonrpc_error(rpc_request_id, -32602, "as_of must be an ISO date YYYY-MM-DD")
+        try:
+            date.fromisoformat(as_of)
+        except ValueError:
+            return _jsonrpc_error(rpc_request_id, -32602, "as_of must be an ISO date YYYY-MM-DD")
+        if scope in {"GLOBAL", "MARINE"} or family != "administrative":
+            return _point_tool_contract_error(
+                request_id, rpc_request_id, code="temporal_point_scope_unavailable",
+                message="Dated point lookup requires an administrative country scope with a selected temporal point index.",
+            )
+        from mapmover.runtime.temporal_admin_point_query import _catalog_index
+        if _catalog_index(scope) is None:
+            return _point_tool_contract_error(
+                request_id, rpc_request_id, code="temporal_point_index_unavailable",
+                message=f"The selected {scope} release has no admitted temporal point index.",
+            )
     if scope not in {"GLOBAL", "MARINE"}:
         payload["country_scope"] = scope
     payload["lookup_mode"] = "standard"
@@ -3446,6 +3465,7 @@ def _shape_resolve_point_payload(raw: Any, request_id: str) -> dict[str, Any]:
         "join_keys": raw.get("join_keys") or {},
         "join_grain": raw.get("join_grain") or raw.get("deepest_resolved_admin_level"),
         "resolution_mode": raw.get("resolution_mode") or "latest_available_per_depth",
+        **({"as_of": raw["as_of"]} if raw.get("as_of") else {}),
         "query_layout": raw.get("query_layout"),
         **({"admin2_systems": raw["admin2_systems"]} if raw.get("admin2_systems") else {}),
         "resolution_family": raw.get("resolution_family"),
@@ -3468,6 +3488,7 @@ async def _execute_point_lookup_tool(
     requested_family = str(payload.pop("family", "administrative") or "administrative")
     point_scope_id = str(payload.pop("point_scope_id", "") or "")
     water_kind = str(payload.pop("water_kind", "") or "") or None
+    as_of = payload.pop("as_of", None) if not deep_lookup else None
     shallow_loc_id = str(payload.pop("shallow_loc_id", "") or "").strip() if deep_lookup else ""
     capability_id = "deep_point_lookup" if deep_lookup else "point_lookup"
     request_id = str(payload.get("request_id") or "")
@@ -3790,7 +3811,14 @@ async def _execute_point_lookup_tool(
         family_results: list[dict[str, Any]] = []
         if requested_family == "administrative":
             try:
-                if point_scope_id == "GLOBAL":
+                if as_of is not None:
+                    from mapmover.runtime.temporal_admin_point_query import resolve_points as resolve_temporal_points
+                    raw_results = await run_mcp_blocking(
+                        execution_tool_name, resolve_temporal_points,
+                        country_scope or "", valid_points, as_of=as_of,
+                        timeout_seconds=90,
+                    )
+                elif point_scope_id == "GLOBAL":
                     from mapmover.runtime.global_admin0_query import resolve_global_scope_points
                     raw_results = await run_mcp_blocking(
                         execution_tool_name, resolve_global_scope_points, valid_points,
@@ -4058,7 +4086,14 @@ async def _execute_point_lookup_tool(
         resolver_stages: dict[str, int] = {}
         family_result: dict[str, Any] = {}
         if requested_family == "administrative":
-            if point_scope_id == "GLOBAL":
+            if as_of is not None:
+                from mapmover.runtime.temporal_admin_point_query import resolve_points as resolve_temporal_points
+                raw_results = await run_mcp_blocking(
+                    execution_tool_name, resolve_temporal_points,
+                    country_scope or "", [{"lon": lon, "lat": lat}], as_of=as_of,
+                    timeout_seconds=90,
+                )
+            elif point_scope_id == "GLOBAL":
                 from mapmover.runtime.global_admin0_query import resolve_global_scope_points
                 raw_results = await run_mcp_blocking(
                     execution_tool_name, resolve_global_scope_points,
