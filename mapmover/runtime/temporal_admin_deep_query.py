@@ -3,7 +3,6 @@ from __future__ import annotations
 
 import hashlib
 import json
-from concurrent.futures import ThreadPoolExecutor
 from functools import lru_cache
 from pathlib import Path
 from typing import Any
@@ -19,7 +18,7 @@ from ..duckdb_helpers import is_cloud_mode
 from ..paths import DATA_ROOT
 from .bbox_geometry import _AREA_TRANSFORM, MAX_BBOX_CANDIDATES, overlap_percentages, rectangle_bounds
 from .detail_temporal_mcp import selected
-from .detail_temporal_release import read_shape, select_edition
+from .detail_temporal_release import read_shape, read_bbox_shapes, select_edition
 from .geometry_catalog import load_geometry_catalog
 from .published_artifacts import read_artifact_bytes, relative_data_path
 from .temporal_admin_point_query import resolve_bbox as resolve_shallow_bbox, resolve_points as resolve_shallow_points
@@ -162,31 +161,22 @@ def resolve_bbox(country: str, owner: str, corners: list[dict[str, Any]], *, as_
     matches = [row for rows in shallow["matches_by_admin_level"].values() for row in rows]
     candidate_count = len(matches)
     editions = {level: select_edition(release, level, as_of=as_of) for level in (4, 5)}
-    def read_candidate(level: int, loc_id: str) -> dict[str, Any] | None:
-        try:
-            return read_shape(release, level, loc_id, as_of=as_of)
-        except KeyError:
-            return None
-
-    with ThreadPoolExecutor(max_workers=4) as reader:
-        for level, edition in editions.items():
-            rows = index.loc[(index.admin_level == level) & (index.source_year == edition["source_year"])]
-            candidates = rows.loc[(rows.bbox_min_lon < east) & (rows.bbox_max_lon > west)
-                                  & (rows.bbox_min_lat < north) & (rows.bbox_max_lat > south)]
-            candidate_count += len(candidates)
-            if candidate_count > MAX_BBOX_CANDIDATES:
-                return {"error": {"code": "bbox_too_broad", "message": "Viewport intersects too many country admin candidates; zoom in"},
-                        "candidate_limit": MAX_BBOX_CANDIDATES}
-            for shape in reader.map(lambda loc_id: read_candidate(level, str(loc_id)), candidates.loc_id):
-                if shape is None:
-                    continue
-                percentages = overlap_percentages(from_wkb(shape["geometry"]), viewport)
-                if percentages is None:
-                    continue
-                matches.append({"loc_id": shape["loc_id"], "name": shape["name"],
-                                "admin_level": level, "parent_loc_id": shape["parent_loc_id"],
-                                "source_year": shape["source_year"], "source_edition": shape["source_edition"],
-                                "geometry_hash": shape["geometry_hash"], **percentages})
+    for level, edition in editions.items():
+        rows = index.loc[(index.admin_level == level) & (index.source_year == edition["source_year"])]
+        candidates = rows.loc[(rows.bbox_min_lon < east) & (rows.bbox_max_lon > west)
+                              & (rows.bbox_min_lat < north) & (rows.bbox_max_lat > south)]
+        candidate_count += len(candidates)
+        if candidate_count > MAX_BBOX_CANDIDATES:
+            return {"error": {"code": "bbox_too_broad", "message": "Viewport intersects too many country admin candidates; zoom in"},
+                    "candidate_limit": MAX_BBOX_CANDIDATES}
+        for shape in read_bbox_shapes(release, level, list(candidates.loc_id), as_of=as_of):
+            percentages = overlap_percentages(from_wkb(shape["geometry"]), viewport)
+            if percentages is None:
+                continue
+            matches.append({"loc_id": shape["loc_id"], "name": shape["name"],
+                            "admin_level": level, "parent_loc_id": shape["parent_loc_id"],
+                            "source_year": shape["source_year"], "source_edition": shape["source_edition"],
+                            "geometry_hash": shape["geometry_hash"], **percentages})
     matches.sort(key=lambda row: (-row["intersection_over_union_pct"],
                                   -row["view_coverage_pct"], row["loc_id"]))
     return {"bbox": {"west": west, "south": south, "east": east, "north": north},

@@ -359,6 +359,62 @@ def read_shape_metadata(selected: dict, level: int, loc_id: str, *,
             "centroid_lat": spatial["centroid_lat"]}
 
 
+def read_bbox_shapes(selected: dict, level: int, loc_ids: list[str], *, as_of: str) -> list[dict]:
+    """Read exact bbox candidates in one query per selected shape/identity bank."""
+    if not loc_ids:
+        return []
+    edition = select_edition(selected, level, as_of=as_of)
+    year, root = edition["source_year"], selected["root"]
+    package = selected["packages"][(level, year)]
+    if package.get("compact_history_manifest"):
+        return [read_shape(selected, level, loc_id, as_of=as_of) for loc_id in loc_ids]
+    def member(suffix: str) -> Path:
+        matches = [(path, digest) for path, digest in package["output_hashes"].items()
+                   if path.endswith(suffix)]
+        if len(matches) != 1:
+            raise ValueError(f"selected bbox source member differs: {suffix}")
+        path, digest = matches[0]
+        local = _selected(root, path)
+        if not _member_pin(selected, local, digest):
+            raise ValueError(f"selected bbox source member drift: {path}")
+        return local
+    shape_path = member(f"/shapes/admin_{level}.parquet")
+    identity_path = member("/identity_versions.parquet")
+    requested = list(dict.fromkeys(str(value) for value in loc_ids))
+    shapes = select_rows(shape_path, columns=["loc_id", "geometry", "_daedal_geometry_hash"],
+                         in_filters={"loc_id": requested}, limit=len(requested) + 1,
+                         raw_geoparquet=True).to_dict("records")
+    identities = select_rows(identity_path, columns=["loc_id", "name", "parent_loc_id", "has_shape",
+                                                    "valid_from", "valid_to"],
+                             in_filters={"loc_id": requested}, limit=len(requested) + 1).to_dict("records")
+    by_shape = {row["loc_id"]: row for row in shapes}
+    by_identity = {row["loc_id"]: row for row in identities}
+    if len(by_shape) != len(shapes) or len(by_identity) != len(identities):
+        raise ValueError("duplicate selected bbox identity or shape")
+    result = []
+    when = date.fromisoformat(as_of)
+    for loc_id in requested:
+        shape, identity = by_shape.get(loc_id), by_identity.get(loc_id)
+        if shape is None or identity is None:
+            continue
+        if identity.get("has_shape") is not True or not identity.get("parent_loc_id"):
+            raise ValueError("selected bbox identity lacks exact shape or parent")
+        start, end = identity.get("valid_from"), identity.get("valid_to")
+        if (isinstance(start, str) and when < date.fromisoformat(start)) or (
+                isinstance(end, str) and when >= date.fromisoformat(end)):
+            continue
+        geometry = shape["geometry"]
+        if isinstance(geometry, (bytearray, memoryview)):
+            geometry = bytes(geometry)
+        digest = shape["_daedal_geometry_hash"]
+        if hashlib.sha256(geometry).hexdigest() != digest:
+            raise ValueError("selected exact bbox geometry hash differs")
+        result.append({"loc_id": loc_id, "admin_level": level, "source_year": year,
+                       "source_edition": edition, "parent_loc_id": identity["parent_loc_id"],
+                       "name": identity.get("name"), "geometry_hash": digest, "geometry": geometry})
+    return result
+
+
 def read_shape(selected: dict, level: int, loc_id: str, *,
                source_year: int | None = None, as_of: str | None = None) -> dict:
     edition = select_edition(selected, level, source_year=source_year, as_of=as_of)
