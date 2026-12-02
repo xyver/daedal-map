@@ -55,5 +55,42 @@ class RevisionRouteTests(unittest.TestCase):
             _selected_package_routes(release, bundle)
 
 
+class RevisedCompactBankTests(unittest.TestCase):
+    def test_name_revision_keeps_original_pinned_shape_bank(self):
+        import pandas as pd
+        from unittest.mock import patch
+        from mapmover.runtime import detail_temporal_release as temporal
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            original = root / "geometry/CAN/original"
+            revised = root / "geometry/CAN/names_v13"
+            (original / "shapes").mkdir(parents=True)
+            revised.mkdir(parents=True)
+            (original / "manifest.json").write_bytes(b"original manifest")
+            (original / "shapes/edition_index.parquet").write_bytes(b"original index")
+            (revised / "manifest.json").write_bytes(b"revised manifest")
+            geometry = b"exact shape"
+            package = {"compact_history_manifest": {"path": "history"},
+                       "output_hashes": {"geometry/CAN/original/shapes/edition_index.parquet": "a" * 64},
+                       "release_id": "revised"}
+            selected = {"root": root, "records": {1: [{"source_year": 2020,
+                        "selection_start": "2020-01-01", "selection_end_exclusive": None}]},
+                        "packages": {(1, 2020): package},
+                        "index": {"packages": [{"level": 1, "year": 2020,
+                                  "manifest": "geometry/CAN/names_v13/manifest.json"}]},
+                        "member_hashes": {"geometry/CAN/original/manifest.json": "b" * 64}}
+            shape_row = {"geometry_hash": hashlib.sha256(geometry).hexdigest(), "source_id": "source"}
+            identity = {"has_shape": True, "parent_loc_id": "CAN", "name": "Corrected"}
+            with (patch.object(temporal, "_member_pin", return_value=True),
+                  patch.object(temporal, "read_compact_edition_history_rows",
+                               return_value=pd.DataFrame([{"geometry": geometry}])) as compact,
+                  patch.object(temporal, "_single", side_effect=[shape_row, identity]),
+                  patch.object(temporal, "_spatial_row", return_value={
+                      "bbox": [0, 0, 1, 1], "centroid_lon": 0.5, "centroid_lat": 0.5})):
+                result = temporal.read_shape(selected, 1, "CAN-BC", source_year=2020)
+            compact.assert_called_once_with(original, ["CAN-BC"])
+            self.assertEqual(result["name"], "Corrected")
+
+
 if __name__ == "__main__":
     unittest.main()

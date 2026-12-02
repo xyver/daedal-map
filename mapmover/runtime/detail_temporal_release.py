@@ -367,8 +367,21 @@ def read_shape(selected: dict, level: int, loc_id: str, *,
     route = next(row for row in selected["index"]["packages"]
                  if row["level"] == level and row["year"] == year)
     if package.get("compact_history_manifest"):
-        frame = read_compact_edition_history_rows(
-            _selected(root, route["manifest"]).parent, [loc_id])
+        # A name-only revision may store its identity manifest in a new bank
+        # while retaining the exact compact shape index in the original bank.
+        shape_paths = [path for path in package["output_hashes"]
+                       if path.endswith("/shapes/edition_index.parquet")]
+        if len(shape_paths) != 1:
+            raise ValueError("selected compact shape index differs")
+        shape_path = _selected(root, shape_paths[0])
+        if not _member_pin(selected, shape_path, package["output_hashes"][shape_paths[0]]):
+            raise ValueError("selected compact shape index drift")
+        bank_root = shape_path.parent.parent
+        bank_manifest = bank_root / "manifest.json"
+        bank_manifest_pin = selected["member_hashes"].get(bank_manifest.relative_to(root).as_posix())
+        if not bank_manifest_pin or not _member_pin(selected, bank_manifest, bank_manifest_pin):
+            raise ValueError("selected compact shape bank manifest drift")
+        frame = read_compact_edition_history_rows(bank_root, [loc_id])
         if len(frame) != 1:
             raise KeyError(f"shape unavailable: {loc_id}")
         shape = frame.iloc[0]
