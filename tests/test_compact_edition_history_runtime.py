@@ -73,6 +73,11 @@ class CompactEditionHistoryRuntimeTests(unittest.TestCase):
                 rows = read_compact_edition_history_rows(bank, ["A"])
                 self.assertEqual(rows.iloc[0]["geometry"], oldest)
                 self.assertEqual(rows.iloc[0]["source_id"], "native-A")
+                with (patch("mapmover.runtime.compact_edition_history.is_cloud_mode", return_value=True),
+                      patch("mapmover.runtime.compact_edition_history.read_artifact_bytes",
+                            side_effect=lambda relative, **kwargs: (root / relative).read_bytes())):
+                    cloud_rows = read_compact_edition_history_rows(bank, ["A"])
+                    self.assertEqual(cloud_rows.iloc[0]["geometry"], oldest)
                 (objects / patch_record["sha256"][:2] / patch_record["sha256"]).write_bytes(b"drift")
                 with self.assertRaisesRegex(ValueError, "object drift"):
                     read_compact_edition_history_rows(bank, ["A"])

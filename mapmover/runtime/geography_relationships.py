@@ -247,9 +247,10 @@ def _identity_state(loc_id: str, when: date | None) -> dict[str, Any]:
     if historical:
         return historical
     canonical = canonicalize_loc_id(loc_id)
-    from .reference_graph import identity_at
+    from .reference_graph import identity_at, lifecycle_successors
 
     graph_identity = identity_at(canonical, when)
+    successors = lifecycle_successors(canonical)
     if graph_identity:
         valid_at = _valid_on(graph_identity, when)
         metadata = dict(graph_identity)
@@ -264,9 +265,24 @@ def _identity_state(loc_id: str, when: date | None) -> dict[str, Any]:
             "valid_at_requested_time": valid_at,
             "lifecycle_status": "reference_graph_versioned",
             "temporal_confidence": "authority_release_window",
-            "direct_successors": [],
+            "direct_successors": successors,
             "present_day_descendants": [],
         }
+    if when is not None:
+        from .reference_graph import identity
+
+        known = identity(canonical)
+        if known and str(known.get("geography_family") or "").startswith("admin_"):
+            return {
+                **known,
+                "loc_id": canonical,
+                "as_of": when.isoformat(),
+                "valid_at_requested_time": False,
+                "lifecycle_status": "absent_from_selected_source_edition",
+                "temporal_confidence": "authority_release_window",
+                "direct_successors": successors,
+                "present_day_descendants": [],
+            }
     return {
         "loc_id": canonical,
         "family": classify_loc_id_family(canonical),
@@ -290,8 +306,10 @@ def _admin_spine_relationship(left_loc_id: str, right_loc_id: str,
     """
     left = canonicalize_loc_id(left_loc_id)
     right = canonicalize_loc_id(right_loc_id)
-    left_family = str(left_identity.get("family") or "")
-    right_family = str(right_identity.get("family") or "")
+    # Source-specific bank families name a physical edition; the graph's
+    # geography_family is the canonical Admin level for versioned rows.
+    left_family = str(left_identity.get("geography_family") or left_identity.get("family") or "")
+    right_family = str(right_identity.get("geography_family") or right_identity.get("family") or "")
     if not (left_family.startswith("admin_") and right_family.startswith("admin_")):
         return None
 

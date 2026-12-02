@@ -24,6 +24,7 @@ from mapmover.runtime.reference_graph import (
     identity,
     identity_at,
     identities,
+    lifecycle_successors,
     identify_aliases,
     public_alias_reference_systems,
     relationships_between_loc_ids,
@@ -748,6 +749,77 @@ class ReferenceGraphRuntimeTests(unittest.TestCase):
         self.assertEqual(identities(["TST-A-001"])[0]["name"], "Current Area")
         self.assertEqual(identity_at("TST-A-001", date(2025, 6, 1))["name"], "Earlier Area")
         self.assertIsNone(identity_at("TST-A-001", date(2024, 6, 1)))
+
+    def test_lifecycle_successor_uses_pinned_complete_annexation_only(self) -> None:
+        path = self.root / "lifecycle" / "admitted.parquet"
+        path.parent.mkdir(parents=True, exist_ok=True)
+        pd.DataFrame([
+            {"source_loc_id": "CAN-NB-1312-006", "target_loc_id": "CAN-NB-1332-077",
+             "target_name": "Southern Victoria", "relationship_subtype": "complete_annexation",
+             "valid_from": "2023-01-01", "authority": "Statistics Canada",
+             "source_release": "statistics_canada_interim_list_2024001"},
+            {"source_loc_id": "CAN-NB-1312-006", "target_loc_id": "CAN-NB-OTHER",
+             "target_name": "Other", "relationship_subtype": "partial_annexation",
+             "valid_from": "2023-01-01", "authority": "Statistics Canada",
+             "source_release": "statistics_canada_interim_list_2024001"},
+        ]).to_parquet(path, index=False)
+        manifest = {"output_hashes": {"lifecycle/admitted.parquet": "pinned"},
+                    "lifecycle": [{"file": "lifecycle/admitted.parquet",
+                                   "sha256": "pinned",
+                                   "semantic_type": "administrative_lifecycle_evidence"}]}
+        with (
+            mock.patch.object(reference_graph, "reference_graph_available", return_value=True),
+            mock.patch.object(reference_graph, "graph_roots_for_loc_id", return_value=[self.root]),
+            mock.patch.object(reference_graph, "_graph_json", return_value=manifest),
+        ):
+            rows = lifecycle_successors("CAN-NB-1312-006")
+        self.assertEqual(len(rows), 1)
+        self.assertEqual(rows[0]["loc_id"], "CAN-NB-1332-077")
+        self.assertEqual(rows[0]["effective_from"], "2023-01-01")
+
+    def test_dated_admin_name_uses_selected_source_edition(self) -> None:
+        with (
+            mock.patch("mapmover.runtime.detail_temporal_mcp.selected", return_value=({}, {})),
+            mock.patch("mapmover.runtime.detail_temporal_release.find_admin_name",
+                       side_effect=[
+                           [{"loc_id": "CAN-NB-1312-006", "admin_level": 3, "source_year": 2021}],
+                           [],
+                       ]) as lookup,
+        ):
+            old = resolve_reference(from_system="admin_name", value="Perth-Andover",
+                                    iso3="CAN", as_of="2021")
+            new = resolve_reference(from_system="admin_name", value="Perth-Andover",
+                                    iso3="CAN", as_of="2025")
+        self.assertEqual(old["resolved_loc_id"], "CAN-NB-1312-006")
+        self.assertEqual(old["match_type"], "selected_source_edition_name")
+        self.assertFalse(new["ok"])
+        self.assertEqual(new["error"]["code"], "reference_not_found")
+        self.assertEqual([call.kwargs["as_of"] for call in lookup.call_args_list],
+                         ["2021-01-01", "2025-01-01"])
+
+    def test_dated_admin_identity_requires_selected_detail_edition(self) -> None:
+        frame = pd.read_parquet(self.root / "identities.parquet")
+        row = frame.loc[frame.loc_id.eq("TST-A-001")].iloc[0].to_dict()
+        row.update({"family": "test_admin_2_2025", "geography_family": "admin_2",
+                    "valid_from": "2025-01-01", "valid_to": ""})
+        pd.DataFrame([row]).to_parquet(self.root / "identities.parquet", index=False)
+        selected = {"source_year": 2025, "parent_loc_id": "TST-A",
+                    "source_edition": {"selection_end_exclusive": "2026-01-01"}}
+        with (
+            mock.patch("mapmover.runtime.detail_temporal_mcp.selected", return_value=({}, {})),
+            mock.patch("mapmover.runtime.detail_temporal_release.read_identity_metadata",
+                       return_value=selected),
+        ):
+            found = identity_at("TST-A-001", date(2025, 6, 1))
+        self.assertEqual(found["parent_id"], "TST-A")
+        self.assertEqual(found["parent_loc_id"], "TST-A")
+        self.assertEqual(found["valid_to"], "2026-01-01")
+        with (
+            mock.patch("mapmover.runtime.detail_temporal_mcp.selected", return_value=({}, {})),
+            mock.patch("mapmover.runtime.detail_temporal_release.read_identity_metadata",
+                       side_effect=KeyError("absent from edition")),
+        ):
+            self.assertIsNone(identity_at("TST-A-001", date(2026, 6, 1)))
 
     def test_dated_identity_outranks_shared_undated_spine_row(self) -> None:
         current = pd.read_parquet(self.root / "identities.parquet")

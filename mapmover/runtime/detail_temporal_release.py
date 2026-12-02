@@ -8,6 +8,7 @@ from __future__ import annotations
 import hashlib
 import json
 from concurrent.futures import ThreadPoolExecutor
+from functools import lru_cache
 from datetime import date
 from pathlib import Path
 
@@ -42,9 +43,15 @@ def _parquet_rows(path: Path, *, filters: dict, columns: list[str] | None = None
     return table.to_pylist()
 
 
+@lru_cache(maxsize=512)
+def _local_sha(path: Path, size: int, mtime_ns: int) -> str:
+    return hashlib.sha256(path.read_bytes()).hexdigest()
+
+
 def _member_pin(selected: dict, path: Path, expected: str) -> bool:
     if not is_cloud_mode():
-        return _sha(path) == expected
+        stat = path.stat()
+        return _local_sha(path, stat.st_size, stat.st_mtime_ns) == expected
     relative = path.relative_to(selected["root"]).as_posix()
     return selected["member_hashes"].get(relative) == expected
 
@@ -59,9 +66,13 @@ def _spatial_row(selected: dict, geometry_hash: str, columns: list[str] | None =
                 raise ValueError("Detail spatial metadata member pin differs")
             rows.extend(_parquet_rows(path, filters={"exact_geometry_hash": geometry_hash}, columns=columns))
     else:
-        table = pq.read_table(root / "detail_spatial_metadata", columns=columns,
-                              filters=[("exact_geometry_hash", "=", geometry_hash)])
-        rows = table.to_pylist()
+        rows = []
+        for member in selected["release"]["spatial_metadata"]["files"]:
+            path = _selected(root, member["path"])
+            if not _member_pin(selected, path, member["sha256"]):
+                raise ValueError("Detail spatial metadata member pin differs")
+            rows.extend(_parquet_rows(path, filters={"exact_geometry_hash": geometry_hash},
+                                      columns=columns))
     if len(rows) != 1:
         raise ValueError("Detail spatial metadata missing or duplicated")
     return rows[0]
@@ -76,10 +87,17 @@ def _selected(root: Path, relative: str) -> Path:
     return path
 
 
-def load_release(root: Path) -> dict:
+def load_release(root: Path, manifest_name: str = "release_manifest.json") -> dict:
     root = root.resolve(strict=not is_cloud_mode())
-    release = json.loads(_bytes(root / "release_manifest.json"))
-    bundle = root / "manifest.json"
+    if not (manifest_name.startswith("release_manifest") and manifest_name.endswith(".json")
+            and Path(manifest_name).name == manifest_name):
+        raise ValueError("unsafe Detail release manifest name")
+    release = json.loads(_bytes(root / manifest_name))
+    bundle_name = release.get("source_bundle_manifest", "manifest.json")
+    if not (bundle_name.startswith("manifest") and bundle_name.endswith(".json")
+            and Path(bundle_name).name == bundle_name):
+        raise ValueError("unsafe Detail source manifest name")
+    bundle = root / bundle_name
     bundle_bytes = _bytes(bundle)
     if (release.get("contract") != "geometry_redo_detail_temporal_release_v1"
             or release.get("profile") != "detail_only" or release.get("unit") != "CAN"
@@ -194,6 +212,67 @@ def _single(root: Path, package: dict, suffix: str, *, loc_id: str,
     return rows[0]
 
 
+def find_admin_name(selected: dict, name: str, *, as_of: str,
+                    levels: tuple[int, ...] = (0, 1, 2, 3)) -> list[dict]:
+    """Find exact names only in the selected publisher editions."""
+    matches = []
+    for level in levels:
+        try:
+            edition = select_edition(selected, level, as_of=as_of)
+        except ValueError as exc:
+            if str(exc) == "source edition unavailable":
+                continue
+            raise
+        package = selected["packages"][(level, edition["source_year"])]
+        paths = [path for path in package["output_hashes"]
+                 if path.endswith("/identity_versions.parquet")]
+        if len(paths) != 1:
+            raise ValueError("selected source identity member differs")
+        path = _selected(selected["root"], paths[0])
+        rows = _parquet_rows(path, filters={"name": name},
+                             columns=["loc_id", "name", "valid_from", "valid_to"])
+        when = date.fromisoformat(as_of)
+        for row in rows:
+            start, end = row.get("valid_from"), row.get("valid_to")
+            if (start and when < date.fromisoformat(start)) or (end and when >= date.fromisoformat(end)):
+                continue
+            matches.append({"loc_id": row["loc_id"], "name": row["name"],
+                            "admin_level": level, "source_year": edition["source_year"]})
+    return matches
+
+
+def read_identity_metadata(selected: dict, level: int, loc_id: str, *,
+                           as_of: str) -> dict:
+    """Read only the selected source edition's identity and parent evidence."""
+    edition = select_edition(selected, level, as_of=as_of)
+    year, root = edition["source_year"], selected["root"]
+    package = selected["packages"][(level, year)]
+    identity = _single(root, package, "/identity_versions.parquet", loc_id=loc_id,
+                       columns=["loc_id", "name", "parent_loc_id", "valid_from", "valid_to"])
+    when = date.fromisoformat(as_of)
+    start, end = identity.get("valid_from"), identity.get("valid_to")
+    if (start and when < date.fromisoformat(start)) or (end and when >= date.fromisoformat(end)):
+        raise KeyError(f"identity inactive at {as_of}: {loc_id}")
+    parent = identity.get("parent_loc_id")
+    if level == 3 and not parent:
+        links = selected["index"].get("detail_parent_links")
+        if not links:
+            raise ValueError("Admin 3 parent links missing")
+        path = _selected(root, links["path"])
+        if not _member_pin(selected, path, links["sha256"]):
+            raise ValueError("Admin 3 parent links drift")
+        rows = _parquet_rows(path, columns=["source_year", "loc_id", "parent_loc_id"],
+                             filters={"source_year": year, "loc_id": loc_id})
+        if len(rows) != 1:
+            raise ValueError("Admin 3 parent link differs")
+        parent = rows[0]["parent_loc_id"]
+    if level and not parent:
+        raise ValueError("selected nonroot identity lacks parent")
+    return {"source_year": year, "source_edition": edition,
+            "parent_loc_id": parent, "name": identity.get("name"),
+            "valid_from": start, "valid_to": end}
+
+
 def read_shape_metadata(selected: dict, level: int, loc_id: str, *,
                         source_year: int | None = None, as_of: str | None = None) -> dict:
     """Read selected identity and spatial facts without loading geometry WKB."""
@@ -265,7 +344,7 @@ def read_shape(selected: dict, level: int, loc_id: str, *,
                  if row["level"] == level and row["year"] == year)
     if package.get("compact_history_manifest"):
         frame = read_compact_edition_history_rows(
-            _selected(root, route["manifest"]).parent, [loc_id], data_root=root)
+            _selected(root, route["manifest"]).parent, [loc_id])
         if len(frame) != 1:
             raise KeyError(f"shape unavailable: {loc_id}")
         shape = frame.iloc[0]

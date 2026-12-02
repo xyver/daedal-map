@@ -1071,8 +1071,39 @@ def identity_at(loc_id: str, as_of: date | None = None) -> dict[str, Any] | None
                 [str(loc_id)],
             )
             columns = [item[0] for item in cursor.description]
+            selected_admin = None
             for values in cursor.fetchall():
                 row = dict(zip(columns, values))
+                admin_family = str(row.get("geography_family") or "")
+                if admin_family.startswith("admin_") and admin_family[6:].isdigit():
+                    if selected_admin is None:
+                        from .detail_temporal_mcp import selected as selected_detail
+                        from .detail_temporal_release import read_identity_metadata
+
+                        detail = selected_detail(str(loc_id))
+                        if detail is not None:
+                            try:
+                                selected_admin = read_identity_metadata(
+                                    detail[0], int(admin_family[6:]), str(loc_id),
+                                    as_of=as_of.isoformat(),
+                                )
+                            except KeyError:
+                                # An older open-ended graph row cannot stand in
+                                # for an identity absent from the chosen edition.
+                                return None
+                        else:
+                            selected_admin = {}
+                    if selected_admin:
+                        selected_year = selected_admin["source_year"]
+                        if str(row.get("valid_from") or "")[:4] != str(selected_year):
+                            continue
+                        row["parent_id"] = selected_admin["parent_loc_id"]
+                        row["parent_loc_id"] = selected_admin["parent_loc_id"]
+                        ends = [value for value in (
+                            str(row.get("valid_to") or ""),
+                            str(selected_admin["source_edition"].get("selection_end_exclusive") or ""),
+                        ) if value]
+                        row["valid_to"] = min(ends) if ends else ""
                 if row.get("geography_family") == "health_region" and "CAN" in root.parts:
                     selection = _source_selection_bindings(str(root), is_cloud_mode()).get(
                         str(row.get("namespace_release") or ""),
@@ -1086,6 +1117,45 @@ def identity_at(loc_id: str, as_of: date | None = None) -> dict[str, Any] | None
     finally:
         if connection is not None:
             connection.close()
+
+
+def lifecycle_successors(loc_id: str, *, limit: int = 20) -> list[dict[str, Any]]:
+    """Read admitted complete-annexation successors from the selected graph."""
+    canonical = str(loc_id or "").strip().upper()
+    if not canonical or not reference_graph_available():
+        return []
+    result: list[dict[str, Any]] = []
+    for root in graph_roots_for_loc_id(canonical):
+        manifest = _graph_json(root / "manifest.json") or {}
+        pins = manifest.get("output_hashes") or {}
+        for record in manifest.get("lifecycle") or []:
+            if record.get("semantic_type") != "administrative_lifecycle_evidence":
+                continue
+            relative = str(record.get("file") or "")
+            if not relative or pins.get(relative) != record.get("sha256"):
+                raise ReferenceRouteUnavailable("lifecycle artifact is not pinned by the selected graph")
+            path = (root / relative).resolve(strict=not is_cloud_mode())
+            if not path.is_relative_to(root.resolve()):
+                raise ReferenceRouteUnavailable("lifecycle artifact escapes the selected graph")
+            if not {"source_loc_id", "target_loc_id", "relationship_subtype"} <= set(parquet_columns(path)):
+                raise ReferenceRouteUnavailable("selected lifecycle artifact is unavailable or lacks required columns")
+            rows = select_rows(path,
+                               columns=["source_loc_id", "target_loc_id", "target_name",
+                                        "relationship_subtype", "valid_from", "authority",
+                                        "source_release"],
+                               exact_filters={"source_loc_id": canonical}, limit=limit + 1)
+            if len(rows) > limit:
+                raise ReferenceRouteUnavailable("lifecycle successor limit exceeded")
+            for row in rows.to_dict("records"):
+                if str(row.get("relationship_subtype") or "") != "complete_annexation":
+                    continue
+                result.append({"loc_id": row["target_loc_id"],
+                               "name": row.get("target_name"),
+                               "relationship_type": "complete_annexation",
+                               "effective_from": row.get("valid_from"),
+                               "authority": row.get("authority"),
+                               "source_release": row.get("source_release")})
+    return result
 
 
 def identities(loc_ids: list[str], *, require_route: bool = False) -> list[dict[str, Any]]:

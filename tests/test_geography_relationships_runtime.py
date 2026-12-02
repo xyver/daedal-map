@@ -59,6 +59,19 @@ class GeographyRelationshipRuntimeTests(unittest.TestCase):
         self.assertEqual(result["admin_level_source"], "geography_family")
         self.assertEqual(result["name"], "59")
 
+    def test_known_admin_absent_from_selected_edition_is_not_valid(self) -> None:
+        from mapmover.runtime import geography_relationships as relationships
+        known = {"loc_id": "CAN-NB-1312-006", "name": "Perth-Andover",
+                 "family": "can_admin_3_2023_source_detail", "geography_family": "admin_3"}
+        with (
+            mock.patch.object(relationships, "historical_entity_info", return_value=None),
+            mock.patch("mapmover.runtime.reference_graph.identity_at", return_value=None),
+            mock.patch("mapmover.runtime.reference_graph.identity", return_value=known),
+        ):
+            state = relationships._identity_state("CAN-NB-1312-006", relationships.date(2024, 7, 1))
+        self.assertFalse(state["valid_at_requested_time"])
+        self.assertEqual(state["lifecycle_status"], "absent_from_selected_source_edition")
+
     def test_admin_spine_containment_never_queries_pair_graph(self) -> None:
         graph_fetcher = mock.Mock(side_effect=AssertionError("pair graph should not be read"))
         result = compare_geographies(
@@ -68,6 +81,21 @@ class GeographyRelationshipRuntimeTests(unittest.TestCase):
         self.assertEqual(result["spatial_relation"], "within")
         self.assertEqual(result["common_ancestor_loc_id"], "USA")
         self.assertFalse(result["geometry_loaded"])
+        graph_fetcher.assert_not_called()
+
+    def test_dated_country_source_family_uses_admin_geography_family(self) -> None:
+        graph_fetcher = mock.Mock(side_effect=AssertionError("pair graph should not be read"))
+        def selected_identity(loc_id: str, _when) -> dict:
+            level = 3 if loc_id == "CAN-BC-5915-022" else 2
+            return {"loc_id": loc_id, "family": f"can_admin_{level}_2025_source_detail",
+                    "geography_family": f"admin_{level}", "valid_at_requested_time": True}
+        result = compare_geographies(
+            "CAN-BC-5915-022", "CAN-BC-5915", as_of="2025",
+            resolution_fetcher=_resolution, identity_fetcher=selected_identity,
+            graph_fetcher=graph_fetcher,
+        )
+        self.assertEqual(result["spatial_relation"], "within")
+        self.assertEqual(result["common_ancestor_loc_id"], "CAN-BC-5915")
         graph_fetcher.assert_not_called()
 
     def test_direct_graph_overlap_keeps_recorded_evidence(self) -> None:
@@ -172,9 +200,17 @@ class GeographyRelationshipRuntimeTests(unittest.TestCase):
         geometry_mock.assert_not_called()
 
     def test_invalid_historical_identity_skips_spatial_graph(self) -> None:
+        from mapmover.runtime import geography_relationships as relationships
+
         graph_fetcher = mock.Mock(side_effect=AssertionError("pair graph should not be read"))
+        def selected_identity(loc_id: str, when) -> dict:
+            if loc_id == "SRB":
+                return {"loc_id": "SRB", "family": "admin_0",
+                        "valid_at_requested_time": True}
+            return relationships._identity_state(loc_id, when)
         result = compare_geographies(
             "HIST-YUG-FRY", "SRB", as_of="2025", graph_fetcher=graph_fetcher,
+            resolution_fetcher=_resolution, identity_fetcher=selected_identity,
         )
         self.assertEqual(result["temporal_relation"], "one_or_more_not_valid")
         self.assertEqual(result["spatial_relation"], "not_evaluated")

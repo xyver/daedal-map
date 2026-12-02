@@ -2420,6 +2420,32 @@ def resolve_reference(
                 census_result["from_system"] = system
                 census_result["match_type"] = "fips_exact_identifier_crosswalk"
                 return _clean_json(census_result)
+        if as_of is not None and country:
+            from .detail_temporal_mcp import selected as selected_detail
+            from .detail_temporal_release import find_admin_name
+
+            detail = selected_detail(country)
+            if detail is not None:
+                levels = ((int(admin_level_hint),) if admin_level_hint is not None
+                          else (0, 1, 2, 3))
+                when = (f"{as_of}-01-01" if re.fullmatch(r"[0-9]{4}", as_of)
+                        else f"{as_of}-01" if re.fullmatch(r"[0-9]{4}-[0-9]{2}", as_of)
+                        else as_of)
+                matches = find_admin_name(detail[0], text, as_of=when, levels=levels)
+                if len(matches) == 1:
+                    match = matches[0]
+                    return _clean_json({"ok": True, "from_system": system, "input": value,
+                                        "as_of": as_of, "resolved_loc_id": match["loc_id"],
+                                        "resolved_family": f"admin_{match['admin_level']}",
+                                        "admin_level": f"admin_{match['admin_level']}",
+                                        "source_year": match["source_year"],
+                                        "match_type": "selected_source_edition_name"})
+                return _clean_json({"ok": False, "from_system": system, "input": value,
+                                    "as_of": as_of, "error": {
+                                        "code": "reference_ambiguous" if matches else "reference_not_found",
+                                        "message": "Administrative name is ambiguous in the selected source editions."
+                                                   if matches else "Administrative name is absent from the selected source editions."},
+                                    "candidate_loc_ids": sorted({row["loc_id"] for row in matches})})
         return _clean_json(_admin_text_result(text, country_hint=country_hint or iso3, admin_level_hint=admin_level_hint, request_system=system))
     if system == "historical_country":
         historical = resolve_historical_country_reference(text, as_of=as_of)
