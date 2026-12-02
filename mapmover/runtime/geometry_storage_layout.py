@@ -85,6 +85,14 @@ def country_release_manifest_relative(country: str, profile: dict[str, Any]) -> 
     version = str(profile.get("release_version") or "").strip()
     if not re.fullmatch(r"[0-9]+(?:\.[0-9]+){2}", version):
         raise ValueError("Country profile has no safe release_version")
+    selected = str(profile.get("release_manifest_path") or "").replace("\\", "/")
+    if selected:
+        prefix = f"geometry/countries/{code}/releases/{version}/"
+        if not selected.startswith(prefix) or not re.fullmatch(
+            rf"{re.escape(prefix)}(?:manifest|control_[a-z0-9_]+/contained_manifest)\.json", selected
+        ):
+            raise ValueError("Country profile has an unsafe release_manifest_path")
+        return selected
     return f"geometry/countries/{code}/releases/{version}/manifest.json"
 
 

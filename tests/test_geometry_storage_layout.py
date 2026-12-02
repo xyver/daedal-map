@@ -79,6 +79,12 @@ def test_catalog_artifact_path_rejects_paths_outside_geometry() -> None:
     assert country_release_manifest_relative("USA", PROFILE) == (
         "geometry/countries/USA/releases/1.3.2/manifest.json"
     )
+    revised = {**PROFILE, "release_manifest_path":
+               "geometry/countries/USA/releases/1.3.2/control_v13d/contained_manifest.json"}
+    assert country_release_manifest_relative("USA", revised) == revised["release_manifest_path"]
+    with pytest.raises(ValueError, match="unsafe release_manifest_path"):
+        country_release_manifest_relative("USA", {**PROFILE, "release_manifest_path":
+            "geometry/countries/CAN/releases/1.3.2/control_v13d/contained_manifest.json"})
 
 
 def test_embedded_legacy_path_resolves_by_release_hash() -> None:
