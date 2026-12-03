@@ -2368,7 +2368,12 @@ def _tool_result(payload: Any, *, is_error: bool = False, structured_only: bool 
         # clients that do not render structuredContent otherwise say "Unknown error".
         error = payload.get("error") if isinstance(payload, dict) else None
         content: list[dict[str, str]] = (
-            [{"type": "text", "text": str(error.get("message") or error.get("code") or "Request failed")}]
+            [{"type": "text", "text": json.dumps({
+                "code": error.get("code") or "request_failed",
+                "message": error.get("message") or "Request failed",
+                **({"retryable": error["retryable"]} if "retryable" in error else {}),
+                **({"retry_after": error["retry_after"]} if "retry_after" in error else {}),
+            }, ensure_ascii=False)}]
             if is_error and isinstance(error, dict) else []
         )
     elif isinstance(payload, (dict, list)):
@@ -4368,7 +4373,7 @@ def _parse_children_by_level(value: Any) -> Any:
 @_guard_mcp_execution("get_loc_id_info")
 async def _execute_get_loc_id_info_tool(request: Request, arguments: dict[str, Any], rpc_request_id: Any) -> Response:
     started_at = time.perf_counter()
-    allowed = {"loc_id", "loc_ids", "batch_id", "request_id", "connection_offset"}
+    allowed = {"loc_id", "loc_ids", "batch_id", "request_id", "connection_offset", "min_overlap_share"}
     unknown = set(arguments) - allowed
     if unknown or ("loc_id" in arguments) == ("loc_ids" in arguments):
         return _jsonrpc_error(rpc_request_id, -32602, "use exactly one of loc_id or loc_ids; no other fields are accepted")
@@ -4383,8 +4388,12 @@ async def _execute_get_loc_id_info_tool(request: Request, arguments: dict[str, A
         offset = int(offset)
     if isinstance(offset, bool) or not isinstance(offset, int) or not 0 <= offset <= 10000:
         return _jsonrpc_error(rpc_request_id, -32602, "connection_offset must be an integer from 0 to 10000")
+    minimum = arguments.get("min_overlap_share", 0.0)
+    if isinstance(minimum, bool) or not isinstance(minimum, (int, float)) or not 0 <= minimum <= 1:
+        return _jsonrpc_error(rpc_request_id, -32602, "min_overlap_share must be a number from 0 to 1")
     payload = _ensure_request_id(arguments, "get_loc_id_info")
     payload["connection_offset"] = offset
+    payload["min_overlap_share"] = float(minimum)
     request_id = str(payload.get("request_id") or "")
     batch_id = str(payload.get("batch_id") or "").strip() or None
     if "loc_ids" in payload:
@@ -4561,7 +4570,8 @@ async def _execute_get_loc_id_info_tool(request: Request, arguments: dict[str, A
 def _get_loc_id_info_items(loc_ids: list[str], payload: dict[str, Any]) -> list[dict[str, Any]]:
     from mapmover.runtime.loc_id_graph_info import graph_info_items
 
-    return graph_info_items(loc_ids, connection_offset=payload.get("connection_offset", 0))
+    return graph_info_items(loc_ids, connection_offset=payload.get("connection_offset", 0),
+                            min_overlap_share=payload.get("min_overlap_share", 0.0))
 
 
 def _normalize_tool_error(value: Any, *, default_code: str, default_message: str) -> dict[str, str]:
@@ -6619,6 +6629,67 @@ def _log_unrecorded_tool_call_rejection(request: Request, response: Response, st
     )
 
 
+@_guard_mcp_execution("get_pack")
+async def _execute_get_pack_tool(request: Request, arguments: dict[str, Any], rpc_request_id: Any,
+                                 normalized_pack_id: str | None) -> Response:
+    tool_name = "get_pack"
+    request_id = rpc_request_id
+    helper_started_at = time.perf_counter()
+    pack_selector_error = _get_pack_argument_error(arguments)
+    if pack_selector_error:
+        return _jsonrpc_error(request_id, -32602, pack_selector_error)
+    pack_id = arguments["pack_id"].strip()
+    if pack_id.lower() in set(tool_family_ids()) | set(tool_family_alias_ids()):
+        return _jsonrpc_error(request_id, -32602, "Geometry families use get_geography(family_id=...) instead of get_pack")
+    if normalized_pack_id and normalized_pack_id not in PRODUCT_FACADE_PROFILES and normalized_pack_id not in set(tool_family_ids()) | set(tool_family_alias_ids()) and pack_id.lower() != normalized_pack_id:
+        return _jsonrpc_error(request_id, -32602, f"Pack '{pack_id}' is not available on this MCP facade")
+    rate_limit_response = _live_tool_rate_limit_response(request, tool_name, request_id)
+    if rate_limit_response:
+        return rate_limit_response
+    payload = await run_mcp_blocking("get_pack", load_api_pack_detail, pack_id, hydrate_source_metadata=True)
+    if not payload:
+        from mapmover.runtime.reference_exchange import geography_directory
+        if pack_id.lower() in {item["family_id"] for item in geography_directory().get("families", [])}:
+            return _jsonrpc_error(request_id, -32602, "Geometry families use get_geography(family_id=...) instead of get_pack")
+        return _finish_data_helper(request, tool_name=tool_name, started_at=helper_started_at,
+                                   payload={"error": {"code": "pack_not_found", "message": f"Pack '{pack_id}' is not published."},
+                                            "pack_id": pack_id},
+                                   rpc_request_id=request_id, is_error=True, error_code="pack_not_found")
+    from mapmover.data_loading import load_source_metadata
+    pack_source_ids = [
+        str(item.get("source_id") if isinstance(item, dict) else item)
+        for item in (payload.get("source_ids") or payload.get("sources") or [])
+        if (item.get("source_id") if isinstance(item, dict) else item)
+    ] if isinstance(payload, dict) else []
+    if "source_id" in arguments:
+        payload = await run_mcp_blocking("get_pack", mcp_pack_source_detail, payload, source_id=arguments["source_id"].strip(),
+                                         source_metadata=load_source_metadata)
+    elif "metrics" in arguments:
+        payload = await run_mcp_blocking("get_pack", mcp_pack_metric_detail, payload, metric_ids=[m.strip() for m in arguments["metrics"]],
+                                         source_metadata=load_source_metadata)
+    elif "search" in arguments:
+        payload = await run_mcp_blocking("get_pack", mcp_pack_metric_search, payload, query=arguments["search"].strip(),
+                                         source_metadata=load_source_metadata)
+    else:
+        payload = await run_mcp_blocking("get_pack", mcp_full_pack_detail, payload, catalog="data", source_metadata=load_source_metadata)
+    pack_error = payload.get("error") if isinstance(payload, dict) else None
+    if isinstance(payload, dict) and not pack_error and "citation" not in payload:
+        citation_source_ids = (
+            [arguments["source_id"].strip()] if "source_id" in arguments
+            else pack_source_ids
+        )
+        try:
+            pack_citation = _pack_citation(pack_id, citation_source_ids)
+        except Exception:
+            pack_citation = None
+        if pack_citation:
+            payload = {**payload, "citation": pack_citation}
+    return _finish_data_helper(request, tool_name=tool_name, started_at=helper_started_at,
+                               payload=payload, rpc_request_id=request_id,
+                               is_error=bool(pack_error),
+                               error_code=pack_error.get("code") if isinstance(pack_error, dict) else None)
+
+
 async def _mcp_endpoint_impl(request: Request, pack_id: str | None = None):
     if pack_id in {"account", "x402"}:
         pack_id = None
@@ -7133,59 +7204,7 @@ async def _mcp_endpoint_impl(request: Request, pack_id: str | None = None):
                                    error_code=(payload.get("error") or {}).get("code"))
 
     if tool_name == "get_pack":
-        pack_selector_error = _get_pack_argument_error(arguments)
-        if pack_selector_error:
-            return _jsonrpc_error(request_id, -32602, pack_selector_error)
-        pack_id = arguments["pack_id"].strip()
-        if pack_id.lower() in set(tool_family_ids()) | set(tool_family_alias_ids()):
-            return _jsonrpc_error(request_id, -32602, "Geometry families use get_geography(family_id=...) instead of get_pack")
-        if normalized_pack_id and normalized_pack_id not in PRODUCT_FACADE_PROFILES and normalized_pack_id not in set(tool_family_ids()) | set(tool_family_alias_ids()) and pack_id.lower() != normalized_pack_id:
-            return _jsonrpc_error(request_id, -32602, f"Pack '{pack_id}' is not available on this MCP facade")
-        rate_limit_response = _live_tool_rate_limit_response(request, tool_name, request_id)
-        if rate_limit_response:
-            return rate_limit_response
-        payload = load_api_pack_detail(pack_id, hydrate_source_metadata=True)
-        if not payload:
-            from mapmover.runtime.reference_exchange import geography_directory
-            if pack_id.lower() in {item["family_id"] for item in geography_directory().get("families", [])}:
-                return _jsonrpc_error(request_id, -32602, "Geometry families use get_geography(family_id=...) instead of get_pack")
-            return _finish_data_helper(request, tool_name=tool_name, started_at=helper_started_at,
-                                       payload={"error": {"code": "pack_not_found", "message": f"Pack '{pack_id}' is not published."},
-                                                "pack_id": pack_id},
-                                       rpc_request_id=request_id, is_error=True, error_code="pack_not_found")
-        from mapmover.data_loading import load_source_metadata
-        pack_source_ids = [
-            str(item.get("source_id") if isinstance(item, dict) else item)
-            for item in (payload.get("source_ids") or payload.get("sources") or [])
-            if (item.get("source_id") if isinstance(item, dict) else item)
-        ] if isinstance(payload, dict) else []
-        if "source_id" in arguments:
-            payload = mcp_pack_source_detail(payload, source_id=arguments["source_id"].strip(),
-                                             source_metadata=load_source_metadata)
-        elif "metrics" in arguments:
-            payload = mcp_pack_metric_detail(payload, metric_ids=[m.strip() for m in arguments["metrics"]],
-                                             source_metadata=load_source_metadata)
-        elif "search" in arguments:
-            payload = mcp_pack_metric_search(payload, query=arguments["search"].strip(),
-                                             source_metadata=load_source_metadata)
-        else:
-            payload = mcp_full_pack_detail(payload, catalog="data", source_metadata=load_source_metadata)
-        pack_error = payload.get("error") if isinstance(payload, dict) else None
-        if isinstance(payload, dict) and not pack_error and "citation" not in payload:
-            citation_source_ids = (
-                [arguments["source_id"].strip()] if "source_id" in arguments
-                else pack_source_ids
-            )
-            try:
-                pack_citation = _pack_citation(pack_id, citation_source_ids)
-            except Exception:
-                pack_citation = None
-            if pack_citation:
-                payload = {**payload, "citation": pack_citation}
-        return _finish_data_helper(request, tool_name=tool_name, started_at=helper_started_at,
-                                   payload=payload, rpc_request_id=request_id,
-                                   is_error=bool(pack_error),
-                                   error_code=pack_error.get("code") if isinstance(pack_error, dict) else None)
+        return await _execute_get_pack_tool(request, arguments, request_id, normalized_pack_id)
 
     if tool_name == "get_live_earthquake_events":
         rate_limit_response = _live_tool_rate_limit_response(request, tool_name, request_id)

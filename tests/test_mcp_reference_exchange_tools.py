@@ -222,7 +222,32 @@ class McpReferenceExchangeToolsTests(unittest.TestCase):
         result = envelope["result"]
         self.assertTrue(result["isError"])
         self.assertEqual(result["structuredContent"]["error"]["code"], "pack_not_found")
-        self.assertIn("nonexistent_pack_123", result["content"][0]["text"])
+        visible_error = json.loads(result["content"][0]["text"])
+        self.assertEqual(visible_error["code"], "pack_not_found")
+        self.assertIn("nonexistent_pack_123", visible_error["message"])
+
+    def test_get_pack_success_uses_bounded_worker(self) -> None:
+        selected_pack = {"pack_id": "example_pack", "pack_name": "Example pack",
+                         "source_ids": [], "sources": [], "paid_data_calls": False}
+        with mock.patch("mapmover.routes.mcp.load_api_pack_detail", return_value=selected_pack) as loader:
+            envelope = _mcp_call(self.client, "tools/call", {"name": "get_pack",
+                "arguments": {"pack_id": "example_pack"}})
+        result = envelope["result"]
+        self.assertFalse(result.get("isError", False))
+        self.assertEqual(result["structuredContent"]["pack_id"], "example_pack")
+        loader.assert_called_once_with("example_pack", hydrate_source_metadata=True)
+
+    def test_get_pack_capacity_is_structured(self) -> None:
+        from mapmover.mcp_execution import MCPExecutionCapacityError
+
+        with mock.patch("mapmover.routes.mcp.run_mcp_blocking",
+                        side_effect=MCPExecutionCapacityError("worker pool busy")):
+            envelope = _mcp_call(self.client, "tools/call", {"name": "get_pack",
+                "arguments": {"pack_id": "nonexistent_pack_123"}})
+        result = envelope["result"]
+        self.assertTrue(result["isError"])
+        self.assertEqual(result["structuredContent"]["error"]["code"], "mcp_execution_capacity")
+        self.assertEqual(result["structuredContent"]["retry_after"], 2)
 
     def test_rate_limit_is_visible_mcp_error(self) -> None:
         with (mock.patch("mapmover.routes.mcp.is_local_loopback_request", return_value=False),
@@ -287,7 +312,7 @@ class McpReferenceExchangeToolsTests(unittest.TestCase):
         ):
             payload = _tool_call(self.client, "get_loc_id_info", {"loc_id": "CAN-BC"})
         identities.assert_called_once_with(["CAN-BC"], require_route=True)
-        relationships.assert_called_once_with("CAN-BC", limit=51, stable_order=True)
+        relationships.assert_called_once_with("CAN-BC", limit=256, stable_order=True)
         self.assertEqual(payload["connection_count"], 2)
         self.assertEqual({row["loc_id"] for row in payload["connections"]}, {"CAN-WATER-1", "CAN-FOREST-1"})
         self.assertFalse(payload["has_more"])
@@ -328,7 +353,7 @@ class McpReferenceExchangeToolsTests(unittest.TestCase):
             mock.patch("mapmover.runtime.loc_id_graph_info.relationships_for_loc_id", return_value=edges) as relationships,
         ):
             second = _tool_call(self.client, "get_loc_id_info", {"loc_id": "CAN", "connection_offset": 50})
-        relationships.assert_called_once_with("CAN", limit=101, stable_order=True)
+        relationships.assert_called_once_with("CAN", limit=256, stable_order=True)
         self.assertEqual(second["connection_count"], 1)
         self.assertEqual(second["connection_offset"], 50)
         self.assertIsNone(second["next_connection_offset"])
@@ -372,6 +397,34 @@ class McpReferenceExchangeToolsTests(unittest.TestCase):
         self.assertEqual(len(payload["connections"][0]["validity_windows"]), 19)
         self.assertEqual(payload["connections"][1]["relationship_kind"], "overlaps")
         self.assertIn("identifier_scope_note", payload["connections"][1])
+
+    def test_loc_id_info_can_hide_measured_overlap_slivers(self) -> None:
+        definition = next(item for item in build_tool_definitions() if item["name"] == "get_loc_id_info")
+        self.assertIn("min_overlap_share", definition["inputSchema"]["properties"])
+        edges = [
+            {"source_loc_id": "CAN-NS-1209", "target_loc_id": "CAN-NS",
+             "relationship_type": "strict_parent", "relationship_vintage": "admin_source_2025"},
+            {"source_loc_id": "CAN-NS-SLIVER", "target_loc_id": "CAN-NS-1209",
+             "relationship_type": "spatial_overlap", "intersection_area": 9000.0,
+             "source_area_share": 0.9, "target_area_share": 0.0000012},
+            {"source_loc_id": "CAN-NS-HEALTH", "target_loc_id": "CAN-NS-1209",
+             "relationship_type": "spatial_overlap", "intersection_area": 100000.0,
+             "source_area_share": 0.6, "target_area_share": 0.05},
+            {"source_loc_id": "CAN-NS-UNKNOWN", "target_loc_id": "CAN-NS-1209",
+             "relationship_type": "spatial_overlap"},
+        ]
+        with (mock.patch("mapmover.runtime.loc_id_graph_info.indexed_public_alias_candidates", return_value={}),
+              mock.patch("mapmover.runtime.loc_id_graph_info.identities", return_value=[{"loc_id": "CAN-NS-1209", "name": "Halifax"}]),
+              mock.patch("mapmover.runtime.loc_id_graph_info.relationships_for_loc_id", return_value=edges)):
+            payload = _tool_call(self.client, "get_loc_id_info", {"loc_id": "CAN-NS-1209", "min_overlap_share": 0.001})
+        self.assertEqual([row["loc_id"] for row in payload["connections"]],
+                         ["CAN-NS", "CAN-NS-HEALTH", "CAN-NS-UNKNOWN"])
+        self.assertEqual(payload["overlap_filter_basis"], "share_of_queried_place")
+        self.assertTrue(payload["unmeasured_overlaps_retained"])
+        self.assertIn("does not provide exact relationship validity dates", payload["connections"][0]["temporal_evidence_note"])
+        envelope = _mcp_call(self.client, "tools/call", {"name": "get_loc_id_info",
+                            "arguments": {"loc_id": "CAN-NS-1209", "min_overlap_share": 1.1}})
+        self.assertEqual(envelope["error"]["code"], -32602)
 
     def test_loc_id_info_alias_and_missing_identity(self) -> None:
         alias = "CAN-PUBLIC-PLACE"

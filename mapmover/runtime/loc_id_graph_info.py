@@ -63,7 +63,7 @@ def _connection(edge: dict[str, Any], canonical: str) -> dict[str, Any]:
                 "The province segment is part of the feature identifier, not a boundary test; "
                 "the measured overlap can cross provincial boundaries."
             )
-    for field in ("source_years", "relationship_vintages", "validity_windows"):
+    for field in ("source_years", "relationship_vintages", "validity_windows", "temporal_evidence_note"):
         if field in edge:
             result[field] = edge[field]
     return result
@@ -101,11 +101,33 @@ def _collapse_temporal_parent_edges(edges: list[dict[str, Any]]) -> list[dict[st
     for edge in collapsed:
         if edge.get("relationship_type") == "strict_parent":
             edge["source_years"].sort()
+            if not edge["validity_windows"] and edge["source_years"]:
+                edge["temporal_evidence_note"] = (
+                    "The graph records this parent link in the listed source editions; "
+                    "it does not provide exact relationship validity dates."
+                )
             if len(edge["relationship_vintages"]) > 1:
                 edge["relationship_vintage"] = None
                 edge["valid_from"] = None
                 edge["valid_to"] = None
     return collapsed
+
+
+def _filter_overlap_slivers(edges: list[dict[str, Any]], canonical: str, minimum: float) -> list[dict[str, Any]]:
+    """Keep hierarchy and unmeasured edges; filter measured overlaps by queried-place share."""
+    if minimum <= 0:
+        return edges
+    kept = []
+    for edge in edges:
+        declared = edge.get("relationship_type") or edge.get("relationship")
+        if declared not in {"spatial_overlap", "overlap"} and (declared is not None or edge.get("intersection_area") is None):
+            kept.append(edge)
+            continue
+        subject_is_source = str(edge.get("source_loc_id") or "").upper() == canonical
+        share = edge.get("source_area_share" if subject_is_source else "target_area_share")
+        if share is None or float(share) >= minimum:
+            kept.append(edge)
+    return kept
 
 
 def _marine_info_items(loc_ids: list[str], connection_offset: int = 0) -> dict[str, dict[str, Any]]:
@@ -170,10 +192,13 @@ def _marine_info_items(loc_ids: list[str], connection_offset: int = 0) -> dict[s
     return results
 
 
-def graph_info_items(loc_ids: list[str], *, connection_offset: int = 0) -> list[dict[str, Any]]:
+def graph_info_items(loc_ids: list[str], *, connection_offset: int = 0,
+                     min_overlap_share: float = 0.0) -> list[dict[str, Any]]:
     """Return selected-graph records without catalog, shape, or adapter reads."""
     if not isinstance(connection_offset, int) or not 0 <= connection_offset <= MAX_CONNECTION_OFFSET:
         raise ValueError("connection_offset is outside the supported range")
+    if isinstance(min_overlap_share, bool) or not isinstance(min_overlap_share, (int, float)) or not 0 <= min_overlap_share <= 1:
+        raise ValueError("min_overlap_share must be a number from 0 to 1")
     requested = [value.strip().upper() for value in loc_ids]
     unique = list(dict.fromkeys(requested))
     from .marine_geometry import is_marine_loc_id
@@ -190,7 +215,7 @@ def graph_info_items(loc_ids: list[str], *, connection_offset: int = 0) -> list[
         country_ids = [value for value in requested if value not in marine]
         if not country_ids:
             return [marine[value] for value in requested]
-        country = graph_info_items(country_ids, connection_offset=connection_offset)
+        country = graph_info_items(country_ids, connection_offset=connection_offset, min_overlap_share=min_overlap_share)
         by_country = iter(country)
         return [marine[value] if value in marine else next(by_country) for value in requested]
     # Each country's index answers for its own IDs, so a country without a
@@ -249,10 +274,13 @@ def graph_info_items(loc_ids: list[str], *, connection_offset: int = 0) -> list[
             }
             continue
         try:
-            raw_limit = connection_offset + CONNECTION_LIMIT + 1
+            # Annual parent edges collapse to one connection. Read a modest
+            # cushion up front so a common temporal place does not repeat the
+            # same remote partition scan for each doubled limit.
+            raw_limit = max(connection_offset + CONNECTION_LIMIT + 1, 256)
             while True:
                 raw_edges = relationships_for_loc_id(canonical, limit=raw_limit, stable_order=True)
-                edges = _collapse_temporal_parent_edges(raw_edges)
+                edges = _filter_overlap_slivers(_collapse_temporal_parent_edges(raw_edges), canonical, min_overlap_share)
                 if len(edges) >= connection_offset + CONNECTION_LIMIT + 1 or len(raw_edges) < raw_limit or raw_limit >= 50000:
                     break
                 raw_limit = min(max(raw_limit * 2, raw_limit + CONNECTION_LIMIT), 50000)
@@ -287,6 +315,8 @@ def graph_info_items(loc_ids: list[str], *, connection_offset: int = 0) -> list[
             "connection_count": len(connections),
             "connection_limit": CONNECTION_LIMIT,
             "connection_offset": connection_offset,
+            **({"min_overlap_share": min_overlap_share, "overlap_filter_basis": "share_of_queried_place",
+                "unmeasured_overlaps_retained": True} if min_overlap_share > 0 else {}),
             "next_connection_offset": connection_offset + CONNECTION_LIMIT if len(edges) > connection_offset + CONNECTION_LIMIT else None,
             "has_more": len(edges) > connection_offset + CONNECTION_LIMIT,
         }

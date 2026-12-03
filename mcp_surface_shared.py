@@ -449,6 +449,7 @@ def build_tool_definitions(*, include_paused: bool = False) -> list[dict]:
                     "batch_id": {"type": "string", "description": "Optional caller-supplied batch id for tracing."},
                     "request_id": {"type": "string", "description": "Optional caller-supplied request id for tracing."},
                     "connection_offset": {"anyOf": [{"type": "integer", "minimum": 0, "maximum": 10000}, {"type": "string", "pattern": "^(0|[1-9][0-9]{0,4}|10000)$"}], "default": 0, "description": "Start of the next 50-connection page. Pass next_connection_offset from the previous response as an integer or decimal string; omit for the first page."},
+                    "min_overlap_share": {"type": "number", "minimum": 0, "maximum": 1, "default": 0, "description": "Optional minimum measured overlap as a fraction of the queried place (for example 0.001 hides overlaps covering less than 0.1% of it). Strict parent and child links and overlaps lacking a measured share remain visible. Use the same value on every page."},
                 },
                 "oneOf": [
                     {"required": ["loc_id"]},
