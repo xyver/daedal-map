@@ -3,8 +3,10 @@ from __future__ import annotations
 from unittest import mock
 from pathlib import Path
 import asyncio
+import json
 
 import pytest
+import pandas as pd
 
 import mapmover.data_loading as data_loading
 from mapmover import api_query_commercial, api_query_runtime
@@ -71,6 +73,79 @@ def test_api_catalog_build_does_not_fetch_explore_overlay_metadata() -> None:
         assert explore_catalog["overlay_tree"]
         assert explore_catalog["overlay_tree"]["disasters"]["children"]["earthquakes"]["sources"][0]["data_version"] == "2026-10-25"
         metadata.assert_not_called()
+
+
+def test_local_mapping_reads_installed_catalog_without_cloud_surface_gate(tmp_path: Path) -> None:
+    from mapmover.catalog_surface import catalog_surface_scope
+    import mapmover.pack_state as pack_state
+    from mapmover.runtime import order_executor_runtime
+
+    source = {
+        "source_id": "installed_only", "pack_id": "local_pack",
+        "path": "global/installed_only", "catalog_surfaces": ["downloadable"],
+        "runtime_primary_file": "yearly.parquet", "location_field": "loc_id",
+        "temporal_coverage": {"field": "year", "granularity": "yearly"},
+        "metrics": {"value": {"name": "Value"}},
+    }
+    source_dir = tmp_path / source["path"]
+    source_dir.mkdir(parents=True)
+    (source_dir / "metadata.json").write_text(json.dumps(source), encoding="utf-8")
+    pd.DataFrame({"loc_id": ["ZAF"], "year": [2020], "value": [7]}).to_parquet(source_dir / "yearly.parquet")
+    catalog_path = tmp_path / "catalog.json"
+    catalog_path.write_text(json.dumps({
+        "sources": [source],
+        "packs": [{"pack_id": "local_pack", "source_ids": ["installed_only"]}],
+    }), encoding="utf-8")
+    state = {"catalog_mode": "unmanaged_data_root", "installed_packs": []}
+    data_loading.clear_catalog_cache()
+    with (
+        mock.patch.object(data_loading, "get_data_plane_mode", return_value="local"),
+        mock.patch.object(data_loading, "get_catalog_path", return_value=catalog_path),
+        mock.patch.object(data_loading, "DATA_ROOT", tmp_path),
+        mock.patch.object(data_loading, "_fetch_json_from_s3", side_effect=AssertionError("cloud read")),
+        mock.patch.object(api_query_runtime, "DATA_ROOT", tmp_path),
+        mock.patch.object(order_executor_runtime, "DATA_ROOT", tmp_path),
+        mock.patch.object(pack_state, "RUNTIME_MODE", "local"),
+        mock.patch.object(pack_state, "load_pack_state", return_value=state),
+    ):
+        with catalog_surface_scope("explore"):
+            assert [item["source_id"] for item in data_loading.load_catalog()["sources"]] == ["installed_only"]
+            frame, _metadata = order_executor_runtime.load_source_data(
+                "installed_only", year=2020, columns=["loc_id", "year", "value"],
+            )
+            assert frame.to_dict("records") == [{"loc_id": "ZAF", "year": 2020, "value": 7}]
+        with catalog_surface_scope("api"):
+            assert data_loading.load_catalog()["sources"] == []
+            assert api_query_runtime.get_api_source_spec("installed_only") is None
+        catalog_path.write_text(json.dumps({"sources": [], "packs": []}), encoding="utf-8")
+        with catalog_surface_scope("explore"):
+            assert data_loading.load_catalog(force_refresh=True)["sources"] == []
+    data_loading.clear_catalog_cache()
+
+
+def test_local_mapping_still_respects_active_installed_packs() -> None:
+    import mapmover.pack_state as pack_state
+
+    catalog = {"sources": [
+        {"source_id": "on_source", "pack_id": "on", "catalog_surfaces": ["downloadable"]},
+        {"source_id": "off_source", "pack_id": "off", "catalog_surfaces": ["downloadable"]},
+    ], "packs": [
+        {"pack_id": "on", "source_ids": ["on_source"]},
+        {"pack_id": "off", "source_ids": ["off_source"]},
+    ]}
+    state = {
+        "catalog_mode": "managed_packs", "active_pack_ids": ["on"],
+        "installed_packs": [
+            {"pack_id": "on", "data_root": "installed/on", "source_ids": ["on_source"]},
+            {"pack_id": "off", "data_root": "installed/off", "source_ids": ["off_source"]},
+        ],
+    }
+    with mock.patch.object(pack_state, "RUNTIME_MODE", "local"):
+        visible = build_active_catalog(
+            catalog, state, catalog_surface="explore", include_all_installed_sources=True,
+        )
+    assert [source["source_id"] for source in visible["sources"]] == ["on_source"]
+    assert [pack["pack_id"] for pack in visible["packs"]] == ["on"]
 
 
 def test_local_folder_remains_visible_with_managed_packs(tmp_path: Path) -> None:
@@ -185,9 +260,20 @@ def test_agent_catalog_prewarm_reports_missing_required_metadata() -> None:
     with (
         mock.patch.object(data_loading, "load_api_catalog", return_value={"packs": [{"pack_id": "demo"}]}),
         mock.patch.object(data_loading, "load_api_guide", return_value={}),
+        mock.patch.object(data_loading, "get_data_plane_mode", return_value="cloud"),
     ):
         with pytest.raises(RuntimeError, match="no guide"):
             data_loading.prewarm_api_catalog()
+
+
+def test_local_agent_catalog_prewarm_allows_builtin_guide() -> None:
+    with (
+        mock.patch.object(data_loading, "load_api_catalog", return_value={"packs": [{"pack_id": "demo"}]}),
+        mock.patch.object(data_loading, "load_api_guide", return_value={}),
+        mock.patch.object(data_loading, "get_data_plane_mode", return_value="local"),
+        mock.patch.object(data_loading, "load_api_pack_detail", return_value={"pack_id": "demo"}),
+    ):
+        data_loading.prewarm_api_catalog()
 
 
 def test_forced_published_refresh_keeps_old_cache_on_fetch_failure() -> None:
@@ -260,6 +346,27 @@ def test_readiness_waits_for_catalog_refresh_monitor() -> None:
         response = asyncio.run(system.readiness_check())
     assert response.status_code == 503
 
+
+def test_live_source_country_ids_replace_stale_generated_pack_location() -> None:
+    stale = {
+        "pack_id": "demo",
+        "coverage_description": "Current source coverage",
+        "location": {"coverage_contract": {"countries": [], "worldwide": True},
+                     "coverage_description": "0/200 common"},
+        "sources": [{"source_id": "demo_source", "filterable_fields": [], "sortable_fields": []}],
+    }
+    current = {
+        "geographic_coverage": {"type": "global", "countries": ["CAN", "USA"]},
+        "filterable_fields": ["loc_id", "year"],
+        "sortable_fields": ["loc_id", "year", "population"],
+    }
+    with mock.patch.object(data_loading, "load_source_metadata", return_value=current):
+        result = data_loading._hydrate_api_pack_detail_from_source_metadata(stale)
+    assert result["location"]["coverage_contract"]["countries"] == ["CAN", "USA"]
+    assert result["location"]["coverage_contract"]["worldwide"] is False
+    assert result["location"]["coverage_description"] == "Current source coverage"
+    assert result["sources"][0]["filterable_fields"] == ["loc_id", "year"]
+    assert result["sources"][0]["sortable_fields"] == ["loc_id", "year", "population"]
 
 def test_new_catalog_pack_detail_does_not_require_generated_pack_file() -> None:
     pack = _published_pack("new_pack")

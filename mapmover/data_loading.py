@@ -259,6 +259,8 @@ def _agent_catalog_output_root() -> Path:
     configured = str(os.environ.get("COUNTY_MAP_AGENT_CATALOG_OUTPUT_ROOT") or "").strip()
     if configured:
         return Path(configured)
+    if get_data_plane_mode() == "local":
+        return DATA_ROOT / "agent_catalog"
     return Path(__file__).resolve().parents[2] / "agent_catalog" / "output"
 
 
@@ -306,10 +308,14 @@ def load_catalog(*, force_refresh: bool = False):
         return load_full_catalog()
 
     now = time.time()
-    if not force_refresh and _catalog_cache is not None and (now - _catalog_cache_time) < _CATALOG_TTL_SECONDS:
-        return build_active_catalog(_catalog_cache, catalog_surface=_requested_product_surface())
-
     runtime_mode = get_data_plane_mode()
+    catalog_surface = _requested_product_surface()
+    local_map_catalog = runtime_mode == "local" and catalog_surface == "explore"
+    if not force_refresh and _catalog_cache is not None and (now - _catalog_cache_time) < _CATALOG_TTL_SECONDS:
+        return build_active_catalog(
+            _catalog_cache, catalog_surface=catalog_surface,
+            include_all_installed_sources=local_map_catalog,
+        )
 
     if runtime_mode == "cloud":
         if not force_refresh and (now - _catalog_missing_time) < _CATALOG_MISS_TTL_SECONDS and _catalog_cache is None:
@@ -318,8 +324,9 @@ def load_catalog(*, force_refresh: bool = False):
             raw_catalog = _fetch_json_from_s3("catalog.json")
             if force_refresh and not ((raw_catalog or {}).get("sources") or (raw_catalog or {}).get("packs")):
                 raise RuntimeError("published catalog refresh returned no records")
-            active_catalog = build_active_catalog(raw_catalog, catalog_surface=_requested_product_surface())
+            active_catalog = build_active_catalog(raw_catalog, catalog_surface=catalog_surface)
             _catalog_cache = raw_catalog
+            _metadata_cache.clear()
             _catalog_cache_time = now
             logger.debug(f"Loaded catalog.json from S3 with {len(raw_catalog.get('sources', []))} sources")
             return active_catalog
@@ -333,8 +340,9 @@ def load_catalog(*, force_refresh: bool = False):
                     with open(local_catalog_path, 'r', encoding='utf-8-sig') as f:
                         raw_catalog = json.load(f)
                     _catalog_cache = raw_catalog
+                    _metadata_cache.clear()
                     _catalog_cache_time = now
-                    active_catalog = build_active_catalog(raw_catalog, catalog_surface=_requested_product_surface())
+                    active_catalog = build_active_catalog(raw_catalog, catalog_surface=catalog_surface)
                     logger.debug(
                         "Loaded catalog.json from local disk fallback with %d sources",
                         len(raw_catalog.get('sources', [])),
@@ -357,8 +365,12 @@ def load_catalog(*, force_refresh: bool = False):
         with open(catalog_path, 'r', encoding='utf-8-sig') as f:
             raw_catalog = json.load(f)
             _catalog_cache = raw_catalog
+            _metadata_cache.clear()
             _catalog_cache_time = now
-            active_catalog = raw_catalog if use_wip_catalog else build_active_catalog(raw_catalog, catalog_surface=_requested_product_surface())
+            active_catalog = raw_catalog if use_wip_catalog else build_active_catalog(
+                raw_catalog, catalog_surface=catalog_surface,
+                include_all_installed_sources=local_map_catalog,
+            )
             catalog_label = "wip_catalog.json" if use_wip_catalog else "catalog.json"
             logger.debug(f"Loaded {catalog_label} with {len(raw_catalog.get('sources', []))} sources")
             return active_catalog
@@ -526,6 +538,8 @@ def _hydrate_api_pack_detail_from_source_metadata(payload: dict | None) -> dict 
     pack_live_updates_enabled = False
     pack_last_updated = None
     pack_processing_states: list[str] = []
+    pack_countries: set[str] = set()
+    explicit_country_coverage = False
 
     for source in source_rows:
         if not isinstance(source, dict):
@@ -536,6 +550,14 @@ def _hydrate_api_pack_detail_from_source_metadata(payload: dict | None) -> dict 
         source_id = str(refreshed.get("source_id") or "").strip()
         metadata = load_source_metadata(source_id) if source_id else None
         if isinstance(metadata, dict) and metadata:
+            geographic = metadata.get("geographic_coverage")
+            if isinstance(geographic, dict) and isinstance(geographic.get("countries"), list):
+                explicit_country_coverage = True
+                pack_countries.update(str(code) for code in geographic["countries"])
+                refreshed["geographic_coverage"] = deepcopy(geographic)
+            for field_list in ("filterable_fields", "sortable_fields"):
+                if isinstance(metadata.get(field_list), list) and metadata[field_list]:
+                    refreshed[field_list] = deepcopy(metadata[field_list])
             source_temporal = metadata.get("temporal_coverage")
             if isinstance(source_temporal, dict) and source_temporal:
                 refreshed["temporal_coverage"] = deepcopy(source_temporal)
@@ -595,6 +617,23 @@ def _hydrate_api_pack_detail_from_source_metadata(payload: dict | None) -> dict 
         refreshed_sources.append(refreshed)
 
     hydrated["sources"] = refreshed_sources
+    if explicit_country_coverage:
+        location = deepcopy(hydrated.get("location") or {})
+        contract = deepcopy(location.get("coverage_contract") or {})
+        contract.update({
+            "assertions": ["explicit_countries"],
+            "worldwide": False,
+            "countries": sorted(pack_countries),
+            "unknown_country_coverage": False,
+        })
+        location["coverage_contract"] = contract
+        location["coverage_description"] = hydrated.get("coverage_description") or location.get("coverage_description") or ""
+        location["geographic_coverage"] = {
+            "type": "global",
+            "countries": sorted(pack_countries),
+            "country_count": len(pack_countries),
+        }
+        hydrated["location"] = location
 
     temporal = hydrated.get("temporal_coverage")
     if not isinstance(temporal, dict):
@@ -648,13 +687,15 @@ def load_full_catalog(*, force_refresh: bool = False):
 
     if runtime_mode == "cloud":
         if not force_refresh and (now - _full_catalog_missing_time) < _CATALOG_MISS_TTL_SECONDS and _full_catalog_cache is None:
-            fallback = load_catalog()
+            with catalog_surface_scope("published"):
+                fallback = load_catalog()
             return fallback or {"sources": [], "total_sources": 0}
         try:
             raw_catalog = _fetch_json_from_s3("wip_catalog.json")
             if force_refresh and not ((raw_catalog or {}).get("sources") or (raw_catalog or {}).get("packs")):
                 raise RuntimeError("WIP catalog refresh returned no records")
             _full_catalog_cache = raw_catalog
+            _metadata_cache.clear()
             _full_catalog_cache_time = now
             logger.debug(f"Loaded wip_catalog.json from S3 with {len(raw_catalog.get('sources', []))} sources")
             return raw_catalog
@@ -668,6 +709,7 @@ def load_full_catalog(*, force_refresh: bool = False):
                     with open(local_wip_path, "r", encoding="utf-8-sig") as f:
                         raw_catalog = json.load(f)
                     _full_catalog_cache = raw_catalog
+                    _metadata_cache.clear()
                     _full_catalog_cache_time = now
                     logger.debug(
                         "Loaded wip_catalog.json from local disk fallback with %d sources",
@@ -697,6 +739,7 @@ def load_full_catalog(*, force_refresh: bool = False):
             with open(catalog_path, "r", encoding="utf-8-sig") as f:
                 raw_catalog = json.load(f)
             _full_catalog_cache = raw_catalog
+            _metadata_cache.clear()
             _full_catalog_cache_time = now
             logger.debug(f"Loaded wip_catalog.json with {len(raw_catalog.get('sources', []))} sources")
             return raw_catalog
@@ -899,6 +942,33 @@ def get_pack_metadata(pack_id: str, catalog: dict | None = None) -> dict | None:
     return None
 
 
+def _source_catalog() -> dict:
+    """Resolve paths from the requested file surface, never cache warm-up order."""
+    if _requested_catalog_surface() == "wip":
+        return load_full_catalog() or {}
+    if _catalog_cache is not None:
+        return _catalog_cache
+    # Avoid active overlay construction while resolving an overlay's metadata.
+    if get_data_plane_mode() == "cloud":
+        return _fetch_json_from_s3("catalog.json") or {}
+    path = get_catalog_path()
+    if path and path.is_file():
+        with path.open(encoding="utf-8-sig") as stream:
+            return json.load(stream)
+    return {}
+
+
+def _source_metadata_key(source_id, source_path):
+    mode = get_data_plane_mode()
+    surface = "wip" if _requested_catalog_surface() == "wip" else "published"
+    path = DATA_ROOT / source_path / "metadata.json"
+    signature = None
+    if mode != "cloud" and path.is_file():
+        stat = path.stat()
+        signature = (stat.st_size, stat.st_mtime_ns)
+    return (mode, surface, str(path), source_id, signature)
+
+
 def get_source_path(source_id: str):
     """
     Get the path to a source folder using the path field from catalog.
@@ -909,19 +979,8 @@ def get_source_path(source_id: str):
     Returns:
         Path: Full path to source folder, or None if not found
     """
-    # A cold local load builds the overlay tree from catalog.json. Resolving
-    # metadata for one overlay must use that raw catalog already in memory;
-    # load_full_catalog() falls back to load_catalog() when no WIP catalog is
-    # installed, which would recurse back into overlay construction.
     published_cloud = get_data_plane_mode() == "cloud" and _requested_catalog_surface() != "wip"
-    # The published catalog owns hosted source paths. The WIP inventory may be
-    # older and cannot supply a path for a published source.
-    if published_cloud:
-        # Read the raw published JSON on a cold cache. load_catalog() can
-        # recurse here while it is still building its first overlay tree.
-        catalog = _catalog_cache or _fetch_json_from_s3("catalog.json")
-    else:
-        catalog = _full_catalog_cache or _catalog_cache or load_full_catalog()
+    catalog = _source_catalog()
     for source in catalog.get("sources", []):
         if source.get("source_id") == source_id:
             source_path = source.get("path")
@@ -945,30 +1004,14 @@ def load_source_metadata(source_id: str):
     Returns:
         dict: Source metadata or None if not found
     """
-    if source_id in _metadata_cache:
-        return _metadata_cache[source_id]
-
     runtime_mode = get_data_plane_mode()
 
     if runtime_mode == "cloud":
-        # Resolve published source paths from the raw published catalog, not
-        # load_catalog().  The latter builds the active product surface and can
-        # itself load source metadata while constructing overlay state.
-        # Consulting it here would recurse during a cold catalog load.
-        if _requested_catalog_surface() == "wip":
-            catalog = load_full_catalog() or {}
-        else:
-            catalog = _catalog_cache or {}
-            if not catalog:
-                try:
-                    catalog = _fetch_json_from_s3("catalog.json") or {}
-                except Exception as catalog_error:
-                    logger.warning(
-                        "Published catalog read failed while resolving metadata for %s: %s",
-                        source_id,
-                        catalog_error,
-                    )
-                    catalog = {}
+        try:
+            catalog = _source_catalog()
+        except Exception as error:
+            logger.warning("Selected catalog unavailable for %s: %s", source_id, error)
+            return None
         source_rel_path = None
         for source in catalog.get("sources", []):
             if source.get("source_id") == source_id:
@@ -979,10 +1022,13 @@ def load_source_metadata(source_id: str):
                 logger.error("Source %s is absent from the published catalog or has no path", source_id)
                 return None
             source_rel_path = f"global/{source_id}"
+        cache_key = _source_metadata_key(source_id, source_rel_path)
+        if cache_key in _metadata_cache:
+            return deepcopy(_metadata_cache[cache_key])
         try:
             metadata = _fetch_json_from_s3(f"{source_rel_path}/metadata.json")
-            _metadata_cache[source_id] = metadata
-            return metadata
+            _metadata_cache[cache_key] = metadata
+            return deepcopy(metadata)
         except Exception as e:
             logger.error(f"Error loading metadata for {source_id} from S3: {e}")
             source_folder = get_source_path(source_id)
@@ -991,9 +1037,9 @@ def load_source_metadata(source_id: str):
                 try:
                     with open(metadata_path, 'r', encoding='utf-8-sig') as f:
                         metadata = json.load(f)
-                    _metadata_cache[source_id] = metadata
+                    _metadata_cache[cache_key] = metadata
                     logger.warning(f"Loaded metadata for {source_id} from local fallback: {metadata_path}")
-                    return metadata
+                    return deepcopy(metadata)
                 except Exception as local_error:
                     logger.error(f"Error loading local fallback metadata for {source_id}: {local_error}")
             # The published catalog deliberately embeds the source contract used
@@ -1005,18 +1051,20 @@ def load_source_metadata(source_id: str):
                 if source.get("source_id") != source_id:
                     continue
                 metadata = deepcopy(source)
-                _metadata_cache[source_id] = metadata
                 logger.warning(
                     "Using catalog-embedded metadata fallback for %s after cloud metadata read failure",
                     source_id,
                 )
-                return metadata
+                return deepcopy(metadata)
             return None
 
     source_folder = get_source_path(source_id)
     if not source_folder or not source_folder.exists():
         return None
 
+    cache_key = _source_metadata_key(source_id, source_folder)
+    if cache_key in _metadata_cache:
+        return deepcopy(_metadata_cache[cache_key])
     metadata_path = source_folder / "metadata.json"
     if not metadata_path.exists():
         return None
@@ -1024,8 +1072,8 @@ def load_source_metadata(source_id: str):
     try:
         with open(metadata_path, 'r', encoding='utf-8-sig') as f:
             metadata = json.load(f)
-            _metadata_cache[source_id] = metadata
-            return metadata
+            _metadata_cache[cache_key] = metadata
+            return deepcopy(metadata)
     except Exception as e:
         logger.error(f"Error loading metadata for {source_id}: {e}")
         return None
@@ -1044,10 +1092,7 @@ def load_source_reference(source_id: str):
     runtime_mode = get_data_plane_mode()
 
     if runtime_mode == "cloud":
-        if _requested_catalog_surface() == "wip":
-            catalog = load_full_catalog()
-        else:
-            catalog = _catalog_cache or _fetch_json_from_s3("catalog.json")
+        catalog = _source_catalog()
         source_rel_path = None
         for source in catalog.get("sources", []):
             if source.get("source_id") == source_id:
@@ -1163,7 +1208,7 @@ def prewarm_api_catalog() -> None:
     packs = (catalog or {}).get("packs") or []
     if not packs:
         raise RuntimeError("Agent Catalog prewarm returned no packs")
-    if not load_api_guide():
+    if not load_api_guide() and get_data_plane_mode() != "local":
         raise RuntimeError("Agent Catalog prewarm returned no guide")
     for pack in packs:
         pack_id = pack.get("pack_id")
@@ -1201,6 +1246,7 @@ def clear_catalog_cache():
     _full_catalog_cache = None
     _full_catalog_cache_time = 0.0
     _full_catalog_missing_time = 0.0
+    clear_metadata_cache()
     logger.info("Catalog caches cleared")
 
 
