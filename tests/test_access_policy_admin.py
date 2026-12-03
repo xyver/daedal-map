@@ -119,7 +119,7 @@ class AccessPolicyAdminTests(unittest.TestCase):
         ):
             clear_access_policy_cache()
             client = TestClient(runtime_app, client=("198.51.100.221", 50123))
-            body = {"jsonrpc": "2.0", "id": "fuse", "method": "tools/list", "params": {}}
+            body = {"jsonrpc": "2.0", "id": "fuse", "method": "tools/call", "params": {"name": "get_tool_help", "arguments": {"topic": "overview"}}}
             first = client.post("/mcp/geography", json=body)
             second = client.post("/mcp/geography", json=body)
             self.assertEqual(first.status_code, 200, first.text)
@@ -144,7 +144,7 @@ class AccessPolicyAdminTests(unittest.TestCase):
             mock.patch("app.rate_limiter", SlidingWindowRateLimiter()),
         ):
             client = TestClient(runtime_app, client=("198.51.100.222", 50123))
-            body = {"jsonrpc": "2.0", "id": "fuse-token", "method": "tools/list", "params": {}}
+            body = {"jsonrpc": "2.0", "id": "fuse-token", "method": "tools/call", "params": {"name": "get_tool_help", "arguments": {"topic": "overview"}}}
             headers = {"Authorization": f"Bearer {token}"}
             first = client.post("/mcp/geography", headers=headers, json=body)
             second = client.post("/mcp/geography", headers=headers, json=body)

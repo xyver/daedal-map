@@ -107,13 +107,13 @@ class MCPAdmissionController:
             return 1
         return max(1, int(events[0] + window_seconds - now) + 1)
 
-    def try_enter(self) -> AdmissionDecision:
+    def try_enter(self, *, count_rate: bool = True) -> AdmissionDecision:
         now = self._clock()
         with self._lock:
             self._prune(self._burst_events, now - self.burst_window_seconds)
             self._prune(self._minute_events, now - 60)
 
-            if len(self._burst_events) >= self.burst_limit:
+            if count_rate and len(self._burst_events) >= self.burst_limit:
                 return AdmissionDecision(
                     allowed=False,
                     status_code=429,
@@ -122,7 +122,7 @@ class MCPAdmissionController:
                     retry_after=self._retry_after(self._burst_events, self.burst_window_seconds, now),
                     limit=self.burst_limit,
                 )
-            if len(self._minute_events) >= self.minute_limit:
+            if count_rate and len(self._minute_events) >= self.minute_limit:
                 return AdmissionDecision(
                     allowed=False,
                     status_code=429,
@@ -142,10 +142,19 @@ class MCPAdmissionController:
                     active=self._active,
                 )
 
-            self._burst_events.append(now)
-            self._minute_events.append(now)
+            if count_rate:
+                self._burst_events.append(now)
+                self._minute_events.append(now)
             self._active += 1
             return AdmissionDecision(allowed=True, active=self._active)
+
+    def refund_rate(self) -> None:
+        """Remove one admitted connection setup from the shared request budgets."""
+        with self._lock:
+            if self._burst_events:
+                self._burst_events.pop()
+            if self._minute_events:
+                self._minute_events.pop()
 
     def leave(self) -> None:
         with self._lock:
@@ -251,10 +260,34 @@ class MCPAdmissionMiddleware:
                 )
                 return
 
-        decision = self.controller.try_enter()
+        setup_method = "metadata" if method in {"GET", "HEAD"} else None
+        decision = self.controller.try_enter(count_rate=setup_method is None)
         if not decision.allowed:
-            await self._reject(scope, receive, send, decision)
-            return
+            if decision.status_code != 429 or method != "POST":
+                await self._reject(scope, receive, send, decision)
+                return
+            # A saturated request budget must not prevent connector setup.
+            # Inspect only a small, bounded body on this rejection path.
+            buffered, body_error = await self._buffer_request_body(receive, max_bytes=4096)
+            if body_error is not None:
+                await self._reject(scope, receive, send, body_error)
+                return
+            setup_method = self._setup_method(buffered)
+            if setup_method is None:
+                await self._reject(scope, receive, send, decision)
+                return
+            decision = self.controller.try_enter(count_rate=False)
+            if not decision.allowed:
+                await self._reject(scope, receive, send, decision)
+                return
+            messages = deque(buffered)
+
+            async def replay_setup_receive():
+                if messages:
+                    return messages.popleft()
+                return {"type": "http.request", "body": b"", "more_body": False}
+
+            receive = replay_setup_receive
 
         try:
             admitted_receive = receive
@@ -263,6 +296,11 @@ class MCPAdmissionMiddleware:
                 if body_error is not None:
                     await self._reject(scope, receive, send, body_error)
                     return
+
+                if setup_method is None:
+                    setup_method = self._setup_method(buffered)
+                    if setup_method is not None:
+                        self.controller.refund_rate()
 
                 messages = deque(buffered)
 
@@ -273,11 +311,24 @@ class MCPAdmissionMiddleware:
 
                 admitted_receive = replay_receive
 
+            if setup_method is not None:
+                scope["mcp_setup_method"] = setup_method
             await self.app(scope, admitted_receive, send)
         finally:
             self.controller.leave()
 
-    async def _buffer_request_body(self, receive) -> tuple[list[dict], AdmissionDecision | None]:
+    @staticmethod
+    def _setup_method(messages: list[dict]) -> str | None:
+        try:
+            body = json.loads(b"".join(message.get("body") or b"" for message in messages))
+        except (ValueError, TypeError):
+            return None
+        if not isinstance(body, dict) or body.get("jsonrpc") != "2.0":
+            return None
+        method = body.get("method")
+        return method if method in {"initialize", "notifications/initialized", "tools/list"} else None
+
+    async def _buffer_request_body(self, receive, *, max_bytes: int | None = None) -> tuple[list[dict], AdmissionDecision | None]:
         messages: list[dict] = []
         body_bytes = 0
         while True:
@@ -295,7 +346,7 @@ class MCPAdmissionMiddleware:
             if message.get("type") == "http.disconnect":
                 return messages, None
             body_bytes += len(message.get("body") or b"")
-            if body_bytes > self.max_body_bytes:
+            if body_bytes > (max_bytes or self.max_body_bytes):
                 return messages, AdmissionDecision(
                     allowed=False,
                     status_code=413,

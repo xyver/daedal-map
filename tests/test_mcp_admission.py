@@ -61,11 +61,11 @@ class MCPAdmissionControllerTests(unittest.TestCase):
 
 
 class MCPAdmissionMiddlewareTests(unittest.IsolatedAsyncioTestCase):
-    async def _request(self, middleware, *, path="/mcp", method="POST", headers=None, client_host="203.0.113.10"):
+    async def _request(self, middleware, *, path="/mcp", method="POST", headers=None, client_host="203.0.113.10", body=b""):
         sent = []
 
         async def receive():
-            return {"type": "http.request", "body": b"", "more_body": False}
+            return {"type": "http.request", "body": body, "more_body": False}
 
         async def send(message):
             sent.append(message)
@@ -214,6 +214,47 @@ class MCPAdmissionMiddlewareTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(post_sent[0]["status"], 503)
         self.assertEqual(json.loads(post_sent[1]["body"])["error_code"], "mcp_execution_paused")
         self.assertEqual(calls, ["GET"])
+
+    async def test_connector_setup_survives_saturated_request_budget(self):
+        calls = []
+
+        async def inner(scope, receive, send):
+            calls.append(scope.get("mcp_setup_method"))
+            await send({"type": "http.response.start", "status": 200, "headers": []})
+            await send({"type": "http.response.body", "body": b"ok"})
+
+        controller = MCPAdmissionController(
+            burst_limit=1, burst_window_seconds=10, minute_limit=1, max_concurrency=2,
+        )
+        middleware = MCPAdmissionMiddleware(inner, controller=controller, log_rejections=False)
+        middleware.bypass_loopback = False
+        tool = json.dumps({"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {}}).encode()
+        initialize = json.dumps({"jsonrpc": "2.0", "id": 2, "method": "initialize", "params": {}}).encode()
+        listing = json.dumps({"jsonrpc": "2.0", "id": 3, "method": "tools/list", "params": {}}).encode()
+        self.assertEqual((await self._request(middleware, body=tool))[0]["status"], 200)
+        self.assertEqual((await self._request(middleware, body=tool))[0]["status"], 429)
+        self.assertEqual((await self._request(middleware, body=initialize))[0]["status"], 200)
+        self.assertEqual((await self._request(middleware, body=listing))[0]["status"], 200)
+        self.assertEqual((await self._request(middleware, method="GET"))[0]["status"], 200)
+        self.assertEqual((await self._request(middleware, body=tool))[0]["status"], 429)
+        self.assertEqual(calls, [None, "initialize", "tools/list", "metadata"])
+        self.assertEqual(controller.active, 0)
+
+    async def test_setup_requests_do_not_consume_tool_budget(self):
+        async def inner(scope, receive, send):
+            await send({"type": "http.response.start", "status": 200, "headers": []})
+            await send({"type": "http.response.body", "body": b"ok"})
+
+        controller = MCPAdmissionController(
+            burst_limit=1, burst_window_seconds=10, minute_limit=1, max_concurrency=2,
+        )
+        middleware = MCPAdmissionMiddleware(inner, controller=controller, log_rejections=False)
+        middleware.bypass_loopback = False
+        setup = json.dumps({"jsonrpc": "2.0", "id": 1, "method": "initialize"}).encode()
+        tool = json.dumps({"jsonrpc": "2.0", "id": 2, "method": "tools/call"}).encode()
+        self.assertEqual((await self._request(middleware, body=setup))[0]["status"], 200)
+        self.assertEqual((await self._request(middleware, body=tool))[0]["status"], 200)
+        self.assertEqual((await self._request(middleware, body=tool))[0]["status"], 429)
 
     async def test_hosted_deployment_cannot_use_loopback_admission_bypass(self):
         async def inner(scope, receive, send):
