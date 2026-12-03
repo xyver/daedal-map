@@ -624,6 +624,13 @@ def _hydrate_api_pack_detail_from_source_metadata(payload: dict | None) -> dict 
             "countries": sorted(pack_countries),
             "unknown_country_coverage": False,
         })
+        # Generated discovery can carry a stale common-country exception list.
+        # Exact selected source IDs are authoritative for this pack's membership.
+        contract["excluded_countries"] = sorted(
+            set(contract.get("excluded_countries") or []) - pack_countries
+        )
+        if location.get("scopes") != ["global"]:
+            location["scopes"] = sorted(pack_countries)
         location["coverage_contract"] = contract
         location["coverage_description"] = hydrated.get("coverage_description") or location.get("coverage_description") or ""
         location["geographic_coverage"] = {

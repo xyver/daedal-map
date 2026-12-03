@@ -249,11 +249,18 @@ class MCPDiscoveryCompactionTests(unittest.TestCase):
         social = result["sources"][1]
         self.assertEqual(social["description"], "Social, labor, and poverty indicators.")
         self.assertEqual(social["metric_count"], 3)
-        self.assertEqual(social["temporal_coverage"]["end"], "2025-01-01")
+        self.assertEqual(social["temporal_coverage"]["end"], "2025")
         self.assertEqual(result["metric_count"], 3)  # distinct ids across sources
         self.assertIn("unemployment_national", social["metric_ids"])
         self.assertEqual(social["filterable_fields"], ["loc_id", "year"])
         self.assertNotIn("source_id", result["narrowing"])
+
+    def test_narrowed_source_preserves_pack_metric_count(self) -> None:
+        pack, loader = self._narrowing_pack()
+        result = mcp_pack_source_detail(pack, source_id="wb_economy", source_metadata=loader)
+        self.assertEqual(result["metric_count"], 3)
+        self.assertEqual(result["selected_metric_count"], 1)
+        self.assertEqual(result["source"]["metric_count"], 1)
 
     def test_pack_sources_advertise_public_filter_aliases(self) -> None:
         pack = {"pack_id": "global_resources", "sources": [{
@@ -271,7 +278,10 @@ class MCPDiscoveryCompactionTests(unittest.TestCase):
         pack, loader = self._narrowing_pack()
         result = mcp_pack_source_detail(pack, source_id="wb_social", source_metadata=loader)
         self.assertEqual(result["detail"], "source_metrics")
-        self.assertEqual(result["query_contract"]["sortable_fields"], ["loc_id", "year"])
+        self.assertEqual(result["metric_count"], 3)
+        self.assertEqual(result["selected_metric_count"], 3)
+        self.assertIn("value", result["query_contract"]["sortable_fields"])
+        self.assertIn("unemployment_national", result["query_contract"]["sortable_fields"])
         self.assertEqual(result["query_contract"]["time_field"], "timestamp")
         lines = {line["metric_id"]: line for line in result["metrics"]}
         national = lines["unemployment_national"]

@@ -613,6 +613,11 @@ def _temporal_bounds(value: Any) -> dict[str, Any] | None:
     if not isinstance(value, dict):
         return None
     bounds = _copy_present(value, ("start", "end", "granularity"))
+    if bounds.get("granularity") == "yearly":
+        for key in ("start", "end"):
+            raw = str(bounds.get(key) or "")
+            if len(raw) >= 4 and raw[:4].isdigit():
+                bounds[key] = raw[:4]
     return bounds or None
 
 
@@ -646,7 +651,17 @@ def _source_summary(entry: dict[str, Any], pack_id: str) -> dict[str, Any]:
     sortable = metadata.get("sortable_fields") or source.get("sortable_fields") or []
     if not sortable:
         sortable = list(summary.get("filterable_fields") or []) + list(entry["metrics"])
-    summary["sortable_fields"] = sorted({str(field) for field in sortable if str(field).strip()})
+    # API source specs also accept every metric ID/column and the single-metric
+    # "value" alias, even when older source metadata lists only spine fields.
+    sortable_fields = {str(field) for field in sortable if str(field).strip()}
+    sortable_fields.update(entry["metrics"])
+    sortable_fields.update(
+        str(record["column"]) for record in entry["metrics"].values()
+        if isinstance(record, dict) and record.get("column")
+    )
+    if entry["metrics"]:
+        sortable_fields.add("value")
+    summary["sortable_fields"] = sorted(sortable_fields)
     return summary
 
 
@@ -669,6 +684,15 @@ def _query_contract(entry: dict[str, Any]) -> dict[str, Any]:
 
 def _pack_base(payload: dict[str, Any], catalog: str) -> dict[str, Any]:
     result = compact_pack_detail(payload, catalog=catalog)
+    sources = [source for source in payload.get("sources") or [] if isinstance(source, dict)]
+    if sources and all(
+        (source.get("temporal_coverage") or {}).get("granularity") == "yearly"
+        or source.get("time_granularity") == "yearly"
+        for source in sources
+    ):
+        temporal = result.get("temporal_coverage")
+        if isinstance(temporal, dict):
+            result["temporal_coverage"] = _temporal_bounds({**temporal, "granularity": "yearly"})
     # The public get_pack schema takes pack_id plus one optional narrowing
     # selector. These older handoffs used removed catalog/detail arguments.
     result.pop("full_call", None)
@@ -739,7 +763,8 @@ def mcp_pack_source_detail(payload: Any, *, source_id: str, source_metadata: Sou
         _compact_metric_line(metric_id, record, source_id, [s for s in locations[metric_id] if s != source_id])
         for metric_id, record in entry["metrics"].items()
     ]
-    result["metric_count"] = len(result["metrics"])
+    result["selected_metric_count"] = len(result["metrics"])
+    result["metric_count"] = len(_metric_locations(index))
     exclusive = [metric["metric_id"] for metric in result["metrics"]
                  if len(locations[metric["metric_id"]]) == 1]
     exclusive_metric = next((metric for metric in exclusive if metric.endswith("_record_count")), None)

@@ -351,7 +351,9 @@ def test_live_source_country_ids_replace_stale_generated_pack_location() -> None
     stale = {
         "pack_id": "demo",
         "coverage_description": "Current source coverage",
-        "location": {"coverage_contract": {"countries": [], "worldwide": True},
+        "location": {"scopes": ["PRI"],
+                     "coverage_contract": {"countries": [], "worldwide": True,
+                                           "excluded_countries": ["CAN", "GRC"]},
                      "coverage_description": "0/200 common"},
         "sources": [{"source_id": "demo_source", "filterable_fields": [], "sortable_fields": []}],
     }
@@ -364,6 +366,8 @@ def test_live_source_country_ids_replace_stale_generated_pack_location() -> None
         result = data_loading._hydrate_api_pack_detail_from_source_metadata(stale)
     assert result["location"]["coverage_contract"]["countries"] == ["CAN", "USA"]
     assert result["location"]["coverage_contract"]["worldwide"] is False
+    assert result["location"]["coverage_contract"]["excluded_countries"] == ["GRC"]
+    assert result["location"]["scopes"] == ["CAN", "USA"]
     assert result["location"]["coverage_description"] == "Current source coverage"
     assert result["sources"][0]["filterable_fields"] == ["loc_id", "year"]
     assert result["sources"][0]["sortable_fields"] == ["loc_id", "year", "population"]
