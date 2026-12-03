@@ -1728,6 +1728,7 @@ def execute_dataset_query(
     compare_filters: list[tuple[str, str, Any]] | None = None,
     sort_items: list[tuple[str, str]] | None = None,
     limit: int | None = None,
+    offset: int = 0,
     aggregate_dimension_columns: list[str] | None = None,
     aggregate_label_columns: list[str] | None = None,
     require_any_non_null_columns: list[str] | None = None,
@@ -1886,6 +1887,9 @@ def execute_dataset_query(
         if limit is not None and limit > 0:
             sql += " LIMIT ?"
             aggregate_params.append(limit)
+        if offset:
+            sql += " OFFSET ?"
+            aggregate_params.append(offset)
         df = run_df(sql, aggregate_params)
         if df.empty:
             return []
@@ -1912,6 +1916,9 @@ def execute_dataset_query(
     if limit is not None and limit > 0:
         sql += " LIMIT ?"
         params.append(limit)
+    if offset:
+        sql += " OFFSET ?"
+        params.append(offset)
 
     df = run_df(sql, params)
     if df.empty:

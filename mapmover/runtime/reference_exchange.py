@@ -1759,7 +1759,9 @@ def geography_detail(*, family_id: str | None = None, scope_id: str | None = Non
             row = {"family_id": fid, "scope_id": unit, "label": entry["label"],
                    "coverage_status": family_coverage.get("coverage_status"),
                    "available_levels": family_coverage.get("hierarchy_levels") or family_coverage.get("native_tier_names"),
-                   "known_vintage_years": sorted(vintage_years), "effective_year_ranges": None,
+                   "known_vintage_years": sorted(vintage_years),
+                   "known_vintage_years_basis": "source_bank_vintage_hint_not_admitted_edition",
+                   "effective_year_ranges": None,
                    "selected_geometry_bank_count": len(banks), "has_shapes": bool(banks),
                    "selected_shape_count": (sum(int(bank["row_count"]) for bank in banks)
                                             if banks and all(type(bank.get("row_count")) is int and bank["row_count"] >= 0 for bank in banks)
@@ -1770,6 +1772,15 @@ def geography_detail(*, family_id: str | None = None, scope_id: str | None = Non
             if domain_profile:
                 row["source_editions"] = family_coverage.get("source_editions") or []
                 row["release_version"] = domain_profile.get("release_version")
+                node_counts = [item.get("node_count") for item in row["source_editions"]
+                               if type(item.get("node_count")) is int]
+                if node_counts:
+                    row["reference_node_count"] = sum(node_counts)
+                    row["has_reference_nodes"] = bool(row["reference_node_count"])
+                    row["geometry_availability_note"] = (
+                        "Reference identities can exist without a selected polygon geometry bank."
+                        if not banks else "Selected geometry banks and reference identities are counted separately."
+                    )
                 if fid == (domain_profile.get("spine_coverage") or {}).get("spine_family_id") and family_coverage.get("hierarchy_levels"):
                     row["available_levels"] = family_coverage["hierarchy_levels"]
             editions = [item for item in admitted_rows
@@ -1801,10 +1812,10 @@ def geography_detail(*, family_id: str | None = None, scope_id: str | None = Non
                     "double_check": selected is not None and selected != selection_year,
                     "editions": [item for item in editions if item["edition_year"] == selected],
                 }
-            if domain_profile and not years and row.get("source_editions"):
+            if not years and (banks or domain_profile and row.get("source_editions")):
                 row["edition_index_status"] = (
                     "source_editions_only"
-                    if any(item.get("source_edition") for item in row["source_editions"])
+                    if any(item.get("source_edition") for item in row.get("source_editions") or [])
                     else "source_edition_unrecorded"
                 )
                 row["year_selection"] = {"status": "no_dated_edition",

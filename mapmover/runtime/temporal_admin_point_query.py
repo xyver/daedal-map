@@ -70,6 +70,14 @@ def _open_index(relative: str, expected_sha: str, source_sha: str, country: str)
     return frame
 
 
+def _presented_name(shape: dict[str, Any], country: str) -> dict[str, str | None]:
+    """Keep an official bilingual source name while offering a stable English label."""
+    source_name = shape.get("name")
+    if country == "CAN" and shape.get("admin_level") == 1 and isinstance(source_name, str) and " / " in source_name:
+        return {"name": source_name.split(" / ", 1)[0], "source_name": source_name}
+    return {"name": source_name}
+
+
 def resolve_points(country: str, points: list[dict[str, Any]], *, as_of: str) -> list[dict[str, Any]]:
     country = str(country or "").strip().upper()
     if not as_of:
@@ -113,7 +121,7 @@ def resolve_points(country: str, points: list[dict[str, Any]], *, as_of: str) ->
             if matches:
                 chosen = sorted(matches, key=lambda row: row["loc_id"])[0]
                 stack.append({"loc_id": chosen["loc_id"], "admin_level": level,
-                              "name": chosen["name"], "parent_id": chosen["parent_loc_id"],
+                              **_presented_name(chosen, country), "parent_id": chosen["parent_loc_id"],
                               "source_year": chosen["source_year"],
                               "source_edition": chosen["source_edition"],
                               "geometry_hash": chosen["geometry_hash"]})
@@ -126,7 +134,7 @@ def resolve_points(country: str, points: list[dict[str, Any]], *, as_of: str) ->
                         "matched": matched, "stack": stack,
                         "deep_scope_loc_id": next((row["loc_id"] for row in stack if row["admin_level"] == 1), None),
                         "resolution_mode": "selected_source_edition_exact",
-                        "as_of": as_of, "query_layout": True,
+                        "as_of": as_of, "query_layout": "country_admin_spine_temporal_shallow",
                         **({"geometry_review": {"issues": review}} if review else {})})
     return results
 
@@ -165,7 +173,7 @@ def resolve_bbox(country: str, corners: list[dict[str, Any]], *, as_of: str, own
             percentages = overlap_percentages(from_wkb(shape["geometry"]), viewport)
             if percentages is None:
                 continue
-            matches.append({"loc_id": shape["loc_id"], "name": shape["name"],
+            matches.append({"loc_id": shape["loc_id"], **_presented_name(shape, country),
                             "admin_level": level, "parent_loc_id": shape["parent_loc_id"],
                             "source_year": shape["source_year"], "source_edition": shape["source_edition"],
                             "geometry_hash": shape["geometry_hash"], **percentages})

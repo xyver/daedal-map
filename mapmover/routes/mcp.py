@@ -1021,6 +1021,8 @@ def _free_facade_gate(request: Request, tool_name: str, arguments: dict[str, Any
     if tool_name == "get_data":
         row_limit = free_facade_data_row_limit()
         pack_id = str(arguments.get("pack_id") or "").strip().lower()
+        if pack_id and _api_catalog_pack(pack_id) is None:
+            return "pack_not_found", f"Pack '{pack_id}' is not published; inspect get_catalog for available pack IDs."
         if pack_id not in _free_pack_ids() or pack_requires_commercial_access(pack_id):
             return "free_pack_required", "get_data on /mcp/free requires a published free data pack; inspect get_catalog"
         access = _pack_material_effective_access(request, pack_id)
@@ -1748,18 +1750,20 @@ def _live_tool_rate_limit_response(request: Request, tool_name: str, request_id:
     if allowed:
         request.state.mcp_tool_rate_limit_checked = tool_name
         return None
-    data: dict[str, Any] = {"tool": tool_name, "retry_after": retry_after, "tier": tier}
+    data: dict[str, Any] = {"code": "tool_rate_limit", "tool": tool_name,
+                            "retryable": True, "retry_after": retry_after,
+                            "tier": tier, "limit": limit, "window_seconds": window_seconds}
     if tier == "free":
+        account_limit, _ = _tool_rate_limit_for_tier(tool_name, "account")
         data["upgrade"] = (
-            "Free-tier rate limit reached. A paid DaedalMap plan raises utility-tool "
-            "limits; see https://daedalmap.com/pricing."
+            f"An account raises this tool's limit to {account_limit} calls per {window_seconds} seconds; "
+            "see https://daedalmap.com/pricing."
         )
     response = _jsonrpc_error(
         request_id,
         -32000,
-        "Tool rate limit exceeded",
+        f"{tool_name} reached its {tier} limit of {limit} calls per {window_seconds} seconds; retry in {retry_after} seconds.",
         data=data,
-        status_code=429,
     )
     response.headers["Retry-After"] = str(retry_after)
     return response
@@ -2315,7 +2319,7 @@ def _tool_result(payload: Any, *, is_error: bool = False, structured_only: bool 
         execution_error_code = error.get("code") if isinstance(error, dict) else None
         retryable_execution_error = execution_error_code in {
             "mcp_execution_capacity", "mcp_execution_timeout",
-        }
+        } or bool(isinstance(error, dict) and error.get("retryable"))
         if "guidance" not in payload:
             payload = {
                 **payload,
@@ -2323,9 +2327,14 @@ def _tool_result(payload: Any, *, is_error: bool = False, structured_only: bool 
                     {
                         "action": "wait_then_retry",
                         "message": (
-                            f"The server {('timed out' if execution_error_code == 'mcp_execution_timeout' else 'is busy')}. "
-                            f"Wait {payload.get('retry_after', 2)} seconds, "
-                            "then retry the same call."
+                            ("The server timed out. " if execution_error_code == "mcp_execution_timeout"
+                             else "A selected server index is temporarily unavailable. "
+                             if execution_error_code == "reference_route_unavailable"
+                             else "The server is busy. ")
+                            + f"Wait {(error.get('retry_after') if isinstance(error, dict) else None) or payload.get('retry_after', 2)} seconds, "
+                            + "then retry the same call."
+                            + (" If it repeats, report the selected index as unavailable."
+                               if execution_error_code == "reference_route_unavailable" else "")
                         ),
                     }
                     if retryable_execution_error else {
@@ -2342,6 +2351,7 @@ def _tool_result(payload: Any, *, is_error: bool = False, structured_only: bool 
                     "required": False,
                     "reason": (
                         "server_timeout" if execution_error_code == "mcp_execution_timeout"
+                        else "server_index_unavailable" if execution_error_code == "reference_route_unavailable" and retryable_execution_error
                         else "server_busy" if retryable_execution_error
                         else "client_call_correction"
                     ),
@@ -2354,9 +2364,13 @@ def _tool_result(payload: Any, *, is_error: bool = False, structured_only: bool 
     # Sanitize before serializing so structuredContent is valid strict JSON.
     payload = _json_safe(payload)
     if structured_only:
-        # MCP requires the content array, but it may be empty. Discovery tools
-        # have one result channel: structuredContent.
-        content: list[dict[str, str]] = []
+        # Discovery success is structured only. Errors also need readable text:
+        # clients that do not render structuredContent otherwise say "Unknown error".
+        error = payload.get("error") if isinstance(payload, dict) else None
+        content: list[dict[str, str]] = (
+            [{"type": "text", "text": str(error.get("message") or error.get("code") or "Request failed")}]
+            if is_error and isinstance(error, dict) else []
+        )
     elif isinstance(payload, (dict, list)):
         payload_bytes = _json_size_bytes(payload) or 0
         if payload_bytes > _mcp_text_inline_limit_bytes():
@@ -3038,6 +3052,9 @@ def _get_data_input_error(arguments: dict[str, Any]) -> str | None:
     limit = arguments.get("limit")
     if limit is not None and (type(limit) is not int or not 1 <= limit <= 500):
         return "limit must be an integer from 1 to 500"
+    offset = arguments.get("offset")
+    if offset is not None and (type(offset) is not int or not 0 <= offset <= 10000):
+        return "offset must be an integer from 0 to 10000; pass next_offset from the previous page"
     output = arguments.get("output")
     if output is not None and (not isinstance(output, dict)
                                or output.get("format", "rows") != "rows"
@@ -4362,9 +4379,12 @@ async def _execute_get_loc_id_info_tool(request: Request, arguments: dict[str, A
                                    or any(not isinstance(value, str) or not value.strip() for value in arguments["loc_ids"])):
         return _jsonrpc_error(rpc_request_id, -32602, "loc_ids must contain 1 to 10 nonempty strings")
     offset = arguments.get("connection_offset", 0)
+    if isinstance(offset, str) and offset.isascii() and offset.isdecimal():
+        offset = int(offset)
     if isinstance(offset, bool) or not isinstance(offset, int) or not 0 <= offset <= 10000:
         return _jsonrpc_error(rpc_request_id, -32602, "connection_offset must be an integer from 0 to 10000")
     payload = _ensure_request_id(arguments, "get_loc_id_info")
+    payload["connection_offset"] = offset
     request_id = str(payload.get("request_id") or "")
     batch_id = str(payload.get("batch_id") or "").strip() or None
     if "loc_ids" in payload:
@@ -7130,7 +7150,8 @@ async def _mcp_endpoint_impl(request: Request, pack_id: str | None = None):
             if pack_id.lower() in {item["family_id"] for item in geography_directory().get("families", [])}:
                 return _jsonrpc_error(request_id, -32602, "Geometry families use get_geography(family_id=...) instead of get_pack")
             return _finish_data_helper(request, tool_name=tool_name, started_at=helper_started_at,
-                                       payload={"error": "Pack not found", "pack_id": pack_id},
+                                       payload={"error": {"code": "pack_not_found", "message": f"Pack '{pack_id}' is not published."},
+                                                "pack_id": pack_id},
                                        rpc_request_id=request_id, is_error=True, error_code="pack_not_found")
         from mapmover.data_loading import load_source_metadata
         pack_source_ids = [

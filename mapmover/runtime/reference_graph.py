@@ -377,8 +377,8 @@ def _country_discovery_paths(country: str) -> tuple[Path, Path]:
     # Release-scoped graphs may pin their own discovery derivative. Older
     # published graphs retain the country-level index path.
     root = reference_graph_roots().get(country)
-    release_root = DATA_ROOT / "geometry" / "countries" / country / "releases"
-    if root is not None and root.is_relative_to(release_root):
+    release_root = (DATA_ROOT / "geometry" / "countries" / country / "releases").resolve()
+    if root is not None and root.resolve().is_relative_to(release_root):
         scoped = root / COUNTRY_DISCOVERY_DIRECTORY
         return scoped / "identifier_index.parquet", scoped / "manifest.json"
     base = DATA_ROOT / "geometry" / "countries" / country / COUNTRY_DISCOVERY_DIRECTORY

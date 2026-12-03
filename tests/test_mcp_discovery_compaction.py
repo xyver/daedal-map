@@ -26,6 +26,16 @@ from mapmover.runtime.reference_exchange import (
 
 
 class MCPDiscoveryCompactionTests(unittest.TestCase):
+    def test_quick_start_moves_direct_field_filters_to_equals(self) -> None:
+        payload = {"pack_id": "demo", "quick_start": {"first_query_template": {
+            "pack_id": "demo", "metrics": ["metric"],
+            "filters": {"time": {"value": 2024}, "naics": "11", "disadvantaged": True}}}}
+        result = compact_pack_detail(payload)
+        expected = {"time": {"value": 2024},
+                    "equals": {"naics": "11", "disadvantaged": True}}
+        self.assertEqual(result["next_step"]["arguments"]["filters"], expected)
+        self.assertEqual(result["quick_start"]["first_query_template"]["filters"], expected)
+
     def test_catalog_place_time_intersection_separates_unknown_coverage(self) -> None:
         payload = {
             "view": "lite",

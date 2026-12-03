@@ -110,6 +110,7 @@ def _query_props() -> dict:
         "filters": {"type": "object", "description": "Structured filters including time ranges, region_ids, and compare clauses."},
         "sort": {"anyOf": [{"type": "array"}, {"type": "object"}], "description": "Optional sort instructions for row-returning queries."},
         "limit": {"type": "integer", "minimum": 1, "maximum": 500, "description": "Maximum number of rows to return."},
+        "offset": {"type": "integer", "minimum": 0, "maximum": 10000, "default": 0, "description": "Pass next_offset from a truncated get_data result to continue the same sorted query."},
         "output": {"type": "object", "description": "Optional output controls such as response format hints."},
     }
 
@@ -447,7 +448,7 @@ def build_tool_definitions(*, include_paused: bool = False) -> list[dict]:
                     "loc_ids": {"type": "array", "minItems": 1, "maxItems": 10, "items": {"type": "string"}, "description": "Up to 10 known loc_ids within the same country or reference scope, including a stack from one scoped resolve_point call. Group international identifiers by country or reference scope and submit separate calls; mixed-scope batches can be slow or time out."},
                     "batch_id": {"type": "string", "description": "Optional caller-supplied batch id for tracing."},
                     "request_id": {"type": "string", "description": "Optional caller-supplied request id for tracing."},
-                    "connection_offset": {"type": "integer", "minimum": 0, "maximum": 10000, "default": 0, "description": "Start of the next 50-connection page. Pass next_connection_offset from the previous response; omit for the first page."},
+                    "connection_offset": {"anyOf": [{"type": "integer", "minimum": 0, "maximum": 10000}, {"type": "string", "pattern": "^(0|[1-9][0-9]{0,4}|10000)$"}], "default": 0, "description": "Start of the next 50-connection page. Pass next_connection_offset from the previous response as an integer or decimal string; omit for the first page."},
                 },
                 "oneOf": [
                     {"required": ["loc_id"]},
@@ -944,6 +945,7 @@ def build_tool_definitions(*, include_paused: bool = False) -> list[dict]:
                     "filters": _data_filters_schema(),
                     "sort": _data_sort_schema(),
                     "limit": {"type": "integer", "minimum": 1, "maximum": 500, "description": "Maximum number of rows to return for the requested source or pack."},
+                    "offset": {"type": "integer", "minimum": 0, "maximum": 10000, "default": 0, "description": "Pass next_offset from a truncated response to fetch the next page with the same filters and sort."},
                     "output": {
                         "type": "object",
                         "properties": {

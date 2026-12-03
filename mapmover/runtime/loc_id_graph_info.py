@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from typing import Any
+import re
 
 from mcp_surface_shared import public_geometry_family_id
 
@@ -53,7 +54,58 @@ def _connection(edge: dict[str, Any], canonical: str) -> dict[str, Any]:
             "intersection_area", "source_area_share", "target_area_share", "is_primary",
             "primary_policy", "area_crs", "source_centroid_target_loc_id",
         ) if edge.get(key) is not None}
+        other = str(result.get("loc_id") or "").upper().split("-")
+        subject = canonical.split("-")
+        if (len(other) > 2 and len(subject) > 2 and other[0] == subject[0]
+                and re.fullmatch(r"[A-Z]{2}", other[1]) and re.fullmatch(r"[A-Z]{2}", subject[1])
+                and other[1] != subject[1]):
+            result["identifier_scope_note"] = (
+                "The province segment is part of the feature identifier, not a boundary test; "
+                "the measured overlap can cross provincial boundaries."
+            )
+    for field in ("source_years", "relationship_vintages", "validity_windows"):
+        if field in edge:
+            result[field] = edge[field]
     return result
+
+
+def _collapse_temporal_parent_edges(edges: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Show one logical parent link while preserving its source-edition evidence."""
+    collapsed: list[dict[str, Any]] = []
+    positions: dict[tuple[str, str, str], int] = {}
+    for edge in edges:
+        if edge.get("relationship_type") != "strict_parent":
+            collapsed.append(edge)
+            continue
+        key = (str(edge.get("source_loc_id") or ""), str(edge.get("target_loc_id") or ""),
+               str(edge.get("relationship_subtype") or ""))
+        if key not in positions:
+            positions[key] = len(collapsed)
+            collapsed.append(dict(edge))
+            chosen = collapsed[-1]
+            chosen["source_years"] = []
+            chosen["relationship_vintages"] = []
+            chosen["validity_windows"] = []
+        chosen = collapsed[positions[key]]
+        vintage = edge.get("relationship_vintage")
+        if vintage is not None and vintage not in chosen["relationship_vintages"]:
+            chosen["relationship_vintages"].append(vintage)
+        match = re.search(r"(?:19|20)\d{2}", str(vintage or edge.get("valid_from") or ""))
+        if match:
+            year = int(match.group())
+            if year not in chosen["source_years"]:
+                chosen["source_years"].append(year)
+        window = {"valid_from": edge.get("valid_from"), "valid_to": edge.get("valid_to")}
+        if (window["valid_from"] is not None or window["valid_to"] is not None) and window not in chosen["validity_windows"]:
+            chosen["validity_windows"].append(window)
+    for edge in collapsed:
+        if edge.get("relationship_type") == "strict_parent":
+            edge["source_years"].sort()
+            if len(edge["relationship_vintages"]) > 1:
+                edge["relationship_vintage"] = None
+                edge["valid_from"] = None
+                edge["valid_to"] = None
+    return collapsed
 
 
 def _marine_info_items(loc_ids: list[str], connection_offset: int = 0) -> dict[str, dict[str, Any]]:
@@ -197,7 +249,15 @@ def graph_info_items(loc_ids: list[str], *, connection_offset: int = 0) -> list[
             }
             continue
         try:
-            edges = relationships_for_loc_id(canonical, limit=connection_offset + CONNECTION_LIMIT + 1, stable_order=True)
+            raw_limit = connection_offset + CONNECTION_LIMIT + 1
+            while True:
+                raw_edges = relationships_for_loc_id(canonical, limit=raw_limit, stable_order=True)
+                edges = _collapse_temporal_parent_edges(raw_edges)
+                if len(edges) >= connection_offset + CONNECTION_LIMIT + 1 or len(raw_edges) < raw_limit or raw_limit >= 50000:
+                    break
+                raw_limit = min(max(raw_limit * 2, raw_limit + CONNECTION_LIMIT), 50000)
+                if len(raw_edges) >= raw_limit:
+                    break
         except Exception as exc:
             detail = str(exc)
             message = (
@@ -248,4 +308,8 @@ def graph_info_items(loc_ids: list[str], *, connection_offset: int = 0) -> list[
 
 
 def _route_error(loc_id: str, message: str) -> dict[str, Any]:
-    return {"loc_id": loc_id, "error": {"code": "reference_route_unavailable", "message": message}}
+    alias_index_issue = "alias index" in message.lower() and any(
+        word in message.lower() for word in ("unavailable", "absent", "stale")
+    )
+    return {"loc_id": loc_id, "error": {"code": "reference_route_unavailable", "message": message,
+            "retryable": alias_index_issue, **({"retry_after": 2} if alias_index_issue else {})}}

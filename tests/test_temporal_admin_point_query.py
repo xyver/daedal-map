@@ -5,7 +5,7 @@ from unittest import mock
 import pandas as pd
 from shapely.geometry import Polygon
 
-from mapmover.runtime.temporal_admin_point_query import resolve_points
+from mapmover.runtime.temporal_admin_point_query import _presented_name, resolve_points
 
 
 def test_temporal_point_uses_selected_year_and_exact_polygon():
@@ -48,3 +48,10 @@ def test_temporal_point_uses_selected_year_and_exact_polygon():
     assert new["matched"]["loc_id"] == "CAN-3-2024"
     assert len(new["stack"]) == 4
     assert new["resolution_mode"] == "selected_source_edition_exact"
+    assert new["query_layout"] == "country_admin_spine_temporal_shallow"
+
+
+def test_historical_canadian_province_name_keeps_source_label():
+    row = _presented_name({"admin_level": 1, "name": "Nova Scotia / Nouvelle-?cosse"}, "CAN")
+    assert row == {"name": "Nova Scotia", "source_name": "Nova Scotia / Nouvelle-?cosse"}
+    assert _presented_name({"admin_level": 1, "name": "Nova Scotia"}, "CAN") == {"name": "Nova Scotia"}

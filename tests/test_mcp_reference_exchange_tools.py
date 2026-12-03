@@ -209,7 +209,32 @@ class McpReferenceExchangeToolsTests(unittest.TestCase):
         app.include_router(mcp_router)
         self.client = TestClient(app)
 
-    def test_geography_facade_lists_reference_exchange_tools_first_class(self) -> None:
+    def test_unknown_free_data_pack_is_not_a_payment_error(self) -> None:
+        envelope = _mcp_call(self.client, "tools/call", {"name": "get_data",
+            "arguments": {"pack_id": "nonexistent_pack_123", "metrics": ["value"], "filters": {}}},
+            path="/mcp/free")
+        payload = envelope["result"]["structuredContent"]
+        self.assertEqual(payload["error"]["code"], "pack_not_found")
+        self.assertIn("nonexistent_pack_123", payload["error"]["message"])
+
+        envelope = _mcp_call(self.client, "tools/call", {"name": "get_pack",
+                             "arguments": {"pack_id": "nonexistent_pack_123"}})
+        result = envelope["result"]
+        self.assertTrue(result["isError"])
+        self.assertEqual(result["structuredContent"]["error"]["code"], "pack_not_found")
+        self.assertIn("nonexistent_pack_123", result["content"][0]["text"])
+
+    def test_rate_limit_is_visible_mcp_error(self) -> None:
+        with (mock.patch("mapmover.routes.mcp.is_local_loopback_request", return_value=False),
+              mock.patch("mapmover.routes.mcp._trusted_artifact_access", return_value=(None, None)),
+              mock.patch("mapmover.routes.mcp.rate_limiter.check", return_value=(False, 27))):
+            response = self.client.post("/mcp/geography", json={"jsonrpc": "2.0", "id": "rate-test",
+                "method": "tools/call", "params": {"name": "get_catalog", "arguments": {"catalog": "geometry"}}})
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.json()["error"]["data"]["code"], "tool_rate_limit")
+        self.assertEqual(response.json()["error"]["data"]["retry_after"], 27)
+        self.assertEqual(response.headers["Retry-After"], "27")
+
         envelope = _mcp_call(self.client, "tools/list")
         tool_names = {tool["name"] for tool in envelope["result"]["tools"]}
 
@@ -309,6 +334,44 @@ class McpReferenceExchangeToolsTests(unittest.TestCase):
         self.assertIsNone(second["next_connection_offset"])
         self.assertFalse(second["has_more"])
         self.assertEqual(second["connections"][0]["relationship_kind"], "contains")
+
+    def test_loc_id_info_numeric_string_offset_and_published_schema(self) -> None:
+        definition = next(item for item in build_tool_definitions() if item["name"] == "get_loc_id_info")
+        choices = definition["inputSchema"]["properties"]["connection_offset"]["anyOf"]
+        self.assertEqual({choice["type"] for choice in choices}, {"integer", "string"})
+        edges = [{"source_loc_id": f"CAN-CHILD-{index}", "target_loc_id": "CAN",
+                  "source_family": "admin_1", "relationship_type": "strict_parent"} for index in range(51)]
+        with (mock.patch("mapmover.runtime.loc_id_graph_info.indexed_public_alias_candidates", return_value={}),
+              mock.patch("mapmover.runtime.loc_id_graph_info.identities", return_value=[{"loc_id": "CAN", "name": "Canada"}]),
+              mock.patch("mapmover.runtime.loc_id_graph_info.relationships_for_loc_id", return_value=edges)):
+            payload = _tool_call(self.client, "get_loc_id_info", {"loc_id": "CAN", "connection_offset": "50"})
+        self.assertEqual(payload["connection_offset"], 50)
+        self.assertEqual(payload["connection_count"], 1)
+        for invalid in ("50.0", "-1", "10001", True):
+            with self.subTest(invalid=invalid):
+                envelope = _mcp_call(self.client, "tools/call", {"name": "get_loc_id_info",
+                            "arguments": {"loc_id": "CAN", "connection_offset": invalid}})
+                self.assertEqual(envelope["error"]["code"], -32602)
+
+    def test_loc_id_info_collapses_temporal_parent_before_paging(self) -> None:
+        edges = [{"source_loc_id": "CAN-NS-1209", "target_loc_id": "CAN-NS",
+                  "source_family": "admin_2", "target_family": "admin_1",
+                  "relationship_type": "strict_parent", "relationship_subtype": "admin_spine_parent",
+                  "relationship_vintage": f"statcan_{year}",
+                  "valid_from": f"{year}-01-01", "valid_to": f"{year+1}-01-01"}
+                 for year in range(2006, 2025)]
+        edges += [{"source_loc_id": "CAN-NB-TIMEZONE-ADT", "target_loc_id": "CAN-NS-1209",
+                   "source_family": "time_zone", "target_family": "admin_2",
+                   "intersection_area": 1.0}]
+        with (mock.patch("mapmover.runtime.loc_id_graph_info.indexed_public_alias_candidates", return_value={}),
+              mock.patch("mapmover.runtime.loc_id_graph_info.identities", return_value=[{"loc_id": "CAN-NS-1209", "name": "Halifax"}]),
+              mock.patch("mapmover.runtime.loc_id_graph_info.relationships_for_loc_id", return_value=edges)):
+            payload = _tool_call(self.client, "get_loc_id_info", {"loc_id": "CAN-NS-1209"})
+        self.assertEqual(payload["connection_count"], 2)
+        self.assertEqual(payload["connections"][0]["source_years"], list(range(2006, 2025)))
+        self.assertEqual(len(payload["connections"][0]["validity_windows"]), 19)
+        self.assertEqual(payload["connections"][1]["relationship_kind"], "overlaps")
+        self.assertIn("identifier_scope_note", payload["connections"][1])
 
     def test_loc_id_info_alias_and_missing_identity(self) -> None:
         alias = "CAN-PUBLIC-PLACE"
@@ -1673,6 +1736,8 @@ class McpReferenceExchangeToolsTests(unittest.TestCase):
         self.assertTrue(row["has_shapes"])
         self.assertIsNone(row["selected_shape_count"])
         self.assertEqual(row["selected_shape_count_status"], "not_declared")
+        self.assertEqual(row["year_selection"]["status"], "no_dated_edition")
+        self.assertEqual(row["known_vintage_years_basis"], "source_bank_vintage_hint_not_admitted_edition")
 
     def test_country_family_full_detail_stays_metadata_sized(self) -> None:
         payload = _tool_call(
@@ -1762,7 +1827,7 @@ class McpReferenceExchangeToolsTests(unittest.TestCase):
             })
         payload = envelope["result"]["structuredContent"]
         self.assertEqual(payload["error"]["code"], "scope_not_found")
-        self.assertEqual(envelope["result"]["content"], [])
+        self.assertIn("ZZZ", envelope["result"]["content"][0]["text"])
         shape_read.assert_not_called()
 
     def test_geometry_catalog_lists_families_scopes_and_download_url(self) -> None:

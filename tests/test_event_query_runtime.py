@@ -170,7 +170,22 @@ class EventQueryRuntimeTests(unittest.TestCase):
             )
         self.assertEqual(rows, [])
 
-    def test_dataset_query_unknown_filter_is_explicit_error(self):
+    def test_dataset_query_offset_reads_next_stable_page(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            parquet_path = Path(tmp) / "rows.parquet"
+            pd.DataFrame([{"loc_id": "USA-A", "year": 2020},
+                          {"loc_id": "USA-B", "year": 2021},
+                          {"loc_id": "USA-C", "year": 2022}]).to_parquet(parquet_path, index=False)
+            spec = ApiSourceSpec(source_id="test", pack_id="test", parquet_name="rows.parquet",
+                                 query_mode="single_source", location_field="loc_id",
+                                 time_field="year", time_granularity="yearly", metrics={},
+                                 filterable_fields={"loc_id", "year"}, sortable_fields={"loc_id", "year"})
+            object.__setattr__(spec, "local_parquet_path", str(parquet_path))
+            rows = execute_dataset_query(spec, select_columns=["loc_id", "year"],
+                                         sort_items=[("loc_id", "asc"), ("year", "asc")],
+                                         limit=2, offset=1)
+        self.assertEqual([row["loc_id"] for row in rows], ["USA-B", "USA-C"])
+
         with tempfile.TemporaryDirectory() as tmp:
             parquet_path = Path(tmp) / "rows.parquet"
             pd.DataFrame([{"loc_id": "USA"}]).to_parquet(parquet_path, index=False)

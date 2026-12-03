@@ -207,6 +207,39 @@ def _run(payload, query_side_effect):
 
 
 class EventRowShapeTests(unittest.TestCase):
+    def test_data_pages_are_truthful_and_units_follow_each_row(self):
+        all_rows = [{"loc_id": "IHO1953-260002028", "event_id": f"event-{i}",
+                     "year": 1883 + i, "VEI": float(i)} for i in range(3)]
+        def side_effect(kwargs):
+            if kwargs.get("count_only"):
+                return [{"row_count": 3}]
+            start = kwargs.get("offset", 0)
+            return all_rows[start:start + kwargs["limit"]]
+        with patch.dict(METADATA["metrics"]["VEI"], {"unit": "index"}):
+            first, calls = _run({"source_id": "volcanoes_events", "metrics": ["VEI"],
+                                 "filters": {"time": {"start": 1883, "end": 1885}}, "limit": 2}, side_effect)
+            second, _ = _run({"source_id": "volcanoes_events", "metrics": ["VEI"],
+                              "filters": {"time": {"start": 1883, "end": 1885}},
+                              "limit": 2, "offset": 2}, side_effect)
+        one, two = json.loads(first.body), json.loads(second.body)
+        self.assertEqual([row["event_id"] for row in one["rows"]], ["event-0", "event-1"])
+        self.assertTrue(one["truncated"])
+        self.assertEqual(one["next_offset"], 2)
+        self.assertEqual(one["rows"][0]["metric_units"], {"VEI": "index"})
+        self.assertEqual(two["rows"][0]["event_id"], "event-2")
+        self.assertFalse(two["truncated"])
+        self.assertIsNone(two["next_offset"])
+        self.assertTrue(any(call.get("limit") == 3 for call in calls))
+
+    def test_empty_data_explains_no_match_without_implying_zero(self):
+        response, _ = _run({"source_id": "volcanoes_events", "metrics": ["VEI"],
+                            "filters": {"time": {"start": 1883, "end": 1885}},
+                            "limit": 2}, lambda _kwargs: [])
+        payload = json.loads(response.body)
+        self.assertEqual(payload["row_count"], 0)
+        self.assertEqual(payload["warnings"][0]["code"], "no_rows_matched")
+        self.assertIn("does not mean", payload["warnings"][0]["message"])
+
     def test_narrow_long_query_is_admitted_by_row_count_with_labels_and_time_sort(self):
         def side_effect(kwargs):
             if kwargs.get("count_only"):

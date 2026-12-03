@@ -1002,6 +1002,12 @@ async def execute_query_dataset_payload(req: Request, payload: dict[str, Any]) -
             pack_id=spec.pack_id,
             source_id=source_id,
         )
+    requested_offset = payload.get("offset", 0)
+    if type(requested_offset) is not int or not 0 <= requested_offset <= 10000:
+        return error_response(request_id, "invalid_offset", "offset must be an integer from 0 to 10000.",
+                              400, retry_hint="Use next_offset from the previous response.",
+                              pack_id=spec.pack_id, source_id=source_id)
+    offset = requested_offset
     if selected_dimensions:
         max_groups = min(dimension.max_groups for dimension in selected_dimensions)
         if limit > max_groups:
@@ -1050,6 +1056,9 @@ async def execute_query_dataset_payload(req: Request, payload: dict[str, Any]) -
     )
     sort_defaulted = not sort
     sort_entries = sort or [{"field": default_sort_field, "direction": "asc"}]
+    if (sort_defaulted and default_sort_field == spec.location_field and spec.time_field
+            and spec.time_field != spec.location_field and spec.time_field in available_columns):
+        sort_entries.append({"field": spec.time_field, "direction": "asc"})
     normalized_sort: list[dict[str, str]] = []
     sort_items: list[tuple[str, str]] = []
     for entry in sort_entries:
@@ -1494,7 +1503,8 @@ async def execute_query_dataset_payload(req: Request, payload: dict[str, Any]) -
                 hierarchical_prefix_filters=hierarchical_prefix_filters or None,
                 compare_filters=compare_filters or None,
                 sort_items=sort_items,
-                limit=limit,
+                limit=limit + 1,
+                offset=offset,
                 aggregate_dimension_columns=[dimension.column for dimension in selected_dimensions] if selected_dimensions else None,
                 aggregate_label_columns=label_columns or None,
                 require_any_non_null_columns=metric_columns if not selected_dimensions else None,
@@ -1531,6 +1541,10 @@ async def execute_query_dataset_payload(req: Request, payload: dict[str, Any]) -
             source_id=source_id,
         )
 
+    metric_units = {
+        metric: (selected_source_metadata.get("metrics") or {}).get(metric, {}).get("unit")
+        for metric in metrics
+    }
     response_rows: list[dict[str, Any]] = []
     null_only_rows_omitted = 0
     for row in rows:
@@ -1565,6 +1579,9 @@ async def execute_query_dataset_payload(req: Request, payload: dict[str, Any]) -
         if non_null_metric_count == 0:
             null_only_rows_omitted += 1
             continue
+        stated_units = {metric: unit for metric, unit in metric_units.items() if unit}
+        if stated_units:
+            shaped["metric_units"] = stated_units
         response_rows.append(shaped)
 
     filters_applied: dict[str, Any] = {}
@@ -1577,7 +1594,20 @@ async def execute_query_dataset_payload(req: Request, payload: dict[str, Any]) -
     if raw_compare_filters:
         filters_applied["compare"] = raw_compare_filters
 
+    truncated = len(response_rows) > limit
+    response_rows = response_rows[:limit]
+    next_offset = offset + len(response_rows) if truncated and offset + len(response_rows) <= 10000 else None
     warnings: list[dict[str, Any]] = []
+    if not response_rows:
+        warnings.append({"code": "no_rows_matched",
+                         "message": "No rows matched these metrics and filters; this does not mean the measured value is zero. Inspect get_pack coverage and the requested geography level.",
+                         **({"region_ids": normalized_region_ids} if normalized_region_ids else {})})
+    if truncated:
+        warnings.append({"code": "result_limit_reached",
+                         "message": ("More rows match. Pass next_offset with the same filters and sort to continue."
+                                     if next_offset is not None else
+                                     "More rows match beyond the paging ceiling; narrow the filters to continue."),
+                         "next_offset": next_offset})
     if (normalized_region_ids and not selected_dimensions and len(response_rows) < limit
             and selected_source_metadata.get("geographic_level") in {"country", "admin_0", 0}):
         returned_region_ids = {str(row.get("loc_id")) for row in response_rows}
@@ -1647,12 +1677,11 @@ async def execute_query_dataset_payload(req: Request, payload: dict[str, Any]) -
         "sort_defaulted": sort_defaulted,
         "aggregation": {"dimensions": dimension_ids, "include_labels": label_columns} if selected_dimensions else None,
         "row_count": len(response_rows),
-        "truncated": False,
+        "offset": offset,
+        "truncated": truncated,
+        "next_offset": next_offset,
         "rows": response_rows,
-        "metric_units": {
-            metric: (selected_source_metadata.get("metrics") or {}).get(metric, {}).get("unit")
-            for metric in metrics
-        },
+        "metric_units": metric_units,
         "warnings": warnings,
         "metric_availability": metric_response_contract["metric_availability"],
         "response_obligations": metric_response_contract["response_obligations"],

@@ -21,7 +21,7 @@ from .detail_temporal_mcp import selected
 from .detail_temporal_release import read_shape, read_bbox_shapes, select_edition
 from .geometry_catalog import load_geometry_catalog
 from .published_artifacts import read_artifact_bytes, relative_data_path
-from .temporal_admin_point_query import resolve_bbox as resolve_shallow_bbox, resolve_points as resolve_shallow_points
+from .temporal_admin_point_query import _presented_name, resolve_bbox as resolve_shallow_bbox, resolve_points as resolve_shallow_points
 
 
 def _catalog_deep_index(country: str) -> tuple[str, str] | None:
@@ -130,13 +130,13 @@ def resolve_points(country: str, owner: str, points: list[dict[str, Any]], *,
             if matches:
                 chosen = sorted(matches, key=lambda row: row["loc_id"])[0]
                 stack.append({"loc_id": chosen["loc_id"], "admin_level": level,
-                              "name": chosen["name"], "parent_id": chosen["parent_loc_id"],
+                              **_presented_name(chosen, country), "parent_id": chosen["parent_loc_id"],
                               "source_year": chosen["source_year"], "source_edition": chosen["source_edition"],
                               "geometry_hash": chosen["geometry_hash"]})
         results.append({"country": country, "point": {"lon": lon, "lat": lat},
                         "matched": stack[-1], "stack": stack, "deep_scope_loc_id": owner,
                         "shallow_loc_id": owner, "resolution_mode": "selected_source_edition_exact",
-                        "as_of": as_of, "query_layout": True,
+                        "as_of": as_of, "query_layout": "country_admin_spine_temporal_deep",
                         "selected_source_years": {**{str(row["admin_level"]): row["source_year"] for row in shallow["stack"]},
                                                   **{str(level): edition["source_year"] for level, edition in editions.items()}},
                         **({"geometry_review": {"issues": review}} if review else {})})
@@ -173,7 +173,7 @@ def resolve_bbox(country: str, owner: str, corners: list[dict[str, Any]], *, as_
             percentages = overlap_percentages(from_wkb(shape["geometry"]), viewport)
             if percentages is None:
                 continue
-            matches.append({"loc_id": shape["loc_id"], "name": shape["name"],
+            matches.append({"loc_id": shape["loc_id"], **_presented_name(shape, country),
                             "admin_level": level, "parent_loc_id": shape["parent_loc_id"],
                             "source_year": shape["source_year"], "source_edition": shape["source_edition"],
                             "geometry_hash": shape["geometry_hash"], **percentages})
