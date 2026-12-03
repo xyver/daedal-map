@@ -222,7 +222,7 @@ def resolve_global_scope_points(points: Iterable[dict[str, Any]]) -> list[dict[s
         coordinate = {"lon": float(point["lon"]), "lat": float(point["lat"])}
         if match is None:
             results.append({"point": coordinate, "error": {
-                "code": "no_point_overlap", "message": "No Global administrative polygon covers this point"
+                "code": "no_point_overlap", "message": "No Global administrative polygon covers this point. If the point is in the ocean, try scope_id=MARINE with a marine family."
             }})
             continue
         loc_id = str(match.get("loc_id") or "")

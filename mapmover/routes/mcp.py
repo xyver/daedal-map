@@ -3341,10 +3341,12 @@ async def _execute_resolve_point_tool(request: Request, arguments: dict[str, Any
             request_id, rpc_request_id, code="point_scope_required",
             message="Select exactly one scope_id: GLOBAL, MARINE, or a published ISO3 country. Use get_catalog(catalog='geometry') to discover available scopes.",
         )
-    if scope not in {"GLOBAL", "MARINE"} and not (len(scope) == 3 and scope.isalpha()):
+    published_scopes = _published_country_scopes()
+    if scope not in {"GLOBAL", "MARINE"} and scope not in published_scopes:
         return _point_tool_contract_error(
             request_id, rpc_request_id, code="invalid_point_scope",
-            message="resolve_point accepts one scope_id: GLOBAL, MARINE, or a published ISO3 country.",
+            message=(f"scope_id {scope!r} is not published for point lookup. "
+                     f"Choose GLOBAL, MARINE, or one of: {', '.join(published_scopes)}."),
         )
     marine_profile = next((row for row in load_geometry_catalog().get("domain_profiles") or []
                            if isinstance(row, dict) and row.get("release_unit_id") == "MARINE"), {})

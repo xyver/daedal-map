@@ -510,6 +510,13 @@ def topic_help_payload(
         "input_question": str(question or "").strip() or None,
     }
     if selected == "overview":
+        payload["available_tools"] = list(available_tool_names) if available_tool_names else tools
+        payload["access_overview"] = {
+            "free": "Discovery and admitted free-pack queries are available without an account; paid packs require an account and credits.",
+            "rate_limits": "Hosted limits depend on the tool and access lane; inspect get_tool_help(tool_name=...) for current per-tool limits.",
+            "account_url": "https://www.daedalmap.com",
+            "next_step": "Inspect get_catalog, then get_pack or get_geography for the selected source before querying.",
+        }
         payload["loc_id_boundary"] = {
             "rule": "Data, geometry, relationship, and scope tools consume canonical loc_ids; onboarding and resolution tools bring outside geography into that universe.",
             "entry_paths": [

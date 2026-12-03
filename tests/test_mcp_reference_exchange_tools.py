@@ -334,6 +334,39 @@ class McpReferenceExchangeToolsTests(unittest.TestCase):
         self.assertIsNone(result["authority"])
         self.assertIsNone(result["valid_from"])
 
+    def test_overview_lists_full_facade_and_access_path(self) -> None:
+        from mcp_tool_help_shared import topic_help_payload
+
+        tool_names = [item["name"] for item in build_tool_definitions()]
+        payload = topic_help_payload("overview", available_tool_names=tool_names)
+        self.assertEqual(set(payload["available_tools"]), set(tool_names))
+        self.assertIn("account_url", payload["access_overview"])
+        self.assertIn("rate_limits", payload["access_overview"])
+        definition = next(item for item in build_tool_definitions() if item["name"] == "get_loc_id_info")
+        self.assertIn("connection_offset", definition["inputSchema"]["properties"])
+        self.assertIn("min_overlap_share", definition["inputSchema"]["properties"])
+        self.assertIn("next_connection_offset", definition["description"])
+
+    def test_connection_priority_puts_hierarchy_and_large_overlaps_first(self) -> None:
+        from mapmover.runtime.loc_id_graph_info import _connection_priority
+
+        canonical = "CAN-NS-1209"
+        edges = [
+            {"source_loc_id": "CAN-NS-SLIVER", "target_loc_id": canonical,
+             "relationship_type": "spatial_overlap", "target_area_share": 0.000001},
+            {"source_loc_id": "CAN-NS-METRO", "target_loc_id": canonical,
+             "relationship_type": "spatial_overlap", "target_area_share": 0.55},
+            {"source_loc_id": canonical, "target_loc_id": "CAN-NS",
+             "relationship_type": "strict_parent"},
+            {"source_loc_id": "CAN-NS-1209-034", "target_loc_id": canonical,
+             "relationship_type": "strict_parent"},
+        ]
+        ordered = sorted(edges, key=lambda edge: _connection_priority(edge, canonical))
+        self.assertEqual([edge["source_loc_id"] for edge in ordered[:2]],
+                         [canonical, "CAN-NS-1209-034"])
+        self.assertEqual(ordered[2]["source_loc_id"], "CAN-NS-METRO")
+        self.assertEqual(ordered[3]["source_loc_id"], "CAN-NS-SLIVER")
+
     def test_loc_id_info_caps_country_connections(self) -> None:
         edges = [{"source_loc_id": f"CAN-CHILD-{index}", "target_loc_id": "CAN",
                   "source_family": "admin_1", "relationship_type": "strict_parent"} for index in range(51)]

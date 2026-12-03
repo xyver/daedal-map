@@ -130,6 +130,23 @@ def _filter_overlap_slivers(edges: list[dict[str, Any]], canonical: str, minimum
     return kept
 
 
+def _connection_priority(edge: dict[str, Any], canonical: str) -> tuple[Any, ...]:
+    """Put hierarchy first, then rank measured overlaps by queried-place share."""
+    kind = str(edge.get("relationship_type") or edge.get("relationship") or "")
+    outgoing = str(edge.get("source_loc_id") or "").upper() == canonical
+    other = str(edge.get("target_loc_id") if outgoing else edge.get("source_loc_id") or "")
+    if kind == "strict_parent":
+        return (0, 0.0, other)
+    if kind in {"spatial_overlap", "overlap"} or edge.get("intersection_area") is not None:
+        key = "source_area_share" if outgoing else "target_area_share"
+        try:
+            share = float(edge.get(key))
+        except (TypeError, ValueError):
+            share = -1.0
+        return (1, -share, other)
+    return (2, 0.0, other)
+
+
 def _marine_info_items(loc_ids: list[str], connection_offset: int = 0) -> dict[str, dict[str, Any]]:
     """Read the selected Marine release's small Reference tables by exact ID."""
     from .geometry_predicate_query import read_rows_by_ids
@@ -295,6 +312,9 @@ def graph_info_items(loc_ids: list[str], *, connection_offset: int = 0,
             )
             prepared[canonical] = _route_error(canonical, message)
             continue
+        # A ranked prefix would shift later pages, so sort only complete reads.
+        if len(raw_edges) < raw_limit:
+            edges.sort(key=lambda edge: _connection_priority(edge, canonical))
         connections = [_connection(edge, canonical)
                        for edge in edges[connection_offset:connection_offset + CONNECTION_LIMIT]]
         from .detail_temporal_mcp import coverage as temporal_detail_coverage

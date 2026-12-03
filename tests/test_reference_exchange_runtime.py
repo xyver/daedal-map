@@ -675,6 +675,34 @@ class ReferenceExchangeRuntimeTests(unittest.TestCase):
         self.assertEqual(payload["results"][0]["family"], "admin_local")
         graph_identity.assert_not_called()
 
+    def test_canadian_census_candidates_offer_two_geography_choices(self) -> None:
+        from mapmover.runtime import reference_identification as identification
+
+        values = ["1209034", "3520005", "5915022"]
+        candidates = []
+        for year in range(2020, 2025):
+            for family, loc_id in (
+                ("csduid", "CAN-NS-1209-034"),
+                ("census_consolidated_subdivision.code", "CAN-CCS-21-1209034::source_detail"),
+            ):
+                candidates.append(identification._candidate(
+                    system=f"can.statcan.{year}.{family}", identifiers=values,
+                    matches={value: [loc_id] for value in values},
+                    method="reference_graph_exact_alias",
+                ))
+        with (
+            mock.patch("mapmover.runtime.reference_exchange.list_reference_systems",
+                       return_value={"ok": True, "systems": []}),
+            mock.patch.object(identification, "_reference_graph_candidates", return_value=candidates),
+            mock.patch.object(identification, "_identity_metadata_for_loc_ids", return_value={}),
+        ):
+            payload = identify_reference_system(values, country_scope="CAN")
+        self.assertEqual(payload["status"], "ambiguous")
+        self.assertEqual(len(payload["candidate_groups"]), 2)
+        self.assertEqual(len(payload["clarification"]["questions"][0]["choices"]), 2)
+        self.assertEqual(payload["candidate_groups"][0]["geo_levels"], ["admin_3"])
+        self.assertNotIn("::source_detail", str(payload["candidates"]))
+
     def test_identify_census_tract_geoids_returns_identity_binding(self) -> None:
         payload = identify_reference_system(
             ["06073000100", "06073000201", "06073000100"],
