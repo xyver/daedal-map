@@ -2159,7 +2159,7 @@ class McpReferenceExchangeToolsTests(unittest.TestCase):
             "admin_hierarchy_coverage_status": "complete_declared_scope",
             "admin_hierarchy_levels": [{"admin_level": 0, "node_count": 1}],
             "strict_parent_count": 1,
-            "nodes": [{"loc_id": "MARINE-XOP", "name": "Pacific Ocean",
+            "nodes": [{"loc_id": "MARINE-XOP", "name": "PACIFIC OCEAN",
                        "level": 0, "parent_loc_id": "MARINE"}],
         }
         with mock.patch("mapmover.runtime.reference_exchange.load_geometry_catalog",
@@ -2169,6 +2169,8 @@ class McpReferenceExchangeToolsTests(unittest.TestCase):
         self.assertEqual(marine_result["admin_spine"]["spine_family_id"], "water_body")
         self.assertEqual(marine_result["admin_spine"]["hierarchy_node_count"], 1)
         self.assertEqual(marine_result["admin_spine"]["nodes"][0]["parent_loc_id"], "MARINE")
+        self.assertEqual(marine_result["admin_spine"]["nodes"][0]["name"], "Pacific Ocean")
+        self.assertEqual(marine_result["admin_spine"]["nodes"][0]["source_name"], "PACIFIC OCEAN")
         self.assertEqual(marine_result["admin_spine"]["nodes_omitted_count"], 0)
         water = next(row for row in marine_result["coverage"]
                      if row["family_id"] == "water_body")

@@ -1717,7 +1717,15 @@ def _scope_spine_metadata(profile: dict[str, Any], coverage: dict[str, Any]) -> 
             result[key] = spine[key]
     nodes = spine.get("nodes")
     if isinstance(nodes, list):
-        result["nodes"] = [node for node in nodes if isinstance(node, dict) and node.get("level") in (-1, 0)]
+        result["nodes"] = [dict(node) for node in nodes
+                           if isinstance(node, dict) and node.get("level") in (-1, 0)]
+        if family_id == "water_body":
+            from .marine_name_presentation import present_marine_name
+            for node in result["nodes"]:
+                name, source_name = present_marine_name(node.get("name"), family_id)
+                node["name"] = name
+                if source_name is not None:
+                    node["source_name"] = source_name
         result["nodes_omitted_count"] = len(nodes) - len(result["nodes"])
     return result
 
@@ -1839,8 +1847,17 @@ def geography_detail(*, family_id: str | None = None, scope_id: str | None = Non
                         "Reference identities can exist without a selected polygon geometry bank."
                         if not bank_count else "Selected geometry banks and reference identities are counted separately."
                     )
-                if fid == (domain_profile.get("spine_coverage") or {}).get("spine_family_id") and family_coverage.get("hierarchy_levels"):
+                spine_family = (domain_profile.get("spine_coverage") or {}).get("spine_family_id") or (
+                    "administrative" if unit == "GLOBAL" else "water_body" if unit == "MARINE" else None
+                )
+                if fid == spine_family and family_coverage.get("hierarchy_levels"):
                     row["available_levels"] = family_coverage["hierarchy_levels"]
+                elif fid != spine_family and not row["available_levels"]:
+                    row["available_levels"] = []
+                    row["available_levels_status"] = "no_numbered_levels_declared"
+                    row["available_levels_note"] = (
+                        "This family publishes features but no numbered hierarchy levels."
+                    )
             editions = [dict(item) for item in admitted_rows
                         if str(item.get("scope_id") or "").upper() == unit
                         and str(item.get("family_id") or "") == fid

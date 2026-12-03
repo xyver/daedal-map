@@ -416,6 +416,7 @@ def _resolve_marine_1_1_points(
         names = {str(row["loc_id"]): str(row["name"]) for row in rows.to_dict("records")}
     else:
         shapes, names = {}, {}
+    from .marine_name_presentation import present_marine_name
     found: list[dict[str, dict[str, Any]]] = [dict() for _ in point_items]
     mark_mcp_stage("marine_1_1_shape_test")
     for row in candidates.to_dict("records"):
@@ -424,7 +425,11 @@ def _resolve_marine_1_1_points(
         point = point_items[position]
         shifted = Point(float(point["lon"]) + float(row["query_lon_shift"]), float(point["lat"]))
         if loc_id in shapes and shapes[loc_id].covers(shifted):
-            found[position][loc_id] = {"loc_id": loc_id, "name": names[loc_id], "family": family}
+            name, source_name = present_marine_name(names[loc_id], family)
+            found[position][loc_id] = {
+                "loc_id": loc_id, "name": name, "family": family,
+                **({"source_name": source_name} if source_name is not None else {}),
+            }
     return [{"family": family, "status": "matched" if matches else "no_point_overlap",
              "matches": [matches[key] for key in sorted(matches)]}
             for matches in found]
@@ -520,13 +525,19 @@ def resolve_marine_family_points(
             columns=["loc_id", "name", "geometry"],
         )
     mark_mcp_stage("marine_result_projection")
+    from .marine_name_presentation import present_marine_name
+
+    def public_match(row: dict[str, Any]) -> dict[str, Any]:
+        name, source_name = present_marine_name(row.get("name"), family)
+        return {"loc_id": str(row["loc_id"]), "name": name, "family": family,
+                **({"source_name": source_name} if source_name is not None else {}),
+                **({"subtype": row.get("subtype")} if is_zone else {})}
+
     return [
         {"family": family,
          "status": "matched" if not rows.empty else "no_point_overlap",
          "matches": [
-             {"loc_id": str(row["loc_id"]), "name": row.get("name"), "family": family,
-              **({"subtype": row.get("subtype")} if is_zone else {})}
-             for row in rows.to_dict("records")
+             public_match(row) for row in rows.to_dict("records")
          ]}
         for position in range(len(point_items))
         for rows in [candidates[candidates["point_position"] == position]]

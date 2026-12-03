@@ -25,6 +25,7 @@ class MarineGeometryRuntimeTests(unittest.TestCase):
         high_seas_path = Path("marine/predicate/high_seas.parquet")
         eez_path = Path("marine/predicate/exclusive_economic_zone.parquet")
         with (
+            patch.object(marine_runtime, "_marine_1_1_point_paths", return_value=None),
             patch.object(marine_runtime, "_active_domain_paths", return_value={
                 "bbox_index": bbox_path,
                 "point_banks": {"high_seas": high_seas_path,
@@ -57,6 +58,37 @@ class MarineGeometryRuntimeTests(unittest.TestCase):
         self.assertEqual({frozenset(call.args[1]) for call in exact.call_args_list},
                          {frozenset({"XOP-HS"}), frozenset({"XOP-EEZ"})})
 
+    def test_selected_water_body_point_name_preserves_source_spelling(self):
+        from shapely.geometry import Polygon
+
+        shape = Polygon([(-1, -1), (1, -1), (1, 1), (-1, 1)])
+        bbox = pd.DataFrame([{"point_position": 0, "loc_id": "XOP",
+                              "family": "water_body", "name": "PACIFIC OCEAN",
+                              "query_lon_shift": 0}])
+        exact = pd.DataFrame([{"loc_id": "XOP", "name": "PACIFIC OCEAN",
+                               "geometry": shape.wkb}])
+        with (
+            patch.object(marine_runtime, "parquet_available", return_value=True),
+            patch.object(marine_runtime, "read_bbox_candidates_for_points", return_value=bbox),
+            patch.object(marine_runtime, "read_rows_by_ids", return_value=exact),
+        ):
+            result = marine_runtime._resolve_marine_1_1_points(
+                [{"lon": 0, "lat": 0}], "water_body", None,
+                {"bbox": Path("bbox.parquet"),
+                 "banks": {"water_body": Path("water.parquet")}},
+            )
+        self.assertEqual(result[0]["matches"][0]["name"], "Pacific Ocean")
+        self.assertEqual(result[0]["matches"][0]["source_name"], "PACIFIC OCEAN")
+
+    def test_marine_name_formatter_leaves_mixed_case_and_zone_names_alone(self):
+        from mapmover.runtime.marine_name_presentation import present_marine_name
+
+        self.assertEqual(present_marine_name("BAY OF FUNDY", "water_body"),
+                         ("Bay of Fundy", "BAY OF FUNDY"))
+        self.assertEqual(present_marine_name("Lake Erie", "water_body"), ("Lake Erie", None))
+        self.assertEqual(present_marine_name("CANADIAN 12 NM", "maritime_zone"),
+                         ("CANADIAN 12 NM", None))
+
     def test_unscoped_point_reader_rejects_family_split_release(self):
         with patch.object(marine_runtime, "_active_domain_paths", return_value={
             "point_banks": {"high_seas": Path("marine/predicate/high_seas.parquet")},
@@ -81,12 +113,42 @@ class MarineGeometryRuntimeTests(unittest.TestCase):
                 "source_loc_id": "ABW-EEZ", "target_loc_id": "ABW",
                 "relationship": "marine_zone_country_association", "basis": "reviewed",
             }]), relationships)
-            with patch.object(marine_runtime, "_active_domain_paths", return_value={
-                "reference_identities": identities, "reference_relationships": relationships,
-            }):
+            with (
+                patch.object(marine_runtime, "_active_domain_paths", return_value={
+                    "reference_identities": identities, "reference_relationships": relationships,
+                }),
+                patch("mapmover.runtime.reference_graph.marine_reference_graph_root",
+                      return_value=None),
+            ):
                 result = graph_info_items(["ABW-EEZ"])[0]
         self.assertEqual(result["family"], "maritime_zone")
         self.assertEqual(result["connections"][0]["relationship_type"], "marine_zone_country_association")
+
+    def test_marine_water_body_graph_name_preserves_source_spelling(self):
+        from mapmover.runtime.loc_id_graph_info import graph_info_items
+
+        with TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            identities = root / "identities.parquet"
+            relationships = root / "relationships.parquet"
+            pq.write_table(pa.Table.from_pylist([{
+                "loc_id": "XOP", "name": "PACIFIC OCEAN",
+                "family": "water_body", "subtype": None, "level": 0,
+            }]), identities)
+            pq.write_table(pa.Table.from_pylist([{
+                "source_loc_id": "XOP", "target_loc_id": "MARINE",
+                "relationship": "strict_parent", "basis": "reviewed",
+            }]), relationships)
+            with (
+                patch.object(marine_runtime, "_active_domain_paths", return_value={
+                    "reference_identities": identities, "reference_relationships": relationships,
+                }),
+                patch("mapmover.runtime.reference_graph.marine_reference_graph_root",
+                      return_value=None),
+            ):
+                result = graph_info_items(["XOP"])[0]
+        self.assertEqual(result["name"], "Pacific Ocean")
+        self.assertEqual(result["source_name"], "PACIFIC OCEAN")
 
     def test_physical_land_reader_passes_path_to_cloud_uri_resolver(self):
         from shapely.geometry import Polygon

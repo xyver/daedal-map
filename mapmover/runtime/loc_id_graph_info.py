@@ -324,9 +324,13 @@ def _marine_info_items(loc_ids: list[str], connection_offset: int = 0,
                 or connection_group == "overlaps" and edge.get("relationship_type")
                 not in {"within", "strict_parent"}
             )]
+        from .marine_name_presentation import present_marine_name
+        family = public_geometry_family_id(identity.get("family"), identity.get("subtype"))
+        name, source_name = present_marine_name(identity.get("name"), family)
         results[value] = {
-            "loc_id": value, "name": identity.get("name"),
-            "family": public_geometry_family_id(identity.get("family"), identity.get("subtype")),
+            "loc_id": value, "name": name,
+            **({"source_name": source_name} if source_name is not None else {}),
+            "family": family,
             "admin_level": None, "parent_id": None, "connections": edges[connection_offset:connection_offset + CONNECTION_LIMIT],
             "connection_count": len(edges[connection_offset:connection_offset + CONNECTION_LIMIT]),
             "connection_limit": CONNECTION_LIMIT, "connection_offset": connection_offset,
@@ -464,11 +468,17 @@ def graph_info_items(loc_ids: list[str], *, connection_offset: int = 0,
             canonical, identity.get("admin_level") if identity.get("admin_level") is not None
             else identity.get("geography_family") or identity.get("family")
         )
+        family = identity.get("geography_family") or identity.get("family")
+        from .marine_name_presentation import present_marine_name
+        name, source_name = present_marine_name(
+            identity.get("name"),
+            family if canonical.startswith("MARINE-") or is_marine_loc_id(canonical) else "")
         prepared[canonical] = {
             "loc_id": canonical,
             **({"source_year_coverage": source_year_coverage} if source_year_coverage else {}),
-            "name": identity.get("name"),
-            "family": identity.get("geography_family") or identity.get("family"),
+            "name": name,
+            **({"source_name": source_name} if source_name is not None else {}),
+            "family": family,
             "admin_level": identity.get("admin_level"),
             "parent_id": identity.get("parent_loc_id") or identity.get("parent_id"),
             "valid_from": identity.get("valid_from"),
