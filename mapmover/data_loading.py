@@ -313,8 +313,7 @@ def load_catalog(*, force_refresh: bool = False):
     local_map_catalog = runtime_mode == "local" and catalog_surface == "explore"
     if not force_refresh and _catalog_cache is not None and (now - _catalog_cache_time) < _CATALOG_TTL_SECONDS:
         return build_active_catalog(
-            _catalog_cache, catalog_surface=catalog_surface,
-            include_all_installed_sources=local_map_catalog,
+            _catalog_cache, catalog_surface=catalog_surface, **({"include_all_installed_sources": True} if local_map_catalog else {}),
         )
 
     if runtime_mode == "cloud":
@@ -368,8 +367,7 @@ def load_catalog(*, force_refresh: bool = False):
             _metadata_cache.clear()
             _catalog_cache_time = now
             active_catalog = raw_catalog if use_wip_catalog else build_active_catalog(
-                raw_catalog, catalog_surface=catalog_surface,
-                include_all_installed_sources=local_map_catalog,
+                raw_catalog, catalog_surface=catalog_surface, **({"include_all_installed_sources": True} if local_map_catalog else {}),
             )
             catalog_label = "wip_catalog.json" if use_wip_catalog else "catalog.json"
             logger.debug(f"Loaded {catalog_label} with {len(raw_catalog.get('sources', []))} sources")
