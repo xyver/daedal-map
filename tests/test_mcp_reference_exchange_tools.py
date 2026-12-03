@@ -383,6 +383,24 @@ class McpReferenceExchangeToolsTests(unittest.TestCase):
         self.assertEqual([edge["source_loc_id"] for edge in ordered],
                          [canonical, "CAN-NS-METRO", "CAN-NS-SLIVER", "CAN-NS-1209-034"])
 
+    def test_connection_group_choices_keep_edge_classes_separate(self) -> None:
+        from mapmover.runtime.loc_id_graph_info import _edge_in_connection_group
+
+        canonical = "CAN-BC-5915"
+        parent = {"source_loc_id": canonical, "target_loc_id": "CAN-BC",
+                  "relationship_type": "strict_parent"}
+        child = {"source_loc_id": "CAN-BC-5915-022", "target_loc_id": canonical,
+                 "relationship_type": "strict_parent"}
+        overlap = {"source_loc_id": "CAN-BC-METRO", "target_loc_id": canonical,
+                   "relationship_type": "spatial_overlap", "target_area_share": 0.8}
+        edges = [parent, child, overlap]
+        for group, expected in (("parent", [parent]), ("children", [child]),
+                                ("overlaps", [overlap]), ("all", edges)):
+            self.assertEqual([edge for edge in edges if _edge_in_connection_group(edge, canonical, group)], expected)
+        definition = next(item for item in build_tool_definitions() if item["name"] == "get_loc_id_info")
+        self.assertEqual(definition["inputSchema"]["properties"]["connection_group"]["enum"],
+                         ["all", "parent", "children", "overlaps"])
+
     def test_seasonal_timezone_pair_groups_without_losing_ids(self) -> None:
         from mapmover.runtime.loc_id_graph_info import _collapse_seasonal_time_zone_edges, _connection
 
@@ -1938,6 +1956,38 @@ class McpReferenceExchangeToolsTests(unittest.TestCase):
             self.assertEqual(row["year_selection"]["requested_year"], defaulted["requested_year"])
             self.assertEqual(row["year_selection"]["selected_edition_year"],
                              max(value for value in (2011, 2016) if value <= defaulted["requested_year"]))
+
+    def test_temporal_country_code_uses_selected_profile_label(self) -> None:
+        from mapmover.runtime.temporal_admin_point_query import _presented_name
+
+        with mock.patch("mapmover.runtime.temporal_admin_point_query.load_geometry_catalog",
+                        return_value={"country_profiles": [{"country_code": "CAN", "label": "Canada"}]}):
+            self.assertEqual(_presented_name({"admin_level": 0, "name": "CAN"}, "CAN"),
+                             {"name": "Canada", "source_name": "CAN"})
+            self.assertEqual(_presented_name({"admin_level": 1, "name": "Nova Scotia"}, "CAN"),
+                             {"name": "Nova Scotia"})
+
+    def test_country_admin_discovery_uses_selected_level_years(self) -> None:
+        catalog = {"schema_version": "1.1.0", "geometry_banks": [], "family_edition_index": [],
+                   "country_profiles": [{"country_code": "CAN", "detail_temporal_release": {"path": "selected"},
+                     "source_years_by_admin_level": {"0": [2020, 2021, 2025], "4": [2021]}}],
+                   "country_family_coverage": [{"country_code": "CAN", "families": [
+                       {"family_id": "administrative", "hierarchy_levels": []}]}]}
+        family_index = {"administrative": {"label": "Administrative",
+                                            "countries": [{"country_code": "CAN"}], "scopes": []}}
+        with (
+            mock.patch("mapmover.runtime.reference_exchange.load_geometry_catalog", return_value=catalog),
+            mock.patch("mapmover.runtime.reference_exchange._published_geometry_family_index", return_value=family_index),
+            mock.patch("mapmover.runtime.reference_exchange._public_catalog_records",
+                       side_effect=lambda payload, key: payload.get(key, [])),
+            mock.patch("mapmover.runtime.bridge_mcp.country_bridge_coverage", return_value=[]),
+        ):
+            row = geography_detail(family_id="administrative", scope_id="CAN", year=2025)["coverage"][0]
+        self.assertEqual(row["edition_years"], [2020, 2021, 2025])
+        self.assertEqual(row["known_vintage_years_basis"], "selected_detail_temporal_profile_by_admin_level")
+        self.assertEqual(row["year_selection"]["selected_source_year_by_admin_level"], {"0": 2025, "4": 2021})
+        self.assertTrue(row["year_selection"]["mixed_source_years"])
+        self.assertTrue(row["year_selection"]["double_check"])
 
     def test_get_pack_rejects_geometry_selector(self) -> None:
         envelope = _mcp_call(self.client, "tools/call", {"name": "get_pack", "arguments":

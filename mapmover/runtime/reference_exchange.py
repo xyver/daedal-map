@@ -1729,6 +1729,10 @@ def geography_detail(*, family_id: str | None = None, scope_id: str | None = Non
         str(item.get("release_unit_id") or "").upper(): item
         for item in _public_catalog_records(catalog, "domain_profiles")
     }
+    country_profiles = {
+        str(item.get("country_code") or "").upper(): item
+        for item in _public_catalog_records(catalog, "country_profiles")
+    }
     admitted_index = catalog.get("family_edition_index")
     has_edition_index = isinstance(admitted_index, list)
     admitted_rows = [item for item in admitted_index or [] if isinstance(item, dict)
@@ -1836,6 +1840,56 @@ def geography_detail(*, family_id: str | None = None, scope_id: str | None = Non
                                          "year_defaulted": year is None,
                                          "selected_edition_year": None, "double_check": False,
                                          "editions": []}
+            if unit == "CAN" and fid in {"health_region", "school_district", "watershed"}:
+                row["authority_scope_note"] = (
+                    "This family combines provincial sources. A bank's singular authority field is source metadata, "
+                    "not exclusive credit for every source; inspect that bank's source_reference_urls."
+                )
+                row["year_selection"]["authority_scope_note"] = row["authority_scope_note"]
+            if unit == "CAN" and fid == "electoral_district":
+                row["family_edition_scope_note"] = (
+                    "Vintage hints include banks that are not admitted as selectable editions. "
+                    "Each selected edition covers its own bank, subtype, and region; a family-wide year "
+                    "does not promise national electoral coverage."
+                )
+            if unit == "CAN" and fid == "indigenous_land_or_region" and banks and not row["available_levels"]:
+                row["available_levels_status"] = "not_hierarchical"
+                row["available_feature_types"] = sorted({str(bank["label"]) for bank in banks
+                                                         if isinstance(bank.get("label"), str) and bank["label"]})
+                row["available_levels_note"] = "These selected feature types do not form a numbered Admin hierarchy."
+            # Country Admin temporal editions live in the selected Detail
+            # profile by level. A bank vintage alone cannot represent this
+            # mixed-depth timeline, and the family edition index omits it.
+            profile = country_profiles.get(unit, {})
+            by_level = (profile.get("source_years_by_admin_level") or {}
+                        if fid == "administrative" and profile.get("detail_temporal_release") else {})
+            if isinstance(by_level, dict) and by_level:
+                levels = {str(level): sorted({year for year in values if type(year) is int})
+                          for level, values in by_level.items() if isinstance(values, list)}
+                levels = {level: values for level, values in levels.items() if values}
+                if levels:
+                    years = sorted({value for values in levels.values() for value in values})
+                    selected_by_level = {level: max((value for value in values if value <= selection_year), default=None)
+                                         for level, values in levels.items()}
+                    selected = max((value for value in years if value <= selection_year), default=None)
+                    row["known_vintage_years"] = years
+                    row["known_vintage_years_basis"] = "selected_detail_temporal_profile_by_admin_level"
+                    row["source_years_by_admin_level"] = levels
+                    row["edition_years"] = years
+                    row["edition_index_status"] = "selected_detail_temporal_profile_by_admin_level"
+                    row["year_selection"] = {
+                        "status": "no_previous_edition" if selected is None else
+                                  "exact" if selected == selection_year else "previous_available",
+                        "requested_year": selection_year,
+                        "year_defaulted": year is None,
+                        "selected_edition_year": selected,
+                        "selected_source_year_by_admin_level": selected_by_level,
+                        "mixed_source_years": len({value for value in selected_by_level.values() if value is not None}) > 1,
+                        "double_check": any(value is None or value != selection_year
+                                            for value in selected_by_level.values()),
+                        "editions": [],
+                        "selection_note": "Each Admin level selects its own latest available source edition at or before the requested year; edition_years is their union.",
+                    }
             pairs.append(row)
     result = {"ok": True, "catalog": "geometry", "family_id": family or None,
               "scope_id": scope or None, "requested_year": selection_year,

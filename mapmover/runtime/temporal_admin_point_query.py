@@ -73,6 +73,12 @@ def _open_index(relative: str, expected_sha: str, source_sha: str, country: str)
 def _presented_name(shape: dict[str, Any], country: str) -> dict[str, str | None]:
     """Keep an official bilingual source name while offering a stable English label."""
     source_name = shape.get("name")
+    if shape.get("admin_level") == 0 and source_name == country:
+        profile = next((row for row in load_geometry_catalog().get("country_profiles") or []
+                        if str(row.get("country_code") or "").upper() == country), {})
+        label = profile.get("label")
+        if isinstance(label, str) and label.strip():
+            return {"name": label, "source_name": source_name}
     if country == "CAN" and shape.get("admin_level") == 1 and isinstance(source_name, str) and " / " in source_name:
         return {"name": source_name.split(" / ", 1)[0], "source_name": source_name}
     return {"name": source_name}

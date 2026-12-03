@@ -253,7 +253,19 @@ def _connection_priority(edge: dict[str, Any], canonical: str) -> tuple[Any, ...
     return (3, 0.0, other)
 
 
-def _marine_info_items(loc_ids: list[str], connection_offset: int = 0) -> dict[str, dict[str, Any]]:
+def _edge_in_connection_group(edge: dict[str, Any], canonical: str, group: str) -> bool:
+    if group == "all":
+        return True
+    kind = str(edge.get("relationship_type") or edge.get("relationship") or "")
+    outgoing = str(edge.get("source_loc_id") or "").upper() == canonical
+    if kind == "strict_parent":
+        return group == ("parent" if outgoing else "children")
+    return group == "overlaps" and (kind in {"spatial_overlap", "overlap"}
+                                    or edge.get("intersection_area") is not None)
+
+
+def _marine_info_items(loc_ids: list[str], connection_offset: int = 0,
+                       connection_group: str = "all") -> dict[str, dict[str, Any]]:
     """Read the selected Marine release's small Reference tables by exact ID."""
     from .geometry_predicate_query import read_rows_by_ids
     from .marine_geometry import _active_domain_paths
@@ -303,12 +315,22 @@ def _marine_info_items(loc_ids: list[str], connection_offset: int = 0) -> dict[s
                 "code": "not_found", "message": "loc_id has no identity in the selected Marine Reference release"}}
             continue
         edges = connections[value]
+        if connection_group != "all":
+            edges = [edge for edge in edges if (
+                connection_group == "parent" and edge.get("direction") == "outgoing"
+                and edge.get("relationship_type") in {"within", "strict_parent"}
+                or connection_group == "children" and edge.get("direction") == "incoming"
+                and edge.get("relationship_type") in {"within", "strict_parent"}
+                or connection_group == "overlaps" and edge.get("relationship_type")
+                not in {"within", "strict_parent"}
+            )]
         results[value] = {
             "loc_id": value, "name": identity.get("name"),
             "family": public_geometry_family_id(identity.get("family"), identity.get("subtype")),
             "admin_level": None, "parent_id": None, "connections": edges[connection_offset:connection_offset + CONNECTION_LIMIT],
             "connection_count": len(edges[connection_offset:connection_offset + CONNECTION_LIMIT]),
             "connection_limit": CONNECTION_LIMIT, "connection_offset": connection_offset,
+            "connection_group": connection_group,
             "next_connection_offset": connection_offset + CONNECTION_LIMIT if len(edges) > connection_offset + CONNECTION_LIMIT else None,
             "has_more": len(edges) > connection_offset + CONNECTION_LIMIT,
         }
@@ -316,12 +338,15 @@ def _marine_info_items(loc_ids: list[str], connection_offset: int = 0) -> dict[s
 
 
 def graph_info_items(loc_ids: list[str], *, connection_offset: int = 0,
-                     min_overlap_share: float = 0.0) -> list[dict[str, Any]]:
+                     min_overlap_share: float = 0.0,
+                     connection_group: str = "all") -> list[dict[str, Any]]:
     """Return selected-graph records without catalog, shape, or adapter reads."""
     if not isinstance(connection_offset, int) or not 0 <= connection_offset <= MAX_CONNECTION_OFFSET:
         raise ValueError("connection_offset is outside the supported range")
     if isinstance(min_overlap_share, bool) or not isinstance(min_overlap_share, (int, float)) or not 0 <= min_overlap_share <= 1:
         raise ValueError("min_overlap_share must be a number from 0 to 1")
+    if connection_group not in {"all", "parent", "children", "overlaps"}:
+        raise ValueError("connection_group must be all, parent, children, or overlaps")
     requested = [value.strip().upper() for value in loc_ids]
     unique = list(dict.fromkeys(requested))
     from .marine_geometry import is_marine_loc_id
@@ -334,11 +359,12 @@ def graph_info_items(loc_ids: list[str], *, connection_offset: int = 0,
                   and marine_reference_graph_root() is not None)
     marine_ids = [] if marine_1_1 else [value for value in unique if is_marine_loc_id(value)]
     if marine_ids:
-        marine = _marine_info_items(marine_ids, connection_offset)
+        marine = _marine_info_items(marine_ids, connection_offset, connection_group)
         country_ids = [value for value in requested if value not in marine]
         if not country_ids:
             return [marine[value] for value in requested]
-        country = graph_info_items(country_ids, connection_offset=connection_offset, min_overlap_share=min_overlap_share)
+        country = graph_info_items(country_ids, connection_offset=connection_offset, min_overlap_share=min_overlap_share,
+                                   connection_group=connection_group)
         by_country = iter(country)
         return [marine[value] if value in marine else next(by_country) for value in requested]
     # Each country's index answers for its own IDs, so a country without a
@@ -407,6 +433,7 @@ def graph_info_items(loc_ids: list[str], *, connection_offset: int = 0,
                     _filter_overlap_slivers(_collapse_temporal_parent_edges(raw_edges), canonical, min_overlap_share),
                     canonical,
                 )
+                edges = [edge for edge in edges if _edge_in_connection_group(edge, canonical, connection_group)]
                 if len(edges) >= connection_offset + CONNECTION_LIMIT + 1 or len(raw_edges) < raw_limit or raw_limit >= 50000:
                     break
                 raw_limit = min(max(raw_limit * 2, raw_limit + CONNECTION_LIMIT), 50000)
@@ -446,6 +473,7 @@ def graph_info_items(loc_ids: list[str], *, connection_offset: int = 0,
             "connection_count": len(connections),
             "connection_limit": CONNECTION_LIMIT,
             "connection_offset": connection_offset,
+            "connection_group": connection_group,
             **({"min_overlap_share": min_overlap_share, "overlap_filter_basis": "share_of_queried_place",
                 "unmeasured_overlaps_retained": True} if min_overlap_share > 0 else {}),
             "next_connection_offset": connection_offset + CONNECTION_LIMIT if len(edges) > connection_offset + CONNECTION_LIMIT else None,

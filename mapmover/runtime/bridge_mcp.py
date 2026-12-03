@@ -65,6 +65,7 @@ def country_bridge_coverage(country_scope: str) -> list[dict[str, Any]]:
                                                       if part["source_family"]}),
                            "internal_releases": sorted({str(part["internal_release"]) for part in selected
                                                         if part["internal_release"]}),
+                           "internal_releases_meaning": "Geometry releases used to build these frozen bridge partitions; these are provenance, not the current selected country release.",
                            "row_count": sum(int(part["row_count"] or 0) for part in selected)
                                         if all(part["row_count"] is not None for part in selected) else None,
                            "coverage_status": "admitted_partition_present",
