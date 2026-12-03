@@ -1040,10 +1040,14 @@ async def execute_query_dataset_payload(req: Request, payload: dict[str, Any]) -
         and not selected_dimensions
         and metrics != ["event_count"]
     )
-    if event_time_default:
-        default_sort_field = spec.time_field
-    else:
-        default_sort_field = metric_columns[0] if metric_columns else spec.time_field
+    # Event rows stay in time order. Country tables default to geography order,
+    # which does not imply that the smallest metric is a headline observation.
+    default_sort_field = (
+        spec.time_field if event_time_default
+        else spec.location_field if spec.location_field in available_columns
+        else spec.time_field if spec.time_field in available_columns
+        else metric_columns[0] if metric_columns else spec.time_field
+    )
     sort_defaulted = not sort
     sort_entries = sort or [{"field": default_sort_field, "direction": "asc"}]
     normalized_sort: list[dict[str, str]] = []
@@ -1082,8 +1086,8 @@ async def execute_query_dataset_payload(req: Request, payload: dict[str, Any]) -
                 source_id=source_id,
             )
         actual_sort_field = metric_columns[0] if sort_field == "value" and len(metric_columns) == 1 else sort_field
-        default_time_sort = sort_defaulted and actual_sort_field == spec.time_field
-        if actual_sort_field not in spec.sortable_fields and not default_time_sort:
+        default_spine_sort = sort_defaulted and actual_sort_field in {spec.time_field, spec.location_field}
+        if actual_sort_field not in spec.sortable_fields and not default_spine_sort:
             return error_response(
                 request_id,
                 "invalid_sort_field",
@@ -1431,8 +1435,24 @@ async def execute_query_dataset_payload(req: Request, payload: dict[str, Any]) -
         settlement = (verifier_payload or {}).get("settlement") or {}
         settlement_id = str(settlement.get("settlement_id") or "").strip() or None
 
+    selected_source_metadata = load_source_metadata(spec.metadata_source_id or spec.source_id) or {}
+    declared_row_dimensions = selected_source_metadata.get("dimensions") or {}
+    metric_dimension_sets = [
+        set((selected_source_metadata.get("metrics") or {}).get(metric, {}).get("applicable_dimensions") or [])
+        for metric in metrics
+    ]
+    applicable_dimensions = set().union(*metric_dimension_sets) if any(metric_dimension_sets) else None
+    row_dimension_columns = [
+        column for column, definition in declared_row_dimensions.items()
+        if isinstance(definition, dict) and definition.get("return_in_rows") is True
+        and (applicable_dimensions is None or column in applicable_dimensions)
+        and column in available_columns and column in spec.filterable_fields
+    ] if isinstance(declared_row_dimensions, dict) and not selected_dimensions else []
     select_columns = [] if selected_dimensions else [spec.location_field]
     select_columns += metric_columns
+    for dimension_column in row_dimension_columns:
+        if dimension_column not in select_columns:
+            select_columns.append(dimension_column)
     if spec.time_field and not selected_dimensions:
         select_columns.insert(1, spec.time_field)
     event_identity_columns: list[str] = []
@@ -1530,6 +1550,11 @@ async def execute_query_dataset_payload(req: Request, payload: dict[str, Any]) -
                 shaped[label_field] = json_safe_value(row.get(label_field))
         if spec.time_field and not selected_dimensions:
             shaped[spec.time_field] = json_safe_value(format_query_time_value(row.get(spec.time_field)))
+        if row_dimension_columns:
+            shaped["row_dimensions"] = {
+                column: json_safe_value(row.get(column))
+                for column in row_dimension_columns if row.get(column) is not None
+            }
         non_null_metric_count = 0
         for metric in metrics:
             metric_column = spec.metrics[metric].column
@@ -1553,6 +1578,18 @@ async def execute_query_dataset_payload(req: Request, payload: dict[str, Any]) -
         filters_applied["compare"] = raw_compare_filters
 
     warnings: list[dict[str, Any]] = []
+    if (normalized_region_ids and not selected_dimensions and len(response_rows) < limit
+            and selected_source_metadata.get("geographic_level") in {"country", "admin_0", 0}):
+        returned_region_ids = {str(row.get("loc_id")) for row in response_rows}
+        missing_region_ids = sorted(set(normalized_region_ids) - returned_region_ids)
+        if missing_region_ids:
+            warnings.append({
+                "code": "requested_regions_without_rows",
+                "message": "Some requested regions have no rows for this metric and filter; absence does not mean zero.",
+                "region_ids": missing_region_ids,
+                "outside_admin0_scope": [region for region in missing_region_ids if "-" in region]
+                if selected_source_metadata.get("geographic_level") in {"country", "admin_0", 0} else [],
+            })
     if null_only_rows_omitted:
         warnings.append(
             {
@@ -1612,6 +1649,10 @@ async def execute_query_dataset_payload(req: Request, payload: dict[str, Any]) -
         "row_count": len(response_rows),
         "truncated": False,
         "rows": response_rows,
+        "metric_units": {
+            metric: (selected_source_metadata.get("metrics") or {}).get(metric, {}).get("unit")
+            for metric in metrics
+        },
         "warnings": warnings,
         "metric_availability": metric_response_contract["metric_availability"],
         "response_obligations": metric_response_contract["response_obligations"],
@@ -1728,3 +1769,6 @@ async def query_dataset(req: Request):
             retry_hint="Send a JSON object matching the query_dataset contract.",
         )
     return await execute_query_dataset_payload(req, payload)
+
+
+

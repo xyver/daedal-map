@@ -102,7 +102,7 @@ def _text(value: Any) -> str:
     return str(value or "").strip()
 
 
-def citation_reference(author: str, title: str, url: str = "", *, year: str = "", accessed: str = "") -> str:
+def citation_reference(author: str, title: str, url: str = "", *, year: str = "", accessed: str = "", role: str = "data") -> str:
     """One reference-list entry: Author (Year). Title [Data set]. URL. Accessed date.
 
     Mirrors the website pack pages (live/site/detail_page.citation_reference) so
@@ -115,7 +115,8 @@ def citation_reference(author: str, title: str, url: str = "", *, year: str = ""
     year_match = re.search(r"\b(1[89]|20)\d{2}\b", _text(year))
     parts = [f"{author} ({year_match.group(0)})." if year_match else f"{author}."] if author else []
     if title:
-        parts.append(f"{title} [Data set].")
+        item_type = "Reference" if role == "reference" else "Data set"
+        parts.append(f"{title} [{item_type}].")
     if url:
         parts.append(f"{url}.")
         if accessed:
@@ -158,7 +159,8 @@ def query_result_citation(
         # the generated text only when the entry has no agency or title.
         if _text(parts.get("agency")) or _text(parts.get("title")):
             reference = citation_reference(parts.get("agency"), parts.get("title"), parts.get("url"),
-                                           year=parts.get("vintage"), accessed=accessed)
+                                           year=parts.get("vintage"), accessed=accessed,
+                                           role=_text(entry.get("role")) or "data")
         else:
             reference = _text(entry.get("text"))
         if not reference or reference in seen_references:

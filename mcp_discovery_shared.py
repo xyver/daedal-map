@@ -88,6 +88,9 @@ def _compact_pack_row(pack: dict[str, Any]) -> dict[str, Any]:
         (
             "pack_id",
             "pack_name",
+            "pack_version",
+            "build_id",
+            "provenance_fingerprint",
             "title",
             "short_description",
             "category",
@@ -378,6 +381,8 @@ def compact_pack_detail(payload: Any, *, catalog: str = "data") -> Any:
         (
             "pack_id",
             "pack_name",
+            "pack_version",
+            "build_id",
             "title",
             "description",
             "catalog_short_description",
@@ -401,6 +406,11 @@ def compact_pack_detail(payload: Any, *, catalog: str = "data") -> Any:
             "routing",
         ),
     )
+    if payload.get("paid_data_calls") is False:
+        result.pop("pricing", None)
+    download = payload.get("download")
+    if isinstance(download, dict) and download.get("published_at"):
+        result["build_published_at"] = download["published_at"]
     quick_start = _compact_quick_start(payload.get("quick_start"))
     if quick_start:
         result["quick_start"] = quick_start
