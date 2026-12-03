@@ -40,7 +40,8 @@ class MCPDiscoveryCompactionTests(unittest.TestCase):
             "temporal_coverage": {"start": "1990", "end": "2026"},
             "sources": [
                 {"source_id": "population", "temporal_coverage": {"granularity": "yearly"}},
-                {"source_id": "country_names"},
+                {"source_id": "country_names", "temporal_coverage": {
+                    "kind": "static", "frequency": "static", "field": None}},
             ],
         }
         detail = mcp_full_pack_detail(payload, catalog="data")

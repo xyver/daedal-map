@@ -687,7 +687,13 @@ def _query_contract(entry: dict[str, Any]) -> dict[str, Any]:
 def _pack_base(payload: dict[str, Any], catalog: str) -> dict[str, Any]:
     result = compact_pack_detail(payload, catalog=catalog)
     sources = [source for source in payload.get("sources") or [] if isinstance(source, dict)]
-    timed_sources = [source for source in sources if source.get("temporal_coverage") or source.get("time_granularity")]
+    timed_sources = [
+        source for source in sources
+        if (source.get("temporal_coverage") or source.get("time_granularity"))
+        and (source.get("temporal_coverage") or {}).get("kind") != "static"
+        and (source.get("temporal_coverage") or {}).get("frequency") != "static"
+        and source.get("time_granularity") != "static"
+    ]
     if timed_sources and all(
         (source.get("temporal_coverage") or {}).get("granularity") == "yearly"
         or source.get("time_granularity") == "yearly"
