@@ -314,10 +314,14 @@ def _release_paths(unit: str, scope: str = "country", release_id: str = "") -> d
         # labels can survive publication; the active catalog is the selector.
         version = str(profile.get("release_version") or "")
         pin = (profile.get("active_release") or {}).get("manifest") or {}
+        selected_path = str(pin.get("path") or "").replace("\\", "/")
+        release_prefix = f"geometry/{unit.lower()}/releases/{version}/"
         if (not re.fullmatch(r"[A-Z][A-Z0-9_]*", unit)
                 or not re.fullmatch(r"\d+\.\d+\.\d+", version)
                 or not release_id or release_id != profile.get("release_id")
-                or pin.get("path") != f"geometry/{unit.lower()}/releases/{version}/manifest.json"):
+                or not selected_path.startswith(release_prefix)
+                or not selected_path.endswith("/manifest.json")
+                or ".." in selected_path.split("/")):
             raise ReferenceRouteUnavailable(f"{unit} graph differs from the selected domain release")
         raw = read_artifact_bytes(pin["path"], lane="active")
         if hashlib.sha256(raw).hexdigest() != pin.get("sha256") or len(raw) != pin.get("bytes"):
@@ -436,7 +440,15 @@ def marine_reference_graph_root() -> Path | None:
         if not root.is_relative_to(DATA_ROOT.resolve()):
             raise ValueError("candidate Marine graph root escaped DATA_ROOT")
     else:
-        root = (DATA_ROOT / MARINE_GRAPH_RELATIVE).resolve()
+        profile = next((item for item in load_geometry_catalog().get("domain_profiles") or []
+                        if isinstance(item, dict) and item.get("release_unit_id") == "MARINE"), {})
+        version = str(profile.get("release_version") or "")
+        selected = str(profile.get("reference_graph_manifest") or "").replace("\\", "/")
+        prefix = f"geometry/marine/releases/{version}/"
+        if selected.startswith(prefix) and selected.endswith("/manifest.json"):
+            root = (DATA_ROOT / selected).parent.resolve()
+        else:
+            root = (DATA_ROOT / MARINE_GRAPH_RELATIVE).resolve()
     manifest = _graph_json(root / "manifest.json") or {}
     if manifest.get("graph_scope") != "marine":
         return None

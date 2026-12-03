@@ -365,10 +365,11 @@ def _marine_1_1_point_paths() -> Optional[dict[str, Any]]:
     if root is None:
         return None
     manifest = root / "manifest.json"
-    if not is_cloud_mode() and active.get("version_manifest_sha256"):
+    graph_sha = ((active.get("runtime_artifacts") or {}).get("reference_graph") or {}).get("sha256")
+    if not is_cloud_mode() and graph_sha:
         import hashlib
         with manifest.open("rb") as stream:
-            if hashlib.file_digest(stream, "sha256").hexdigest() != active["version_manifest_sha256"]:
+            if hashlib.file_digest(stream, "sha256").hexdigest() != graph_sha:
                 raise ValueError("Marine 1.1 graph selection hash differs")
     artifacts = active.get("runtime_artifacts") or {}
     bbox = catalog_artifact_path(DATA_ROOT, artifacts.get("bbox_index"))
