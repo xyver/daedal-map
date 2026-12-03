@@ -675,12 +675,20 @@ async def execute_query_dataset_payload(req: Request, payload: dict[str, Any]) -
             normalized_region_ids.extend(expanded_ids or [])
     normalized_region_ids = list(dict.fromkeys(normalized_region_ids))
     if unrecognized_region_ids and not normalized_region_ids:
+        source_geographic_level = str(
+            (load_source_metadata(spec.metadata_source_id or spec.source_id) or {}).get("geographic_level") or ""
+        ).strip().lower()
+        retry_hint = (
+            "Use country loc_ids from this source's catalog such as JPN or CAN."
+            if source_geographic_level in {"country", "admin_0", "0"}
+            else "Use valid loc_ids from the catalog such as JPN or USA-CA-001."
+        )
         return error_response(
             request_id,
             "location_not_supported",
             f"Region ids are not recognized: {', '.join(unrecognized_region_ids)}.",
             400,
-            retry_hint="Use valid loc_ids from the catalog such as JPN or USA-CA-001.",
+            retry_hint=retry_hint,
             pack_id=spec.pack_id,
             source_id=source_id,
         )
