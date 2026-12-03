@@ -1754,7 +1754,7 @@ def geography_detail(*, family_id: str | None = None, scope_id: str | None = Non
                     vintage_years.add(int(match.group()))
             family_coverage = next((item for item in country_coverage.get(unit, {}).get("families") or []
                                     if item.get("family_id") == fid), {})
-            if unit == scope and domain_profile:
+            if domain_profile:
                 family_coverage = domain_coverage.get(fid, {})
             row = {"family_id": fid, "scope_id": unit, "label": entry["label"],
                    "coverage_status": family_coverage.get("coverage_status"),

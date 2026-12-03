@@ -1739,6 +1739,24 @@ class McpReferenceExchangeToolsTests(unittest.TestCase):
         self.assertEqual(row["year_selection"]["status"], "no_dated_edition")
         self.assertEqual(row["known_vintage_years_basis"], "source_bank_vintage_hint_not_admitted_edition")
 
+    def test_domain_reference_nodes_are_reported_in_family_wide_coverage(self) -> None:
+        catalog = {"schema_version": "1.1.0", "geometry_banks": [], "family_edition_index": [],
+                   "domain_profiles": [{"release_unit_id": "MARINE", "release_version": "1.1.0",
+                     "family_coverage": [{"family_id": "named_feature", "source_editions": [
+                         {"source_edition": None, "node_count": 161}]}]}]}
+        family_index = {"named_feature": {"label": "Named features", "countries": [],
+                                          "scopes": ["MARINE"]}}
+        with (mock.patch("mapmover.runtime.reference_exchange.load_geometry_catalog", return_value=catalog),
+              mock.patch("mapmover.runtime.reference_exchange._published_geometry_family_index", return_value=family_index),
+              mock.patch("mapmover.runtime.reference_exchange._public_catalog_records",
+                         side_effect=lambda payload, key: payload.get(key, []))):
+            row = geography_detail(family_id="named_feature")["coverage"][0]
+        self.assertEqual(row["scope_id"], "MARINE")
+        self.assertEqual(row["reference_node_count"], 161)
+        self.assertTrue(row["has_reference_nodes"])
+        self.assertFalse(row["has_shapes"])
+        self.assertEqual(row["year_selection"]["status"], "no_dated_edition")
+
     def test_country_family_full_detail_stays_metadata_sized(self) -> None:
         payload = _tool_call(
             self.client, "get_geography", {"scope_id": "CAN", "year": 2014},
