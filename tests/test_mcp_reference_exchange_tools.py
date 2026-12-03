@@ -1992,6 +1992,23 @@ class McpReferenceExchangeToolsTests(unittest.TestCase):
         self.assertEqual(row["year_selection"]["selected_source_year_by_admin_level"], {"0": 2025, "4": 2021})
         self.assertTrue(row["year_selection"]["mixed_source_years"])
         self.assertTrue(row["year_selection"]["double_check"])
+        self.assertIn("admin_spine.hierarchy_node_count", row["selected_shape_count_note"])
+
+    def test_admin_hierarchy_count_labels_one_selected_view(self) -> None:
+        from mapmover.runtime.reference_exchange import _scope_spine_metadata
+
+        profile = {"country_code": "CAN", "spine_coverage": {
+            "spine_family_id": "administrative", "admin_hierarchy_node_count": 562080,
+            "admin_hierarchy_levels": [
+                {"admin_level": 0, "node_count": 1, "source_year": 2025},
+                {"admin_level": 5, "node_count": 498786, "source_year": 2021},
+            ],
+        }}
+        result = _scope_spine_metadata(profile, {})
+        self.assertEqual(result["hierarchy_node_count"], 562080)
+        self.assertEqual(result["hierarchy_count_basis"], "current_selected_admin_view_by_level")
+        self.assertIn("not a total across historical editions", result["hierarchy_count_note"])
+        self.assertEqual(result["hierarchy_levels"][1]["source_year"], 2021)
 
     def test_composite_can_authority_and_declared_family_counts(self) -> None:
         catalog = {"schema_version": "1.1.0", "geometry_banks": [

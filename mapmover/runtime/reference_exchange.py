@@ -1706,6 +1706,12 @@ def _scope_spine_metadata(profile: dict[str, Any], coverage: dict[str, Any]) -> 
              if isinstance(row, dict) and row.get("family_id") == family_id), None
         ),
     }
+    if family_id == "administrative" and spine.get("admin_hierarchy_node_count") is not None:
+        result["hierarchy_count_basis"] = "current_selected_admin_view_by_level"
+        result["hierarchy_count_note"] = (
+            "This counts the selected hierarchy once, with each level's source_year shown in hierarchy_levels; "
+            "it is not a total across historical editions."
+        )
     for key in ("root_loc_id", "strict_parent_count", "graph_manifest_sha256"):
         if key in spine:
             result[key] = spine[key]
@@ -1909,6 +1915,11 @@ def geography_detail(*, family_id: str | None = None, scope_id: str | None = Non
                     row["source_years_by_admin_level"] = levels
                     row["edition_years"] = years
                     row["edition_index_status"] = "selected_detail_temporal_profile_by_admin_level"
+                    row["selected_shape_count_note"] = (
+                        "For the current selected Admin view, use admin_spine.hierarchy_node_count "
+                        "and admin_spine.hierarchy_levels, which include each level's source year. "
+                        "A single count across all historical editions is not reported."
+                    )
                     row["year_selection"] = {
                         "status": "no_previous_edition" if selected is None else
                                   "exact" if selected == selection_year else "previous_available",
