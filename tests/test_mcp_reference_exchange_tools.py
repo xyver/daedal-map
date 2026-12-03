@@ -1656,6 +1656,24 @@ class McpReferenceExchangeToolsTests(unittest.TestCase):
         )
         self.assertEqual({row["scope_id"] for row in payload["coverage"]}, {"CAN", "USA"})
 
+    def test_geography_discovery_recognizes_selected_legacy_family_bank(self) -> None:
+        catalog = {"schema_version": "1.1.0", "geometry_banks": [{
+            "scope": "CAN", "family": "named_geographical_feature",
+            "geometry_path": "geometry/named.parquet"}], "family_edition_index": []}
+        family_index = {"named_feature": {"label": "Named features",
+                                          "countries": [{"country_code": "CAN"}], "scopes": []}}
+        with (
+            mock.patch("mapmover.runtime.reference_exchange.load_geometry_catalog", return_value=catalog),
+            mock.patch("mapmover.runtime.reference_exchange._published_geometry_family_index", return_value=family_index),
+            mock.patch("mapmover.runtime.reference_exchange._public_catalog_records",
+                       side_effect=lambda payload, key: payload.get(key, [])),
+        ):
+            row = geography_detail(family_id="named_feature")["coverage"][0]
+        self.assertEqual(row["selected_geometry_bank_count"], 1)
+        self.assertTrue(row["has_shapes"])
+        self.assertIsNone(row["selected_shape_count"])
+        self.assertEqual(row["selected_shape_count_status"], "not_declared")
+
     def test_country_family_full_detail_stays_metadata_sized(self) -> None:
         payload = _tool_call(
             self.client, "get_geography", {"scope_id": "CAN", "year": 2014},

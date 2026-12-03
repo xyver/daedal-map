@@ -1714,6 +1714,7 @@ def geography_detail(*, family_id: str | None = None, scope_id: str | None = Non
         return {"ok": False, "error": {"code": "scope_not_found", "message": f"Scope '{scope}' is not published."}}
 
     public_banks = _public_catalog_records(catalog, "geometry_banks")
+    from .family_point_resolution import MANIFEST_FAMILY_ALIASES
     country_coverage = {str(item.get("country_code") or "").upper(): item
                         for item in _public_catalog_records(catalog, "country_family_coverage")}
     domain_profiles = {
@@ -1744,6 +1745,7 @@ def geography_detail(*, family_id: str | None = None, scope_id: str | None = Non
             banks = [bank for bank in public_banks
                      if str(bank.get("scope") or "").upper() == unit
                      and (str(bank.get("family_id") or "") == fid
+                          or MANIFEST_FAMILY_ALIASES.get(str(bank.get("family") or ""), str(bank.get("family") or "")) == fid
                           or fid == "administrative" and re.fullmatch(r"admin_[0-6]", str(bank.get("family") or "")))]
             vintage_years: set[int] = set()
             for bank in banks:
@@ -1758,6 +1760,12 @@ def geography_detail(*, family_id: str | None = None, scope_id: str | None = Non
                    "coverage_status": family_coverage.get("coverage_status"),
                    "available_levels": family_coverage.get("hierarchy_levels") or family_coverage.get("native_tier_names"),
                    "known_vintage_years": sorted(vintage_years), "effective_year_ranges": None,
+                   "selected_geometry_bank_count": len(banks), "has_shapes": bool(banks),
+                   "selected_shape_count": (sum(int(bank["row_count"]) for bank in banks)
+                                            if banks and all(type(bank.get("row_count")) is int and bank["row_count"] >= 0 for bank in banks)
+                                            else None),
+                   "selected_shape_count_status": ("declared" if banks and all(type(bank.get("row_count")) is int and bank["row_count"] >= 0 for bank in banks)
+                                                   else "not_declared"),
                    "edition_index_status": "available" if has_edition_index else "not_published"}
             if domain_profile:
                 row["source_editions"] = family_coverage.get("source_editions") or []
