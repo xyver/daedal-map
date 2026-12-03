@@ -11,6 +11,7 @@ from copy import deepcopy
 from typing import Any
 
 from mcp_discovery_shared import data_access_workflow
+from access_policy_shared import free_facade_data_row_limit
 
 from tool_access_shared import (
     tool_account_item_limit,
@@ -513,7 +514,8 @@ def topic_help_payload(
         payload["available_tools"] = list(available_tool_names) if available_tool_names else tools
         payload["access_overview"] = {
             "free": "Discovery and admitted free-pack queries are available without an account; paid packs require an account and credits.",
-            "rate_limits": "Hosted limits depend on the tool and access lane; inspect get_tool_help(tool_name=...) for current per-tool limits.",
+            "rate_limits": "The authored free limit is 10 calls per minute per tool. Hosted execution also has a separate bounded worker pool: concurrent slow calls may return mcp_execution_capacity with a retry time before the minute limit is reached. Inspect each tool's help for effective limits.",
+            "free_data_row_limit": free_facade_data_row_limit(),
             "account_url": "https://www.daedalmap.com",
             "next_step": "Inspect get_catalog, then get_pack or get_geography for the selected source before querying.",
         }

@@ -1007,13 +1007,31 @@ def identify_reference_system(
             for group, rows in grouped_census.items():
                 if not rows:
                     continue
+                # The source-detail alias and the admitted Statistics Canada
+                # code describe the same 2021 CCS geography. Prefer the public
+                # source system and one latest-vintage representative per type.
+                canonical = [row for row in rows if "source_detail" not in str(row["system"])]
+                canonical_years = {
+                    year for row in canonical
+                    for year in re.findall(r"(?:19|20)\d{2}", str(row["system"]))
+                }
+                systems = canonical + [
+                    row for row in rows
+                    if "source_detail" in str(row["system"])
+                    and not canonical_years.intersection(
+                        re.findall(r"(?:19|20)\d{2}", str(row["system"])))
+                ]
+                latest = max(systems, key=lambda row: (
+                    max([int(year) for year in re.findall(r"(?:19|20)\d{2}", row["system"])] or [0]),
+                    str(row["system"]),
+                ))
                 canada_census_groups.append({
                     "geography_type": group,
                     "label": "Census subdivision (CSDUID)" if group == "census_subdivision" else "Census consolidated subdivision (CCS)",
-                    "source_systems": [row["system"] for row in rows],
+                    "system": latest["system"],
                     "matched_identifiers": max(row.get("match_count") or 0 for row in rows),
                     "geo_levels": rows[0]["geo_levels"],
-                    "source_vintages": sorted({year for row in rows for year in re.findall(r"(?:19|20)\d{2}", row["system"])}),
+                    "source_vintages": sorted({year for row in systems for year in re.findall(r"(?:19|20)\d{2}", row["system"])}),
                 })
     if public_candidates:
         if listing.get("ok"):
@@ -1211,24 +1229,26 @@ def identify_reference_system(
         }
 
     if canada_census_groups:
-        choices = [{"value": row["geography_type"], "label": row["label"],
-                    "geo_levels": row["geo_levels"], "source_vintages": row["source_vintages"]}
+        choices = [{"value": row["system"], "label": row["label"],
+                    "geography_type": row["geography_type"], "geo_levels": row["geo_levels"],
+                    "default_vintage": max(row["source_vintages"])}
                    for row in canada_census_groups]
         clarification = {
             "required": True,
             "reason": "canadian_census_geography_ambiguous",
             "questions": [{
                 "id": "geography_type",
-                "prompt": "Are these Canadian census subdivision (CSDUID) or census consolidated subdivision (CCS) codes? Which source vintage produced them?",
+                "prompt": "Are these Canadian census subdivision (CSDUID) or census consolidated subdivision (CCS) codes? If no source vintage is known, the latest admitted vintage is offered for each type.",
                 "answer_schema": {"type": "string", "enum": [choice["value"] for choice in choices]},
                 "choices": choices,
-                "maps_to": None,
+                "maps_to": "expected.system",
             }],
             "retry": {"tool": "identify_reference_system", "base_arguments": {
                 "identifiers": values, "country_scope": country,
-            }, "instruction": "Choose the exact source_system for the selected geography type and vintage, then retry with expected.system."},
+            }, "answer_maps_to": "expected.system",
+               "instruction": "Choose CSD or CCS once; pass its choice value as expected.system. The choice uses the latest admitted source vintage unless the dataset documents an older one."},
         }
-        guidance = {"action": "ask_user_then_retry", "message": "Choose CSD or CCS and the source vintage; the exact source-system IDs remain listed in candidate_groups."}
+        guidance = {"action": "ask_user_then_retry", "message": "Choose CSD or CCS once; the offered system defaults to its latest admitted source vintage. Supply the dataset's actual vintage when known."}
 
     next_call = None
     if recommended_binding and recommended_binding.get("country_scope") and values:
@@ -1271,10 +1291,11 @@ def identify_reference_system(
             "internal_release": expected_internal_release,
             "country_scope": country or None,
         },
-        "candidates": public_candidates,
-        **({"candidate_groups": canada_census_groups} if canada_census_groups else {}),
+        "candidates": canada_census_groups if canada_census_groups else public_candidates,
+        **({"candidate_groups": canada_census_groups,
+            "grouped_candidate_count": len(public_candidates)} if canada_census_groups else {}),
         "dataset_context": dataset_context or None,
-        "dataset_interpretations": dataset_interpretations,
+        "dataset_interpretations": [] if canada_census_groups else dataset_interpretations,
         "concurring_systems": concurring_systems,
         "recommended_binding": recommended_binding,
         "next_call": next_call,

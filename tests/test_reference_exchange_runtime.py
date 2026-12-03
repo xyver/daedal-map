@@ -690,6 +690,12 @@ class ReferenceExchangeRuntimeTests(unittest.TestCase):
                     matches={value: [loc_id] for value in values},
                     method="reference_graph_exact_alias",
                 ))
+        candidates.append(identification._candidate(
+            system="can.can_census_consolidated_subdivision_2021_source_detail.source_id",
+            identifiers=values,
+            matches={value: ["CAN-CCS-21-1209034::source_detail"] for value in values},
+            method="reference_graph_exact_alias",
+        ))
         with (
             mock.patch("mapmover.runtime.reference_exchange.list_reference_systems",
                        return_value={"ok": True, "systems": []}),
@@ -701,6 +707,13 @@ class ReferenceExchangeRuntimeTests(unittest.TestCase):
         self.assertEqual(len(payload["candidate_groups"]), 2)
         self.assertEqual(len(payload["clarification"]["questions"][0]["choices"]), 2)
         self.assertEqual(payload["candidate_groups"][0]["geo_levels"], ["admin_3"])
+        self.assertEqual(len(payload["candidates"]), 2)
+        self.assertEqual(payload["grouped_candidate_count"], 11)
+        self.assertEqual(payload["dataset_interpretations"], [])
+        question = payload["clarification"]["questions"][0]
+        self.assertEqual(question["maps_to"], "expected.system")
+        self.assertEqual(question["choices"][0]["value"], "can.statcan.2024.csduid")
+        self.assertEqual(question["choices"][1]["value"], "can.statcan.2024.census_consolidated_subdivision.code")
         self.assertNotIn("::source_detail", str(payload["candidates"]))
 
     def test_identify_census_tract_geoids_returns_identity_binding(self) -> None:

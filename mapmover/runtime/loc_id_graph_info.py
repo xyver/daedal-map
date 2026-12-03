@@ -63,6 +63,11 @@ def _connection(edge: dict[str, Any], canonical: str) -> dict[str, Any]:
                 "The province segment is part of the feature identifier, not a boundary test; "
                 "the measured overlap can cross provincial boundaries."
             )
+    if re.search(r"-TIMEZONE-(?:ADT|AST)$", str(result.get("loc_id") or ""), re.IGNORECASE):
+        result["time_zone_note"] = (
+            "ADT and AST are daylight and standard variants of Atlantic Time. "
+            "A spatial overlap alone does not identify which offset applies on a date."
+        )
     for field in ("source_years", "relationship_vintages", "validity_windows", "temporal_evidence_note"):
         if field in edge:
             result[field] = edge[field]

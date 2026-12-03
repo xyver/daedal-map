@@ -342,6 +342,8 @@ class McpReferenceExchangeToolsTests(unittest.TestCase):
         self.assertEqual(set(payload["available_tools"]), set(tool_names))
         self.assertIn("account_url", payload["access_overview"])
         self.assertIn("rate_limits", payload["access_overview"])
+        self.assertIn("10 calls per minute per tool", payload["access_overview"]["rate_limits"])
+        self.assertEqual(payload["access_overview"]["free_data_row_limit"], 100)
         definition = next(item for item in build_tool_definitions() if item["name"] == "get_loc_id_info")
         self.assertIn("connection_offset", definition["inputSchema"]["properties"])
         self.assertIn("min_overlap_share", definition["inputSchema"]["properties"])
@@ -430,6 +432,7 @@ class McpReferenceExchangeToolsTests(unittest.TestCase):
         self.assertEqual(len(payload["connections"][0]["validity_windows"]), 19)
         self.assertEqual(payload["connections"][1]["relationship_kind"], "overlaps")
         self.assertIn("identifier_scope_note", payload["connections"][1])
+        self.assertIn("daylight and standard", payload["connections"][1]["time_zone_note"])
 
     def test_loc_id_info_can_hide_measured_overlap_slivers(self) -> None:
         definition = next(item for item in build_tool_definitions() if item["name"] == "get_loc_id_info")

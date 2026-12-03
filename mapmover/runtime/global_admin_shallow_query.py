@@ -111,7 +111,7 @@ def resolve_global_admin_shallow_points(points: Iterable[dict[str, Any]]) -> lis
                           "admin_level": level, "family": "administrative"})
         if not stack:
             output.append({"point": coordinate, "error": {"code": "no_point_overlap",
-                           "message": "No Global administrative polygon covers this point. If the point is in the ocean, try scope_id=MARINE with a marine family."}})
+                           "message": "No Global administrative polygon covers this point. For an ocean point, try scope_id=MARINE with family=water_body or family=maritime_zone, depending on the feature you need."}})
             continue
         deepest = stack[-1]
         output.append({"point": coordinate,

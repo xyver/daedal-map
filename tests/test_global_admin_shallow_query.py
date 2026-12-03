@@ -50,6 +50,7 @@ class GlobalAdminShallowQueryTests(unittest.TestCase):
         self.assertNotIn("deep_scope_loc_id", results[1])
         self.assertEqual(results[1]["admin2_systems"], results[0]["admin2_systems"])
         self.assertEqual(results[2]["error"]["code"], "no_point_overlap")
+        self.assertIn("family=water_body", results[2]["error"]["message"])
 
     def test_unselected_layout_keeps_existing_admin0_path_available(self):
         with patch("mapmover.runtime.global_admin_shallow_query._selected_layout", return_value=None):
