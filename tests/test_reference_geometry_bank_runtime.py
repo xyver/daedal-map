@@ -18,6 +18,7 @@ from mapmover.runtime.reference_geometry_bank import (
     _parquet_geometry_type,
     _read_single_file_bank,
     _safe_bank_root,
+    _selected_release_bank,
     _safe_partition_path,
     load_reference_graph_geometry,
     inline_reference_wkb_bytes,
@@ -118,6 +119,21 @@ class ReferenceGeometryBankRuntimeTests(unittest.TestCase):
             actual = _read_single_file_bank(Path("CAN-BC.parquet"), ["CAN-BC-TEST"])
         fallback.assert_called_once_with(Path("CAN-BC.parquet"), ["CAN-BC-TEST"])
         self.assertEqual(actual.iloc[0]["loc_id"], "CAN-BC-TEST")
+
+    def test_cloud_graph_shape_uses_selected_full_family_bank(self):
+        selected = "geometry/global/local_full/strict/families/ice_body/shapes.parquet"
+        identity = {"namespace_release": "global_geometry_1_2_0",
+                    "family": "ice_body",
+                    "geometry_bank": "geometry/build_workspaces/old/ice_body/shapes.parquet"}
+        profile = {"release_id": "global_geometry_1_2_0",
+                   "active_release": {"runtime_artifacts": {"family_shape_banks": {
+                       "ice_body": {"path": selected, "sha256": "a" * 64}}}}}
+        with (
+            patch("mapmover.runtime.reference_geometry_bank.is_cloud_mode", return_value=True),
+            patch("mapmover.runtime.reference_geometry_bank.load_geometry_catalog",
+                  return_value={"country_profiles": [], "domain_profiles": [profile]}),
+        ):
+            self.assertEqual(_selected_release_bank(identity), selected)
 
     def test_bank_paths_cannot_escape_data_root(self):
         self.assertIsNone(_safe_bank_root("../outside"))

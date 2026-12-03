@@ -421,7 +421,15 @@ def global_reference_graph_root() -> Path | None:
         if not root.is_relative_to(DATA_ROOT.resolve()):
             raise ValueError("candidate Global graph root escaped DATA_ROOT")
     else:
-        root = (DATA_ROOT / GLOBAL_GRAPH_RELATIVE).resolve()
+        profile = next((item for item in load_geometry_catalog().get("domain_profiles") or []
+                        if isinstance(item, dict) and item.get("release_unit_id") == "GLOBAL"), {})
+        version = str(profile.get("release_version") or "")
+        selected = str(profile.get("reference_graph_manifest") or "").replace(chr(92), "/")
+        prefix = f"geometry/global/releases/{version}/"
+        if selected.startswith(prefix) and selected.endswith("/manifest.json"):
+            root = (DATA_ROOT / selected).parent.resolve()
+        else:
+            root = (DATA_ROOT / GLOBAL_GRAPH_RELATIVE).resolve()
     manifest = _graph_json(root / "manifest.json") or {}
     if manifest.get("graph_scope") != "global":
         return None

@@ -21,10 +21,10 @@ from shapely.geometry import mapping, shape
 from shapely.ops import transform as transform_geometry, unary_union
 from shapely.wkb import loads as load_wkb
 
-from ..duckdb_helpers import parquet_available, parquet_columns, path_to_uri, run_df, select_rows
+from ..duckdb_helpers import is_cloud_mode, parquet_available, parquet_columns, path_to_uri, run_df, select_rows
 from ..paths import DATA_ROOT
 from .reference_graph import identities, identity_at
-from .geometry_catalog import geometry_bank_lineage
+from .geometry_catalog import geometry_bank_lineage, load_geometry_catalog
 from .compact_reverse_geometry import read_compact_reverse_rows
 from .compact_edition_history import read_compact_edition_history_rows
 
@@ -74,6 +74,35 @@ def _parquet_geometry_type(path: Path) -> str:
     return ""
 
 
+def _selected_release_bank(identity: dict[str, Any]) -> str | None:
+    """Use a selected Full bank for graph identities in cloud mode.
+
+    Candidate graph rows retain their source geometry_bank for provenance.
+    The active catalog binds the same family to the immutable release bank.
+    """
+    if not is_cloud_mode():
+        return None
+    release_id = str(identity.get("namespace_release") or "")
+    family = str(identity.get("family") or "")
+    if not release_id or not family:
+        return None
+    catalog = load_geometry_catalog()
+    for key in ("country_profiles", "domain_profiles"):
+        for profile in catalog.get(key) or []:
+            if not isinstance(profile, dict) or profile.get("release_id") != release_id:
+                continue
+            artifacts = (profile.get("active_release") or {}).get("runtime_artifacts") or {}
+            banks = artifacts.get("family_shape_banks") or {}
+            selected = banks.get(family) if isinstance(banks, dict) else None
+            if isinstance(selected, dict):
+                path, pin = selected.get("path"), selected.get("sha256")
+                if (isinstance(path, str) and isinstance(pin, str)
+                        and len(pin) == 64 and path.lower().endswith(".parquet")):
+                    return path
+                raise ValueError("selected release family bank pin differs")
+    return None
+
+
 def _safe_bank_root(value: str | None) -> Path | None:
     text = str(value or "").strip().replace("\\", "/")
     if not text or Path(text).is_absolute():
@@ -104,7 +133,7 @@ def inline_reference_wkb_bytes(loc_id: str) -> int:
     if len(identity_rows) != 1:
         return 0
     identity = identity_rows[0]
-    bank = _safe_bank_root(identity.get("geometry_bank"))
+    bank = _safe_bank_root(_selected_release_bank(identity) or identity.get("geometry_bank"))
     if bank is None or bank.suffix.lower() != ".parquet":
         return 0
     geometry_id = str(identity.get("geometry_loc_id") or loc_id)
@@ -338,7 +367,8 @@ def load_reference_graph_geometry(
     bank_identities: dict[Path, dict[str, list[dict[str, Any]]]] = {}
     for loc_id in requested:
         identity_row = by_id.get(loc_id) or {}
-        bank_root = _safe_bank_root(identity_row.get("geometry_bank"))
+        bank_root = _safe_bank_root(_selected_release_bank(identity_row)
+                                    or identity_row.get("geometry_bank"))
         if bank_root is not None:
             geometry_loc_id = str(identity_row.get("geometry_loc_id") or loc_id).strip()
             if not geometry_loc_id:

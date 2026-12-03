@@ -1129,6 +1129,24 @@ class ReferenceGraphRuntimeTests(unittest.TestCase):
             discovery.assert_not_called()
             global_root.assert_not_called()
 
+    def test_global_graph_uses_selected_versioned_release_root(self) -> None:
+        selected = "geometry/global/releases/1.2.0/reference_graph_strict_v1/manifest.json"
+        profile = {"release_unit_id": "GLOBAL", "release_version": "1.2.0",
+                   "reference_graph_manifest": selected}
+        with (
+            mock.patch.object(reference_graph, "DATA_ROOT", self.root),
+            mock.patch.object(reference_graph, "is_cloud_mode", return_value=True),
+            mock.patch.object(reference_graph, "load_geometry_catalog",
+                              return_value={"domain_profiles": [profile]}),
+            mock.patch.object(reference_graph, "_graph_json",
+                              return_value={"graph_scope": "global",
+                                            "completeness_status": "complete"}),
+            mock.patch.object(reference_graph, "_missing_graph_files", return_value=()),
+            mock.patch.dict(os.environ, {"GEOGRAPHY_GLOBAL_REFERENCE_GRAPH_ROOT": ""}),
+        ):
+            self.assertEqual(reference_graph.global_reference_graph_root(),
+                             (self.root / selected).parent.resolve())
+
     def test_missing_global_manifest_does_not_probe_graph_parquets(self) -> None:
         with mock.patch.object(reference_graph, "_graph_json", return_value=None), \
              mock.patch.object(reference_graph, "_missing_graph_files") as missing:
