@@ -92,7 +92,12 @@ class ConcurringSystemTests(unittest.TestCase):
     def test_internal_lite_listing_reads_scope_metadata(self) -> None:
         from mapmover.runtime.reference_exchange import list_reference_systems
 
-        scope = {"catalog_fingerprint": "selected", "families": [{
+        from geometry_catalog_shared import geometry_scope_fingerprint
+
+        catalog = {"catalog_fingerprint": "selected"}
+        scope = {"catalog_fingerprint": "selected",
+                 "scope_fingerprint": geometry_scope_fingerprint(catalog, "USA"),
+                 "families": [{
             "family_id": "administrative", "identifier_systems": [{
                 "system": "admin.native_id", "examples": ["01"],
                 "examples_status": "verified_alias_index",
@@ -101,7 +106,7 @@ class ConcurringSystemTests(unittest.TestCase):
         with (
             mock.patch("mapmover.runtime.reference_graph._graph_json", return_value=scope),
             mock.patch("mapmover.runtime.reference_exchange.load_geometry_catalog",
-                       return_value={"catalog_fingerprint": "selected"}),
+                       return_value=catalog),
         ):
             listing = list_reference_systems(country_scope="USA", lite_scope_only=True)
         self.assertTrue(listing["ok"])
@@ -113,9 +118,9 @@ class ConcurringSystemTests(unittest.TestCase):
             "ok": True, "systems": [{"system": "us_census_geoid", "examples": ["06037", "36061"]}],
         }):
             payload = identify_reference_system(["06037"], country_scope="USA")
-        census = next(row for row in payload["candidates"] if row["system"] == "us_census_geoid")
-        self.assertEqual(census["identifier_examples"], ["06037", "36061"])
-        self.assertEqual(census["example_format_match_rate"], 1.0)
+        census = next(row for row in payload["candidate_groups"]
+                      if row["system"] == "us_census_geoid")
+        self.assertIn("us_census_geoid", census["systems"])
         self.assertEqual(payload["status"], "ambiguous")
 
         with (
@@ -177,7 +182,9 @@ class ConcurringSystemTests(unittest.TestCase):
 
         self.assertEqual(payload["status"], "ambiguous")
         self.assertIsNone(payload["recommended_binding"])
-        self.assertIn("us_census_geoid", {item["system"] for item in payload["candidates"]})
+        self.assertIn("us_census_geoid", {
+            system for group in payload["candidate_groups"] for system in group["systems"]
+        })
 
     def test_declared_admin_level_does_not_probe_other_families(self) -> None:
         aliases = [

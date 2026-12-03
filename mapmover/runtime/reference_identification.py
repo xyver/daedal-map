@@ -219,6 +219,59 @@ def _candidates_resolve_alike(candidates: list[dict[str, Any]]) -> bool:
     return baseline is not None
 
 
+def _usa_candidate_groups(candidates: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Present exact USA aliases by referent, retaining every source-system name."""
+    grouped: dict[tuple[tuple[str, tuple[str, ...]], ...], list[dict[str, Any]]] = {}
+    for candidate in candidates:
+        signature = tuple(sorted(
+            (str(row.get("identifier")), tuple(sorted(str(loc_id) for loc_id in row.get("loc_ids") or [])))
+            for row in candidate.get("sample_matches") or []
+        ))
+        if not signature:
+            continue
+        grouped.setdefault(signature, []).append(candidate)
+    result = []
+    for rows in grouped.values():
+        def preference(row: dict[str, Any]) -> tuple[int, int, str]:
+            system = str(row.get("system") or "")
+            years = [int(year) for year in re.findall(r"(?:19|20)\d{2}", system)]
+            return (
+                0 if system == US_CENSUS_GEOID_SYSTEM else
+                1 if system == "admin.native_id" else 2,
+                -max(years or [0]), system,
+            )
+        preferred = min(rows, key=preference)
+        system = str(preferred.get("system") or "")
+        if any(str(row.get("system") or "") == US_CENSUS_GEOID_SYSTEM for row in rows):
+            label, kind = "County (Census GEOID)", "county"
+        elif ".sldl." in system:
+            label, kind = "State legislative lower district", "state_legislative_lower"
+        elif ".sldu." in system:
+            label, kind = "State legislative upper district", "state_legislative_upper"
+        elif system == "overlay_zcta":
+            label, kind = "ZIP Code Tabulation Area (ZCTA)", "postal_area"
+        else:
+            label, kind = system.replace(".", " ").replace("_", " ").strip().title(), "other"
+        result.append({
+            "system": system, "label": label, "geography_type": kind,
+            **({"hierarchy_warning": (
+                "The published district loc_id embeds an Admin path; that path does not prove "
+                "county or tract containment. Use district identity and geometry for location."
+            )} if kind in {"state_legislative_lower", "state_legislative_upper"} else {}),
+            "systems": [str(row.get("system") or "") for row in rows],
+            "source_vintages": sorted({
+                year for row in rows
+                for year in re.findall(r"(?:19|20)\d{2}", str(row.get("system") or ""))
+            } | ({"2020"} if any(str(row.get("system") or "") == US_CENSUS_GEOID_SYSTEM
+                                 for row in rows) else set())),
+            "geo_levels": preferred.get("geo_levels") or [],
+            "match_rate": preferred.get("match_rate"),
+            "matched_identifiers": preferred.get("match_count"),
+            "sample_matches": preferred.get("sample_matches") or [],
+        })
+    return result
+
+
 def _verified_loc_ids(values: list[str]) -> set[str]:
     if not values:
         return set()
@@ -1058,6 +1111,12 @@ def identify_reference_system(
                     candidate["example_format_match_rate"] = round(
                         sum(_identifier_shape(value) in shapes for value in values) / len(values), 6
                     )
+    usa_groups = (
+        _usa_candidate_groups([candidate for candidate in public_candidates
+                               if candidate.get("match_rate") == 1.0])
+        if country == "USA" and not expected_system and status == "ambiguous"
+        else []
+    )
     dataset_interpretations = _dataset_interpretations(
         values,
         dataset_context=dataset_context or {},
@@ -1161,6 +1220,15 @@ def identify_reference_system(
             }
             for candidate in full_matches
         ]
+        if usa_groups:
+            choices = [
+                {"value": group["system"], "label": group["label"],
+                 "geography_type": group["geography_type"],
+                 "geo_levels": group["geo_levels"],
+                 "source_vintages": group["source_vintages"],
+                 "match_rate": group["match_rate"]}
+                for group in usa_groups
+            ]
         warnings.append({"code": "ambiguous_identifier_system", "message": "More than one maintained reference system matches every supplied identifier; no binding was selected."})
         guidance = {"action": "ask_user_then_retry", "message": "Ask which candidate system the dataset uses, then retry with expected.system (and level/vintage when known)."}
         clarification = {
@@ -1300,9 +1368,12 @@ def identify_reference_system(
             "internal_release": expected_internal_release,
             "country_scope": country or None,
         },
-        "candidates": [] if canada_census_groups else public_candidates,
-        **({"candidate_groups": canada_census_groups,
-            "grouped_candidate_count": len(public_candidates)} if canada_census_groups else {}),
+        "candidates": [] if canada_census_groups or usa_groups else public_candidates,
+        **({"candidate_groups": canada_census_groups or usa_groups,
+            "grouped_candidate_count": (
+                sum(len(group["systems"]) for group in usa_groups)
+                if usa_groups else len(public_candidates)
+            )} if canada_census_groups or usa_groups else {}),
         "dataset_context": dataset_context or None,
         "dataset_interpretations": [] if canada_census_groups else dataset_interpretations,
         "concurring_systems": concurring_systems,

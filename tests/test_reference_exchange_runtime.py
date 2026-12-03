@@ -867,7 +867,7 @@ class ReferenceExchangeRuntimeTests(unittest.TestCase):
 
         self.assertEqual(payload["status"], "ambiguous")
         self.assertIsNone(payload["recommended_binding"])
-        systems = {candidate["system"] for candidate in payload["candidates"]}
+        systems = {system for group in payload["candidate_groups"] for system in group["systems"]}
         # ZCTA evidence comes from an exact graph alias, not a format-built ID.
         # Asserted as a subset: 06037 is both an LA County GEOID and a
         # Connecticut ZCTA, and those two disagreeing about the referent is what
@@ -877,7 +877,10 @@ class ReferenceExchangeRuntimeTests(unittest.TestCase):
         self.assertEqual(payload["warnings"][-1]["code"], "ambiguous_identifier_system")
         question = payload["clarification"]["questions"][0]
         self.assertEqual(question["id"], "reference_system")
-        self.assertEqual(set(question["answer_schema"]["enum"]), systems)
+        self.assertEqual(set(question["answer_schema"]["enum"]),
+                         {group["system"] for group in payload["candidate_groups"]})
+        self.assertEqual({group["label"] for group in payload["candidate_groups"]},
+                         {choice["label"] for choice in question["choices"]})
         self.assertEqual(payload["clarification"]["retry"]["answer_mapping"]["reference_system"], "expected.system")
 
     def test_identify_ambiguity_is_independent_of_geometry_catalog(self) -> None:
@@ -887,12 +890,12 @@ class ReferenceExchangeRuntimeTests(unittest.TestCase):
         self.assertIsNone(payload["recommended_binding"])
         self.assertLessEqual(
             {"us_census_geoid", "overlay_zcta"},
-            {candidate["system"] for candidate in payload["candidates"]},
+            {system for group in payload["candidate_groups"] for system in group["systems"]},
         )
 
     def test_five_digit_county_does_not_construct_a_nonexistent_zcta(self) -> None:
         payload = identify_reference_system(["36061"], country_scope="USA")
-        systems = {candidate["system"] for candidate in payload["candidates"]}
+        systems = {system for group in payload["candidate_groups"] for system in group["systems"]}
 
         self.assertEqual(payload["status"], "ambiguous")
         self.assertIsNone(payload["recommended_binding"])
@@ -901,6 +904,24 @@ class ReferenceExchangeRuntimeTests(unittest.TestCase):
         # confirm Census rather than receiving a silent county binding.
         self.assertNotIn("overlay_zcta", systems)
         self.assertIn("us_census_geoid", systems)
+
+    def test_usa_county_code_choices_group_equivalent_systems_and_vintages(self) -> None:
+        payload = identify_reference_system(["06037", "36061", "17031"], country_scope="USA")
+
+        self.assertEqual(payload["status"], "ambiguous")
+        self.assertIsNone(payload["recommended_binding"])
+        self.assertEqual(payload["candidates"], [])
+        groups = payload["candidate_groups"]
+        self.assertEqual([group["label"] for group in groups], [
+            "County (Census GEOID)",
+            "State legislative lower district",
+            "State legislative upper district",
+        ])
+        self.assertEqual(groups[0]["systems"], ["admin.native_id", "us_census_geoid"])
+        self.assertEqual(groups[1]["source_vintages"], ["2025", "2026"])
+        self.assertEqual(groups[2]["source_vintages"], ["2025", "2026"])
+        self.assertIn("does not prove", groups[1]["hierarchy_warning"])
+        self.assertEqual(len(payload["clarification"]["questions"][0]["choices"]), 3)
 
     def test_retired_usa_family_ids_fetch_canonical_graph_shapes(self) -> None:
         payload = get_geometry_references(
@@ -1243,7 +1264,11 @@ class ReferenceExchangeRuntimeTests(unittest.TestCase):
                 continue
             self.assertNotIn(name, connected)
             self.assertTrue(systems[name]["exchangeable"])
-            self.assertEqual(systems[name]["exchange_via"], "self_resolving_geometry")
+            if systems[name]["role"] == "canonical_reference_system":
+                self.assertEqual(systems[name]["exchange_via"], "canonical_crosswalk")
+                self.assertGreater(systems[name]["output_crosswalk_count"], 0)
+            else:
+                self.assertEqual(systems[name]["exchange_via"], "self_resolving_geometry")
 
 
 class ReferenceExchangeRouteTests(unittest.TestCase):
