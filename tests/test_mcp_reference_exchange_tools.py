@@ -1993,6 +1993,35 @@ class McpReferenceExchangeToolsTests(unittest.TestCase):
         self.assertTrue(row["year_selection"]["mixed_source_years"])
         self.assertTrue(row["year_selection"]["double_check"])
 
+    def test_composite_can_authority_and_declared_family_counts(self) -> None:
+        catalog = {"schema_version": "1.1.0", "geometry_banks": [
+            {"scope": "CAN", "family_id": "health_region", "family": "health_region",
+             "geometry_path": "bank-one.parquet", "feature_count": 7, "vintage": "2026"},
+            {"scope": "CAN", "family_id": "health_region", "family": "health_region",
+             "geometry_path": "bank-two.parquet", "feature_count": 5, "vintage": "2026"},
+        ], "family_edition_index": [{
+            "scope_id": "CAN", "family_id": "health_region", "edition_year": 2026,
+            "publication_status": "published", "authority": "Province of British Columbia",
+            "bank_id": "can_can_provincial_health_region_test",
+            "source_reference_urls": ["https://example.test/bc", "https://example.test/ns"],
+        }], "country_profiles": [], "country_family_coverage": []}
+        family_index = {"health_region": {"label": "Health regions",
+                        "countries": [{"country_code": "CAN"}], "scopes": []}}
+        with (
+            mock.patch("mapmover.runtime.reference_exchange.load_geometry_catalog", return_value=catalog),
+            mock.patch("mapmover.runtime.reference_exchange._published_geometry_family_index", return_value=family_index),
+            mock.patch("mapmover.runtime.reference_exchange._public_catalog_records",
+                       side_effect=lambda payload, key: payload.get(key, [])),
+            mock.patch("mapmover.runtime.bridge_mcp.country_bridge_coverage", return_value=[]),
+        ):
+            row = geography_detail(family_id="health_region", scope_id="CAN", year=2026)["coverage"][0]
+        self.assertEqual(row["selected_shape_count"], 12)
+        self.assertEqual(row["selected_shape_count_status"], "declared")
+        edition = row["year_selection"]["editions"][0]
+        self.assertEqual(edition["authority"], "Multiple provincial sources")
+        self.assertEqual(edition["source_authority"], "Province of British Columbia")
+        self.assertEqual(catalog["family_edition_index"][0]["authority"], "Province of British Columbia")
+
     def test_get_pack_rejects_geometry_selector(self) -> None:
         envelope = _mcp_call(self.client, "tools/call", {"name": "get_pack", "arguments":
                              {"pack_id": "postal_area"}}, path="/mcp/boundaries")

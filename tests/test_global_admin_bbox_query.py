@@ -49,6 +49,19 @@ class GlobalAdminBBoxTests(unittest.TestCase):
         self.assertIn("admin_level <= 3", connection.query)
         self.assertNotIn("admin_1_loc_id =", connection.query)
 
+    def test_country_bbox_presents_country_label_and_keeps_source_name(self):
+        from mapmover.runtime import temporal_admin_point_query
+
+        rows = pd.DataFrame([{
+            "loc_id": "CAN", "name": "CAN", "parent_id": "", "admin_level": 0,
+            "geometry_wkb": box(0, 0, 1, 1).wkb,
+        }])
+        with mock.patch.object(temporal_admin_point_query, "load_geometry_catalog",
+                               return_value={"country_profiles": [{"country_code": "CAN", "label": "Canada"}]}):
+            matches = bbox_query._country_bbox_match_rows(rows, box(0, 0, 1, 1), 1.0)
+        self.assertEqual(matches[0]["name"], "Canada")
+        self.assertEqual(matches[0]["source_name"], "CAN")
+
     def test_deep_scope_id_uses_country_route_without_global_lookup(self):
         from mapmover.runtime import family_point_resolution
 

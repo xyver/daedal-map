@@ -1796,11 +1796,20 @@ def geography_detail(*, family_id: str | None = None, scope_id: str | None = Non
                    "known_vintage_years_basis": "source_bank_vintage_hint_not_admitted_edition",
                    "effective_year_ranges": None,
                    "selected_geometry_bank_count": bank_count, "has_shapes": bool(bank_count),
-                   "selected_shape_count": (sum(int(bank["row_count"]) for bank in banks)
-                                            if banks and all(type(bank.get("row_count")) is int and bank["row_count"] >= 0 for bank in banks)
+                   "selected_shape_count": (sum(int(bank["feature_count"]) for bank in banks)
+                                            if banks and all(type(bank.get("feature_count")) is int
+                                                             and bank["feature_count"] >= 0 for bank in banks)
+                                            and len({bank.get("geometry_path") for bank in banks}) == len(banks)
                                             else None),
-                   "selected_shape_count_status": ("declared" if banks and all(type(bank.get("row_count")) is int and bank["row_count"] >= 0 for bank in banks)
-                                                   else "not_declared"),
+                   "selected_shape_count_status": ("declared" if banks and all(
+                       type(bank.get("feature_count")) is int and bank["feature_count"] >= 0 for bank in banks)
+                       and len({bank.get("geometry_path") for bank in banks}) == len(banks)
+                       else "not_declared"),
+                   "selected_shape_count_basis": ("sum_of_distinct_selected_bank_feature_counts"
+                                                  if banks and all(type(bank.get("feature_count")) is int
+                                                                   and bank["feature_count"] >= 0 for bank in banks)
+                                                  and len({bank.get("geometry_path") for bank in banks}) == len(banks)
+                                                  else None),
                    "edition_index_status": "available" if has_edition_index else "not_published"}
             if domain_profile:
                 row["source_editions"] = family_coverage.get("source_editions") or []
@@ -1816,10 +1825,17 @@ def geography_detail(*, family_id: str | None = None, scope_id: str | None = Non
                     )
                 if fid == (domain_profile.get("spine_coverage") or {}).get("spine_family_id") and family_coverage.get("hierarchy_levels"):
                     row["available_levels"] = family_coverage["hierarchy_levels"]
-            editions = [item for item in admitted_rows
+            editions = [dict(item) for item in admitted_rows
                         if str(item.get("scope_id") or "").upper() == unit
                         and str(item.get("family_id") or "") == fid
                         and type(item.get("edition_year")) is int]
+            if unit == "CAN" and fid in {"health_region", "school_district", "watershed"}:
+                for edition in editions:
+                    if (str(edition.get("bank_id") or "").startswith("can_can_provincial_")
+                            and len(edition.get("source_reference_urls") or []) > 1):
+                        edition["source_authority"] = edition.get("authority")
+                        edition["authority"] = "Multiple provincial sources"
+                        edition["authority_basis"] = "composite_bank_source_reference_urls"
             years = sorted({item["edition_year"] for item in editions})
             if has_edition_index:
                 row["edition_years"] = years

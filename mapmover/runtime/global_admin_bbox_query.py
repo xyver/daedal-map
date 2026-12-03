@@ -81,6 +81,8 @@ def resolve_global_admin_bbox(corners: list[dict[str, Any]]) -> dict[str, Any]:
 
 
 def _country_bbox_match_rows(rows: Any, viewport: Any, area: float) -> list[dict[str, Any]]:
+    from .temporal_admin_point_query import _presented_name
+
     matches = []
     for row in rows.to_dict("records"):
         if row.get("geometry_wkb") is None:
@@ -88,10 +90,15 @@ def _country_bbox_match_rows(rows: Any, viewport: Any, area: float) -> list[dict
         percentages = overlap_percentages(load_wkb(bytes(row["geometry_wkb"])), viewport)
         if percentages is None:
             continue
-        match = {"loc_id": str(row["loc_id"]), "name": str(row.get("name") or row["loc_id"]),
+        country = str(row["loc_id"]).split("-", 1)[0].upper()
+        names = _presented_name(row, country)
+        match = {"loc_id": str(row["loc_id"]),
+                        "name": str(names.get("name") or row["loc_id"]),
                         "admin_level": int(row["admin_level"]),
                         "parent_loc_id": str(row.get("parent_id") or ""),
                         **percentages}
+        if names.get("source_name"):
+            match["source_name"] = names["source_name"]
         owner = str(row.get("admin_1_loc_id") or "")
         if owner:
             match["deep_scope_loc_id"] = owner

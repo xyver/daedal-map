@@ -426,7 +426,8 @@ def graph_info_items(loc_ids: list[str], *, connection_offset: int = 0,
             # Annual parent edges collapse to one connection. Read a modest
             # cushion up front so a common temporal place does not repeat the
             # same remote partition scan for each doubled limit.
-            raw_limit = max(connection_offset + CONNECTION_LIMIT + 1, 256)
+            raw_limit = max(connection_offset + CONNECTION_LIMIT + 1,
+                            1024 if connection_group == "overlaps" else 256)
             while True:
                 raw_edges = relationships_for_loc_id(canonical, limit=raw_limit, stable_order=True)
                 edges = _collapse_seasonal_time_zone_edges(
@@ -434,11 +435,15 @@ def graph_info_items(loc_ids: list[str], *, connection_offset: int = 0,
                     canonical,
                 )
                 edges = [edge for edge in edges if _edge_in_connection_group(edge, canonical, connection_group)]
-                if len(edges) >= connection_offset + CONNECTION_LIMIT + 1 or len(raw_edges) < raw_limit or raw_limit >= 50000:
+                # Ranking a prefix would hide a stronger overlap on a later page.
+                # Read to completion for ranked overlaps; other groups retain
+                # bounded prefix paging for large parent/child graphs.
+                complete = len(raw_edges) < raw_limit
+                if complete or raw_limit >= 50000 or (
+                    connection_group != "overlaps" and len(edges) >= connection_offset + CONNECTION_LIMIT + 1
+                ):
                     break
                 raw_limit = min(max(raw_limit * 2, raw_limit + CONNECTION_LIMIT), 50000)
-                if len(raw_edges) >= raw_limit:
-                    break
         except Exception as exc:
             detail = str(exc)
             message = (
@@ -449,7 +454,7 @@ def graph_info_items(loc_ids: list[str], *, connection_offset: int = 0,
             prepared[canonical] = _route_error(canonical, message)
             continue
         # A ranked prefix would shift later pages, so sort only complete reads.
-        if len(raw_edges) < raw_limit:
+        if complete:
             edges.sort(key=lambda edge: _connection_priority(edge, canonical))
         connections = [_connection(edge, canonical)
                        for edge in edges[connection_offset:connection_offset + CONNECTION_LIMIT]]
@@ -474,6 +479,9 @@ def graph_info_items(loc_ids: list[str], *, connection_offset: int = 0,
             "connection_limit": CONNECTION_LIMIT,
             "connection_offset": connection_offset,
             "connection_group": connection_group,
+            "connection_order": ("queried_place_overlap_share_desc" if complete and connection_group == "overlaps"
+                                 else "hierarchy_then_overlap_share_desc" if complete
+                                 else "graph_index_prefix"),
             **({"min_overlap_share": min_overlap_share, "overlap_filter_basis": "share_of_queried_place",
                 "unmeasured_overlaps_retained": True} if min_overlap_share > 0 else {}),
             "next_connection_offset": connection_offset + CONNECTION_LIMIT if len(edges) > connection_offset + CONNECTION_LIMIT else None,
