@@ -25,6 +25,7 @@ from mapmover.runtime.reference_exchange import (
 from mapmover.runtime.geometry_tool_jobs import estimate_conversion_job
 from mapmover.routes.mcp import (
     _geometry_lineage_analytics_metadata,
+    _shape_resolve_point_payload,
     _jsonrpc_response,
     _tool_rate_limit_for_tier,
     _tool_result,
@@ -156,6 +157,21 @@ class McpReferenceExchangeToolsTests(unittest.TestCase):
         self.assertEqual(result["family"], "maritime_zone")
         self.assertEqual(result["family_result"]["status"], "matched")
         self.assertEqual(result["family_result"]["matches"][0]["family"], "maritime_zone")
+        self.assertNotIn("shallow_loc_id", result)
+
+    def test_global_point_advertises_published_deeper_country_scope(self) -> None:
+        result = _shape_resolve_point_payload({
+            "point": {"lat": 52.52, "lon": 13.405},
+            "country": {"loc_id": "DEU", "name": "Germany"},
+            "matched": {"loc_id": "DEU-GLOBAL-2", "admin_level": 2},
+            "query_layout": "global_admin0_2_baseline",
+            "deeper_available": False,
+        }, "test")
+        self.assertFalse(result["deeper_available"])
+        self.assertEqual(result["deeper_country_scope"]["scope_id"], "DEU")
+        self.assertEqual(result["deeper_country_scope"]["next_call"]["arguments"],
+                         {"scope_id": "DEU", "family": "administrative",
+                          "lat": 52.52, "lon": 13.405})
 
     def test_geometry_lineage_analytics_is_bounded_and_material_specific(self) -> None:
         metadata = _geometry_lineage_analytics_metadata({
@@ -1999,7 +2015,7 @@ class McpReferenceExchangeToolsTests(unittest.TestCase):
             "get_geography", {"scope_id": "MARINE"},
         )
         self.assertTrue(payload["ok"])
-        self.assertTrue(any(row["family_id"] == "exclusive_economic_zone" for row in payload["coverage"]))
+        self.assertTrue(any(row["family_id"] == "water_body" for row in payload["coverage"]))
         self.assertEqual(payload["admin_spine"]["release_unit_kind"], "global_domain")
 
     def test_shared_spine_discovery_projects_marine_and_country_metadata(self) -> None:
@@ -2033,6 +2049,7 @@ class McpReferenceExchangeToolsTests(unittest.TestCase):
         self.assertEqual(marine_result["admin_spine"]["spine_family_id"], "water_body")
         self.assertEqual(marine_result["admin_spine"]["hierarchy_node_count"], 1)
         self.assertEqual(marine_result["admin_spine"]["nodes"][0]["parent_loc_id"], "MARINE")
+        self.assertEqual(marine_result["admin_spine"]["nodes_omitted_count"], 0)
         water = next(row for row in marine_result["coverage"]
                      if row["family_id"] == "water_body")
         self.assertEqual(water["available_levels"][0]["admin_level"], 0)
@@ -2047,6 +2064,26 @@ class McpReferenceExchangeToolsTests(unittest.TestCase):
             undated = geography_detail(scope_id="MARINE", family_id="water_body")
         self.assertEqual(undated["coverage"][0]["edition_index_status"],
                          "source_edition_unrecorded")
+
+    def test_published_domain_catalog_projection_uses_active_release_banks(self) -> None:
+        catalog = copy.deepcopy(load_geometry_catalog())
+        with mock.patch("mapmover.runtime.reference_exchange.load_geometry_catalog",
+                        return_value=catalog):
+            global_result = geography_detail(scope_id="GLOBAL")
+            marine_result = geography_detail(scope_id="MARINE")
+        for result, version, spine_family in (
+            (global_result, "1.2.0", "administrative"),
+            (marine_result, "1.1.0", "water_body"),
+        ):
+            spine = result["admin_spine"]
+            self.assertEqual(spine["release_version"], version)
+            self.assertEqual(spine["spine_family_id"], spine_family)
+            self.assertGreater(spine["hierarchy_node_count"], 0)
+            self.assertTrue(spine["description"])
+            self.assertTrue(all(row["has_shapes"] and row["selected_geometry_bank_count"] > 0
+                                for row in result["coverage"]))
+        self.assertGreater(marine_result["admin_spine"]["nodes_omitted_count"], 0)
+        self.assertLess(len(marine_result["admin_spine"]["nodes"]), 20)
 
     def test_read_geometry_catalog_returns_agent_summary(self) -> None:
         with mock.patch(

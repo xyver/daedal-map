@@ -1673,22 +1673,30 @@ def _scope_spine_metadata(profile: dict[str, Any], coverage: dict[str, Any]) -> 
     spine = profile.get("spine_coverage") if isinstance(profile.get("spine_coverage"), dict) else coverage
     family_id = spine.get("spine_family_id") or (
         "administrative" if profile.get("country_code") else None)
+    active = profile.get("active_release") if isinstance(profile.get("active_release"), dict) else {}
     result = {
         "spine_family_id": family_id,
         "release_unit_kind": profile.get("release_unit_kind") or (
             "country" if profile.get("country_code") else None),
         "description": profile.get("description"),
-        "release_version": profile.get("release_version"),
+        "release_version": active.get("release_version") or profile.get("release_version"),
         "admin_levels": profile.get("admin_levels") or spine.get("admin_levels") or [],
         "active_admin_depth": spine.get("active_admin_depth"),
         "max_admin_level": spine.get("max_admin_level"),
         "hierarchy_levels": spine.get("admin_hierarchy_levels"),
         "hierarchy_node_count": spine.get("admin_hierarchy_node_count"),
-        "hierarchy_coverage_status": spine.get("admin_hierarchy_coverage_status"),
+        "hierarchy_coverage_status": spine.get("admin_hierarchy_coverage_status") or next(
+            (row.get("coverage_status") for row in profile.get("family_coverage") or []
+             if isinstance(row, dict) and row.get("family_id") == family_id), None
+        ),
     }
-    for key in ("root_loc_id", "strict_parent_count", "nodes", "graph_manifest_sha256"):
+    for key in ("root_loc_id", "strict_parent_count", "graph_manifest_sha256"):
         if key in spine:
             result[key] = spine[key]
+    nodes = spine.get("nodes")
+    if isinstance(nodes, list):
+        result["nodes"] = [node for node in nodes if isinstance(node, dict) and node.get("level") in (-1, 0)]
+        result["nodes_omitted_count"] = len(nodes) - len(result["nodes"])
     return result
 
 
@@ -1747,6 +1755,11 @@ def geography_detail(*, family_id: str | None = None, scope_id: str | None = Non
                      and (str(bank.get("family_id") or "") == fid
                           or MANIFEST_FAMILY_ALIASES.get(str(bank.get("family") or ""), str(bank.get("family") or "")) == fid
                           or fid == "administrative" and re.fullmatch(r"admin_[0-6]", str(bank.get("family") or "")))]
+            active_release = (domain_profile or {}).get("active_release") or {}
+            active_artifacts = active_release.get("runtime_artifacts") or {}
+            selected_family_banks = active_artifacts.get("family_shape_banks") or {}
+            active_bank = selected_family_banks.get(fid) if isinstance(selected_family_banks, dict) else None
+            bank_count = len(banks) if banks else (1 if isinstance(active_bank, dict) and active_bank.get("sha256") else 0)
             vintage_years: set[int] = set()
             for bank in banks:
                 match = re.search(r"(?:19|20)\d{2}", str(bank.get("vintage") or ""))
@@ -1762,7 +1775,7 @@ def geography_detail(*, family_id: str | None = None, scope_id: str | None = Non
                    "known_vintage_years": sorted(vintage_years),
                    "known_vintage_years_basis": "source_bank_vintage_hint_not_admitted_edition",
                    "effective_year_ranges": None,
-                   "selected_geometry_bank_count": len(banks), "has_shapes": bool(banks),
+                   "selected_geometry_bank_count": bank_count, "has_shapes": bool(bank_count),
                    "selected_shape_count": (sum(int(bank["row_count"]) for bank in banks)
                                             if banks and all(type(bank.get("row_count")) is int and bank["row_count"] >= 0 for bank in banks)
                                             else None),
@@ -1779,7 +1792,7 @@ def geography_detail(*, family_id: str | None = None, scope_id: str | None = Non
                     row["has_reference_nodes"] = bool(row["reference_node_count"])
                     row["geometry_availability_note"] = (
                         "Reference identities can exist without a selected polygon geometry bank."
-                        if not banks else "Selected geometry banks and reference identities are counted separately."
+                        if not bank_count else "Selected geometry banks and reference identities are counted separately."
                     )
                 if fid == (domain_profile.get("spine_coverage") or {}).get("spine_family_id") and family_coverage.get("hierarchy_levels"):
                     row["available_levels"] = family_coverage["hierarchy_levels"]
@@ -1812,7 +1825,7 @@ def geography_detail(*, family_id: str | None = None, scope_id: str | None = Non
                     "double_check": selected is not None and selected != selection_year,
                     "editions": [item for item in editions if item["edition_year"] == selected],
                 }
-            if not years and (banks or domain_profile and row.get("source_editions")):
+            if not years and (bank_count or domain_profile and row.get("source_editions")):
                 row["edition_index_status"] = (
                     "source_editions_only"
                     if any(item.get("source_edition") for item in row.get("source_editions") or [])
@@ -1830,15 +1843,15 @@ def geography_detail(*, family_id: str | None = None, scope_id: str | None = Non
     if scope:
         from .bridge_mcp import country_bridge_coverage
         result["external_bridges"] = country_bridge_coverage(scope)
-        coverage = country_coverage.get(scope)
-        if coverage:
-            profile = next((item for item in _public_catalog_records(catalog, "country_profiles")
-                            if str(item.get("country_code") or "").upper() == scope), {})
-            result["admin_spine"] = _scope_spine_metadata(profile, coverage)
+        profile = domain_profiles.get(scope)
+        if profile:
+            result["admin_spine"] = _scope_spine_metadata(profile, {})
         else:
-            profile = domain_profiles.get(scope)
-            if profile:
-                result["admin_spine"] = _scope_spine_metadata(profile, {})
+            coverage = country_coverage.get(scope)
+            if coverage:
+                profile = next((item for item in _public_catalog_records(catalog, "country_profiles")
+                                if str(item.get("country_code") or "").upper() == scope), {})
+                result["admin_spine"] = _scope_spine_metadata(profile, coverage)
     return _clean_json(result)
 
 

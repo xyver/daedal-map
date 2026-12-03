@@ -3575,6 +3575,24 @@ def _shape_resolve_point_payload(raw: Any, request_id: str) -> dict[str, Any]:
             if isinstance(row, dict) and str(row.get("admin_level")) in {"1", "admin_1"}:
                 deep_scope_loc_id = str(row.get("loc_id") or "")
                 break
+    country_levels = [row.get("level") for row in profile.get("admin_levels") or []
+                      if isinstance(row, dict) and type(row.get("level")) is int]
+    matched_level = (raw.get("matched") or {}).get("admin_level")
+    try:
+        matched_level = int(str(matched_level).removeprefix("admin_"))
+    except (TypeError, ValueError):
+        matched_level = None
+    deeper_country_scope = (
+        {"scope_id": iso3, "max_admin_level": max(country_levels),
+         "next_call": {"tool": "resolve_point", "arguments": {"scope_id": iso3,
+                                                               "family": "administrative",
+                                                               "lat": (raw.get("point") or {}).get("lat"),
+                                                               "lon": (raw.get("point") or {}).get("lon")}}}
+        if raw.get("query_layout") == "global_admin0_2_baseline"
+        and profile.get("release_status") in {"published", "approved_for_publication"}
+        and country_levels and matched_level is not None
+        and max(country_levels) > matched_level else None
+    )
     return {
         "request_id": request_id,
         "resolution_schema_version": raw.get("resolution_schema_version") or "1.0.0",
@@ -3601,6 +3619,7 @@ def _shape_resolve_point_payload(raw: Any, request_id: str) -> dict[str, Any]:
         "target_admin_level": raw.get("target_admin_level"),
         "deeper_available": bool(raw.get("deeper_available")),
         "available_deeper_admin_levels": raw.get("available_deeper_admin_levels") or [],
+        **({"deeper_country_scope": deeper_country_scope} if deeper_country_scope else {}),
     }
 
 
@@ -4018,7 +4037,7 @@ async def _execute_point_lookup_tool(
                     family_result = (family_results[position] or {}).get(requested_family) or {}
                     shaped = {
                         "point": {"lat": point["lat"], "lon": point["lon"]},
-                        "shallow_loc_id": shallow_loc_id,
+                        **({"shallow_loc_id": shallow_loc_id} if shallow_loc_id else {}),
                         "family": requested_family,
                         "family_result": family_result,
                     }
@@ -4321,7 +4340,7 @@ async def _execute_point_lookup_tool(
         result = {
             "request_id": request_id,
             "point": {"lat": lat, "lon": lon},
-            "shallow_loc_id": shallow_loc_id,
+            **({"shallow_loc_id": shallow_loc_id} if shallow_loc_id else {}),
             "family": requested_family,
             "family_result": family_result,
         }

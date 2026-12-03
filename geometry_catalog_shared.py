@@ -167,7 +167,14 @@ def published_geometry_catalog_records(catalog: dict[str, Any], key: str) -> lis
             )
             if str(item.get(field) or "").strip()
         }
-        if any("candidate" in state for state in states):
+        active = item.get("active_release") if isinstance(item.get("active_release"), dict) else {}
+        selected_domain = (
+            key == "domain_profiles"
+            and active.get("publication_status") in {"approved_for_publication", "published"}
+            and bool(active.get("version_manifest_path"))
+            and bool(active.get("version_manifest_sha256"))
+        )
+        if any("candidate" in state for state in states) and not selected_domain:
             continue
         if any(
             token in state
@@ -177,7 +184,7 @@ def published_geometry_catalog_records(catalog: dict[str, Any], key: str) -> lis
             continue
         if key in {"country_profiles", "domain_profiles"}:
             release_status = str(item.get("release_status") or "").strip().lower()
-            if release_status and release_status not in {"approved_for_publication", "published"}:
+            if release_status and release_status not in {"approved_for_publication", "published"} and not selected_domain:
                 continue
         if key in {"crosswalks", "reference_systems"} and item.get("callable") is not True:
             continue
