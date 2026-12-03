@@ -522,6 +522,25 @@ class ReferenceExchangeRuntimeTests(unittest.TestCase):
             ["35204616019"], iso3="CAN", reference_system="admin.native_id", limit=11,
         )
 
+    def test_selected_graph_alias_source_converts_to_loc_id(self) -> None:
+        from mapmover.runtime.reference_exchange import reference_source_admission_error
+
+        source = "can.statcan.2025.csduid"
+        with (
+            mock.patch("mapmover.runtime.reference_graph.exact_alias_system_route_available", return_value=True),
+            mock.patch("mapmover.runtime.reference_exchange._first_crosswalk_artifact", return_value=None),
+            mock.patch("mapmover.runtime.reference_exchange._direct_crosswalk_matches", return_value=(None, [])),
+            mock.patch("mapmover.runtime.reference_graph.resolve_alias",
+                       return_value=[{"loc_id": "CAN-BC-5915-022", "external_id": "5915022"}]) as resolve,
+            mock.patch("mapmover.runtime.reference_graph.identity",
+                       return_value={"loc_id": "CAN-BC-5915-022", "family": "administrative"}),
+        ):
+            self.assertIsNone(reference_source_admission_error(source, "CAN"))
+            payload = convert_reference(from_system=source, value="5915022", iso3="CAN")
+        self.assertTrue(payload["ok"])
+        self.assertEqual(payload["results"][0]["value"], "CAN-BC-5915-022")
+        resolve.assert_called_once_with(source, "5915022", limit=10, iso3="CAN")
+
     def test_unknown_conversion_source_fails_before_reference_graph(self) -> None:
         with mock.patch("mapmover.runtime.reference_graph.resolve_alias", side_effect=AssertionError("graph search")):
             payload = convert_reference(
@@ -707,7 +726,7 @@ class ReferenceExchangeRuntimeTests(unittest.TestCase):
         self.assertEqual(len(payload["candidate_groups"]), 2)
         self.assertEqual(len(payload["clarification"]["questions"][0]["choices"]), 2)
         self.assertEqual(payload["candidate_groups"][0]["geo_levels"], ["admin_3"])
-        self.assertEqual(len(payload["candidates"]), 2)
+        self.assertEqual(payload["candidates"], [])
         self.assertEqual(payload["grouped_candidate_count"], 11)
         self.assertEqual(payload["dataset_interpretations"], [])
         question = payload["clarification"]["questions"][0]
@@ -715,6 +734,30 @@ class ReferenceExchangeRuntimeTests(unittest.TestCase):
         self.assertEqual(question["choices"][0]["value"], "can.statcan.2024.csduid")
         self.assertEqual(question["choices"][1]["value"], "can.statcan.2024.census_consolidated_subdivision.code")
         self.assertNotIn("::source_detail", str(payload["candidates"]))
+
+    def test_matched_canadian_csd_keeps_admin_level_and_conversion_handoff(self) -> None:
+        from mapmover.runtime import reference_identification as identification
+
+        values = ["5915022"]
+        candidate = identification._candidate(
+            system="can.statcan.2025.csduid", identifiers=values,
+            matches={"5915022": ["CAN-BC-5915-022"]},
+            method="reference_graph_exact_alias",
+        )
+        with (
+            mock.patch("mapmover.runtime.reference_exchange.list_reference_systems",
+                       return_value={"ok": True, "systems": []}),
+            mock.patch.object(identification, "_reference_graph_candidates", return_value=[candidate]),
+            mock.patch.object(identification, "_identity_metadata_for_loc_ids", return_value={}),
+            mock.patch("mapmover.runtime.reference_graph.exact_alias_system_route_available", return_value=True),
+        ):
+            payload = identify_reference_system(
+                values, country_scope="CAN", expected={"system": "can.statcan.2025.csduid"}
+            )
+        self.assertEqual(payload["status"], "matched")
+        self.assertEqual(payload["recommended_binding"]["geo_level"], "admin_3")
+        self.assertEqual(payload["next_call"]["arguments"]["from_system"], "can.statcan.2025.csduid")
+        self.assertNotIn("conversion_unavailable", [item["code"] for item in payload["warnings"]])
 
     def test_identify_census_tract_geoids_returns_identity_binding(self) -> None:
         payload = identify_reference_system(

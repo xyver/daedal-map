@@ -932,6 +932,15 @@ def identify_reference_system(
                 candidate["country_scopes"] = sorted({loc_id.split("-", 1)[0] for loc_id in candidate_loc_ids if loc_id})
     except Exception:
         pass
+    if country == "CAN":
+        for candidate in candidates:
+            if candidate.get("geo_levels"):
+                continue
+            system = str(candidate.get("system") or "")
+            if ".csduid" in system or ".admin_3." in system:
+                candidate["geo_levels"] = ["admin_3"]
+            elif "census_consolidated_subdivision" in system:
+                candidate["geo_levels"] = ["census_consolidated_subdivision"]
     candidates.sort(key=lambda item: (
         -float(item.get("match_rate") or 0),
         int(item.get("ambiguous_identifier_count") or 0),
@@ -1291,7 +1300,7 @@ def identify_reference_system(
             "internal_release": expected_internal_release,
             "country_scope": country or None,
         },
-        "candidates": canada_census_groups if canada_census_groups else public_candidates,
+        "candidates": [] if canada_census_groups else public_candidates,
         **({"candidate_groups": canada_census_groups,
             "grouped_candidate_count": len(public_candidates)} if canada_census_groups else {}),
         "dataset_context": dataset_context or None,

@@ -3180,6 +3180,16 @@ def reference_source_admission_error(from_system: str, iso3: str) -> dict[str, s
     )
     if source in known_sources:
         return None
+    country = str(iso3 or "").strip().upper()
+    if country:
+        from .reference_graph import ReferenceRouteUnavailable, exact_alias_system_route_available
+
+        try:
+            if exact_alias_system_route_available(source, country):
+                return None
+        except ReferenceRouteUnavailable:
+            return {"code": "reference_route_unavailable",
+                    "message": f"The selected exact alias route is unavailable for {country}; retry after its graph index is restored."}
     return {"code": "unsupported_source_system",
             "message": f"{source} is not a published source system in {iso3}."}
 

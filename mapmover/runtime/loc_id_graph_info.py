@@ -63,12 +63,18 @@ def _connection(edge: dict[str, Any], canonical: str) -> dict[str, Any]:
                 "The province segment is part of the feature identifier, not a boundary test; "
                 "the measured overlap can cross provincial boundaries."
             )
-    if re.search(r"-TIMEZONE-(?:ADT|AST)$", str(result.get("loc_id") or ""), re.IGNORECASE):
+    if edge.get("time_zone_connection_group"):
+        result["time_zone_note"] = (
+            "This connection groups standard and daylight variants with matching spatial coverage. "
+            "The two loc_ids remain in time_zone_variants; overlap alone does not select a date's offset."
+        )
+    elif re.search(r"-TIMEZONE-(?:ADT|AST)$", str(result.get("loc_id") or ""), re.IGNORECASE):
         result["time_zone_note"] = (
             "ADT and AST are daylight and standard variants of Atlantic Time. "
             "A spatial overlap alone does not identify which offset applies on a date."
         )
-    for field in ("source_years", "relationship_vintages", "validity_windows", "temporal_evidence_note"):
+    for field in ("source_years", "relationship_vintages", "validity_windows", "temporal_evidence_note",
+                  "time_zone_variants", "time_zone_connection_group"):
         if field in edge:
             result[field] = edge[field]
     return result
@@ -118,6 +124,101 @@ def _collapse_temporal_parent_edges(edges: list[dict[str, Any]]) -> list[dict[st
     return collapsed
 
 
+def _collapse_seasonal_time_zone_edges(edges: list[dict[str, Any]], canonical: str) -> list[dict[str, Any]]:
+    """Present standard/daylight aliases as one logical spatial connection.
+
+    Preserve both IDs and their separate area shares. Group only a complete
+    pair with matching geometry evidence; partial or differing shapes remain
+    independent edges.
+    """
+    pairs: dict[tuple[Any, ...], list[int]] = {}
+    for index, edge in enumerate(edges):
+        outgoing = str(edge.get("source_loc_id") or "").upper() == canonical
+        other = str(edge.get("target_loc_id") if outgoing else edge.get("source_loc_id") or "")
+        match = re.fullmatch(r"(.+-TIMEZONE-)([A-Z])([DS])T", other.upper())
+        if not match or edge.get("intersection_area") is None:
+            continue
+        key = (match.group(1), match.group(2), outgoing,
+               str(edge.get("relationship_type") or edge.get("relationship") or ""),
+               str(edge.get("relationship_vintage") or ""),
+               str(edge.get("valid_from") or ""), str(edge.get("valid_to") or ""))
+        pairs.setdefault(key, []).append(index)
+    replacements: dict[int, dict[str, Any]] = {}
+    skipped: set[int] = set()
+    for indices in pairs.values():
+        if len(indices) != 2:
+            continue
+        first, second = (edges[index] for index in indices)
+        codes = {
+            str((edge.get("target_loc_id") if str(edge.get("source_loc_id") or "").upper() == canonical
+                 else edge.get("source_loc_id")) or "")[-3:].upper()
+            for edge in (first, second)
+        }
+        if len(codes) != 2 or {code[-2:] for code in codes} != {"DT", "ST"}:
+            continue
+        def same_share(field: str) -> bool:
+            left, right = first.get(field), second.get(field)
+            if left is None or right is None:
+                return left is None and right is None
+            try:
+                return abs(float(left) - float(right)) <= 0.000001
+            except (TypeError, ValueError):
+                return False
+        # Zone extents can differ even when they cover the queried place in
+        # nearly the same way. Preserve each zone's shares in the variants.
+        subject_is_source = str(first.get("source_loc_id") or "").upper() == canonical
+        queried_share = "source_area_share" if subject_is_source else "target_area_share"
+        try:
+            left_area = float(first["intersection_area"])
+            right_area = float(second["intersection_area"])
+            same_intersection = abs(left_area - right_area) <= max(abs(left_area), abs(right_area), 1.0) * 0.000001
+        except (TypeError, ValueError, KeyError):
+            same_intersection = False
+        if not same_share(queried_share) or not same_intersection:
+            continue
+        chosen = dict(first)
+        chosen["relationship_id"] = None
+        chosen["time_zone_connection_group"] = True
+        chosen["time_zone_variants"] = [
+            {"loc_id": edge.get("target_loc_id") if str(edge.get("source_loc_id") or "").upper() == canonical
+             else edge.get("source_loc_id"),
+             "relationship_id": edge.get("relationship_id"),
+             "intersection_area": edge.get("intersection_area"),
+             "source_area_share": edge.get("source_area_share"),
+             "target_area_share": edge.get("target_area_share")}
+            for edge in (first, second)
+        ]
+        replacements[indices[0]] = chosen
+        skipped.add(indices[1])
+    return [replacements.get(index, edge) for index, edge in enumerate(edges) if index not in skipped]
+
+
+def _share_repeated_child_edition_evidence(connections: list[dict[str, Any]]) -> dict[str, Any]:
+    """Keep repeated child edition lists once per page while retaining each edge."""
+    groups: dict[tuple[str, str, str], list[dict[str, Any]]] = {}
+    for item in connections:
+        if item.get("relationship_kind") != "contains" or not item.get("source_years"):
+            continue
+        key = (str(item.get("source_years")), str(item.get("relationship_vintages")),
+               str(item.get("validity_windows")))
+        groups.setdefault(key, []).append(item)
+    shared: dict[str, Any] = {}
+    for rows in groups.values():
+        if len(rows) < 3:
+            continue
+        ref = f"child_admin_spine_{len(shared) + 1}"
+        shared[ref] = {
+            field: rows[0][field] for field in
+            ("source_years", "relationship_vintages", "validity_windows", "temporal_evidence_note")
+            if field in rows[0]
+        }
+        for row in rows:
+            row["edition_evidence_ref"] = ref
+            for field in shared[ref]:
+                row.pop(field, None)
+    return shared
+
+
 def _filter_overlap_slivers(edges: list[dict[str, Any]], canonical: str, minimum: float) -> list[dict[str, Any]]:
     """Keep hierarchy and unmeasured edges; filter measured overlaps by queried-place share."""
     if minimum <= 0:
@@ -141,7 +242,7 @@ def _connection_priority(edge: dict[str, Any], canonical: str) -> tuple[Any, ...
     outgoing = str(edge.get("source_loc_id") or "").upper() == canonical
     other = str(edge.get("target_loc_id") if outgoing else edge.get("source_loc_id") or "")
     if kind == "strict_parent":
-        return (0, 0.0, other)
+        return (0 if outgoing else 2, 0.0, other)
     if kind in {"spatial_overlap", "overlap"} or edge.get("intersection_area") is not None:
         key = "source_area_share" if outgoing else "target_area_share"
         try:
@@ -149,7 +250,7 @@ def _connection_priority(edge: dict[str, Any], canonical: str) -> tuple[Any, ...
         except (TypeError, ValueError):
             share = -1.0
         return (1, -share, other)
-    return (2, 0.0, other)
+    return (3, 0.0, other)
 
 
 def _marine_info_items(loc_ids: list[str], connection_offset: int = 0) -> dict[str, dict[str, Any]]:
@@ -302,7 +403,10 @@ def graph_info_items(loc_ids: list[str], *, connection_offset: int = 0,
             raw_limit = max(connection_offset + CONNECTION_LIMIT + 1, 256)
             while True:
                 raw_edges = relationships_for_loc_id(canonical, limit=raw_limit, stable_order=True)
-                edges = _filter_overlap_slivers(_collapse_temporal_parent_edges(raw_edges), canonical, min_overlap_share)
+                edges = _collapse_seasonal_time_zone_edges(
+                    _filter_overlap_slivers(_collapse_temporal_parent_edges(raw_edges), canonical, min_overlap_share),
+                    canonical,
+                )
                 if len(edges) >= connection_offset + CONNECTION_LIMIT + 1 or len(raw_edges) < raw_limit or raw_limit >= 50000:
                     break
                 raw_limit = min(max(raw_limit * 2, raw_limit + CONNECTION_LIMIT), 50000)
@@ -322,6 +426,7 @@ def graph_info_items(loc_ids: list[str], *, connection_offset: int = 0,
             edges.sort(key=lambda edge: _connection_priority(edge, canonical))
         connections = [_connection(edge, canonical)
                        for edge in edges[connection_offset:connection_offset + CONNECTION_LIMIT]]
+        shared_child_evidence = _share_repeated_child_edition_evidence(connections)
         from .detail_temporal_mcp import coverage as temporal_detail_coverage
         source_year_coverage = temporal_detail_coverage(
             canonical, identity.get("admin_level") if identity.get("admin_level") is not None
@@ -337,6 +442,7 @@ def graph_info_items(loc_ids: list[str], *, connection_offset: int = 0,
             "valid_from": identity.get("valid_from"),
             "valid_to": identity.get("valid_to"),
             "connections": connections,
+            **({"connection_edition_evidence": shared_child_evidence} if shared_child_evidence else {}),
             "connection_count": len(connections),
             "connection_limit": CONNECTION_LIMIT,
             "connection_offset": connection_offset,

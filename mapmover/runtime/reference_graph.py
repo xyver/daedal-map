@@ -1234,6 +1234,24 @@ def aliases_for_loc_id(loc_id: str, *, limit: int = 100) -> list[dict[str, Any]]
         connection.close()
 
 
+def exact_alias_system_route_available(reference_system: str, iso3: str) -> bool:
+    """Admit a source system only when the selected country's pinned alias route exists.
+
+    The compact discovery index must belong to the same selected graph. This
+    lets conversion use systems that identification actually verified without
+    admitting an arbitrary string or scanning every alias partition.
+    """
+    country = str(iso3 or "").strip().upper()
+    root = reference_graph_roots().get(country)
+    if root is None or not _country_discovery_index_current(country, is_cloud_mode(), str(root)):
+        return False
+    routes = _route_paths(
+        root, ALIAS_SYSTEM_ROUTE_INDEX, "reference_system", [str(reference_system)],
+        strict=_strict_country_layout(country),
+    )
+    return bool(routes)
+
+
 def resolve_alias(
     reference_system: str,
     external_id: str,

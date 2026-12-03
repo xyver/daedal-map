@@ -364,10 +364,42 @@ class McpReferenceExchangeToolsTests(unittest.TestCase):
              "relationship_type": "strict_parent"},
         ]
         ordered = sorted(edges, key=lambda edge: _connection_priority(edge, canonical))
-        self.assertEqual([edge["source_loc_id"] for edge in ordered[:2]],
-                         [canonical, "CAN-NS-1209-034"])
-        self.assertEqual(ordered[2]["source_loc_id"], "CAN-NS-METRO")
-        self.assertEqual(ordered[3]["source_loc_id"], "CAN-NS-SLIVER")
+        self.assertEqual([edge["source_loc_id"] for edge in ordered],
+                         [canonical, "CAN-NS-METRO", "CAN-NS-SLIVER", "CAN-NS-1209-034"])
+
+    def test_seasonal_timezone_pair_groups_without_losing_ids(self) -> None:
+        from mapmover.runtime.loc_id_graph_info import _collapse_seasonal_time_zone_edges, _connection
+
+        canonical = "CAN-BC-5915"
+        edges = [
+            {"source_loc_id": f"CAN-BC-TIMEZONE-{code}", "target_loc_id": canonical,
+             "relationship_type": "spatial_overlap", "intersection_area": 10.0,
+             "target_area_share": 1.0, "source_area_share": 0.5}
+            for code in ("PDT", "PST")
+        ]
+        grouped = _collapse_seasonal_time_zone_edges(edges, canonical)
+        self.assertEqual(len(grouped), 1)
+        connection = _connection(grouped[0], canonical)
+        self.assertTrue(connection["time_zone_connection_group"])
+        self.assertEqual({row["loc_id"] for row in connection["time_zone_variants"]},
+                         {"CAN-BC-TIMEZONE-PDT", "CAN-BC-TIMEZONE-PST"})
+        self.assertIn("does not select a date", connection["time_zone_note"])
+        edges[1]["target_area_share"] = 0.5
+        self.assertEqual(len(_collapse_seasonal_time_zone_edges(edges, canonical)), 2)
+
+    def test_repeated_child_editions_are_shared_once_per_page(self) -> None:
+        from mapmover.runtime.loc_id_graph_info import _share_repeated_child_edition_evidence
+
+        rows = [
+            {"loc_id": f"CAN-BC-5915-{index:03d}", "relationship_kind": "contains",
+             "source_years": [2020, 2021, 2025],
+             "relationship_vintages": ["statcan_2020", "statcan_2021", "statcan_2025"]}
+            for index in range(4)
+        ]
+        shared = _share_repeated_child_edition_evidence(rows)
+        self.assertEqual(len(shared), 1)
+        self.assertEqual(next(iter(shared.values()))["source_years"], [2020, 2021, 2025])
+        self.assertTrue(all("source_years" not in row and row["edition_evidence_ref"] in shared for row in rows))
 
     def test_loc_id_info_caps_country_connections(self) -> None:
         edges = [{"source_loc_id": f"CAN-CHILD-{index}", "target_loc_id": "CAN",
