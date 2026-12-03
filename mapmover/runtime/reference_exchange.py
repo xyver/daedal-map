@@ -966,18 +966,34 @@ def list_reference_systems(
         from .reference_graph import _graph_json
 
         scope = _graph_json(DATA_ROOT / "geometry" / "discovery" / "scopes" / f"{country}.json") or {}
-        if not any("identifier_systems" in family for family in scope.get("families") or []):
-            return {"ok": False, "error": {"code": "reference_examples_not_selected"}}
         catalog = load_geometry_catalog()
-        if scope.get("catalog_fingerprint") != catalog.get("catalog_fingerprint"):
+        from geometry_catalog_shared import geometry_scope_fingerprint
+
+        scope_fingerprint = scope.get("scope_fingerprint")
+        expected_fingerprint = geometry_scope_fingerprint(catalog, country)
+        if scope_fingerprint and scope_fingerprint == expected_fingerprint:
+            systems = [
+                {**system, "family_id": family["family_id"], "country_scope": country}
+                for family in scope.get("families") or []
+                for system in family.get("identifier_systems") or []
+            ]
+            source = "scope_sidecar"
+        else:
+            # A catalog revision in another scope must not disable identifier
+            # lookup. Stale sidecar examples are omitted; the selected catalog
+            # remains the callable-system authority for this country.
+            systems = [
+                {**system, "country_scope": country}
+                for system in published_geometry_catalog_records(catalog, "reference_systems")
+                if str(system.get("country_code") or "").upper() == country
+                and system.get("callable") is True
+            ]
+            source = "selected_catalog"
+        if not systems:
             return {"ok": False, "error": {"code": "reference_scope_metadata_unavailable"}}
-        systems = [
-            {**system, "family_id": family["family_id"], "country_scope": country}
-            for family in scope.get("families") or []
-            for system in family.get("identifier_systems") or []
-        ]
         return {"ok": True, "country_scope": country, "systems": systems,
-                "system_count": len(systems), "catalog_fingerprint": scope["catalog_fingerprint"]}
+                "system_count": len(systems), "scope_fingerprint": expected_fingerprint,
+                "metadata_source": source}
     global_catalog = load_geometry_catalog()
     has_profile = any(
         isinstance(item, dict)

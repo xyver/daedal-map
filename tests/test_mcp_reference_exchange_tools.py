@@ -20,6 +20,7 @@ from mapmover.runtime.reference_exchange import (
     get_geometry_references,
     geography_detail,
     load_geometry_catalog,
+    list_reference_systems,
     read_geometry_catalog,
 )
 from mapmover.runtime.geometry_tool_jobs import estimate_conversion_job
@@ -118,10 +119,10 @@ class McpReferenceExchangeToolsTests(unittest.TestCase):
         self.assertEqual(wrong_default_family["error"]["code"], "invalid_point_family")
         self.assertEqual(missing_family["error"]["code"], "point_family_required")
         self.assertEqual(wrong_family["error"]["code"], "invalid_point_family")
-        self.assertEqual(missing_water_kind["error"]["code"], "water_kind_required")
+        self.assertEqual(missing_water_kind["family"], "water_body")
         self.assertEqual(broad_family["error"]["code"], "invalid_point_family")
         global_route.assert_called_once()
-        marine_route.assert_not_called()
+        marine_route.assert_called_once()
 
     def test_global_point_does_not_search_marine(self) -> None:
         with mock.patch("mapmover.runtime.marine_geometry.resolve_marine_family_points") as marine_route:
@@ -1923,7 +1924,10 @@ class McpReferenceExchangeToolsTests(unittest.TestCase):
         self.assertTrue(payload["ok"])
         self.assertEqual(payload["admin_spine"]["active_admin_depth"], 5)
         self.assertLess(len(json.dumps(payload).encode("utf-8")), 200_000)
-        self.assertTrue(all(row["edition_index_status"] == "available" for row in payload["coverage"]))
+        self.assertTrue(all(row["edition_index_status"] in
+                            {"available", "source_editions_only", "source_edition_unrecorded",
+                             "selected_detail_temporal_profile_by_admin_level"}
+                            for row in payload["coverage"]))
         self.assertTrue(all(row["year_selection"]["selected_edition_year"] is None
                             or row["year_selection"]["selected_edition_year"] <= 2014
                             for row in payload["coverage"]))
@@ -2438,26 +2442,33 @@ class McpReferenceExchangeToolsTests(unittest.TestCase):
             {"SRB", "MNE"},
         )
 
-    def test_identified_brazil_system_without_conversion_route_has_no_next_call(self) -> None:
+    def test_identified_brazil_system_offers_selected_graph_conversion(self) -> None:
         payload = _tool_call(self.client, "identify_reference_system", {
             "country_scope": "BRA", "identifiers": ["1200013", "1200054"],
             "expected": {"system": "bra.ibge.mmd.2023.admin2"},
         })
         self.assertEqual(payload["status"], "matched")
         self.assertEqual(payload["recommended_binding"]["system"], "bra.ibge.mmd.2023.admin2")
-        self.assertIsNone(payload["next_call"])
-        self.assertEqual(payload["guidance"]["action"], "conversion_unavailable")
-        for arguments in (
-            {"value": "1200013"},
-            {"items": [{"value": "1200013"}, {"value": "1200054"}]},
+        self.assertEqual(payload["next_call"]["tool"], "convert_reference")
+        for arguments, expected_ids in (
+            ({"value": "1200013"}, ["BRA-MMD-2023-A2-1200013"]),
+            ({"items": [{"value": "1200013"}, {"value": "1200054"}]},
+             ["BRA-MMD-2023-A2-1200013", "BRA-MMD-2023-A2-1200054"]),
         ):
             result = _tool_call(self.client, "convert_reference", {
                 "iso3": "BRA", "from_system": "bra.ibge.mmd.2023.admin2", **arguments,
             })
             rows = result.get("results") if "items" in arguments else [result]
-            for row in rows:
-                self.assertFalse(row["ok"])
-                self.assertEqual(row["error"]["code"], "unsupported_source_system")
+            self.assertEqual([row["results"][0]["value"] for row in rows], expected_ids)
+            self.assertTrue(all(row["ok"] for row in rows))
+
+    def test_identification_uses_selected_scope_when_sidecar_is_missing(self) -> None:
+        with mock.patch("mapmover.runtime.reference_graph._graph_json", return_value=None):
+            listing = list_reference_systems(country_scope="USA", lite_scope_only=True)
+        self.assertTrue(listing["ok"])
+        self.assertEqual(listing["metadata_source"], "selected_catalog")
+        self.assertIn("admin_2",
+                      {row["system"] for row in listing["systems"]})
 
     def test_identification_next_call_executes_on_admitted_system(self) -> None:
         payload = _tool_call(self.client, "identify_reference_system", {

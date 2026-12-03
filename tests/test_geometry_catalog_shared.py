@@ -1,5 +1,6 @@
 from geometry_catalog_shared import (
     build_geometry_capability_summary,
+    geometry_scope_fingerprint,
     build_published_geometry_catalog,
     public_geometry_catalog_records,
     published_geometry_catalog_records,
@@ -223,3 +224,27 @@ def test_downloadable_projection_does_not_advertise_internal_release_receipts() 
             "query_layout_manifest": "geometry/countries/USA/runtime/admin_spine/manifest.json",
         },
     }
+
+
+def test_scope_fingerprint_isolated_from_other_release_units() -> None:
+    catalog = {
+        "country_profiles": [
+            {"country_code": "USA", "release_id": "usa_1"},
+            {"country_code": "CAN", "release_id": "can_1"},
+        ],
+        "country_family_coverage": [
+            {"country_code": "USA", "families": [{"family_id": "administrative"}]},
+            {"country_code": "CAN", "families": [{"family_id": "administrative"}]},
+        ],
+        "reference_systems": [
+            {"country_code": "USA", "system": "us_census_geoid", "family_id": "administrative"},
+            {"country_code": "CAN", "system": "ca_statcan", "family_id": "administrative"},
+        ],
+        "geometry_family_definitions": [{"family_id": "administrative", "label": "Admin"}],
+    }
+    usa = geometry_scope_fingerprint(catalog, "USA")
+    catalog["catalog_fingerprint"] = "new-global-catalog"
+    catalog["country_profiles"][1]["release_id"] = "can_2"
+    assert geometry_scope_fingerprint(catalog, "USA") == usa
+    catalog["reference_systems"][0]["system"] = "us_census_geoid_v2"
+    assert geometry_scope_fingerprint(catalog, "USA") != usa

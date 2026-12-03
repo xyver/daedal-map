@@ -152,6 +152,52 @@ def public_geometry_catalog_records(catalog: dict[str, Any], key: str) -> list[d
     return rows
 
 
+def geometry_scope_fingerprint(catalog: dict[str, Any], scope_id: str) -> str:
+    """Pin only catalog inputs belonging to one discovery scope.
+
+    A new release in another scope must not invalidate this scope's compact
+    identifier metadata. Selected profile/graph, coverage, systems, and
+    edition rows are included so changes within the scope still fail closed.
+    """
+    scope = str(scope_id or "").strip().upper()
+    if not scope:
+        raise ValueError("scope_id is required")
+
+    def rows(key: str, field: str) -> list[dict[str, Any]]:
+        selected = [
+            row for row in catalog.get(key) or []
+            if isinstance(row, dict) and str(row.get(field) or "").upper() == scope
+        ]
+        return sorted(selected, key=lambda row: json.dumps(row, sort_keys=True, separators=(",", ":")))
+
+    profile = rows("country_profiles", "country_code") or rows("domain_profiles", "release_unit_id")
+    coverage = rows("country_family_coverage", "country_code")
+    families = {
+        str(family.get("family_id") or "")
+        for owner in profile + coverage
+        for family in owner.get("family_coverage") or owner.get("families") or []
+        if isinstance(family, dict)
+    }
+    families.update(str(value) for owner in profile for value in owner.get("family_ids") or [])
+    payload = {
+        "schema_version": 1,
+        "scope_id": scope,
+        "profile": profile,
+        "coverage": coverage,
+        "reference_systems": rows("reference_systems", "country_code"),
+        "family_edition_index": rows("family_edition_index", "scope_id"),
+        "family_edition_gap_reviews": rows("family_edition_gap_reviews", "scope_id"),
+        "family_definitions": sorted(
+            (row for row in catalog.get("geometry_family_definitions") or []
+             if isinstance(row, dict) and str(row.get("family_id") or "") in families),
+            key=lambda row: json.dumps(row, sort_keys=True, separators=(",", ":")),
+        ),
+    }
+    return hashlib.sha256(
+        json.dumps(payload, sort_keys=True, separators=(",", ":")).encode("utf-8")
+    ).hexdigest()
+
+
 def published_geometry_catalog_records(catalog: dict[str, Any], key: str) -> list[dict[str, Any]]:
     """Return records admitted to the public MCP and download surfaces."""
     filtered_catalog = dict(catalog)
