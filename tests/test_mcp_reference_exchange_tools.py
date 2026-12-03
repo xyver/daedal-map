@@ -1917,6 +1917,26 @@ class McpReferenceExchangeToolsTests(unittest.TestCase):
         self.assertFalse(row["has_shapes"])
         self.assertEqual(row["year_selection"]["status"], "no_dated_edition")
 
+    def test_domain_selected_shape_count_uses_pinned_footer(self) -> None:
+        catalog = {"schema_version": "1.1.0", "geometry_banks": [], "family_edition_index": [],
+                   "domain_profiles": [{"release_unit_id": "MARINE", "release_version": "1.1.0",
+                     "family_coverage": [{"family_id": "water_body", "available": True}],
+                     "active_release": {"runtime_artifacts": {"family_shape_banks": {
+                         "water_body": {"sha256": "pinned", "row_count": 235},
+                     }}}}]}
+        family_index = {"water_body": {"label": "Water bodies", "countries": [],
+                                        "scopes": ["MARINE"]}}
+        with (mock.patch("mapmover.runtime.reference_exchange.load_geometry_catalog", return_value=catalog),
+              mock.patch("mapmover.runtime.reference_exchange._published_geometry_family_index", return_value=family_index),
+              mock.patch("mapmover.runtime.reference_exchange._public_catalog_records",
+                         side_effect=lambda payload, key: payload.get(key, []))):
+            row = geography_detail(family_id="water_body", scope_id="MARINE")["coverage"][0]
+        self.assertTrue(row["has_shapes"])
+        self.assertEqual(row["selected_geometry_bank_count"], 1)
+        self.assertEqual(row["selected_shape_count"], 235)
+        self.assertEqual(row["selected_shape_count_status"], "declared")
+        self.assertEqual(row["selected_shape_count_basis"], "selected_release_parquet_footer")
+
     def test_country_family_full_detail_stays_metadata_sized(self) -> None:
         payload = _tool_call(
             self.client, "get_geography", {"scope_id": "CAN", "year": 2014},

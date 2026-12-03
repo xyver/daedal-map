@@ -1785,7 +1785,28 @@ def geography_detail(*, family_id: str | None = None, scope_id: str | None = Non
             active_artifacts = active_release.get("runtime_artifacts") or {}
             selected_family_banks = active_artifacts.get("family_shape_banks") or {}
             active_bank = selected_family_banks.get(fid) if isinstance(selected_family_banks, dict) else None
-            bank_count = len(banks) if banks else (1 if isinstance(active_bank, dict) and active_bank.get("sha256") else 0)
+            bank_count = (
+                1 if isinstance(active_bank, dict) and active_bank.get("sha256")
+                else len(banks)
+            )
+            selected_bank_count = (
+                active_bank.get("row_count")
+                if isinstance(active_bank, dict) and type(active_bank.get("row_count")) is int
+                and active_bank["row_count"] >= 0 and active_bank.get("sha256")
+                else None
+            )
+            legacy_bank_count = (
+                sum(int(bank["feature_count"]) for bank in banks)
+                if banks and all(type(bank.get("feature_count")) is int
+                                 and bank["feature_count"] >= 0 for bank in banks)
+                and len({bank.get("geometry_path") for bank in banks}) == len(banks)
+                else None
+            )
+            shape_count = selected_bank_count if selected_bank_count is not None else legacy_bank_count
+            shape_count_basis = (
+                "selected_release_parquet_footer" if selected_bank_count is not None else
+                "sum_of_distinct_selected_bank_feature_counts" if legacy_bank_count is not None else None
+            )
             vintage_years: set[int] = set()
             for bank in banks:
                 match = re.search(r"(?:19|20)\d{2}", str(bank.get("vintage") or ""))
@@ -1802,20 +1823,9 @@ def geography_detail(*, family_id: str | None = None, scope_id: str | None = Non
                    "known_vintage_years_basis": "source_bank_vintage_hint_not_admitted_edition",
                    "effective_year_ranges": None,
                    "selected_geometry_bank_count": bank_count, "has_shapes": bool(bank_count),
-                   "selected_shape_count": (sum(int(bank["feature_count"]) for bank in banks)
-                                            if banks and all(type(bank.get("feature_count")) is int
-                                                             and bank["feature_count"] >= 0 for bank in banks)
-                                            and len({bank.get("geometry_path") for bank in banks}) == len(banks)
-                                            else None),
-                   "selected_shape_count_status": ("declared" if banks and all(
-                       type(bank.get("feature_count")) is int and bank["feature_count"] >= 0 for bank in banks)
-                       and len({bank.get("geometry_path") for bank in banks}) == len(banks)
-                       else "not_declared"),
-                   "selected_shape_count_basis": ("sum_of_distinct_selected_bank_feature_counts"
-                                                  if banks and all(type(bank.get("feature_count")) is int
-                                                                   and bank["feature_count"] >= 0 for bank in banks)
-                                                  and len({bank.get("geometry_path") for bank in banks}) == len(banks)
-                                                  else None),
+                   "selected_shape_count": shape_count,
+                   "selected_shape_count_status": "declared" if shape_count is not None else "not_declared",
+                   "selected_shape_count_basis": shape_count_basis,
                    "edition_index_status": "available" if has_edition_index else "not_published"}
             if domain_profile:
                 row["source_editions"] = family_coverage.get("source_editions") or []
