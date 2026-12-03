@@ -22,6 +22,15 @@ GEOMETRY_CATALOG_DOWNLOAD_URL = (
     f"{APP_ORIGIN}/api/v1/geometry/catalog/download"
 )
 
+def _pack_download_links(payload: Any, pack_id: str, catalog: str = "data") -> tuple[str, str, str]:
+    """Use the published, build-keyed ZIP when one is available."""
+    metadata_url = f"{APP_ORIGIN}/api/v1/packs/{pack_id}/download"
+    download = payload.get("download") if isinstance(payload, dict) else None
+    artifact_url = download.get("artifact_url") if isinstance(download, dict) else None
+    if catalog == "data" and isinstance(artifact_url, str) and artifact_url:
+        return artifact_url, metadata_url, "application/zip"
+    return metadata_url, metadata_url, "application/json"
+
 CATALOG_DOWNLOADS = {
     "data": {
         "download_url": DATA_CATALOG_DOWNLOAD_URL,
@@ -117,7 +126,7 @@ def _compact_pack_row(pack: dict[str, Any]) -> dict[str, Any]:
             "tool": "get_pack",
             "arguments": {"pack_id": pack_id},
         }
-        row["download_url"] = f"{APP_ORIGIN}/api/v1/packs/{pack_id}/download"
+        row["download_url"], row["download_metadata_url"], _ = _pack_download_links(pack, pack_id)
     return row
 
 
@@ -440,7 +449,8 @@ def compact_pack_detail(payload: Any, *, catalog: str = "data") -> Any:
         "catalog": selected_catalog,
         "kind": "tool_family" if selected_catalog == "geometry" else "data_pack",
         "detail": "lite",
-        "download_url": f"{APP_ORIGIN}/api/v1/packs/{pack_id}/download" if pack_id else None,
+        "download_url": _pack_download_links(payload, pack_id, selected_catalog)[0] if pack_id else None,
+        "download_metadata_url": _pack_download_links(payload, pack_id, selected_catalog)[1] if pack_id else None,
         "full_call": {
             "tool": "get_pack",
             "arguments": {
@@ -475,7 +485,8 @@ def annotate_full_pack_detail(payload: Any, *, catalog: str) -> Any:
         "catalog": selected_catalog,
         "kind": "tool_family" if selected_catalog == "geometry" else "data_pack",
         "detail": "full",
-        "download_url": f"{APP_ORIGIN}/api/v1/packs/{pack_id}/download" if pack_id else None,
+        "download_url": _pack_download_links(payload, pack_id, selected_catalog)[0] if pack_id else None,
+        "download_metadata_url": _pack_download_links(payload, pack_id, selected_catalog)[1] if pack_id else None,
         "next_step": _data_query_call(payload),
     })
     return result
@@ -622,11 +633,20 @@ def _source_summary(entry: dict[str, Any], pack_id: str) -> dict[str, Any]:
     if len(metric_ids) > 20:
         summary["metric_ids_truncated"] = True
     filterable = metadata.get("filterable_fields") or source.get("filterable_fields") or []
+    if not filterable:
+        filterable = [source.get("location_field") or metadata.get("location_field") or "loc_id"]
+        time_field = metadata.get("time_field") or source.get("time_field") or (metadata.get("temporal_coverage") or {}).get("field")
+        if time_field:
+            filterable.append(time_field)
     if isinstance(filterable, list):
         physical = {str(field) for field in filterable if str(field).strip()}
         public_aliases = {metric_id for metric_id, record in entry["metrics"].items()
                           if isinstance(record, dict) and record.get("column") in physical}
         summary["filterable_fields"] = sorted(physical | public_aliases)
+    sortable = metadata.get("sortable_fields") or source.get("sortable_fields") or []
+    if not sortable:
+        sortable = list(summary.get("filterable_fields") or []) + list(entry["metrics"])
+    summary["sortable_fields"] = sorted({str(field) for field in sortable if str(field).strip()})
     return summary
 
 
@@ -641,6 +661,9 @@ def _query_contract(entry: dict[str, Any]) -> dict[str, Any]:
     temporal = _temporal_bounds(entry["metadata"].get("temporal_coverage") or entry["source"].get("temporal_coverage"))
     if temporal:
         contract["temporal_coverage"] = temporal
+    summary = _source_summary(entry, "")
+    contract["filterable_fields"] = summary.get("filterable_fields", [])
+    contract["sortable_fields"] = summary.get("sortable_fields", [])
     return contract
 
 
@@ -822,7 +845,8 @@ def pack_download_payload(pack_id: str, *, catalog: str, payload: Any) -> dict[s
         "kind": "tool_family" if selected_catalog == "geometry" else "data_pack",
         "pack_id": normalized,
         "detail": "download",
-        "download_url": f"{APP_ORIGIN}/api/v1/packs/{normalized}/download",
-        "media_type": "application/json",
+        "download_url": _pack_download_links(payload, normalized, selected_catalog)[0],
+        "download_metadata_url": _pack_download_links(payload, normalized, selected_catalog)[1],
+        "media_type": _pack_download_links(payload, normalized, selected_catalog)[2],
         "next_step": _data_query_call(payload if isinstance(payload, dict) else {"pack_id": normalized}),
     }

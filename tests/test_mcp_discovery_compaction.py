@@ -26,6 +26,13 @@ from mapmover.runtime.reference_exchange import (
 
 
 class MCPDiscoveryCompactionTests(unittest.TestCase):
+    def test_pack_download_url_uses_published_build_key(self) -> None:
+        artifact = "https://downloads.daedalmap.com/downloadable/packs/demo/demo-lite/stable/1.2.0/pack.zip?build=abc123"
+        payload = {"pack_id": "demo", "download": {"artifact_url": artifact, "sha256": "abc123"}}
+        detail = mcp_full_pack_detail(payload, catalog="data")
+        self.assertEqual(detail["download_url"], artifact)
+        self.assertEqual(detail["download_metadata_url"], "https://app.daedalmap.com/api/v1/packs/demo/download")
+        self.assertEqual(pack_download_payload("demo", catalog="data", payload=payload)["media_type"], "application/zip")
     def test_quick_start_moves_direct_field_filters_to_equals(self) -> None:
         payload = {"pack_id": "demo", "quick_start": {"first_query_template": {
             "pack_id": "demo", "metrics": ["metric"],

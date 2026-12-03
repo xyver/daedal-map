@@ -1545,6 +1545,9 @@ async def execute_query_dataset_payload(req: Request, payload: dict[str, Any]) -
         metric: (selected_source_metadata.get("metrics") or {}).get(metric, {}).get("unit")
         for metric in metrics
     }
+    row_annotations = selected_source_metadata.get("row_annotations") or {}
+    if not isinstance(row_annotations, dict):
+        row_annotations = {}
     response_rows: list[dict[str, Any]] = []
     null_only_rows_omitted = 0
     for row in rows:
@@ -1565,10 +1568,17 @@ async def execute_query_dataset_payload(req: Request, payload: dict[str, Any]) -
         if spec.time_field and not selected_dimensions:
             shaped[spec.time_field] = json_safe_value(format_query_time_value(row.get(spec.time_field)))
         if row_dimension_columns:
-            shaped["row_dimensions"] = {
-                column: json_safe_value(row.get(column))
-                for column in row_dimension_columns if row.get(column) is not None
-            }
+            shaped["row_dimensions"] = {}
+            for column in row_dimension_columns:
+                if row.get(column) is None:
+                    continue
+                value = json_safe_value(row.get(column))
+                definition = declared_row_dimensions.get(column) or {}
+                if definition.get("value_type") == "integer" and isinstance(value, float) and value.is_integer():
+                    value = int(value)
+                shaped["row_dimensions"][column] = value
+        if row_annotations:
+            shaped["row_annotations"] = dict(row_annotations)
         non_null_metric_count = 0
         for metric in metrics:
             metric_column = spec.metrics[metric].column
