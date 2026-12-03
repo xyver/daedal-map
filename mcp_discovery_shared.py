@@ -401,6 +401,8 @@ def compact_pack_detail(payload: Any, *, catalog: str = "data") -> Any:
             "pack_name",
             "pack_version",
             "build_id",
+            "previous_build_id",
+            "build_changes",
             "title",
             "description",
             "catalog_short_description",
@@ -685,10 +687,11 @@ def _query_contract(entry: dict[str, Any]) -> dict[str, Any]:
 def _pack_base(payload: dict[str, Any], catalog: str) -> dict[str, Any]:
     result = compact_pack_detail(payload, catalog=catalog)
     sources = [source for source in payload.get("sources") or [] if isinstance(source, dict)]
-    if sources and all(
+    timed_sources = [source for source in sources if source.get("temporal_coverage") or source.get("time_granularity")]
+    if timed_sources and all(
         (source.get("temporal_coverage") or {}).get("granularity") == "yearly"
         or source.get("time_granularity") == "yearly"
-        for source in sources
+        for source in timed_sources
     ):
         temporal = result.get("temporal_coverage")
         if isinstance(temporal, dict):

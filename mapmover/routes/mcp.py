@@ -2228,6 +2228,20 @@ def _truncate_words(text: Any, limit: int) -> str:
     return cut.rstrip(" ,;:.-") + "..."
 
 
+def _pack_detail_citation_source_ids(arguments: dict, payload: dict, pack_source_ids: list[str]) -> list[str]:
+    if "source_id" in arguments:
+        return [arguments["source_id"].strip()]
+    if "metrics" in arguments:
+        return sorted({
+            str(occurrence.get("source_id"))
+            for metric in payload.get("metrics") or []
+            if isinstance(metric, dict)
+            for occurrence in metric.get("occurrences") or []
+            if isinstance(occurrence, dict) and occurrence.get("source_id")
+        })
+    return pack_source_ids
+
+
 def _pack_citation(pack_id: str, source_ids: list[str]) -> dict[str, Any] | None:
     """The same catalog-owned citation get_data returns, merged across a pack's sources.
 
@@ -4394,7 +4408,7 @@ def _parse_children_by_level(value: Any) -> Any:
 @_guard_mcp_execution("get_loc_id_info")
 async def _execute_get_loc_id_info_tool(request: Request, arguments: dict[str, Any], rpc_request_id: Any) -> Response:
     started_at = time.perf_counter()
-    allowed = {"loc_id", "loc_ids", "batch_id", "request_id", "connection_offset", "min_overlap_share"}
+    allowed = {"loc_id", "loc_ids", "batch_id", "request_id", "connection_offset", "min_overlap_share", "connection_group"}
     unknown = set(arguments) - allowed
     if unknown or ("loc_id" in arguments) == ("loc_ids" in arguments):
         return _jsonrpc_error(rpc_request_id, -32602, "use exactly one of loc_id or loc_ids; no other fields are accepted")
@@ -4421,6 +4435,10 @@ async def _execute_get_loc_id_info_tool(request: Request, arguments: dict[str, A
     payload = _ensure_request_id(arguments, "get_loc_id_info")
     payload["connection_offset"] = offset
     payload["min_overlap_share"] = float(minimum)
+    group = arguments.get("connection_group", "all")
+    if group not in {"all", "parent", "children", "overlaps"}:
+        return _jsonrpc_error(rpc_request_id, -32602, "connection_group must be all, parent, children, or overlaps")
+    payload["connection_group"] = group
     request_id = str(payload.get("request_id") or "")
     batch_id = str(payload.get("batch_id") or "").strip() or None
     if "loc_ids" in payload:
@@ -4598,7 +4616,8 @@ def _get_loc_id_info_items(loc_ids: list[str], payload: dict[str, Any]) -> list[
     from mapmover.runtime.loc_id_graph_info import graph_info_items
 
     return graph_info_items(loc_ids, connection_offset=payload.get("connection_offset", 0),
-                            min_overlap_share=payload.get("min_overlap_share", 0.0))
+                            min_overlap_share=payload.get("min_overlap_share", 0.0),
+                            connection_group=payload.get("connection_group", "all"))
 
 
 def _normalize_tool_error(value: Any, *, default_code: str, default_message: str) -> dict[str, str]:
@@ -6701,10 +6720,7 @@ async def _execute_get_pack_tool(request: Request, arguments: dict[str, Any], rp
         payload = await run_mcp_blocking("get_pack", mcp_full_pack_detail, payload, catalog="data", source_metadata=load_source_metadata)
     pack_error = payload.get("error") if isinstance(payload, dict) else None
     if isinstance(payload, dict) and not pack_error and "citation" not in payload:
-        citation_source_ids = (
-            [arguments["source_id"].strip()] if "source_id" in arguments
-            else pack_source_ids
-        )
+        citation_source_ids = _pack_detail_citation_source_ids(arguments, payload, pack_source_ids)
         try:
             pack_citation = _pack_citation(pack_id, citation_source_ids)
         except Exception:

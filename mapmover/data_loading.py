@@ -629,8 +629,7 @@ def _hydrate_api_pack_detail_from_source_metadata(payload: dict | None) -> dict 
         contract["excluded_countries"] = sorted(
             set(contract.get("excluded_countries") or []) - pack_countries
         )
-        if location.get("scopes") != ["global"]:
-            location["scopes"] = sorted(pack_countries)
+        location["scopes"] = sorted(pack_countries)
         location["coverage_contract"] = contract
         location["coverage_description"] = hydrated.get("coverage_description") or location.get("coverage_description") or ""
         location["geographic_coverage"] = {

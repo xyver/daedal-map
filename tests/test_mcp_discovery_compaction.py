@@ -26,6 +26,26 @@ from mapmover.runtime.reference_exchange import (
 
 
 class MCPDiscoveryCompactionTests(unittest.TestCase):
+    def test_pack_detail_shows_same_version_build_changes(self) -> None:
+        payload = {"pack_id": "wdi", "pack_version": "1.2.0",
+            "build_id": "newbuild", "previous_build_id": "oldbuild",
+            "build_changes": ["Corrected GDP wording and completed metric metadata."]}
+        detail = mcp_full_pack_detail(payload, catalog="data")
+        self.assertEqual(detail["previous_build_id"], "oldbuild")
+        self.assertEqual(detail["build_changes"], payload["build_changes"])
+
+    def test_yearly_pack_ignores_timeless_reference_source(self) -> None:
+        payload = {
+            "pack_id": "factbook",
+            "temporal_coverage": {"start": "1990", "end": "2026"},
+            "sources": [
+                {"source_id": "population", "temporal_coverage": {"granularity": "yearly"}},
+                {"source_id": "country_names"},
+            ],
+        }
+        detail = mcp_full_pack_detail(payload, catalog="data")
+        self.assertEqual(detail["temporal_coverage"]["granularity"], "yearly")
+
     def test_pack_download_url_uses_published_build_key(self) -> None:
         artifact = "https://downloads.daedalmap.com/downloadable/packs/demo/demo-lite/stable/1.2.0/pack.zip?build=abc123"
         payload = {"pack_id": "demo", "download": {"artifact_url": artifact, "sha256": "abc123"}}

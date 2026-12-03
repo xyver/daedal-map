@@ -371,6 +371,10 @@ def test_live_source_country_ids_replace_stale_generated_pack_location() -> None
     assert result["location"]["coverage_description"] == "Current source coverage"
     assert result["sources"][0]["filterable_fields"] == ["loc_id", "year"]
     assert result["sources"][0]["sortable_fields"] == ["loc_id", "year", "population"]
+    stale["location"]["scopes"] = ["global"]
+    with mock.patch.object(data_loading, "load_source_metadata", return_value=current):
+        global_result = data_loading._hydrate_api_pack_detail_from_source_metadata(stale)
+    assert global_result["location"]["scopes"] == ["CAN", "USA"]
 
 def test_new_catalog_pack_detail_does_not_require_generated_pack_file() -> None:
     pack = _published_pack("new_pack")
