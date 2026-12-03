@@ -188,6 +188,14 @@ class AccessLaneEnumTests(unittest.TestCase):
         self.assertEqual(summary["bank_ids"], ["geometry/countries/CAN/geometry.parquet"])
         self.assertNotIn("licenses", summary)
 
+    def test_provenance_ignores_schema_objects_as_vintages(self) -> None:
+        summary = _provenance_summary({
+            "source_vintage": {"type": "string", "description": "Expected source vintage"},
+            "rows": [{"source_vintage": "2020"}],
+        })
+        self.assertEqual(summary["source_vintages"], ["2020"])
+        self.assertNotIn("Expected source vintage", str(summary))
+
     def test_provenance_summary_reports_missing_instead_of_guessing(self) -> None:
         self.assertEqual(_provenance_summary({"loc_id": "CAN-BC"}), {
             "schema_version": "daedalmap.tool_provenance.v1",

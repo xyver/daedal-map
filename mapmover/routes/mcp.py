@@ -2284,7 +2284,7 @@ def _provenance_summary(payload: dict[str, Any]) -> dict[str, Any]:
     found: dict[str, set[str]] = {target: set() for target in set(aliases.values())}
 
     def usable(entry: Any) -> bool:
-        if entry in (None, ""):
+        if isinstance(entry, (dict, list, tuple, set)) or entry in (None, ""):
             return False
         if isinstance(entry, numbers.Real) and not isinstance(entry, (int, bool)):
             return math.isfinite(float(entry))
@@ -4389,7 +4389,13 @@ async def _execute_get_loc_id_info_tool(request: Request, arguments: dict[str, A
     if isinstance(offset, bool) or not isinstance(offset, int) or not 0 <= offset <= 10000:
         return _jsonrpc_error(rpc_request_id, -32602, "connection_offset must be an integer from 0 to 10000")
     minimum = arguments.get("min_overlap_share", 0.0)
-    if isinstance(minimum, bool) or not isinstance(minimum, (int, float)) or not 0 <= minimum <= 1:
+    if isinstance(minimum, str):
+        try:
+            minimum = float(minimum)
+        except ValueError:
+            minimum = None
+    if (isinstance(minimum, bool) or not isinstance(minimum, (int, float))
+            or not 0 <= minimum <= 1):
         return _jsonrpc_error(rpc_request_id, -32602, "min_overlap_share must be a number from 0 to 1")
     payload = _ensure_request_id(arguments, "get_loc_id_info")
     payload["connection_offset"] = offset
