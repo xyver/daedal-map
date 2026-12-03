@@ -665,15 +665,22 @@ async def execute_query_dataset_payload(req: Request, payload: dict[str, Any]) -
             pack_id=spec.pack_id,
             source_id=source_id,
         )
-    normalized_region_ids, region_error = normalize_region_ids(region_ids)
-    if region_error:
-        error_code = "invalid_region_id" if "invalid characters" in region_error else "location_not_supported"
+    normalized_region_ids: list[str] = []
+    unrecognized_region_ids: list[str] = []
+    for region_id in region_ids:
+        expanded_ids, region_error = normalize_region_ids([region_id])
+        if region_error:
+            unrecognized_region_ids.append(str(region_id).strip())
+        else:
+            normalized_region_ids.extend(expanded_ids or [])
+    normalized_region_ids = list(dict.fromkeys(normalized_region_ids))
+    if unrecognized_region_ids and not normalized_region_ids:
         return error_response(
             request_id,
-            error_code,
-            region_error,
+            "location_not_supported",
+            f"Region ids are not recognized: {', '.join(unrecognized_region_ids)}.",
             400,
-            retry_hint="Use valid loc_ids from the catalog such as G_JPN or C_US_06_001.",
+            retry_hint="Use valid loc_ids from the catalog such as JPN or USA-CA-001.",
             pack_id=spec.pack_id,
             source_id=source_id,
         )
@@ -1608,6 +1615,12 @@ async def execute_query_dataset_payload(req: Request, payload: dict[str, Any]) -
     response_rows = response_rows[:limit]
     next_offset = offset + len(response_rows) if truncated and offset + len(response_rows) <= 10000 else None
     warnings: list[dict[str, Any]] = []
+    if unrecognized_region_ids:
+        warnings.append({
+            "code": "unrecognized_region_ids",
+            "message": "Some requested region ids were not recognized and were omitted; check the catalog for valid loc_ids.",
+            "region_ids": unrecognized_region_ids,
+        })
     if not response_rows:
         warnings.append({"code": "no_rows_matched",
                          "message": "No rows matched these metrics and filters; this does not mean the measured value is zero. Inspect get_pack coverage and the requested geography level.",
