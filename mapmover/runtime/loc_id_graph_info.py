@@ -15,9 +15,48 @@ from .reference_graph import (
 
 
 CONNECTION_LIMIT = 50
+MAX_CONNECTION_OFFSET = 10000
 
 
-def _marine_info_items(loc_ids: list[str]) -> dict[str, dict[str, Any]]:
+def _connection(edge: dict[str, Any], canonical: str) -> dict[str, Any]:
+    outgoing = str(edge.get("source_loc_id") or "").upper() == canonical
+    declared = edge.get("relationship_type") or edge.get("relationship")
+    measured_overlap = edge.get("intersection_area") is not None
+    relationship_type = declared or ("spatial_overlap" if measured_overlap else "unclassified")
+    if relationship_type == "strict_parent":
+        kind = "within" if outgoing else "contains"
+    elif relationship_type in {"spatial_overlap", "overlap"}:
+        kind = "overlaps"
+    elif relationship_type in {"adjacent", "adjacency"}:
+        kind = "adjacent"
+    elif relationship_type == "official_membership":
+        kind = "membership"
+    elif relationship_type == "complete_annexation":
+        kind = "successor"
+    else:
+        kind = relationship_type
+    result = {
+        "loc_id": edge.get("target_loc_id") if outgoing else edge.get("source_loc_id"),
+        "family": edge.get("target_family") if outgoing else edge.get("source_family"),
+        "direction": "outgoing" if outgoing else "incoming",
+        "relationship_type": relationship_type,
+        "relationship_kind": kind,
+        "relationship_subtype": edge.get("relationship_subtype"),
+        "relationship_id": edge.get("relationship_id"),
+        "relationship_vintage": edge.get("relationship_vintage"),
+        "valid_from": edge.get("valid_from"),
+        "valid_to": edge.get("valid_to"),
+        "authority": edge.get("authority"),
+    }
+    if measured_overlap:
+        result["overlap_evidence"] = {key: edge[key] for key in (
+            "intersection_area", "source_area_share", "target_area_share", "is_primary",
+            "primary_policy", "area_crs", "source_centroid_target_loc_id",
+        ) if edge.get(key) is not None}
+    return result
+
+
+def _marine_info_items(loc_ids: list[str], connection_offset: int = 0) -> dict[str, dict[str, Any]]:
     """Read the selected Marine release's small Reference tables by exact ID."""
     from .geometry_predicate_query import read_rows_by_ids
     from .marine_geometry import _active_domain_paths
@@ -70,15 +109,19 @@ def _marine_info_items(loc_ids: list[str]) -> dict[str, dict[str, Any]]:
         results[value] = {
             "loc_id": value, "name": identity.get("name"),
             "family": public_geometry_family_id(identity.get("family"), identity.get("subtype")),
-            "admin_level": None, "parent_id": None, "connections": edges[:CONNECTION_LIMIT],
-            "connection_count": min(len(edges), CONNECTION_LIMIT),
-            "connection_limit": CONNECTION_LIMIT, "has_more": len(edges) > CONNECTION_LIMIT,
+            "admin_level": None, "parent_id": None, "connections": edges[connection_offset:connection_offset + CONNECTION_LIMIT],
+            "connection_count": len(edges[connection_offset:connection_offset + CONNECTION_LIMIT]),
+            "connection_limit": CONNECTION_LIMIT, "connection_offset": connection_offset,
+            "next_connection_offset": connection_offset + CONNECTION_LIMIT if len(edges) > connection_offset + CONNECTION_LIMIT else None,
+            "has_more": len(edges) > connection_offset + CONNECTION_LIMIT,
         }
     return results
 
 
-def graph_info_items(loc_ids: list[str]) -> list[dict[str, Any]]:
+def graph_info_items(loc_ids: list[str], *, connection_offset: int = 0) -> list[dict[str, Any]]:
     """Return selected-graph records without catalog, shape, or adapter reads."""
+    if not isinstance(connection_offset, int) or not 0 <= connection_offset <= MAX_CONNECTION_OFFSET:
+        raise ValueError("connection_offset is outside the supported range")
     requested = [value.strip().upper() for value in loc_ids]
     unique = list(dict.fromkeys(requested))
     from .marine_geometry import is_marine_loc_id
@@ -91,11 +134,11 @@ def graph_info_items(loc_ids: list[str]) -> list[dict[str, Any]]:
                   and marine_reference_graph_root() is not None)
     marine_ids = [] if marine_1_1 else [value for value in unique if is_marine_loc_id(value)]
     if marine_ids:
-        marine = _marine_info_items(marine_ids)
+        marine = _marine_info_items(marine_ids, connection_offset)
         country_ids = [value for value in requested if value not in marine]
         if not country_ids:
             return [marine[value] for value in requested]
-        country = graph_info_items(country_ids)
+        country = graph_info_items(country_ids, connection_offset=connection_offset)
         by_country = iter(country)
         return [marine[value] if value in marine else next(by_country) for value in requested]
     # Each country's index answers for its own IDs, so a country without a
@@ -154,7 +197,7 @@ def graph_info_items(loc_ids: list[str]) -> list[dict[str, Any]]:
             }
             continue
         try:
-            edges = relationships_for_loc_id(canonical, limit=CONNECTION_LIMIT + 1)
+            edges = relationships_for_loc_id(canonical, limit=connection_offset + CONNECTION_LIMIT + 1, stable_order=True)
         except Exception as exc:
             detail = str(exc)
             message = (
@@ -164,21 +207,8 @@ def graph_info_items(loc_ids: list[str]) -> list[dict[str, Any]]:
             )
             prepared[canonical] = _route_error(canonical, message)
             continue
-        connections = []
-        for edge in edges[:CONNECTION_LIMIT]:
-            outgoing = str(edge.get("source_loc_id") or "").upper() == canonical
-            connections.append({
-                "loc_id": edge.get("target_loc_id") if outgoing else edge.get("source_loc_id"),
-                "family": edge.get("target_family") if outgoing else edge.get("source_family"),
-                "direction": "outgoing" if outgoing else "incoming",
-                "relationship_type": edge.get("relationship_type"),
-                "relationship_subtype": edge.get("relationship_subtype"),
-                "relationship_id": edge.get("relationship_id"),
-                "relationship_vintage": edge.get("relationship_vintage"),
-                "valid_from": edge.get("valid_from"),
-                "valid_to": edge.get("valid_to"),
-                "authority": edge.get("authority"),
-            })
+        connections = [_connection(edge, canonical)
+                       for edge in edges[connection_offset:connection_offset + CONNECTION_LIMIT]]
         from .detail_temporal_mcp import coverage as temporal_detail_coverage
         source_year_coverage = temporal_detail_coverage(
             canonical, identity.get("admin_level") if identity.get("admin_level") is not None
@@ -196,7 +226,9 @@ def graph_info_items(loc_ids: list[str]) -> list[dict[str, Any]]:
             "connections": connections,
             "connection_count": len(connections),
             "connection_limit": CONNECTION_LIMIT,
-            "has_more": len(edges) > CONNECTION_LIMIT,
+            "connection_offset": connection_offset,
+            "next_connection_offset": connection_offset + CONNECTION_LIMIT if len(edges) > connection_offset + CONNECTION_LIMIT else None,
+            "has_more": len(edges) > connection_offset + CONNECTION_LIMIT,
         }
 
     results = []

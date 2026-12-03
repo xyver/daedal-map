@@ -262,13 +262,27 @@ class McpReferenceExchangeToolsTests(unittest.TestCase):
         ):
             payload = _tool_call(self.client, "get_loc_id_info", {"loc_id": "CAN-BC"})
         identities.assert_called_once_with(["CAN-BC"], require_route=True)
-        relationships.assert_called_once_with("CAN-BC", limit=51)
+        relationships.assert_called_once_with("CAN-BC", limit=51, stable_order=True)
         self.assertEqual(payload["connection_count"], 2)
         self.assertEqual({row["loc_id"] for row in payload["connections"]}, {"CAN-WATER-1", "CAN-FOREST-1"})
         self.assertFalse(payload["has_more"])
         self.assertEqual(payload["parent_id"], "CAN")
         self.assertNotIn("availability", payload)
         self.assertNotIn("references", payload)
+
+    def test_measured_graph_intersection_is_an_overlap_not_adjacency(self) -> None:
+        from mapmover.runtime.loc_id_graph_info import _connection
+
+        edge = {"source_loc_id": "CAN-NS-ECO-1", "target_loc_id": "CAN-NS-1209",
+                "source_family": "ecological_region", "target_family": "admin_2",
+                "intersection_area": 25.0, "source_area_share": 0.2,
+                "target_area_share": 0.1, "relationship_vintage": "statcan_2021_reference_graph"}
+        result = _connection(edge, "CAN-NS-1209")
+        self.assertEqual(result["relationship_type"], "spatial_overlap")
+        self.assertEqual(result["relationship_kind"], "overlaps")
+        self.assertEqual(result["overlap_evidence"]["source_area_share"], 0.2)
+        self.assertIsNone(result["authority"])
+        self.assertIsNone(result["valid_from"])
 
     def test_loc_id_info_caps_country_connections(self) -> None:
         edges = [{"source_loc_id": f"CAN-CHILD-{index}", "target_loc_id": "CAN",
@@ -282,6 +296,19 @@ class McpReferenceExchangeToolsTests(unittest.TestCase):
         self.assertEqual(payload["connection_count"], 50)
         self.assertTrue(payload["has_more"])
         self.assertEqual(payload["connection_limit"], 50)
+        self.assertEqual(payload["next_connection_offset"], 50)
+        with (
+            mock.patch("mapmover.runtime.loc_id_graph_info.indexed_public_alias_candidates", return_value={}),
+            mock.patch("mapmover.runtime.loc_id_graph_info.identities", return_value=[{"loc_id": "CAN", "name": "Canada"}]),
+            mock.patch("mapmover.runtime.loc_id_graph_info.relationships_for_loc_id", return_value=edges) as relationships,
+        ):
+            second = _tool_call(self.client, "get_loc_id_info", {"loc_id": "CAN", "connection_offset": 50})
+        relationships.assert_called_once_with("CAN", limit=101, stable_order=True)
+        self.assertEqual(second["connection_count"], 1)
+        self.assertEqual(second["connection_offset"], 50)
+        self.assertIsNone(second["next_connection_offset"])
+        self.assertFalse(second["has_more"])
+        self.assertEqual(second["connections"][0]["relationship_kind"], "contains")
 
     def test_loc_id_info_alias_and_missing_identity(self) -> None:
         alias = "CAN-PUBLIC-PLACE"
@@ -766,6 +793,26 @@ class McpReferenceExchangeToolsTests(unittest.TestCase):
         self.assertEqual(payload["resolution_mode"], "selected_source_edition_exact")
         temporal.assert_called_once()
         latest.assert_not_called()
+
+    def test_country_point_labels_and_mixed_boundary_years(self) -> None:
+        from mapmover.routes.mcp import _shape_resolve_point_payload
+        catalog = {"country_profiles": [{"country_code": "CAN", "label": "Canada",
+                    "source_years_by_admin_level": {"0": [2025], "2": [2025], "3": [2025], "4": [2021]}}]}
+        raw = {"country": {"loc_id": "CAN", "name": "CAN"},
+               "selected_source_years": {"0": 2025, "2": 2025, "3": 2025, "4": 2021},
+               "matched": {"loc_id": "CAN-ON-TORONTO", "name": "Toronto", "admin_level": 3},
+               "stack": [{"loc_id": "CAN", "name": "CAN", "admin_level": 0},
+                         {"loc_id": "CAN-ON-20", "name": "Toronto", "admin_level": 2},
+                         {"loc_id": "CAN-ON-TORONTO", "name": "Toronto", "admin_level": 3},
+                         {"loc_id": "CAN-ON-DA", "name": "0001", "admin_level": 4}]}
+        with mock.patch("mapmover.runtime.geometry_catalog.load_geometry_catalog", return_value=catalog):
+            result = _shape_resolve_point_payload(raw, "test")
+        self.assertEqual(result["country"]["name"], "Canada")
+        self.assertEqual(result["stack"][0]["name"], "Canada")
+        self.assertEqual(result["stack"][1]["level_label"], "Census division")
+        self.assertEqual(result["stack"][2]["level_label"], "Census subdivision")
+        self.assertEqual(result["stack"][3]["source_year"], 2021)
+        self.assertTrue(result["mixed_source_years"])
 
     def test_dated_point_fails_closed_without_index_or_supported_scope(self) -> None:
         with mock.patch("mapmover.runtime.temporal_admin_point_query._catalog_index", return_value=None):

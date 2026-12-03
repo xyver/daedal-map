@@ -2115,7 +2115,7 @@ def get_server_description(pack_id: str | None = None) -> str:
             "The calling LLM translates the user's natural-language request into strict tool JSON; geometry execution tools do not accept prose unless a schema explicitly says they do. Call get_tool_help before an unfamiliar tool. On error, inspect error, warnings, guidance, and clarification; ask the user only when clarification.required is true. "
             "Start with free discovery: call get_catalog with catalog='geometry' to see each family and the countries where it exists. Then call get_geography with one family_id or scope_id to inspect coverage and admitted edition years. A listed family-country pair is the capability signal. Edition years alone do not prove effective-year coverage. "
             "When the only place input is coordinates, call resolve_point first. For administrative point and bbox lookups, choose one scope before querying: pass scope_id=GLOBAL for Global GeoBoundaries Admin 0-2 and Global loc_ids, or supply one published ISO3 country for its own Admin 0-3 geometry and loc_ids. get_tool_help for resolve_point or resolve_bbox lists the current country scopes. Split multi-country work into separate calls. Global GeoBoundaries and country Admin 2 may define different areas, so choose the country scope when its identities are wanted. Use the returned deep_scope_loc_id as shallow_loc_id from a country-scoped shallow result for deeper work with the original coordinate or rectangle. Pass family=administrative explicitly for administrative points; other shape-backed families use the scoped deep point tool. "
-            "When the caller asks what other loc_ids connect directly to the returned chain, pass up to 10 stack loc_ids to get_loc_id_info; each result returns at most 50 selected-graph edges and a has_more flag. Use get_shape only for shapes and compare_geographies only for overlap, topology, validity, or successor questions. Mixed-vintage point context is not strict parentage. "
+            "When the caller asks what other loc_ids connect directly to the returned chain, pass up to 10 stack loc_ids to get_loc_id_info; each result returns 50 selected-graph edges, has_more, and next_connection_offset for another page. Use get_shape only for shapes and compare_geographies only for overlap, topology, validity, or successor questions. Mixed-vintage point context is not strict parentage. "
             "For a user dataset with unknown or informally declared geography keys, pass bounded scalar column samples to identify_dataset_geography; the caller may filter transport noise but must not choose the geography itself. Use identify_reference_system only when one identifier column is already selected. For a known outside geography code, name, or bounded identifier batch, call convert_reference and omit to_system to return loc_id. These identification tools prepare a binding; use convert_reference for scoped names or outside identifiers. Keep all relevant returned loc_ids when place identity overlaps. Pass canonical loc_ids to geography readers and place-filtered data calls. For bounded administrative shapes, use get_shape with exact loc_ids. "
             "Future estimate/create/status builder contracts remain implemented internally but are not public MCP tools until durable job and artifact delivery is ready."
         )
@@ -3501,6 +3501,50 @@ def _shape_resolve_point_payload(raw: Any, request_id: str) -> dict[str, Any]:
             "available_deeper_admin_levels": raw.get("available_deeper_admin_levels") or [],
             "error": error,
         }
+    country = raw.get("country")
+    iso3 = str(country.get("loc_id") if isinstance(country, dict) else country or "").upper()
+    profile = {}
+    if iso3 and iso3 != "GLOBAL":
+        from mapmover.runtime.geometry_catalog import load_geometry_catalog
+        profile = next((row for row in load_geometry_catalog().get("country_profiles") or []
+                        if str(row.get("country_code") or "").upper() == iso3), {})
+    country_name = str(profile.get("label") or (country.get("name") if isinstance(country, dict) else "") or iso3)
+    if isinstance(country, dict) and country_name:
+        country = {**country, "name": country_name}
+    elif iso3 and country_name:
+        country = {"loc_id": iso3, "name": country_name}
+    level_names = {int(row["level"]): row.get("label") for row in profile.get("admin_levels") or []
+                   if isinstance(row, dict) and str(row.get("level", "")).isdigit()}
+    if iso3 == "CAN":
+        level_names.update({0: "Country", 1: "Province or territory", 2: "Census division",
+                            3: "Census subdivision", 4: "Dissemination area", 5: "Dissemination block"})
+    source_years = raw.get("selected_source_years") or {}
+    stack = []
+    for source_row in raw.get("stack") or []:
+        if not isinstance(source_row, dict):
+            continue
+        row = dict(source_row)
+        try:
+            level = int(str(row.get("admin_level")).removeprefix("admin_"))
+        except (TypeError, ValueError):
+            level = None
+        if level is not None:
+            row["level_label"] = level_names.get(level) or f"Admin {level}"
+            if row.get("source_year") is None and raw.get("as_of") is None:
+                selected_year = source_years.get(str(level))
+                if selected_year is not None:
+                    row["source_year"] = int(selected_year)
+        if level == 0 and str(row.get("name") or "").upper() == iso3:
+            row["name"] = country_name
+        stack.append(row)
+    selected_years = {str(row["admin_level"]): row["source_year"] for row in stack
+                      if row.get("admin_level") is not None and row.get("source_year") is not None}
+    mixed_years = len(set(selected_years.values())) > 1
+    matched = dict(raw.get("matched") or {})
+    if stack and matched.get("loc_id") == stack[-1].get("loc_id"):
+        matched.update({key: stack[-1][key] for key in ("name", "level_label", "source_year") if key in stack[-1]})
+    if country_name:
+        matched["country_name"] = country_name
     deep_scope_loc_id = str(raw.get("deep_scope_loc_id") or "")
     if not deep_scope_loc_id:
         for row in raw.get("stack") or []:
@@ -3511,12 +3555,15 @@ def _shape_resolve_point_payload(raw: Any, request_id: str) -> dict[str, Any]:
         "request_id": request_id,
         "resolution_schema_version": raw.get("resolution_schema_version") or "1.0.0",
         "point": raw.get("point"),
-        "country": raw.get("country"),
-        "matched": raw.get("matched"),
+        "country": country,
+        "matched": matched,
         "deepest_resolved_loc_id": raw.get("deepest_resolved_loc_id") or (raw.get("matched") or {}).get("loc_id"),
         "deepest_resolved_admin_level": raw.get("deepest_resolved_admin_level") or (raw.get("matched") or {}).get("admin_level"),
         "deepest_resolved_family": raw.get("deepest_resolved_family") or (raw.get("matched") or {}).get("family"),
-        "stack": raw.get("stack") or [],
+        "stack": stack,
+        **({"selected_source_years": selected_years, "mixed_source_years": mixed_years,
+            **({"source_year_note": "Administrative levels use different source years; see each stack level."}
+               if mixed_years else {})} if selected_years else {}),
         **({"deep_scope_loc_id": deep_scope_loc_id} if deep_scope_loc_id else {}),
         "overlap_families": raw.get("overlap_families") or [],
         **({"geometry_review": raw["geometry_review"]} if raw.get("geometry_review") else {}),
@@ -3524,7 +3571,6 @@ def _shape_resolve_point_payload(raw: Any, request_id: str) -> dict[str, Any]:
         "join_grain": raw.get("join_grain") or raw.get("deepest_resolved_admin_level"),
         "resolution_mode": raw.get("resolution_mode") or "latest_available_per_depth",
         **({"as_of": raw["as_of"]} if raw.get("as_of") else {}),
-        **({"selected_source_years": raw["selected_source_years"]} if raw.get("selected_source_years") else {}),
         "query_layout": raw.get("query_layout"),
         **({"admin2_systems": raw["admin2_systems"]} if raw.get("admin2_systems") else {}),
         "resolution_family": raw.get("resolution_family"),
@@ -4305,7 +4351,7 @@ def _parse_children_by_level(value: Any) -> Any:
 @_guard_mcp_execution("get_loc_id_info")
 async def _execute_get_loc_id_info_tool(request: Request, arguments: dict[str, Any], rpc_request_id: Any) -> Response:
     started_at = time.perf_counter()
-    allowed = {"loc_id", "loc_ids", "batch_id", "request_id"}
+    allowed = {"loc_id", "loc_ids", "batch_id", "request_id", "connection_offset"}
     unknown = set(arguments) - allowed
     if unknown or ("loc_id" in arguments) == ("loc_ids" in arguments):
         return _jsonrpc_error(rpc_request_id, -32602, "use exactly one of loc_id or loc_ids; no other fields are accepted")
@@ -4315,6 +4361,9 @@ async def _execute_get_loc_id_info_tool(request: Request, arguments: dict[str, A
                                    or not 1 <= len(arguments["loc_ids"]) <= 10
                                    or any(not isinstance(value, str) or not value.strip() for value in arguments["loc_ids"])):
         return _jsonrpc_error(rpc_request_id, -32602, "loc_ids must contain 1 to 10 nonempty strings")
+    offset = arguments.get("connection_offset", 0)
+    if isinstance(offset, bool) or not isinstance(offset, int) or not 0 <= offset <= 10000:
+        return _jsonrpc_error(rpc_request_id, -32602, "connection_offset must be an integer from 0 to 10000")
     payload = _ensure_request_id(arguments, "get_loc_id_info")
     request_id = str(payload.get("request_id") or "")
     batch_id = str(payload.get("batch_id") or "").strip() or None
@@ -4492,7 +4541,7 @@ async def _execute_get_loc_id_info_tool(request: Request, arguments: dict[str, A
 def _get_loc_id_info_items(loc_ids: list[str], payload: dict[str, Any]) -> list[dict[str, Any]]:
     from mapmover.runtime.loc_id_graph_info import graph_info_items
 
-    return graph_info_items(loc_ids)
+    return graph_info_items(loc_ids, connection_offset=payload.get("connection_offset", 0))
 
 
 def _normalize_tool_error(value: Any, *, default_code: str, default_message: str) -> dict[str, str]:

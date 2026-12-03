@@ -439,7 +439,7 @@ def build_tool_definitions(*, include_paused: bool = False) -> list[dict]:
         {
             "name": "get_loc_id_info",
             "title": "Inspect Direct loc_id Connections",
-            "description": "Look up one known loc_id or up to 10 loc_ids within the same country or reference scope in the selected reference graph. For international datasets, group identifiers by their owning country or reference scope and submit separate calls. Mixed-scope batches can be slow or time out. Return its identity and directly recorded loc_id connections, with family, direction, and relationship evidence. Each ID returns at most 50 connections and an explicit has_more flag. This tool does not expand descendants, infer containment, read shapes, search catalogs, or consult external adapters. No payment required.",
+            "description": "Look up one known loc_id or up to 10 loc_ids within the same country or reference scope in the selected reference graph. For international datasets, group identifiers by their owning country or reference scope and submit separate calls. Mixed-scope batches can be slow or time out. Return its identity and directly recorded loc_id connections, with family, direction, and relationship evidence. Each ID returns one stable page of at most 50 connections; pass next_connection_offset as connection_offset to continue until has_more is false. This tool does not expand descendants, infer containment, read shapes, search catalogs, or consult external adapters. No payment required.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
@@ -447,6 +447,7 @@ def build_tool_definitions(*, include_paused: bool = False) -> list[dict]:
                     "loc_ids": {"type": "array", "minItems": 1, "maxItems": 10, "items": {"type": "string"}, "description": "Up to 10 known loc_ids within the same country or reference scope, including a stack from one scoped resolve_point call. Group international identifiers by country or reference scope and submit separate calls; mixed-scope batches can be slow or time out."},
                     "batch_id": {"type": "string", "description": "Optional caller-supplied batch id for tracing."},
                     "request_id": {"type": "string", "description": "Optional caller-supplied request id for tracing."},
+                    "connection_offset": {"type": "integer", "minimum": 0, "maximum": 10000, "default": 0, "description": "Start of the next 50-connection page. Pass next_connection_offset from the previous response; omit for the first page."},
                 },
                 "oneOf": [
                     {"required": ["loc_id"]},

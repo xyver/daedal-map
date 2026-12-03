@@ -151,6 +151,9 @@ def geometry_tool_output_schema(tool_name: str) -> dict[str, Any] | None:
                 "results": {"type": "array", "items": _RESULT_ITEM},
                 "matched": {"type": ["object", "null"]},
                 "stack": {"type": "array", "items": {"type": "object"}},
+                "selected_source_years": {"type": "object"},
+                "mixed_source_years": {"type": "boolean"},
+                "source_year_note": {"type": "string"},
                 "overlap_families": {"type": "array", "items": {"type": "object"}},
                 "deepest_resolved_loc_id": {"type": ["string", "null"]},
                 "deepest_resolved_admin_level": {"type": ["string", "integer", "null"]},
@@ -180,6 +183,8 @@ def geometry_tool_output_schema(tool_name: str) -> dict[str, Any] | None:
                 "connections": {"type": "array", "items": {"type": "object"}},
                 "connection_count": {"type": "integer", "minimum": 0},
                 "connection_limit": {"type": "integer", "minimum": 1},
+                "connection_offset": {"type": "integer", "minimum": 0},
+                "next_connection_offset": {"type": ["integer", "null"], "minimum": 0},
                 "has_more": {"type": "boolean"},
             },
         )

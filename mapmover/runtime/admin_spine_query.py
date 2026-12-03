@@ -643,6 +643,7 @@ def resolve_point(
             "shallow_candidate_count": len(shallow_candidates),
             "deep_candidate_count": len(deep) if deep else 0,
             "query_layout": True,
+            "selected_source_years": _layout_manifest(iso3).get("source_years_by_level") or {},
             **({"geometry_review": geometry_review} if geometry_review else {}),
         }
     finally:
@@ -776,6 +777,7 @@ def resolve_points(
                                 row["__covering_loc_ids"] = list(match.candidate_loc_ids)
                             matches[original_position][level] = row
 
+        selected_source_years = _layout_manifest(country).get("source_years_by_level") or {}
         outputs: list[dict[str, Any]] = []
         missing_identity_ids: set[str] = set()
         for levels in matches:
@@ -825,6 +827,7 @@ def resolve_points(
                 "stack": ordered,
                 "matched": ordered[-1] if ordered else None,
                 "query_layout": True,
+                "selected_source_years": selected_source_years,
                 **({"geometry_review": geometry_review} if geometry_review else {}),
             })
         return outputs

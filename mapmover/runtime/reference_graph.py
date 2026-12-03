@@ -1720,7 +1720,7 @@ def identify_aliases(
 
 
 def relationships_for_loc_id(
-    loc_id: str, *, direction: str = "both", limit: int = 100
+    loc_id: str, *, direction: str = "both", limit: int = 100, stable_order: bool = False
 ) -> list[dict[str, Any]]:
     if not reference_graph_available():
         return []
@@ -1747,8 +1747,16 @@ def relationships_for_loc_id(
                     spine_parent = route.get("strict_parent") is True and route.get("evidence_class") == "admin_spine_parent_column"
                     if not spine_parent and {"source_loc_id", "target_loc_id"} <= columns:
                         self_filter = " AND source_loc_id IS DISTINCT FROM ?" if exclude_self else ""
+                        order = ""
+                        if stable_order:
+                            keys = [name for name in (
+                                "source_loc_id", "target_loc_id", "source_family", "target_family",
+                                "relationship_id", "relationship_type", "relationship_vintage",
+                                "intersection_area", "source_area_share", "target_area_share",
+                            ) if name in columns]
+                            order = " ORDER BY " + ", ".join(keys)
                         cursor = connection.execute(
-                            f"SELECT * FROM read_parquet({source}) WHERE {column} = ?{self_filter} LIMIT ?",
+                            f"SELECT * FROM read_parquet({source}) WHERE {column} = ?{self_filter}{order} LIMIT ?",
                             [str(loc_id), *([str(loc_id)] if exclude_self else []), requested_limit],
                         )
                         names = [item[0] for item in cursor.description]
@@ -1761,7 +1769,7 @@ def relationships_for_loc_id(
                         selected = [name for name in ("loc_id", "parent_id", "admin_level", "parent_admin_level",
                                                       "source_vintage", "valid_from", "valid_to", "source_system") if name in columns]
                         cursor = connection.execute(
-                            f"SELECT {', '.join(selected)} FROM read_parquet({source}) WHERE {predicate} = ?{self_filter} LIMIT ?",
+                            f"SELECT {', '.join(selected)} FROM read_parquet({source}) WHERE {predicate} = ?{self_filter}{' ORDER BY loc_id, parent_id' if stable_order else ''} LIMIT ?",
                             [str(loc_id), *([str(loc_id)] if exclude_self else []), requested_limit],
                         )
                         names = [item[0] for item in cursor.description]
@@ -1800,11 +1808,6 @@ def relationships_for_loc_id(
             # incoming scan; never deduplicate by relationship_id, which may
             # be null on many distinct selected graph edges.
 
-        rows.sort(key=lambda row: (
-            str(row.get("relationship_type") or ""),
-            str(row.get("relationship_vintage") or ""),
-            str(row.get("relationship_id") or ""),
-        ))
         return rows[:requested_limit]
     finally:
         connection.close()

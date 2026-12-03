@@ -67,6 +67,17 @@ class FamilyPointResolutionTests(unittest.TestCase):
         self.assertEqual(artifacts["named_feature"]["shape_count"], 2)
         self.assertEqual(artifacts["reference_grid"]["shape_count"], 3)
 
+    def test_missing_bank_row_count_is_unknown_not_empty(self):
+        catalog = {"geometry_banks": [{
+            "scope": "CAN", "family": "named_geographical_feature",
+            "geometry_path": "geometry/named.parquet", "bank_role": "graph_ready_sidechain",
+            "material_policy": {"hosted_access": {"publication_ready": True, "paid_allowed": True}},
+        }]}
+        with patch("mapmover.runtime.family_point_resolution.load_geometry_catalog", return_value=catalog):
+            artifacts = family_artifacts("CAN")
+        self.assertEqual(artifacts["named_feature"]["predicate_paths"], ["geometry/named.parquet"])
+        self.assertIsNone(artifacts["named_feature"]["shape_count"])
+
     def test_published_catalog_banks_are_the_selected_route(self):
         catalog = {"geometry_banks": [{
             "scope": "CAN",

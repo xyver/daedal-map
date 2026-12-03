@@ -1714,6 +1714,7 @@ def resolve_point_to_location(lon: float, lat: float, include_geometry: bool = T
             },
             "stack": stack,
             "query_layout": "admin_0_3_plus_admin_1_deep",
+            "selected_source_years": query_layout_match.get("selected_source_years") or {},
         }
         geometry_review = _merge_point_geometry_reviews(
             country_match.get("geometry_review"), query_layout_match.get("geometry_review")
@@ -2144,6 +2145,7 @@ def resolve_points_to_locations(
                     "admin_level": selected_level, "country_name": country_name, "iso3": iso3,
                 },
                 "stack": [_compact_point_stack_entry(row) for row in selected_stack],
+                "selected_source_years": query_match.get("selected_source_years") or {},
                 "resolution_mode": "latest_available_per_depth",
                 "target_admin_level": (
                     f"admin_{requested_target_admin_level}"

@@ -115,10 +115,15 @@ def family_artifacts(country: str) -> dict[str, dict[str, Any]]:
             card["predicate_paths"].append(path)
         if path not in card["exact_paths"]:
             card["exact_paths"].append(path)
-        try:
-            card["shape_count"] += int(bank.get("row_count") or 0)
-        except (TypeError, ValueError):
-            pass
+        count = bank.get("row_count")
+        if count is None:
+            # An omitted catalog count is unknown, not an empty Parquet.
+            card["shape_count"] = None
+        elif card["shape_count"] is not None:
+            try:
+                card["shape_count"] += int(count)
+            except (TypeError, ValueError):
+                card["shape_count"] = None
     return grouped
 
 
