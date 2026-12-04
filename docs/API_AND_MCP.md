@@ -124,6 +124,12 @@ Public geometry helpers include:
 - `POST /api/v1/resolve/point`.
 
 Inspect `mapmover/routes/geometry.py` for the current route and request models.
+For the selected Marine 1.1.0 release, Geometry MCP resolve_point uses
+scope_id=MARINE and family=water_body without water_kind. Each matched
+water-body entry carries its selected graph admin_level and parent_id;
+clients can choose the deepest match and follow its parent chain. The
+catalog-selected Full family bank supplies exact point containment.
+
 New geometry API or MCP tools must use reviewed runtime seams backed by
 `geometry/geometry_catalog.json`, not private builder scripts or candidate
 banks. A geometry family is public-tool eligible only after its catalog bank

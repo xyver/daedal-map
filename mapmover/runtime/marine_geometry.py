@@ -430,6 +430,20 @@ def _resolve_marine_1_1_points(
                 "loc_id": loc_id, "name": name, "family": family,
                 **({"source_name": source_name} if source_name is not None else {}),
             }
+    if family == "water_body":
+        from .reference_graph import identities
+
+        matched_ids = sorted({loc_id for matches in found for loc_id in matches})
+        spine = {str(row["loc_id"]): row for row in identities(matched_ids, require_route=True)}
+        if set(matched_ids) != set(spine):
+            raise ValueError("Selected Marine shape lacks a water-body spine identity")
+        for matches in found:
+            for loc_id, match in matches.items():
+                row = spine[loc_id]
+                if row.get("family") != "water_body" or not isinstance(row.get("admin_level"), int):
+                    raise ValueError("Selected Marine water-body identity lacks a spine level")
+                match["admin_level"] = row["admin_level"]
+                match["parent_id"] = row.get("parent_loc_id")
     return [{"family": family, "status": "matched" if matches else "no_point_overlap",
              "matches": [matches[key] for key in sorted(matches)]}
             for matches in found]

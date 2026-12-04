@@ -71,6 +71,9 @@ class MarineGeometryRuntimeTests(unittest.TestCase):
             patch.object(marine_runtime, "parquet_available", return_value=True),
             patch.object(marine_runtime, "read_bbox_candidates_for_points", return_value=bbox),
             patch.object(marine_runtime, "read_rows_by_ids", return_value=exact),
+            patch("mapmover.runtime.reference_graph.identities",
+                  return_value=[{"loc_id": "XOP", "family": "water_body",
+                                 "admin_level": 0, "parent_loc_id": "MARINE"}]),
         ):
             result = marine_runtime._resolve_marine_1_1_points(
                 [{"lon": 0, "lat": 0}], "water_body", None,
@@ -79,6 +82,8 @@ class MarineGeometryRuntimeTests(unittest.TestCase):
             )
         self.assertEqual(result[0]["matches"][0]["name"], "Pacific Ocean")
         self.assertEqual(result[0]["matches"][0]["source_name"], "PACIFIC OCEAN")
+        self.assertEqual(result[0]["matches"][0]["admin_level"], 0)
+        self.assertEqual(result[0]["matches"][0]["parent_id"], "MARINE")
 
     def test_marine_name_formatter_leaves_mixed_case_and_zone_names_alone(self):
         from mapmover.runtime.marine_name_presentation import present_marine_name
