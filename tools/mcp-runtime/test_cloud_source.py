@@ -70,3 +70,14 @@ def test_cli_selects_one_source_folder():
         "bucket": "bucket", "prefix": "staging", "endpoint_url": "https://example.invalid", "region": "auto"}
     with pytest.raises(ValueError, match="one source folder"):
         server.main(["--source", "s3://bucket/staging", "--data-root", "C:\\data"])
+
+
+def test_exported_bundle_refuses_cloud_source(tmp_path, monkeypatch):
+    bundle = tmp_path / "bundle"
+    bundle.mkdir()
+    (bundle / "BUNDLE-MANIFEST.json").write_text("{}", encoding="utf-8")
+    monkeypatch.setattr(server, "BUNDLE_ROOT", bundle)
+    with pytest.raises(ValueError, match="require a local data folder"):
+        server.create_app(services="research", cloud_source={"bucket": "test", "prefix": "staging"})
+    with pytest.raises(ValueError, match="require a local data folder"):
+        server.main(["--services", "research", "--source", "s3://test/staging"])
