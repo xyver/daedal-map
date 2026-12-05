@@ -158,6 +158,12 @@ def _layout_manifest_at_root(root_text: str, cloud_mode: bool) -> dict[str, Any]
         return {}
 
 
+def _has_deep_partitions(iso3: str) -> bool:
+    """Use the selected layout's declared owner count before opening deep files."""
+    count = _layout_manifest(iso3).get("deep_owner_count")
+    return count is None or int(count) > 0
+
+
 @lru_cache(maxsize=64)
 def _published_layout_manifest_available(iso3: str, relative_path: str) -> bool:
     try:

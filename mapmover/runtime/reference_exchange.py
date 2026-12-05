@@ -1240,6 +1240,15 @@ def geography_directory() -> dict[str, Any]:
         "families": [{"family_id": key, "label": value["label"],
                       "description": value.get("description")} for key, value in sorted(index.items())],
         "scopes": [value for _, value in sorted(scopes.items())],
+        "external_bridges": [{
+            "bridge_id": row.get("bridge_id"),
+            "system": row.get("external_system"),
+            "source_release": row.get("external_release"),
+            "row_count": row.get("row_count"),
+            "discovery_tool": "list_bridges",
+            "mcp_endpoint": "https://app.daedalmap.com/mcp/bridges",
+        } for row in _public_catalog_records(catalog, "external_reference_bridges")
+          if row.get("external_system") and str(row.get("status") or "").lower() in {"admitted", "published", "active"}],
         "download_url": "https://app.daedalmap.com/api/v1/geometry/catalog/download",
     }
 

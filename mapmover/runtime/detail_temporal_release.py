@@ -7,6 +7,8 @@ from __future__ import annotations
 
 import hashlib
 import json
+from concurrent.futures import ThreadPoolExecutor
+from functools import lru_cache
 from datetime import date
 from pathlib import Path
 
@@ -41,9 +43,15 @@ def _parquet_rows(path: Path, *, filters: dict, columns: list[str] | None = None
     return table.to_pylist()
 
 
+@lru_cache(maxsize=512)
+def _local_sha(path: Path, size: int, mtime_ns: int) -> str:
+    return hashlib.sha256(path.read_bytes()).hexdigest()
+
+
 def _member_pin(selected: dict, path: Path, expected: str) -> bool:
     if not is_cloud_mode():
-        return _sha(path) == expected
+        stat = path.stat()
+        return _local_sha(path, stat.st_size, stat.st_mtime_ns) == expected
     relative = path.relative_to(selected["root"]).as_posix()
     return selected["member_hashes"].get(relative) == expected
 
@@ -58,9 +66,13 @@ def _spatial_row(selected: dict, geometry_hash: str, columns: list[str] | None =
                 raise ValueError("Detail spatial metadata member pin differs")
             rows.extend(_parquet_rows(path, filters={"exact_geometry_hash": geometry_hash}, columns=columns))
     else:
-        table = pq.read_table(root / "detail_spatial_metadata", columns=columns,
-                              filters=[("exact_geometry_hash", "=", geometry_hash)])
-        rows = table.to_pylist()
+        rows = []
+        for member in selected["release"]["spatial_metadata"]["files"]:
+            path = _selected(root, member["path"])
+            if not _member_pin(selected, path, member["sha256"]):
+                raise ValueError("Detail spatial metadata member pin differs")
+            rows.extend(_parquet_rows(path, filters={"exact_geometry_hash": geometry_hash},
+                                      columns=columns))
     if len(rows) != 1:
         raise ValueError("Detail spatial metadata missing or duplicated")
     return rows[0]
@@ -75,15 +87,46 @@ def _selected(root: Path, relative: str) -> Path:
     return path
 
 
-def load_release(root: Path) -> dict:
+def _selected_package_routes(release: dict, bundle: dict) -> list[dict]:
+    """Use the release's pinned package routes; the source bundle is provenance.
+
+    An additive revision may replace identity manifests without rewriting the
+    earlier source bundle. The release manifest must pin every selected route.
+    """
+    source = {(row["level"], row["year"]) for row in bundle["packages"]}
+    selected = release["routes"]
+    files = {row["path"]: row["sha256"] for row in release["files"]}
+    if len(source) != len(bundle["packages"]) or len(selected) != len(source):
+        raise ValueError("selected Detail package route count differs")
+    routes = []
+    for row in selected:
+        key = (row["admin_level"], row["source_year"])
+        path, digest = row["source_package_manifest"], row["source_package_manifest_sha256"]
+        if key not in source or files.get(path) != digest:
+            raise ValueError("selected Detail package route is not pinned")
+        routes.append({"level": key[0], "year": key[1], "manifest": path, "sha256": digest})
+    if len({(row["level"], row["year"]) for row in routes}) != len(source):
+        raise ValueError("selected Detail package routes repeat an edition")
+    return routes
+
+
+def load_release(root: Path, manifest_name: str = "release_manifest.json") -> dict:
     root = root.resolve(strict=not is_cloud_mode())
-    release = json.loads(_bytes(root / "release_manifest.json"))
-    bundle = _selected(root, release.get("source_bundle_manifest") or "manifest.json")
+    if not (manifest_name.startswith("release_manifest") and manifest_name.endswith(".json")
+            and Path(manifest_name).name == manifest_name):
+        raise ValueError("unsafe Detail release manifest name")
+    release = json.loads(_bytes(root / manifest_name))
+    bundle_name = release.get("source_bundle_manifest", "manifest.json")
+    if not (bundle_name.startswith("manifest") and bundle_name.endswith(".json")
+            and Path(bundle_name).name == bundle_name):
+        raise ValueError("unsafe Detail source manifest name")
+    bundle = root / bundle_name
+    bundle_bytes = _bytes(bundle)
     if (release.get("contract") != "geometry_redo_detail_temporal_release_v1"
             or release.get("profile") != "detail_only" or release.get("unit") != "CAN"
-            or _sha(bundle) != release.get("source_bundle_manifest_sha256")):
+            or hashlib.sha256(bundle_bytes).hexdigest() != release.get("source_bundle_manifest_sha256")):
         raise ValueError("selected Canada Detail release differs")
-    index = json.loads(_bytes(bundle))
+    index = json.loads(bundle_bytes)
     packages_in_bundle = index.get("packages")
     if (index.get("contract") != "can_temporal_detail_source_bundle_v1"
             or not isinstance(packages_in_bundle, list) or not packages_in_bundle
@@ -95,14 +138,26 @@ def load_release(root: Path) -> dict:
             or {(r["admin_level"], r["source_year"]) for r in release["routes"]} != {
                 (r["level"], r["year"]) for r in packages_in_bundle}):
         raise ValueError("release routes differ from source bundle")
+    index = {**index, "packages": _selected_package_routes(release, index)}
     records = {level: [] for level in range(6)}
     packages = {}
-    for route in index["packages"]:
-        level, year = route["level"], route["year"]
+
+    def load_package(route: dict) -> dict:
         manifest = _selected(root, route["manifest"])
-        if _sha(manifest) != route["sha256"]:
+        payload = _bytes(manifest)
+        if hashlib.sha256(payload).hexdigest() != route["sha256"]:
             raise ValueError("source package manifest drift")
-        package = json.loads(_bytes(manifest))
+        return json.loads(payload)
+
+    # Each source manifest has an independent hash. Fetching all 84 over R2
+    # serially can exceed the hosted MCP request budget on a cold process.
+    if is_cloud_mode():
+        with ThreadPoolExecutor(max_workers=8) as executor:
+            selected_packages = list(executor.map(load_package, index["packages"]))
+    else:
+        selected_packages = [load_package(route) for route in index["packages"]]
+    for route, package in zip(index["packages"], selected_packages):
+        level, year = route["level"], route["year"]
         if package.get("status") != "PASS":
             raise ValueError("selected source package did not pass")
         provenance = package.get("release_provenance") or {}
@@ -181,6 +236,67 @@ def _single(root: Path, package: dict, suffix: str, *, loc_id: str,
     return rows[0]
 
 
+def find_admin_name(selected: dict, name: str, *, as_of: str,
+                    levels: tuple[int, ...] = (0, 1, 2, 3)) -> list[dict]:
+    """Find exact names only in the selected publisher editions."""
+    matches = []
+    for level in levels:
+        try:
+            edition = select_edition(selected, level, as_of=as_of)
+        except ValueError as exc:
+            if str(exc) == "source edition unavailable":
+                continue
+            raise
+        package = selected["packages"][(level, edition["source_year"])]
+        paths = [path for path in package["output_hashes"]
+                 if path.endswith("/identity_versions.parquet")]
+        if len(paths) != 1:
+            raise ValueError("selected source identity member differs")
+        path = _selected(selected["root"], paths[0])
+        rows = _parquet_rows(path, filters={"name": name},
+                             columns=["loc_id", "name", "valid_from", "valid_to"])
+        when = date.fromisoformat(as_of)
+        for row in rows:
+            start, end = row.get("valid_from"), row.get("valid_to")
+            if (start and when < date.fromisoformat(start)) or (end and when >= date.fromisoformat(end)):
+                continue
+            matches.append({"loc_id": row["loc_id"], "name": row["name"],
+                            "admin_level": level, "source_year": edition["source_year"]})
+    return matches
+
+
+def read_identity_metadata(selected: dict, level: int, loc_id: str, *,
+                           as_of: str) -> dict:
+    """Read only the selected source edition's identity and parent evidence."""
+    edition = select_edition(selected, level, as_of=as_of)
+    year, root = edition["source_year"], selected["root"]
+    package = selected["packages"][(level, year)]
+    identity = _single(root, package, "/identity_versions.parquet", loc_id=loc_id,
+                       columns=["loc_id", "name", "parent_loc_id", "valid_from", "valid_to"])
+    when = date.fromisoformat(as_of)
+    start, end = identity.get("valid_from"), identity.get("valid_to")
+    if (start and when < date.fromisoformat(start)) or (end and when >= date.fromisoformat(end)):
+        raise KeyError(f"identity inactive at {as_of}: {loc_id}")
+    parent = identity.get("parent_loc_id")
+    if level == 3 and not parent:
+        links = selected["index"].get("detail_parent_links")
+        if not links:
+            raise ValueError("Admin 3 parent links missing")
+        path = _selected(root, links["path"])
+        if not _member_pin(selected, path, links["sha256"]):
+            raise ValueError("Admin 3 parent links drift")
+        rows = _parquet_rows(path, columns=["source_year", "loc_id", "parent_loc_id"],
+                             filters={"source_year": year, "loc_id": loc_id})
+        if len(rows) != 1:
+            raise ValueError("Admin 3 parent link differs")
+        parent = rows[0]["parent_loc_id"]
+    if level and not parent:
+        raise ValueError("selected nonroot identity lacks parent")
+    return {"source_year": year, "source_edition": edition,
+            "parent_loc_id": parent, "name": identity.get("name"),
+            "valid_from": start, "valid_to": end}
+
+
 def read_shape_metadata(selected: dict, level: int, loc_id: str, *,
                         source_year: int | None = None, as_of: str | None = None) -> dict:
     """Read selected identity and spatial facts without loading geometry WKB."""
@@ -243,6 +359,62 @@ def read_shape_metadata(selected: dict, level: int, loc_id: str, *,
             "centroid_lat": spatial["centroid_lat"]}
 
 
+def read_bbox_shapes(selected: dict, level: int, loc_ids: list[str], *, as_of: str) -> list[dict]:
+    """Read exact bbox candidates in one query per selected shape/identity bank."""
+    if not loc_ids:
+        return []
+    edition = select_edition(selected, level, as_of=as_of)
+    year, root = edition["source_year"], selected["root"]
+    package = selected["packages"][(level, year)]
+    if package.get("compact_history_manifest"):
+        return [read_shape(selected, level, loc_id, as_of=as_of) for loc_id in loc_ids]
+    def member(suffix: str) -> Path:
+        matches = [(path, digest) for path, digest in package["output_hashes"].items()
+                   if path.endswith(suffix)]
+        if len(matches) != 1:
+            raise ValueError(f"selected bbox source member differs: {suffix}")
+        path, digest = matches[0]
+        local = _selected(root, path)
+        if not _member_pin(selected, local, digest):
+            raise ValueError(f"selected bbox source member drift: {path}")
+        return local
+    shape_path = member(f"/shapes/admin_{level}.parquet")
+    identity_path = member("/identity_versions.parquet")
+    requested = list(dict.fromkeys(str(value) for value in loc_ids))
+    shapes = select_rows(shape_path, columns=["loc_id", "geometry", "_daedal_geometry_hash"],
+                         in_filters={"loc_id": requested}, limit=len(requested) + 1,
+                         raw_geoparquet=True).to_dict("records")
+    identities = select_rows(identity_path, columns=["loc_id", "name", "parent_loc_id", "has_shape",
+                                                    "valid_from", "valid_to"],
+                             in_filters={"loc_id": requested}, limit=len(requested) + 1).to_dict("records")
+    by_shape = {row["loc_id"]: row for row in shapes}
+    by_identity = {row["loc_id"]: row for row in identities}
+    if len(by_shape) != len(shapes) or len(by_identity) != len(identities):
+        raise ValueError("duplicate selected bbox identity or shape")
+    result = []
+    when = date.fromisoformat(as_of)
+    for loc_id in requested:
+        shape, identity = by_shape.get(loc_id), by_identity.get(loc_id)
+        if shape is None or identity is None:
+            continue
+        if identity.get("has_shape") is not True or not identity.get("parent_loc_id"):
+            raise ValueError("selected bbox identity lacks exact shape or parent")
+        start, end = identity.get("valid_from"), identity.get("valid_to")
+        if (isinstance(start, str) and when < date.fromisoformat(start)) or (
+                isinstance(end, str) and when >= date.fromisoformat(end)):
+            continue
+        geometry = shape["geometry"]
+        if isinstance(geometry, (bytearray, memoryview)):
+            geometry = bytes(geometry)
+        digest = shape["_daedal_geometry_hash"]
+        if hashlib.sha256(geometry).hexdigest() != digest:
+            raise ValueError("selected exact bbox geometry hash differs")
+        result.append({"loc_id": loc_id, "admin_level": level, "source_year": year,
+                       "source_edition": edition, "parent_loc_id": identity["parent_loc_id"],
+                       "name": identity.get("name"), "geometry_hash": digest, "geometry": geometry})
+    return result
+
+
 def read_shape(selected: dict, level: int, loc_id: str, *,
                source_year: int | None = None, as_of: str | None = None) -> dict:
     edition = select_edition(selected, level, source_year=source_year, as_of=as_of)
@@ -251,8 +423,21 @@ def read_shape(selected: dict, level: int, loc_id: str, *,
     route = next(row for row in selected["index"]["packages"]
                  if row["level"] == level and row["year"] == year)
     if package.get("compact_history_manifest"):
-        frame = read_compact_edition_history_rows(
-            _selected(root, route["manifest"]).parent, [loc_id], data_root=root)
+        # A name-only revision may store its identity manifest in a new bank
+        # while retaining the exact compact shape index in the original bank.
+        shape_paths = [path for path in package["output_hashes"]
+                       if path.endswith("/shapes/edition_index.parquet")]
+        if len(shape_paths) != 1:
+            raise ValueError("selected compact shape index differs")
+        shape_path = _selected(root, shape_paths[0])
+        if not _member_pin(selected, shape_path, package["output_hashes"][shape_paths[0]]):
+            raise ValueError("selected compact shape index drift")
+        bank_root = shape_path.parent.parent
+        bank_manifest = bank_root / "manifest.json"
+        bank_manifest_pin = selected["member_hashes"].get(bank_manifest.relative_to(root).as_posix())
+        if not bank_manifest_pin or not _member_pin(selected, bank_manifest, bank_manifest_pin):
+            raise ValueError("selected compact shape bank manifest drift")
+        frame = read_compact_edition_history_rows(bank_root, [loc_id])
         if len(frame) != 1:
             raise KeyError(f"shape unavailable: {loc_id}")
         shape = frame.iloc[0]

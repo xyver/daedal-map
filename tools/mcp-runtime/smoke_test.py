@@ -65,7 +65,16 @@ def _downloaded_fixture(root: Path) -> None:
 
 
 def main() -> int:
-    geometry_calls = {
+    corners = [{"lat": 0, "lon": 0}, {"lat": 0, "lon": 1},
+               {"lat": 1, "lon": 0}, {"lat": 1, "lon": 1}]
+    added_geometry_calls = {
+        "resolve_bbox": {"corners": corners},
+        "resolve_deep_bbox": {"corners": corners, "shallow_loc_id": "TST-1"},
+        "list_bridges": {},
+        "get_bridge": {"system": "overture_gers"},
+        "query_bridge": {"system": "overture_gers", "country_scope": "TST", "external_id": "example"},
+    }
+    geometry_calls = {**added_geometry_calls,
         "get_tool_help": {"tool_name": "resolve_point"},
         "get_catalog": {},
         "get_pack": {"pack_id": "geography"},
@@ -148,7 +157,7 @@ def main() -> int:
             _downloaded_fixture(downloaded_root)
             client = TestClient(create_app(downloaded_root, services="geometry"))
             listed = _post(client, "/mcp/geometry", "tools/list")["result"]["tools"]
-            downloaded_arguments = {
+            downloaded_arguments = {**added_geometry_calls,
                 "get_tool_help": {"tool_name": "get_shape"},
                 "get_catalog": {"catalog": "geometry"},
                 "get_pack": {"pack_id": "example"},

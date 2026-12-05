@@ -15,9 +15,12 @@ from functools import lru_cache
 from pathlib import Path
 from typing import Any
 
-from ..duckdb_helpers import is_cloud_mode, path_to_uri
+from ..duckdb_helpers import is_cloud_mode, path_to_uri, quote_ident, run_df
 from ..paths import DATA_ROOT
-from ..queries.reference import bridge_edge_rows
+
+class ExternalReferenceUnavailable(RuntimeError):
+    """The selected bridge could not be read; this is not an identifier miss."""
+
 
 ADMITTED_STATES = frozenset({"admitted", "published", "active"})
 GERS_SYSTEM = "overture_gers"
@@ -66,6 +69,8 @@ class AdmittedExternalBridge:
     source_license: dict[str, Any]
     runtime_path: str | None = None
     runtime_sha256: str | None = None
+    identity_translation_path: str | None = None
+    identity_translation_sha256: str | None = None
 
 
 @dataclass(frozen=True)
@@ -87,6 +92,9 @@ class ExternalReferenceEdge:
     partition_id: str | None = None
     bridge_generation_id: str | None = None
     edge_content_hash: str | None = None
+    our_area_share: float | None = None
+    their_area_share: float | None = None
+    preferred_loc_id: str | None = None
 
     @property
     def is_equivalence(self) -> bool:
@@ -140,8 +148,9 @@ def _adapter_from_catalog_record(record: dict[str, Any]) -> ExternalReferenceAda
         return None
     if len(pattern) > 512 or any(not re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", str(value)) for value in columns.values()):
         return None
-    pointer_path = "geometry/bridges/GERS/index.json" if system == GERS_SYSTEM else f"geometry/bridges/{system}/index.json"
-    if spec.get("pointer_path", pointer_path) != pointer_path:
+    legacy_pointer = "geometry/bridges/GERS/index.json" if system == GERS_SYSTEM else f"geometry/bridges/{system}/index.json"
+    pointer_path = spec.get("pointer_path", legacy_pointer)
+    if pointer_path not in {legacy_pointer, f"geometry/external_references/{system}/current.json"}:
         return None
     aliases = spec.get("aliases") or []
     if not isinstance(aliases, list):
@@ -281,7 +290,8 @@ def _local_release(adapter: ExternalReferenceAdapter) -> dict[str, Any]:
         and runtime_artifact.get("path")
         and runtime_artifact.get("sha256")
     ):
-        manifest = {**manifest, "runtime_layout": "compact_parquet", "runtime_artifact": runtime_artifact}
+        manifest = {**manifest, "runtime_layout": "compact_parquet", "runtime_artifact": runtime_artifact,
+                    "identity_translation": runtime_manifest.get("identity_translation")}
     return manifest
 
 
@@ -347,10 +357,16 @@ def admitted_bridge(adapter: ExternalReferenceAdapter) -> AdmittedExternalBridge
     runtime_sha256 = str(runtime.get("sha256") or "").strip().lower() or None
     if bool(runtime_path) != bool(runtime_sha256):
         return None
+    translation = manifest.get("identity_translation") if isinstance(manifest.get("identity_translation"), dict) else {}
+    translation_path = str(translation.get("path") or "").strip() or None
+    translation_sha256 = str(translation.get("sha256") or "").strip().lower() or None
+    if bool(translation_path) != bool(translation_sha256):
+        return None
     return AdmittedExternalBridge(
         adapter=adapter, release_fingerprint=fingerprint, source_release=source_release,
         partitions=partitions, source_license=dict(manifest.get("source_license") or {}),
         runtime_path=runtime_path, runtime_sha256=runtime_sha256,
+        identity_translation_path=translation_path, identity_translation_sha256=translation_sha256,
     )
 
 
@@ -403,7 +419,11 @@ def _bridge_available(bridge: AdmittedExternalBridge | None) -> bool:
     if is_cloud_mode():
         return True
     if bridge.runtime_path and bridge.runtime_sha256:
-        return _artifact_verified(bridge.runtime_path, bridge.runtime_sha256)
+        return _artifact_verified(bridge.runtime_path, bridge.runtime_sha256) and (
+            not bridge.identity_translation_path or _artifact_verified(
+                bridge.identity_translation_path, bridge.identity_translation_sha256 or ""
+            )
+        )
     return all(
         _artifact_verified(partition.forward_path, partition.forward_sha256)
         and _artifact_verified(partition.reverse_path, partition.reverse_sha256)
@@ -430,6 +450,12 @@ def _edge(adapter: ExternalReferenceAdapter, row: dict[str, Any], partition: Ext
         geometry_confidence = float(_value(row, adapter.geometry_confidence_column))
     except (TypeError, ValueError):
         geometry_confidence = None
+    def area_share(column: str) -> float | None:
+        try:
+            return float(_value(row, column))
+        except (TypeError, ValueError):
+            return None
+
     return ExternalReferenceEdge(
         external_id=str(_value(row, adapter.external_id_column) or ""),
         loc_id=str(_value(row, adapter.internal_id_column) or ""),
@@ -447,6 +473,9 @@ def _edge(adapter: ExternalReferenceAdapter, row: dict[str, Any], partition: Ext
         partition_id=str(_value(row, "partition_id") or (partition.partition_id if partition else "")).strip() or None,
         bridge_generation_id=str(_value(row, "bridge_generation_id") or "").strip() or None,
         edge_content_hash=str(_value(row, "edge_content_hash") or "").strip() or None,
+        our_area_share=area_share("our_area_share"),
+        their_area_share=area_share("their_area_share"),
+        preferred_loc_id=str(_value(row, "bridge_preferred_loc_id") or "").strip() or None,
     )
 
 
@@ -464,44 +493,51 @@ def _query_edges(
     else:
         paths = [partition.reverse_path if reverse else partition.forward_path for partition in partitions]
         hashes = [partition.reverse_sha256 if reverse else partition.forward_sha256 for partition in partitions]
-    if not is_cloud_mode() and not all(
-        _artifact_verified(path, digest) for path, digest in zip(paths, hashes)
+    translation_path = getattr(bridge, "identity_translation_path", None)
+    translation_sha256 = getattr(bridge, "identity_translation_sha256", None)
+    if not is_cloud_mode() and (
+        not all(_artifact_verified(path, digest) for path, digest in zip(paths, hashes))
+        or (translation_path and not _artifact_verified(translation_path, translation_sha256 or ""))
     ):
         return []
-    uris = [path_to_uri(DATA_ROOT / path) for path in paths]
-    # Edges reach the response whole, so read every edge column the adapter
-    # and _edge() know. A column absent from every partition is skipped, as a
-    # wildcard read would have left it out.
-    wanted = list(dict.fromkeys((
-        adapter.external_id_column, adapter.internal_id_column, adapter.relationship_column,
-        adapter.primary_column, adapter.source_release_column, adapter.internal_release_column,
-        adapter.country_column, adapter.source_level_column, adapter.external_subtype_column,
-        adapter.identity_confidence_column, adapter.geometry_confidence_column,
-        adapter.external_name_column, adapter.internal_name_column,
-        "edge_id", "partition_id", "bridge_generation_id", "edge_content_hash",
-    )))
     try:
-        rows = bridge_edge_rows(
-            [DATA_ROOT / path for path in paths],
-            id_column=adapter.internal_id_column if reverse else adapter.external_id_column,
-            values=values,
-            equals=[
-                (filter_column, value)
-                for value, filter_column in (
-                    (source_release, adapter.source_release_column),
-                    (internal_release, adapter.internal_release_column),
-                    (str(country_scope or "").strip().upper() or None, adapter.country_column),
-                )
-                if value
-            ],
-            wanted=wanted,
-        )
-    except Exception:
-        return []
-    by_uri = {str(uri): partition for uri, partition in zip(uris, partitions)}
+        uris = [path_to_uri(DATA_ROOT / path) for path in paths]
+    except Exception as exc:
+        raise ExternalReferenceUnavailable("selected external-reference artifact could not be opened") from exc
+    column = adapter.internal_id_column if reverse else adapter.external_id_column
+    edge_column = f"edge.{quote_ident(column)}"
+    match_column = ("COALESCE(pref.preferred_loc_id, " + edge_column + ")") if reverse and translation_path else edge_column
+    clauses = [f"{match_column} IN ({', '.join('?' for _ in values)})"]
+    parameters: list[Any] = [uris]
+    if translation_path:
+        parameters.append(path_to_uri(DATA_ROOT / translation_path))
+    parameters.extend(values)
+    for value, filter_column in (
+        (source_release, adapter.source_release_column),
+        (internal_release, adapter.internal_release_column),
+        (str(country_scope or "").strip().upper() or None, adapter.country_column),
+    ):
+        if value:
+            clauses.append(f"edge.{quote_ident(filter_column)} = ?")
+            parameters.append(value)
+    source = "read_parquet(?, union_by_name=true, filename=true) AS edge"
+    if translation_path:
+        source += (" LEFT JOIN read_parquet(?) AS pref ON "
+                   f"edge.{quote_ident(adapter.internal_id_column)} = pref.baseline_loc_id")
+    selected = "edge.*, pref.preferred_loc_id AS bridge_preferred_loc_id" if translation_path else "edge.*"
+    sql = f"SELECT {selected} FROM {source} WHERE " + " AND ".join(clauses)
+    try:
+        frame = run_df(sql, parameters)
+    except Exception as exc:
+        raise ExternalReferenceUnavailable("selected external-reference artifact could not be queried") from exc
+    # A compact file contains many logical partitions. Its filename cannot
+    # identify one of them; retain only provenance actually present on the row.
+    by_uri = {} if bridge.runtime_path else {
+        str(uri): partition for uri, partition in zip(uris, partitions)
+    }
     return [
         _edge(adapter, row, by_uri.get(str(row.get("filename") or "")))
-        for row in rows
+        for row in ([] if frame is None else frame.to_dict("records"))
     ]
 
 
@@ -560,6 +596,64 @@ def lookup_external_edges_batch(
     return grouped
 
 
+def _preferred_bridge_ids(bridge: AdmittedExternalBridge, bridge_ids: list[str]) -> dict[str, str]:
+    """Read the bridge's own pinned Global-to-preferred identity translation."""
+    path = bridge.identity_translation_path
+    digest = bridge.identity_translation_sha256
+    if not path or not bridge_ids:
+        return {}
+    if not is_cloud_mode() and not _artifact_verified(path, digest or ""):
+        raise ExternalReferenceUnavailable("bridge identity translation is unavailable")
+    placeholders = ", ".join("?" for _ in bridge_ids)
+    try:
+        frame = run_df(
+            f"SELECT baseline_loc_id, preferred_loc_id FROM read_parquet(?) "
+            f"WHERE baseline_loc_id IN ({placeholders})",
+            [path_to_uri(DATA_ROOT / path), *bridge_ids],
+        )
+    except Exception as exc:
+        raise ExternalReferenceUnavailable("bridge identity translation could not be queried") from exc
+    if frame is None:
+        return {}
+    return {str(row.baseline_loc_id): str(row.preferred_loc_id)
+            for row in frame.itertuples(index=False)}
+
+
+def _country_geometry_alias(loc_id: str) -> str | None:
+    """Translate a preferred country ID to its Global baseline in the bridge."""
+    adapter = get_external_adapter(GERS_SYSTEM)
+    bridge = admitted_bridge(adapter) if adapter else None
+    if bridge is None:
+        return None
+    path = bridge.identity_translation_path
+    if not path:
+        return None
+    if not is_cloud_mode() and not _artifact_verified(path, bridge.identity_translation_sha256 or ""):
+        raise ExternalReferenceUnavailable("bridge identity translation is unavailable")
+    try:
+        frame = run_df(
+            "SELECT baseline_loc_id FROM read_parquet(?) WHERE preferred_loc_id = ?",
+            [path_to_uri(DATA_ROOT / path), loc_id],
+        )
+    except Exception as exc:
+        raise ExternalReferenceUnavailable("bridge identity translation could not be queried") from exc
+    if frame is None or len(frame) != 1:
+        return None
+    baseline = str(frame.iloc[0]["baseline_loc_id"])
+    return baseline if baseline != loc_id else None
+
+
+def country_loc_id_aliases(country: str, bridge_ids: list[str]) -> dict[str, str]:
+    """Return the bridge-bundled preferred ID for Global bridge identities."""
+    adapter = get_external_adapter(GERS_SYSTEM)
+    bridge = admitted_bridge(adapter) if adapter else None
+    if bridge is None:
+        return {}
+    ids = [value for value in bridge_ids if value.startswith(country + "-G")]
+    return {key: value for key, value in _preferred_bridge_ids(bridge, ids).items()
+            if value != key and value.startswith(country + "-")}
+
+
 def lookup_loc_id_edges(
     system: str, loc_id: str, *, source_release: str | None = None,
     internal_release: str | None = None, country_scope: str | None = None,
@@ -571,8 +665,9 @@ def lookup_loc_id_edges(
         return []
     assert bridge is not None
     partitions = _selected_partitions(bridge, source_release=source_release, internal_release=internal_release, country_scope=country_scope)
+    requested = str(loc_id).strip()
     edges = _query_edges(
-        bridge, partitions, reverse=True, values=[str(loc_id).strip()],
+        bridge, partitions, reverse=True, values=[requested],
         source_release=source_release, internal_release=internal_release,
         country_scope=country_scope,
     )
@@ -610,7 +705,7 @@ def lookup_loc_id_edges_batch(
         source_release=source_release, internal_release=internal_release,
         country_scope=country_scope,
     ):
-        grouped.setdefault(edge.loc_id, []).append(edge)
+        grouped.setdefault(edge.preferred_loc_id or edge.loc_id, []).append(edge)
     maximum = None if limit is None else max(0, int(limit))
     for loc_id, edges in grouped.items():
         edges.sort(key=lambda edge: (not edge.is_equivalence, -(edge.geometry_confidence or 0.0), edge.external_id))
@@ -647,6 +742,16 @@ def external_equivalence_matches(
         "countries": sorted({edge.country for edge in equivalences if edge.country}),
         "source_levels": sorted({edge.source_level for edge in equivalences if edge.source_level is not None}),
     }
+
+
+def external_primary_loc_ids(
+    system: str, values: list[str], *, country_scope: str | None = None,
+    source_release: str | None = None, internal_release: str | None = None,
+) -> dict[str, list[str]]:
+    return external_equivalence_matches(
+        system, values, country_scope=country_scope, source_release=source_release,
+        internal_release=internal_release,
+    )["matches"]
 
 
 def adapter_public_entry(adapter: ExternalReferenceAdapter) -> dict[str, Any]:

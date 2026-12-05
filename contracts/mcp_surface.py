@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from contracts.mcp_bridge_contract import decorate_bridge_tool_definition
 from contracts.mcp_data_contract import decorate_data_tool_definition, decorate_shared_help_definition
 from contracts.mcp_discovery import data_access_workflow
 from contracts.mcp_geometry_contract import decorate_geometry_tool_definition
@@ -14,7 +15,7 @@ MARINE_JURISDICTION_FAMILIES = (
     "archipelagic_waters",
     "high_seas",
 )
-MARINE_POINT_FAMILIES = (*MARINE_JURISDICTION_FAMILIES, "water_body")
+MARINE_POINT_FAMILIES = (*MARINE_JURISDICTION_FAMILIES, "water_body", "ice_body", "maritime_zone", "named_feature", "physiographic_region")
 
 
 def public_geometry_family_id(family: str | None, subtype: str | None = None) -> str | None:
@@ -170,6 +171,36 @@ def build_tool_definitions(*, include_paused: bool = False) -> list[dict]:
             "annotations": {"readOnlyHint": True},
         },
         {
+            "name": "list_bridges", "title": "List Admitted External Bridges",
+            "description": "Discover admitted external reference bridges, exact system IDs, releases, row counts, and execution status. Admission is distinct from successful runtime lookup.",
+            "inputSchema": {"type": "object", "properties": {}, "additionalProperties": False},
+            "annotations": {"readOnlyHint": True},
+        },
+        {
+            "name": "get_bridge", "title": "Inspect One External Bridge",
+            "description": "Inspect one admitted bridge's source release, country coverage when catalogued, relationship semantics, provenance, license, and runtime availability.",
+            "inputSchema": {"type": "object", "properties": {
+                "system": {"type": "string", "minLength": 1, "description": "Exact external system ID from list_bridges, such as overture_gers."},
+            }, "required": ["system"], "additionalProperties": False},
+            "annotations": {"readOnlyHint": True},
+        },
+        {
+            "name": "query_bridge", "title": "Query Typed Bridge Relationships",
+            "description": "Look up one external identifier or loc_id in one ISO3 country through an admitted bridge. Returns typed edges; only equivalent_identity is an identity binding. Where a published country crosswalk explicitly maps a country loc_id to the bridge's stored global geometry ID, the query uses or reports that alias while retaining the stored ID. Query failure is distinct from an unmatched identifier.",
+            "inputSchema": {"type": "object", "properties": {
+                "system": {"type": "string", "minLength": 1, "description": "External system ID from list_bridges."},
+                "country_scope": {"type": "string", "pattern": "^[A-Za-z]{3}$", "description": "One ISO3 country scope. Split multi-country work into separate calls."},
+                "external_id": {"type": "string", "minLength": 1, "description": "External identifier for forward lookup; supply exactly one selector."},
+                "loc_id": {"type": "string", "minLength": 1, "description": "DaedalMap loc_id for reverse lookup; supply exactly one selector."},
+                "source_release": {"type": "string", "minLength": 1, "description": "Optional exact external release."},
+                "internal_release": {"type": "string", "minLength": 1, "description": "Optional exact internal spine release."},
+                "limit": {"type": "integer", "minimum": 1, "maximum": 100, "default": 25, "description": "Maximum typed edges returned."},
+            }, "required": ["system", "country_scope"],
+               "oneOf": [{"required": ["external_id"]}, {"required": ["loc_id"]}],
+               "additionalProperties": False},
+            "annotations": {"readOnlyHint": True},
+        },
+        {
             "name": "get_catalog",
             "title": "List Published Packs or Geographies",
             "description": "Choose data or geometry. Data returns pack IDs and brief labels; geometry returns family IDs and scope IDs (countries, GLOBAL, MARINE). Use get_pack for a data pack or get_geography for one family or scope. The complete catalog URL is included in the response.",
@@ -275,6 +306,51 @@ def build_tool_definitions(*, include_paused: bool = False) -> list[dict]:
                     {"required": ["scope_id", "family", "points"], "not": {"anyOf": [{"required": ["lat"]}, {"required": ["lon"]}]}},
                 ],
                 "additionalProperties": False,
+            },
+            "annotations": {"readOnlyHint": True},
+        },
+        {
+            "name": "resolve_bbox",
+            "title": "Resolve Map Viewport",
+            "description": "Compare one non-wrapping rectangular WGS84 viewport in one scope. Omit scope_id for Global GeoBoundaries Admin 0-2, or supply one published ISO3 country for its own Admin 0-3 geometry and loc_ids. Country administrative releases with a temporal index accept optional as_of for selected historical Detail; omit it for the latest layout. Returns the best equal-area overlap plus nearby matches at each level and their shares of the viewport and loc_id. Large views may require zooming in. get_tool_help lists country scopes.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "scope_id": {"type": "string", "minLength": 3, "default": "GLOBAL", "description": "GLOBAL (default) or one published ISO3 country. No automatic cross-scope routing."},
+                    "as_of": {"type": "string", "format": "date", "description": "Optional YYYY-MM-DD date for a country Admin 0-3 Detail viewport; omit for the latest admitted layout."},
+                    "corners": {
+                        "type": "array", "minItems": 4, "maxItems": 4,
+                        "items": {"type": "object", "properties": {
+                            "lat": {"type": "number", "minimum": -85, "maximum": 85},
+                            "lon": {"type": "number", "minimum": -180, "maximum": 180}},
+                            "required": ["lat", "lon"], "additionalProperties": False},
+                        "description": "Four distinct corners of one axis-aligned rectangle; no antimeridian crossing."},
+                    "request_id": {"type": "string", "description": "Optional caller-supplied tracing ID."},
+                },
+                "required": ["corners"], "additionalProperties": False,
+            },
+            "annotations": {"readOnlyHint": True},
+        },
+        {
+            "name": "resolve_deep_bbox",
+            "title": "Resolve Map Viewport (Deep)",
+            "description": "Second-pass rectangle overlap after a country-scoped resolve_bbox call. Supply its deep_scope_loc_id as shallow_loc_id for a direct country-only read. Routes to that country's one Admin 1-owned exact partition and compares its Admin 1-6 spine. Optional as_of selects historical Admin Detail where a deep temporal index is published; omit it for the latest layout. Supply the original four WGS84 corners; broad views may require zooming in.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "corners": {
+                        "type": "array", "minItems": 4, "maxItems": 4,
+                        "items": {"type": "object", "properties": {
+                            "lat": {"type": "number", "minimum": -85, "maximum": 85},
+                            "lon": {"type": "number", "minimum": -180, "maximum": 180}},
+                            "required": ["lat", "lon"], "additionalProperties": False},
+                        "description": "Four distinct corners of one axis-aligned rectangle; no antimeridian crossing."},
+                    "shallow_loc_id": {"type": "string", "minLength": 5,
+                                       "description": "Use deep_scope_loc_id from the shallow result for a direct country-only read; its Admin 1 owner selects one deep partition."},
+                    "as_of": {"type": "string", "format": "date", "description": "Optional YYYY-MM-DD date for selected historical Admin 1-5 Detail geometry; omit for the latest admitted layout."},
+                    "request_id": {"type": "string", "description": "Optional caller-supplied tracing ID."},
+                },
+                "required": ["corners", "shallow_loc_id"], "additionalProperties": False,
             },
             "annotations": {"readOnlyHint": True},
         },
@@ -843,7 +919,7 @@ def build_tool_definitions(*, include_paused: bool = False) -> list[dict]:
     ]
     return [
         decorate_shared_help_definition(
-            decorate_geometry_tool_definition(decorate_data_tool_definition(definition))
+            decorate_bridge_tool_definition(decorate_geometry_tool_definition(decorate_data_tool_definition(definition)))
         )
         for definition in definitions
         if include_paused or str(definition.get("name") or "") not in PAUSED_PUBLIC_TOOL_NAMES

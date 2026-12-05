@@ -53,6 +53,13 @@ PRODUCT_FACADE_PROFILES = {
             "highlights": ["Free catalog discovery", "Bounded reference conversion through loc_id", "Rows from free data packs"],
         },
     },
+    "bridges": {
+        "name": "com.daedalmap/bridges",
+        "title": "DaedalMap External Reference Bridges",
+        "version": "1.0.0",
+        "description": "Discover admitted external reference bridges and query typed edges between external IDs and loc_ids.",
+        "registry_meta": {"categories": ["geospatial", "data"], "highlights": ["Typed external reference bridges"]},
+    },
     "data": {
         "name": "com.daedalmap/data",
         "title": "DaedalMap Data Access",
@@ -68,15 +75,17 @@ PRODUCT_FACADE_PROFILES = {
 
 PRODUCT_FACADE_TOOL_NAMES = {
     "free": frozenset({
-        "get_tool_help", "get_catalog", "get_pack", "get_geography", "resolve_point",
+        "get_tool_help", "get_catalog", "get_pack", "get_geography", "resolve_point", "resolve_bbox", "resolve_deep_bbox", "list_bridges", "get_bridge", "query_bridge",
         "get_loc_id_info", "identify_reference_system", "identify_dataset_geography",
         "convert_reference", "compare_geographies", "get_data",
     }),
     "data": frozenset({"get_tool_help", "get_catalog", "get_pack", "get_data", "get_event"}),
+    "bridges": frozenset({"get_tool_help", "list_bridges", "get_bridge", "query_bridge"}),
 }
 
 
 PACK_TOOL_ALLOWLIST: dict[str, set[str]] = pack_tool_allowlists()
+PACK_TOOL_ALLOWLIST.setdefault("geography", set()).update({"resolve_bbox", "resolve_deep_bbox", "list_bridges", "get_bridge", "query_bridge"})
 
 
 def _free_pack_ids() -> frozenset[str]:

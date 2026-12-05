@@ -10,6 +10,7 @@ import re
 import time
 import threading
 import uuid
+from datetime import date
 from contextlib import suppress
 from functools import wraps
 from typing import Any
@@ -37,7 +38,7 @@ from mapmover.mcp_execution import (
     execution_status,
     run_mcp_blocking,
 )
-from mapmover.runtime.geometry_catalog import geometry_capability_summary
+from mapmover.runtime.geometry_catalog import geometry_capability_summary, load_geometry_catalog
 from mapmover.dataset_query_service import execute_query_dataset_payload
 from mapmover.api_query_commercial import (
     commercial_access_enabled,
@@ -96,9 +97,9 @@ from mapmover.paths import public_app_url, public_site_url
 
 router = APIRouter()
 
-MCP_PACK_READ_TOOLS = {"get_tool_help", "get_catalog", "get_pack", "get_geography"}
+MCP_PACK_READ_TOOLS = {"get_tool_help", "get_catalog", "get_pack", "get_geography", "list_bridges", "get_bridge"}
 MCP_GEOMETRY_READ_TOOLS = {
-    "resolve_point", "resolve_deep_point",
+    "resolve_point", "resolve_bbox", "resolve_deep_bbox", "resolve_deep_point", "query_bridge",
     "get_loc_id_info", "identify_dataset_geography", "identify_reference_system",
     "convert_reference", "compare_geographies", "get_shape",
     "resolve_loc_id_scope", "estimate_geometry_package", "estimate_conversion_job",
@@ -3051,6 +3052,118 @@ async def _execute_point_lookup_tool(
     return _jsonrpc_response(_tool_result(result), rpc_request_id)
 
 
+def _published_country_scopes() -> list[str]:
+    """Use the admitted geometry catalog for country bbox routing."""
+    return sorted({str(profile.get("country_code") or "").upper()
+                   for profile in load_geometry_catalog().get("country_profiles") or []
+                   if isinstance(profile, dict)
+                   and profile.get("release_status") in {"published", "approved_for_publication"}
+                   and re.fullmatch(r"[A-Z]{3}", str(profile.get("country_code") or "").upper())})
+
+
+@_guard_mcp_execution("resolve_bbox")
+async def _execute_resolve_bbox_tool(request: Request, arguments: dict[str, Any], rpc_request_id: Any) -> Response:
+    """Resolve one rectangular viewport in the declared Global or country scope."""
+    from mapmover.runtime.global_admin_bbox_query import (
+        rectangle_bounds, resolve_country_shallow_bbox, resolve_global_admin_bbox,
+    )
+
+    payload = dict(arguments or {})
+    request_id = str(payload.get("request_id") or rpc_request_id or "")
+    unexpected = sorted(set(payload) - {"corners", "scope_id", "as_of", "request_id"})
+    if unexpected:
+        return _point_tool_contract_error(request_id, rpc_request_id,
+                                          code="bbox_contract_violation",
+                                          message=f"resolve_bbox does not accept: {', '.join(unexpected)}")
+    try:
+        rectangle_bounds(payload.get("corners"))
+    except (TypeError, ValueError) as exc:
+        return _point_tool_contract_error(request_id, rpc_request_id,
+                                          code="invalid_bbox", message=str(exc))
+    scope = str(payload.get("scope_id", "GLOBAL") or "").strip().upper()
+    if scope != "GLOBAL" and scope not in _published_country_scopes():
+        return _point_tool_contract_error(request_id, rpc_request_id,
+                                          code="invalid_bbox_scope",
+                                          message="scope_id must be GLOBAL or one published country listed by get_tool_help")
+    as_of = payload.get("as_of")
+    if as_of is not None:
+        if not isinstance(as_of, str) or not re.fullmatch(r"\d{4}-\d{2}-\d{2}", as_of):
+            return _jsonrpc_error(rpc_request_id, -32602, "as_of must be an ISO date YYYY-MM-DD")
+        try:
+            date.fromisoformat(as_of)
+        except ValueError:
+            return _jsonrpc_error(rpc_request_id, -32602, "as_of must be an ISO date YYYY-MM-DD")
+        if scope == "GLOBAL":
+            return _point_tool_contract_error(request_id, rpc_request_id,
+                                              code="temporal_bbox_scope_unavailable",
+                                              message="Dated bbox lookup requires a country scope with a selected temporal index.")
+        from mapmover.runtime.temporal_admin_point_query import _catalog_index, resolve_bbox as resolve_temporal_bbox
+        if _catalog_index(scope) is None:
+            return _point_tool_contract_error(request_id, rpc_request_id,
+                                              code="temporal_bbox_index_unavailable",
+                                              message=f"The selected {scope} release has no admitted temporal index.")
+        result = await run_mcp_blocking("resolve_bbox", resolve_temporal_bbox,
+                                        scope, payload["corners"], as_of=as_of, diagnostic_id=request_id)
+    elif scope == "GLOBAL":
+        result = await run_mcp_blocking("resolve_bbox", resolve_global_admin_bbox,
+                                        payload["corners"], diagnostic_id=request_id)
+    else:
+        result = await run_mcp_blocking("resolve_bbox", resolve_country_shallow_bbox,
+                                        payload["corners"], scope, diagnostic_id=request_id)
+    result["request_id"] = request_id
+    return _jsonrpc_response(_tool_result(result, is_error=bool(result.get("error"))), rpc_request_id)
+
+
+@_guard_mcp_execution("resolve_deep_bbox")
+async def _execute_resolve_deep_bbox_tool(request: Request, arguments: dict[str, Any], rpc_request_id: Any) -> Response:
+    """Compare one viewport with one selected country's deep admin partition."""
+    from mapmover.runtime.global_admin_bbox_query import rectangle_bounds, resolve_country_admin_bbox
+
+    payload = dict(arguments or {})
+    request_id = str(payload.get("request_id") or rpc_request_id or "")
+    unexpected = sorted(set(payload) - {"corners", "shallow_loc_id", "as_of", "request_id"})
+    if unexpected:
+        return _point_tool_contract_error(request_id, rpc_request_id,
+                                          code="bbox_contract_violation",
+                                          message=f"resolve_deep_bbox does not accept: {', '.join(unexpected)}")
+    try:
+        rectangle_bounds(payload.get("corners"))
+    except (TypeError, ValueError) as exc:
+        return _point_tool_contract_error(request_id, rpc_request_id,
+                                          code="invalid_bbox", message=str(exc))
+    shallow = payload.get("shallow_loc_id")
+    if not isinstance(shallow, str) or not shallow.strip():
+        return _point_tool_contract_error(request_id, rpc_request_id,
+                                          code="shallow_loc_id_required",
+                                          message="Supply deep_scope_loc_id from a country-scoped resolve_bbox result")
+    as_of = payload.get("as_of")
+    if as_of is not None:
+        if not isinstance(as_of, str) or not re.fullmatch(r"\d{4}-\d{2}-\d{2}", as_of):
+            return _jsonrpc_error(rpc_request_id, -32602, "as_of must be an ISO date YYYY-MM-DD")
+        try:
+            date.fromisoformat(as_of)
+        except ValueError:
+            return _jsonrpc_error(rpc_request_id, -32602, "as_of must be an ISO date YYYY-MM-DD")
+        from mapmover.runtime.family_point_resolution import shallow_scope
+        country, owner, scope_error = shallow_scope(shallow.strip().upper())
+        if scope_error:
+            return _point_tool_contract_error(request_id, rpc_request_id,
+                                              code=scope_error["code"], message=scope_error["message"])
+        from mapmover.runtime.temporal_admin_deep_query import _catalog_deep_index, resolve_bbox as resolve_temporal_deep_bbox
+        if _catalog_deep_index(country) is None:
+            return _point_tool_contract_error(request_id, rpc_request_id,
+                                              code="temporal_deep_index_unavailable",
+                                              message=f"The selected {country} release has no admitted temporal deep index.")
+        result = await run_mcp_blocking("resolve_deep_bbox", resolve_temporal_deep_bbox,
+                                        country, owner, payload["corners"], as_of=as_of,
+                                        timeout_seconds=60, diagnostic_id=request_id)
+    else:
+        result = await run_mcp_blocking("resolve_deep_bbox", resolve_country_admin_bbox,
+                                        payload["corners"], shallow.strip().upper(), diagnostic_id=request_id)
+    result["request_id"] = request_id
+    return _jsonrpc_response(_tool_result(result, is_error=bool(result.get("error"))), rpc_request_id)
+
+
 @_guard_mcp_execution("get_loc_id_info")
 async def _execute_get_loc_id_info_tool(request: Request, arguments: dict[str, Any], rpc_request_id: Any) -> Response:
     started_at = time.perf_counter()
@@ -5341,6 +5454,12 @@ async def mcp_endpoint(request: Request, pack_id: str | None = None):
             effective_limits=effective_limits,
             local_installed=is_local_loopback_request(request),
         )
+        if target_name in {"resolve_point", "resolve_bbox"}:
+            payload["country_scopes"] = _published_country_scopes()
+            payload["scope_guidance"] = (
+                "Choose GLOBAL for the Global baseline, or one listed ISO3 country for its selected geometry. "
+                "Use the country result's deep_scope_loc_id for deep lookups."
+            )
         if normalized_pack_id == "free":
             payload["access"].update({
                 "pricing": "free_facade",
@@ -5372,6 +5491,27 @@ async def mcp_endpoint(request: Request, pack_id: str | None = None):
             payload=payload,
             rpc_request_id=request_id,
         )
+
+    if tool_name in {"list_bridges", "get_bridge", "query_bridge"}:
+        from mapmover.runtime import bridge_mcp
+        if tool_name == "list_bridges":
+            if arguments:
+                return _jsonrpc_error(request_id, -32602, "list_bridges accepts no arguments")
+            payload = bridge_mcp.list_bridges()
+        elif tool_name == "get_bridge":
+            if set(arguments) != {"system"} or not isinstance(arguments.get("system"), str) or not arguments["system"].strip():
+                return _jsonrpc_error(request_id, -32602, "get_bridge requires one nonempty system")
+            payload = bridge_mcp.get_bridge(arguments["system"])
+        else:
+            allowed = {"system", "country_scope", "external_id", "loc_id", "source_release", "internal_release", "limit"}
+            if (set(arguments) - allowed or not isinstance(arguments.get("system"), str)
+                    or not isinstance(arguments.get("country_scope"), str)
+                    or ("external_id" in arguments) == ("loc_id" in arguments)):
+                return _jsonrpc_error(request_id, -32602, "query_bridge requires system, country_scope, and exactly one of external_id or loc_id")
+            payload = bridge_mcp.query_bridge(**arguments)
+        return _finish_data_helper(request, tool_name=tool_name, started_at=helper_started_at,
+            payload=payload, rpc_request_id=request_id, row_count=_payload_row_count(payload),
+            is_error=not payload.get("ok"), error_code=(payload.get("error") or {}).get("code"))
 
     if tool_name == "get_catalog":
         if set(arguments) != {"catalog"} or arguments.get("catalog") not in {"data", "geometry"}:
@@ -5446,6 +5586,12 @@ async def mcp_endpoint(request: Request, pack_id: str | None = None):
             started_at=helper_started_at,
             response=await _execute_live_volcano_tool(arguments, request_id),
         )
+
+    if tool_name == "resolve_bbox":
+        return await _execute_resolve_bbox_tool(request, arguments, request_id)
+
+    if tool_name == "resolve_deep_bbox":
+        return await _execute_resolve_deep_bbox_tool(request, arguments, request_id)
 
     if tool_name == "resolve_point":
         return await _execute_resolve_point_tool(request, arguments, request_id)

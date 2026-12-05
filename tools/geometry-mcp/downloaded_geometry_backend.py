@@ -6,11 +6,14 @@ import hashlib
 import math
 import re
 import sys
+from collections import OrderedDict
 from pathlib import Path
+from threading import Lock
 from typing import Any
 
 import pyarrow.parquet as pq
 import pyarrow as pa
+import pyarrow.dataset as ds
 from shapely import from_wkb, from_wkt
 from shapely.geometry import Point, mapping, shape
 
@@ -20,6 +23,11 @@ for _runtime_root in (_PACKAGE_ROOT, _PACKAGE_ROOT / "runtime"):
         sys.path.insert(0, str(_runtime_root))
 from contracts.mcp_surface import (MARINE_JURISDICTION_FAMILIES, MARINE_POINT_FAMILIES,
                                 build_tool_definitions, public_geometry_family_id)
+from bridge_tools_shared import bridge_query_result
+from mapmover.runtime.bbox_geometry import (
+    MAX_BBOX_CANDIDATES, overlap_percentages, projected_viewport, rectangle_bounds,
+)
+from mapmover.runtime.global_admin_spine_policy import GLOBAL_ADMIN2_SYSTEMS, admitted_admin_match
 
 
 def _shape(value):
@@ -30,11 +38,14 @@ def _shape(value):
 
 TOOLS = {
     "get_tool_help", "get_catalog", "get_pack", "get_geography",
-    "resolve_point", "resolve_deep_point", "get_loc_id_info",
+    "resolve_point", "resolve_deep_point", "resolve_bbox", "resolve_deep_bbox", "get_loc_id_info",
     "identify_dataset_geography", "identify_reference_system",
     "convert_reference", "compare_geographies", "get_shape",
+    "list_bridges", "get_bridge", "query_bridge",
 }
 MAX_INLINE_GEOMETRY_BYTES = 16 * 1024 * 1024
+MAX_BBOX_CACHE_BYTES = 64 * 1024 * 1024
+MAX_BBOX_CACHE_ROWS = 128
 
 
 def _check_inline_geometry_budget(rows):
@@ -69,6 +80,13 @@ class DownloadedGeometryBackend:
         self.verified = {}
         self.schemas = {}
         self.family_index = {}
+        self.bbox_indexes = {}
+        # Cache only selected serialized rows, never an entire geometry bank.
+        # Both payload bytes and row count are bounded; each hit still verifies
+        # the installed member before reuse. Cache lifetime is this backend.
+        self.bbox_shape_cache = OrderedDict()
+        self.bbox_cache_bytes = 0
+        self.bbox_cache_lock = Lock()
         for sidecar in sorted(self.root.rglob("geometry.json")):
             payload = json.loads(sidecar.read_text(encoding="utf-8"))
             sidecar.resolve().relative_to(self.root)
@@ -134,7 +152,7 @@ class DownloadedGeometryBackend:
 
     def _reference_rows(self, kind: str, *, country: str | None = None,
                         filters: list[tuple[str, str, Any]] | None = None,
-                        limit: int = 10000) -> list[dict[str, Any]]:
+                        limit: int = 10000, truncate: bool = False) -> list[dict[str, Any]]:
         rows: list[dict[str, Any]] = []
         for package, file in self._records():
             archive = file["archive_path"].replace("\\", "/")
@@ -147,10 +165,18 @@ class DownloadedGeometryBackend:
             if filters and any(item[0] not in schema.names for item in filters):
                 continue
             local_filters = filters or None
-            selected = pq.read_table(file["local_path"], filters=local_filters).to_pylist()
+            if truncate:
+                import pyarrow.dataset as ds
+                dataset = ds.dataset(file["local_path"], format="parquet")
+                expression = pq.filters_to_expression(local_filters) if local_filters else None
+                selected = dataset.head(limit - len(rows), filter=expression).to_pylist()
+            else:
+                selected = pq.read_table(file["local_path"], filters=local_filters).to_pylist()
             for row in selected:
                 row["_package_id"] = package["metadata"].get("package_id")
             rows.extend(selected)
+            if truncate and len(rows) >= limit:
+                return rows
             if len(rows) > limit:
                 raise ValueError(f"Reference {kind} selection exceeds {limit} rows; narrow the request")
         return rows
@@ -172,13 +198,77 @@ class DownloadedGeometryBackend:
                 rows.extend(pq.read_table(file["local_path"], filters=filters).to_pylist())
         return rows
 
+    def _bridge_package(self, system: str):
+        return next((package for package in self.bridges
+                     if package["metadata"].get("external_system") == system), None)
+
+    def _call_list_bridges(self, args: dict[str, Any]) -> dict[str, Any]:
+        return {"ok": True, "bridges": [self._bridge_summary(package) for package in self.bridges]}
+
+    @staticmethod
+    def _bridge_summary(package: dict[str, Any]) -> dict[str, Any]:
+        meta = package["metadata"]
+        return {"bridge_id": meta.get("bridge_id") or meta.get("package_id"),
+                "system": meta.get("external_system"), "label": meta.get("package_id"),
+                "source_release": meta.get("external_release"),
+                "release_fingerprint": meta.get("release_fingerprint"),
+                "row_count": meta.get("row_count"),
+                "countries": meta.get("countries") or [],
+                "country_coverage_status": "catalogued" if meta.get("countries") else "not_in_package_sidecar",
+                "bidirectional": True, "source_license": meta.get("source_licenses"),
+                "relationship_types": ["equivalent_identity", "overlaps", "contained_by"],
+                "identity_rule": "Only equivalent_identity edges bind external IDs to loc_ids.",
+                "execution_status": "installed_hash_checked_on_lookup",
+                "has_shapes": False}
+
+    def _call_get_bridge(self, args: dict[str, Any]) -> dict[str, Any]:
+        package = self._bridge_package(args["system"])
+        if package is None:
+            return _error("bridge_not_installed", "No installed bridge matches this external system")
+        return {"ok": True, "bridge": self._bridge_summary(package)}
+
+    def _call_query_bridge(self, args: dict[str, Any]) -> dict[str, Any]:
+        system = args["system"]
+        if self._bridge_package(system) is None:
+            return _error("bridge_not_installed", "No installed bridge matches this external system")
+        if system != "overture_gers":
+            return _error("bridge_reader_unavailable", "This installed bridge has no registered lookup adapter")
+        scope = str(args["country_scope"]).strip().upper()
+        if len(scope) != 3 or not scope.isalpha():
+            return _error("invalid_country_scope", "country_scope must be one ISO3 country")
+        if ("external_id" in args) == ("loc_id" in args):
+            return _error("invalid_bridge_selector", "Supply exactly one of external_id or loc_id")
+        limit = args.get("limit", 25)
+        if type(limit) is not int or not 1 <= limit <= 100:
+            return _error("invalid_limit", "limit must be an integer from 1 to 100")
+        external = "external_id" in args
+        value = str(args["external_id"] if external else args["loc_id"]).strip()
+        if not value:
+            return _error("invalid_identifier", "The selected identifier must be nonempty")
+        if external and not re.fullmatch(r"[0-9a-fA-F]{8}(?:-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}", value):
+            return _error("invalid_external_identifier", "The external identifier does not match this system's format")
+        if not external and not (value == scope or value.startswith(scope + "-")):
+            return _error("scope_value_mismatch", "loc_id does not belong to country_scope")
+        rows = self._bridge_rows(scope=scope, column="gers_division_id" if external else "loc_id", value=value)
+        for key, column in (("source_release", "overture_release"), ("internal_release", "spine_vintage")):
+            if args.get(key):
+                rows = [row for row in rows if row.get(column) == args[key]]
+        result = bridge_query_result(system=system, country_scope=scope,
+            direction="external_to_loc_id" if external else "loc_id_to_external",
+            value=value, rows=rows, limit=limit)
+        result["source_release_filter"] = args.get("source_release")
+        result["internal_release_filter"] = args.get("internal_release")
+        return result
+
     def _load(self, *, geometry: bool = False, loc_ids=None, country=None, admin_level=None, point=None,
               selected_path: Path | None = None, reference_only: bool = False,
-              strict_country: bool = False):
-        wanted = {"loc_id", "parent_id", "admin_level", "type", "name", "iso_a3", "country_iso3", "family", "subtype", "level", "centroid_lon", "centroid_lat", "has_polygon", "bbox_min_lon", "bbox_min_lat", "bbox_max_lon", "bbox_max_lat"}
+              strict_country: bool = False, selected_package=None):
+        wanted = {"loc_id", "parent_id", "parent_loc_id", "admin_level", "type", "name", "iso_a3", "country_iso3", "family", "subtype", "level", "centroid_lon", "centroid_lat", "has_polygon", "bbox_min_lon", "bbox_min_lat", "bbox_max_lon", "bbox_max_lat"}
         if geometry: wanted.update({"geometry", "geometry_wkb"})
         rows = []
         for package, file in self._records():
+            if selected_package is not None and package is not selected_package:
+                continue
             if selected_path is not None and file["local_path"] != selected_path:
                 continue
             meta = package["metadata"]
@@ -211,13 +301,18 @@ class DownloadedGeometryBackend:
                 filters.extend([("bbox_min_lon", "<=", point.x), ("bbox_max_lon", ">=", point.x), ("bbox_min_lat", "<=", point.y), ("bbox_max_lat", ">=", point.y)])
             table = pq.read_table(path, columns=columns, filters=filters or None)
             for row in table.to_pylist():
+                parent = row.get("parent_loc_id") or row.get("parent_id")
+                if (row.get("parent_loc_id") and row.get("parent_id")
+                        and row["parent_loc_id"] != row["parent_id"]):
+                    raise ValueError(f"Conflicting parent IDs for {row['loc_id']} in {archive}")
+                row["parent_id"] = parent
                 if row.get("geometry") is None and row.get("geometry_wkb") is not None:
                     row["geometry"] = row.pop("geometry_wkb")
                 if admin_level == 0 and row.get("admin_level") is None and row.get("loc_id") == country:
                     row["admin_level"] = 0
                 row["_package_id"] = package["metadata"].get("package_id")
                 row["_tier"] = package["metadata"].get("package_tier")
-                family = row.get("family") or ("water_body" if meta.get("release_unit_id") == "MARINE" and row.get("level") == "water_body" else "marine_jurisdiction" if meta.get("release_unit_id") == "MARINE" else "administrative")
+                family = row.get("family") or ("water_body" if meta.get("release_unit_id") == "MARINE" and row.get("level") == "water_body" else "maritime_zone" if meta.get("release_unit_id") == "MARINE" else "administrative")
                 row["family"] = public_geometry_family_id(family, row.get("subtype"))
                 row["country"] = row.get("iso_a3") or row.get('country_iso3') or (meta.get("country_code") if meta.get("country_code") != "GLOBAL" else str(row["loc_id"]).split("-")[0])
                 row["polygon_kind"] = {"exact": "exact", "display": "simplified"}.get(file.get("component"))
@@ -239,6 +334,9 @@ class DownloadedGeometryBackend:
     def call(self, name: str, args: dict[str, Any]) -> dict[str, Any]:
         if name not in TOOLS:
             raise ValueError(f"Unknown Geometry tool: {name}; refresh tools/list")
+        if name in {"resolve_bbox", "resolve_deep_bbox"}:
+            # Bbox errors have the same structured codes as the hosted tools.
+            return self._resolve_bbox(args, deep=name == "resolve_deep_bbox")
         self._validate_call(name, args)
         return getattr(self, f"_call_{name}")(args)
 
@@ -279,10 +377,17 @@ class DownloadedGeometryBackend:
             definition = TOOL_DEFINITIONS.get(str(args["tool_name"]))
             if definition is None:
                 return _error("unknown_tool", "The requested tool is not in tools/list")
+            guidance = {"data_scope": "installed local packages"}
+            if definition["name"] in {"list_bridges", "get_bridge", "query_bridge"}:
+                guidance.update({
+                    "workflow": ["list_bridges", "get_bridge", "query_bridge"],
+                    "identity_rule": "Only equivalent_identity edges bind identities; overlap and containment are relationship evidence.",
+                    "availability_rule": "An installed package is checked against its pinned member hash when queried.",
+                })
             return {"ok": True, "tool_name": definition["name"], "title": definition.get("title"),
                     "purpose": definition["description"], "input_schema": definition["inputSchema"],
                     "output_schema": definition.get("outputSchema"),
-                    "guidance": {"data_scope": "installed local packages"}}
+                    "guidance": guidance}
         return {"ok": True, "topic": args["topic"], "available_tools": list(TOOL_DEFINITIONS),
                 "guidance": {"data_scope": "installed local packages"}}
 
@@ -369,14 +474,61 @@ class DownloadedGeometryBackend:
                 raise ValueError("point is outside WGS84 bounds")
         return points
 
+    def _marine_selected_v11(self) -> bool:
+        return any(p["metadata"].get("country_code") == "MARINE"
+                   and p["metadata"].get("version") == "1.1.0"
+                   for p in self.packages)
+
+    def _marine_selected_point_result(self, item: dict[str, Any], family: str,
+                                      selected_path: Path) -> dict[str, Any]:
+        candidates = []
+        for package, file in self._records():
+            if (package["metadata"].get("country_code") != "MARINE"
+                    or package["metadata"].get("version") != "1.1.0"
+                    or file["archive_path"].replace(chr(92), "/")
+                       != "predicate/bbox_index.parquet"):
+                continue
+            self._verify_file(file)
+            candidates = pq.read_table(file["local_path"],
+                columns=["loc_id", "name", "query_lon_shift"],
+                filters=[("family", "=", family),
+                         ("bbox_min_lon", "<=", item["lon"]),
+                         ("bbox_max_lon", ">=", item["lon"]),
+                         ("bbox_min_lat", "<=", item["lat"]),
+                         ("bbox_max_lat", ">=", item["lat"])]).to_pylist()
+            break
+        ids = {row["loc_id"] for row in candidates}
+        if len(ids) > 1000:
+            raise ValueError("family_point_shape_budget_exceeded")
+        shapes = {row["loc_id"]: row for row in
+                  self._load(geometry=True, loc_ids=sorted(ids), selected_path=selected_path)
+                  } if ids else {}
+        matches = {}
+        for row in candidates:
+            loc_id = row["loc_id"]
+            shape_row = shapes.get(loc_id)
+            if shape_row and _shape(shape_row["geometry"]).covers(
+                    Point(float(item["lon"]) + float(row["query_lon_shift"]),
+                          float(item["lat"]))):
+                matches[loc_id] = {"loc_id": loc_id, "name": shape_row.get("name"),
+                                   "family": family}
+        return {"point": {"lat": item["lat"], "lon": item["lon"]},
+                "family": family,
+                "family_result": {"family": family,
+                                  "status": "matched" if matches else "no_point_overlap",
+                                  "matches": [matches[key] for key in sorted(matches)]}}
+
     def _selected_point_bank(self, scope: str, family: str, water_kind: str | None) -> Path | None:
         """Choose one installed point bank from one declared scope and family."""
         if scope == "GLOBAL":
             names = {"exact/admin_0.parquet", "display/admin_0.parquet"}
         elif scope == "MARINE":
-            stem = ("jurisdictions" if family in MARINE_JURISDICTION_FAMILIES else
-                    "named_water_areas" if water_kind == "named" else "water_bodies")
-            names = {f"exact/{stem}.parquet", f"display/{stem}.parquet"}
+            if self._marine_selected_v11():
+                names = {f"exact/{family}.parquet", f"display/{family}.parquet"}
+            else:
+                stem = ("jurisdictions" if family in MARINE_JURISDICTION_FAMILIES or family == "maritime_zone" else
+                        "named_water_areas" if water_kind == "named" else "water_bodies")
+                names = {f"exact/{stem}.parquet", f"display/{stem}.parquet"}
         else:
             names = {"display/admin_0_3.parquet"}
         choices = []
@@ -402,7 +554,7 @@ class DownloadedGeometryBackend:
         if len(selected) != 1:
             raise ValueError(f"Ambiguous installed point bank for {scope} {family}; remove duplicate editions")
         path = next(iter(selected))
-        if scope == "MARINE" and family in MARINE_JURISDICTION_FAMILIES:
+        if scope == "MARINE" and family in MARINE_JURISDICTION_FAMILIES and not self._marine_selected_v11():
             selected_file = next(file for _package, file in self._records()
                                  if file["local_path"] == path)
             self._verify_file(selected_file)
@@ -417,9 +569,14 @@ class DownloadedGeometryBackend:
                       family: str = "administrative", target_level: int | None = None,
                       selected_path: Path | None = None, scope: str | None = None) -> dict[str, Any]:
         point = Point(item["lon"], item["lat"])
+        if scope == "MARINE" and self._marine_selected_v11():
+            if selected_path is None:
+                raise ValueError("Marine selected point bank is unavailable")
+            return self._marine_selected_point_result(item, family, selected_path)
         selected_rows = self._load(geometry=True, point=point, selected_path=selected_path)
         matches = self._dedupe([row for row in selected_rows
-                                if (row.get("family") == family or scope == "MARINE" and family == "water_body")
+                                if (public_geometry_family_id(row.get("family"), row.get("subtype")) == family
+                                    or scope == "MARINE" and family == "water_body")
                                 and _shape(row["geometry"]).covers(point)])
         if scope == "MARINE":
             return {
@@ -428,7 +585,9 @@ class DownloadedGeometryBackend:
                 "family_result": {"family": family,
                                   "status": "matched" if matches else "no_point_overlap",
                                   "matches": [{"loc_id": row["loc_id"], "name": row.get("name"),
-                                               "family": family} for row in matches]},
+                                               "family": family,
+                                               **({"subtype": row.get("subtype")} if family == "maritime_zone" else {})}
+                                              for row in matches]},
             }
         if shallow:
             identity = (lambda loc_id: self._identity_in_scope(loc_id, scope)) if scope else self._identity
@@ -515,9 +674,9 @@ class DownloadedGeometryBackend:
                 return _error("point_family_required", "Select one family for the selected scope")
             if family not in allowed.get(scope, {"administrative"}):
                 return _error("invalid_point_family", "Family has no point route in the selected scope")
-            if scope == "MARINE" and family == "water_body" and water_kind not in {"named", "zone"}:
+            if scope == "MARINE" and family == "water_body" and not self._marine_selected_v11() and water_kind not in {"named", "zone"}:
                 return _error("water_kind_required", "Marine water_body requires water_kind named or zone")
-            if water_kind and (scope != "MARINE" or family != "water_body"):
+            if water_kind and (scope != "MARINE" or family != "water_body" or self._marine_selected_v11()):
                 return _error("water_kind_not_applicable", "water_kind applies only to MARINE water_body")
         if family != "administrative":
             if deep:
@@ -542,6 +701,8 @@ class DownloadedGeometryBackend:
         selected_path = (self._selected_deep_bank(anchor, level) if deep else
                          self._selected_point_bank(scope, family, water_kind or None))
         if selected_path is None:
+            if scope == "MARINE" and family in MARINE_JURISDICTION_FAMILIES:
+                return _error("invalid_point_family", "The requested Marine jurisdiction family is not published in this installed package", family=family)
             return _error("selected_scope_unavailable", "No installed point bank covers the selected scope, family, and level", scope_id=scope, family=family)
         results = [self._point_result(item, shallow=args.get("shallow_loc_id") if deep else None,
                                       family=family, target_level=level,
@@ -561,8 +722,268 @@ class DownloadedGeometryBackend:
     def _call_resolve_deep_point(self, args: dict[str, Any]) -> dict[str, Any]:
         return self._resolve_points(args, deep=True)
 
+    def _bbox_package(self, scope):
+        packages = [p for p in self.packages
+                    if str(p["metadata"].get("country_code") or "").upper() == scope
+                    and p["metadata"].get("package_tier") in {"display", "detail"}]
+        if not packages:
+            return None
+        rank = {"display": 1, "detail": 2}
+        best = max(rank[p["metadata"]["package_tier"]] for p in packages)
+        selected = [p for p in packages if rank[p["metadata"]["package_tier"]] == best]
+        if len(selected) != 1:
+            raise ValueError(f"Ambiguous installed bbox package for {scope}; remove duplicate editions")
+        return selected[0]
+
+    @staticmethod
+    def _bbox_banks(package, scope, owner=None):
+        """Select one edition's admin banks; never include another scope/family."""
+        component = "exact" if package["metadata"]["package_tier"] == "detail" else "display"
+        files = {f["archive_path"]: f for f in package["files"] if f.get("component") == component}
+        if scope == "GLOBAL":
+            names = [f"{component}/admin_{level}.parquet" for level in range(3)]
+            return [(files[name], level) for level, name in enumerate(names)] if all(n in files for n in names) else []
+        shallow = [f for name, f in files.items() if re.fullmatch(
+            rf"{component}/(?:admin/admin_0/[^/]+|admin_0_3)\.parquet", name)]
+        if len(shallow) != 1:
+            return []
+        banks = [(shallow[0], None)]
+        if owner:
+            for name, file in files.items():
+                match = re.fullmatch(rf"{component}/admin/admin_([4-6])/[^/]+\.parquet", name)
+                if match and Path(name).stem.split("_", 1)[-1] == owner:
+                    banks.append((file, int(match.group(1))))
+        return banks
+
+    def _bbox_index(self, package, file, level):
+        """Use stored bounds, or cache bounds only after a streaming first read."""
+        bounds_columns = ("bbox_min_lon", "bbox_min_lat", "bbox_max_lon", "bbox_max_lat")
+        if package["metadata"].get("country_code") == "GLOBAL":
+            index = next((f for f in package["files"]
+                          if f["archive_path"] == "predicate/admin_bbox_index.parquet"), None)
+            if index is not None:
+                self._verify_file(index)
+                return ds.dataset(index["local_path"], format="parquet")
+        self._verify_file(file)
+        path = file["local_path"]
+        schema = self.schemas[path]
+        if all(c in schema.names for c in (*bounds_columns, "admin_level")):
+            return ds.dataset(path, format="parquet")
+        cached = self.bbox_indexes.get(path)
+        if cached is not None:
+            return ds.dataset(cached)
+        geometry_column = next((c for c in ("geometry", "geometry_wkb") if c in schema.names), None)
+        if geometry_column is None:
+            raise ValueError(f"Administrative bank has no geometry: {file['archive_path']}")
+        columns = [c for c in ("loc_id", "admin_level", "admin_1_loc_id", "source_attributes_json")
+                   if c in schema.names] + [geometry_column]
+        rows = []
+        # Older portable Display packs omit bbox columns. Do not retain their
+        # polygons or rescan them for each viewport; only this compact index lives on.
+        for batch in pq.ParquetFile(path).iter_batches(batch_size=16, columns=columns):
+            for row in batch.to_pylist():
+                if row[geometry_column] is None:
+                    continue
+                geometry = _shape(row[geometry_column])
+                if geometry.is_empty:
+                    continue
+                attributes = json.loads(row.get("source_attributes_json") or "{}")
+                rows.append({"loc_id": row["loc_id"],
+                             "admin_level": row.get("admin_level") if row.get("admin_level") is not None else level,
+                             "admin_1_loc_id": row.get("admin_1_loc_id") or attributes.get("admin_1_loc_id"),
+                             **dict(zip(bounds_columns, geometry.bounds))})
+        index_schema = pa.schema([("loc_id", pa.string()), ("admin_level", pa.int32()),
+                                  ("admin_1_loc_id", pa.string()),
+                                  *((c, pa.float64()) for c in bounds_columns)])
+        table = pa.Table.from_pylist(rows, schema=index_schema)
+        self.bbox_indexes[path] = table
+        return ds.dataset(table)
+
+    def _bbox_candidates(self, package, file, level, bounds, *, owner, owner_of, limit):
+        index = self._bbox_index(package, file, level)
+        west, south, east, north = bounds
+        expression = ((ds.field("bbox_min_lon") < east) & (ds.field("bbox_max_lon") > west)
+                      & (ds.field("bbox_min_lat") < north) & (ds.field("bbox_max_lat") > south))
+        expression &= (ds.field("admin_level") == level if level is not None else
+                       (ds.field("admin_level") >= (1 if owner else 0)) & (ds.field("admin_level") <= 3))
+        columns = [c for c in ("loc_id", "admin_level", "admin_1_loc_id") if c in index.schema.names]
+        rows = []
+        # A shallow bank may omit its owner column. In that case the selected
+        # package's parent graph supplies the owner before applying the limit.
+        for batch in index.scanner(columns=columns, filter=expression, batch_size=128).to_batches():
+            for row in batch.to_pylist():
+                if owner and (row.get("admin_1_loc_id") or (owner if level is not None else owner_of(row["loc_id"]))) != owner:
+                    continue
+                rows.append(row)
+                if len(rows) >= limit:
+                    return rows
+        return rows
+
+    def _bbox_shape_rows(self, file, ids):
+        self._verify_file(file)
+        path = file["local_path"]
+        missing = set(ids)
+        cached = []
+        with self.bbox_cache_lock:
+            for loc_id in sorted(ids):
+                key = (path, file["sha256"], loc_id)
+                entry = self.bbox_shape_cache.get(key)
+                if entry is not None:
+                    self.bbox_shape_cache.move_to_end(key)
+                    cached.append(dict(entry[0]))
+                    missing.remove(loc_id)
+        yield from cached
+        if not missing:
+            return
+        columns = [c for c in ("loc_id", "name", "admin_level", "parent_loc_id", "parent_id", "geometry", "geometry_wkb")
+                   if c in self.schemas[path].names]
+        scanner = ds.dataset(path, format="parquet").scanner(
+            columns=columns, filter=ds.field("loc_id").isin(sorted(missing)), batch_size=16)
+        for batch in scanner.to_batches():
+            for row in batch.to_pylist():
+                size = sum(len(v.encode("utf-8")) if isinstance(v, str) else len(v)
+                           for v in row.values() if isinstance(v, (str, bytes)))
+                if size <= MAX_BBOX_CACHE_BYTES:
+                    key = (path, file["sha256"], row["loc_id"])
+                    with self.bbox_cache_lock:
+                        old = self.bbox_shape_cache.pop(key, None)
+                        if old is not None:
+                            self.bbox_cache_bytes -= old[1]
+                        while self.bbox_shape_cache and (
+                                self.bbox_cache_bytes + size > MAX_BBOX_CACHE_BYTES
+                                or len(self.bbox_shape_cache) >= MAX_BBOX_CACHE_ROWS):
+                            _, (_, removed_size) = self.bbox_shape_cache.popitem(last=False)
+                            self.bbox_cache_bytes -= removed_size
+                        self.bbox_shape_cache[key] = (dict(row), size)
+                        self.bbox_cache_bytes += size
+                yield row
+
+    def _resolve_bbox(self, args, *, deep):
+        request_id = str(args.get("request_id") or "") if isinstance(args, dict) else ""
+        def error(code, message):
+            return {"request_id": request_id, "error": {"code": code, "message": message}}
+        allowed = {"corners", "request_id", "shallow_loc_id" if deep else "scope_id"}
+        if not isinstance(args, dict) or set(args) - allowed:
+            return error("bbox_contract_violation", "Unexpected bbox arguments; use get_tool_help")
+        try:
+            bounds = rectangle_bounds(args.get("corners"))
+            viewport = projected_viewport(bounds)
+        except (TypeError, ValueError) as exc:
+            return error("invalid_bbox", str(exc))
+        shallow = args.get("shallow_loc_id")
+        if deep:
+            if not isinstance(shallow, str) or not shallow.strip():
+                return error("shallow_loc_id_required", "Supply deep_scope_loc_id from a country-scoped resolve_bbox result")
+            shallow = shallow.strip().upper()
+            scope = shallow.split("-", 1)[0]
+            if "-" not in shallow or len(scope) != 3 or not scope.isalpha():
+                return error("invalid_shallow_loc_id", "Select a country Admin 1, 2, or 3 identity")
+        else:
+            scope = str(args.get("scope_id", "GLOBAL") or "").strip().upper()
+            countries = {str(p["metadata"].get("country_code") or "").upper() for p in self.packages}
+            if scope != "GLOBAL" and (scope not in countries or len(scope) != 3 or not scope.isalpha()):
+                return error("invalid_bbox_scope", "Select GLOBAL or one installed ISO3 country")
+        package = self._bbox_package(scope)
+        if package is None:
+            return error("shallow_scope_unavailable" if deep else "selected_scope_unavailable",
+                         "Install a Display or Detail package for the selected scope")
+        identities = {}
+        def identity(loc_id):
+            if loc_id not in identities:
+                rows = self._load(loc_ids=[loc_id], reference_only=True, selected_package=package)
+                identities[loc_id] = next(iter(self._dedupe(rows)), None)
+            return identities[loc_id]
+        def owner_of(loc_id):
+            seen = set()
+            while loc_id and loc_id not in seen:
+                seen.add(loc_id)
+                row = identity(loc_id)
+                if not row:
+                    return None
+                if row.get("admin_level") == 1:
+                    return loc_id
+                loc_id = row.get("parent_id")
+            return None
+        owner = None
+        if deep:
+            anchor = identity(shallow)
+            if not anchor or anchor.get("admin_level") not in (1, 2, 3):
+                return error("invalid_shallow_loc_id", "Select an Admin 1-3 identity from this installed country package")
+            owner = owner_of(shallow)
+            if not owner:
+                return error("shallow_scope_unresolved", "The Admin 1 owner could not be resolved")
+        banks = self._bbox_banks(package, scope, owner)
+        if not banks:
+            return error("selected_scope_unavailable", "The selected package has no complete administrative bbox layout")
+        selections, count = [], 0
+        for file, level in banks:
+            candidates = self._bbox_candidates(package, file, level, bounds, owner=owner,
+                                               owner_of=owner_of, limit=MAX_BBOX_CANDIDATES + 1 - count)
+            count += len(candidates)
+            if count > MAX_BBOX_CANDIDATES:
+                return {**error("bbox_too_broad", "Viewport intersects too many admin candidates; zoom in"),
+                        "candidate_limit": MAX_BBOX_CANDIDATES}
+            if scope == "GLOBAL":
+                candidates = [r for r in candidates if admitted_admin_match(r["loc_id"], r["admin_level"])]
+            selections.append((file, {r["loc_id"]: r for r in candidates}))
+        ids = {loc_id for _, candidates in selections for loc_id in candidates}
+        if ids:
+            identities.update({r["loc_id"]: r for r in self._dedupe(self._load(
+                loc_ids=sorted(ids), reference_only=True, selected_package=package))})
+        matches = []
+        for file, candidates in selections:
+            if not candidates:
+                continue
+            found = set()
+            for row in self._bbox_shape_rows(file, candidates):
+                loc_id = row["loc_id"]
+                found.add(loc_id)
+                geometry = row.get("geometry") if row.get("geometry") is not None else row.get("geometry_wkb")
+                if geometry is None:
+                    continue
+                percentages = overlap_percentages(_shape(geometry), viewport)
+                if percentages is None:
+                    continue
+                reference = identities.get(loc_id) or {}
+                parent = reference.get("parent_id") or row.get("parent_loc_id") or row.get("parent_id") or ""
+                # Portable Global Admin0 roots omit the synthetic WORLD edge.
+                # The hosted bbox contract exposes it; never replace a real parent.
+                if scope == "GLOBAL" and candidates[loc_id]["admin_level"] == 0 and not parent:
+                    parent = "WORLD"
+                match = {"loc_id": loc_id, "name": reference.get("name") or row.get("name") or loc_id,
+                         "admin_level": candidates[loc_id]["admin_level"], **percentages}
+                if scope == "GLOBAL":
+                    match.update(baseline_loc_id=loc_id, parent_baseline_loc_id=parent)
+                else:
+                    match["parent_loc_id"] = parent
+                    if not deep:
+                        country_owner = candidates[loc_id].get("admin_1_loc_id") or owner_of(loc_id)
+                        if country_owner:
+                            match["deep_scope_loc_id"] = country_owner
+                matches.append(match)
+            if found != set(candidates):
+                return error("selected_scope_unavailable", "The installed bbox index refers to missing shapes")
+        matches.sort(key=lambda row: (-row["intersection_over_union_pct"], -row["view_coverage_pct"], row["loc_id"]))
+        levels = range(1, 7) if deep else range(3 if scope == "GLOBAL" else 4)
+        result = {"request_id": request_id, "bbox": dict(zip(("west", "south", "east", "north"), bounds)),
+                  "best_match": matches[0] if matches else None,
+                  "matches_by_admin_level": {str(level): [r for r in matches if r["admin_level"] == level][:5] for level in levels},
+                  "ranking": "highest equal-area intersection-over-union"}
+        if deep:
+            result.update(shallow_loc_id=shallow, admin_1_scope=owner, query_layout="country_admin_spine_deep")
+        elif scope == "GLOBAL":
+            result.update(geometry_release=package["metadata"].get("version"), query_layout="global_admin0_2_point",
+                          admin2_systems=GLOBAL_ADMIN2_SYSTEMS)
+        else:
+            result.update(scope_id=scope, query_layout="country_admin_spine_shallow")
+        return result
+
     def _identity(self, loc_id: str) -> dict[str, Any] | None:
-        rows = self._dedupe(self._load(loc_ids=[loc_id]))
+        # Identity queries should not hash or scan geometry banks. The graph
+        # owns parent/level metadata even when the shape schema omits it.
+        rows = self._dedupe(self._load(loc_ids=[loc_id], reference_only=True))
+        if not rows:
+            rows = self._dedupe(self._load(loc_ids=[loc_id]))
         return rows[0] if rows else None
 
     def _identity_in_scope(self, loc_id: str, scope: str) -> dict[str, Any] | None:
@@ -576,9 +997,9 @@ class DownloadedGeometryBackend:
             return {"loc_id": loc_id, "error": {"code": "not_found", "message": "loc_id has no installed identity"}}
         country = identity["country"]
         edges = self._reference_rows("relationships", country=country,
-                                     filters=[("source_loc_id", "=", loc_id)], limit=10000)
+                                     filters=[("source_loc_id", "=", loc_id)], limit=51, truncate=True)
         incoming = self._reference_rows("relationships", country=country,
-                                        filters=[("target_loc_id", "=", loc_id)], limit=10000)
+                                        filters=[("target_loc_id", "=", loc_id)], limit=51, truncate=True)
         connections = []
         for edge, direction in [(edge, "outgoing") for edge in edges] + [(edge, "incoming") for edge in incoming]:
             connections.append({"loc_id": edge["target_loc_id"] if direction == "outgoing" else edge["source_loc_id"],
@@ -794,7 +1215,7 @@ class DownloadedGeometryBackend:
         identity = self._identity(loc_id)
         if identity is None:
             return {"loc_id": loc_id, "error": {"code": "not_found", "message": "loc_id is absent from installed packages"}}
-        rows = self._dedupe(self._load(geometry=include, loc_ids=[loc_id])) if include else [identity]
+        rows = self._dedupe(self._load(geometry=include, loc_ids=[loc_id]))
         shape_row = rows[0] if rows else None
         if include and shape_row is None:
             return {"loc_id": loc_id, "error": {"code": "shape_unavailable", "message": "Install Display or Detail for this polygon"}}
@@ -806,6 +1227,9 @@ class DownloadedGeometryBackend:
                "centroid_lon": identity.get("centroid_lon"), "centroid_lat": identity.get("centroid_lat"),
                "bbox_min_lon": identity.get("bbox_min_lon"), "bbox_min_lat": identity.get("bbox_min_lat"),
                "bbox_max_lon": identity.get("bbox_max_lon"), "bbox_max_lat": identity.get("bbox_max_lat")}
+        for field in ("centroid_lon", "centroid_lat", "bbox_min_lon", "bbox_min_lat", "bbox_max_lon", "bbox_max_lat"):
+            if out[field] is None and shape_row:
+                out[field] = shape_row.get(field)
         if not has_shape:
             out["error"] = {"code": "shape_unavailable", "message": "No installed polygon exists for this loc_id"}
         if include:
@@ -823,3 +1247,9 @@ class DownloadedGeometryBackend:
         return {"request_id": args.get("request_id"), "batch_id": args.get("batch_id"),
                 "loc_id_count": len(ids), "available_shape_count": sum(item["has_shape"] for item in results if "has_shape" in item),
                 "missing_shape_count": sum(not item.get("has_shape", False) for item in results), "results": results}
+
+    @staticmethod
+    def _public(row, *, include_polygon):
+        out = {k: v for k, v in row.items() if k != "geometry"}
+        if include_polygon and row.get("geometry") is not None: out["geometry"] = mapping(_shape(row["geometry"]))
+        return out

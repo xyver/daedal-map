@@ -375,6 +375,16 @@ def topic_help_payload(
     """Return one bounded workflow overview through the shared help tool."""
     selected = str(topic or "").strip().lower()
     available = set(available_tool_names)
+    if selected == "overview" and "bridge" in str(question or "").lower():
+        tools = [name for name in ("get_tool_help", "list_bridges", "get_bridge", "query_bridge")
+                 if not available or name in available]
+        steps = [{"tool": "get_tool_help", "arguments": {"tool_name": "list_bridges"},
+                  "mcp_endpoint": "https://app.daedalmap.com/mcp/bridges"},
+                 {"tool": "list_bridges"}, {"tool": "get_bridge"}, {"tool": "query_bridge"}]
+        return {"ok": True, "tool_name": "get_tool_help", "help_topic": "bridges",
+                "summary": "Discover an admitted bridge, inspect it, then query one country and identifier.",
+                "available_tools": tools, "start_here": steps, "workflow": {"steps": steps},
+                "next_step": steps[0], "input_question": str(question or "").strip()}
     if selected == "geometry":
         payload = geometry_topic_help_payload(
             question,
