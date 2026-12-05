@@ -320,7 +320,8 @@ def _country_discovery_paths(country: str) -> tuple[Path, Path]:
     release_root = DATA_ROOT / "geometry" / "countries" / country / "releases"
     if root is not None and root.is_relative_to(release_root):
         scoped = root / COUNTRY_DISCOVERY_DIRECTORY
-        return scoped / "identifier_index.parquet", scoped / "manifest.json"
+        if graph_json(scoped / "manifest.json"):
+            return scoped / "identifier_index.parquet", scoped / "manifest.json"
     base = DATA_ROOT / "geometry" / "countries" / country / COUNTRY_DISCOVERY_DIRECTORY
     return base / "identifier_index.parquet", base / "manifest.json"
 
