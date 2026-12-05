@@ -675,6 +675,8 @@ async def static_no_cache(request: Request, call_next):
             )
         return response
 
+    mcp_connection_setup = surface == "agent_api_mcp" and bool(request.scope.get("mcp_setup_method"))
+
     # Non-dashboard safety fuse. These limits are process configuration, are
     # absent from the operator policy, and therefore cannot be raised by a
     # compromised dashboard session. Existing per-call item/response caps form
@@ -683,6 +685,7 @@ async def static_no_cache(request: Request, call_next):
         surface in HARD_GATED_SURFACES
         and request.method != "OPTIONS"
         and not local_unrestricted
+        and not mcp_connection_setup
     ):
         hard_limits = (
             ("minute", env_int("DAEDALMAP_HARD_GATED_REQUESTS_PER_MINUTE", 240), 60),
@@ -714,7 +717,7 @@ async def static_no_cache(request: Request, call_next):
             path, authenticated=caller_identity.is_verified
         )
     artifact_surface_bypass = artifact_token_record is not None and surface in HARD_GATED_SURFACES
-    if rate_limit_config is not None and request.method != "OPTIONS" and not artifact_surface_bypass and not local_unrestricted:
+    if rate_limit_config is not None and request.method != "OPTIONS" and not artifact_surface_bypass and not local_unrestricted and not mcp_connection_setup:
         limit, window_seconds = rate_limit_config
         limiter_keys = [caller_identity.binding]
         if caller_identity.is_anonymous and ip_hash:

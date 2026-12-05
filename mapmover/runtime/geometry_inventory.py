@@ -293,6 +293,11 @@ def country_capability_record(catalog: dict[str, Any], country_scope: str) -> di
                 family.get("family_id") == "administrative"
                 or bool((shape_artifacts.get(str(family.get("family_id") or "")) or {}).get("predicate_paths"))
             ),
+            "selected_shape_count": (shape_artifacts.get(str(family.get("family_id") or "")) or {}).get("shape_count"),
+            "selected_shape_count_status": (
+                "declared" if (shape_artifacts.get(str(family.get("family_id") or "")) or {}).get("shape_count") is not None
+                else "not_declared"
+            ),
         }
         for family in program.get("families") or []
         if isinstance(family, dict) and family.get("available") is True

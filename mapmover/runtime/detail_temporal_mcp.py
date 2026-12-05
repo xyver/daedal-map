@@ -1,4 +1,4 @@
-﻿"""Selected Detail temporal release access for MCP candidates."""
+"""Selected Detail temporal release access for MCP candidates."""
 from __future__ import annotations
 
 import hashlib
@@ -24,14 +24,17 @@ def declaration(loc_id: str) -> dict | None:
 
 
 @lru_cache(maxsize=8)
-def _open(root: str, sha256: str) -> dict:
+def _open(root: str, sha256: str, manifest_name: str = "release_manifest.json") -> dict:
     path = Path(root)
-    manifest = path / "release_manifest.json"
+    if not (manifest_name.startswith("release_manifest") and manifest_name.endswith(".json")
+            and Path(manifest_name).name == manifest_name):
+        raise ValueError("unsafe Detail release manifest name")
+    manifest = path / manifest_name
     payload = (read_artifact_bytes(relative_data_path(manifest, data_root=DATA_ROOT), lane="active")
                if is_cloud_mode() else manifest.read_bytes())
     if hashlib.sha256(payload).hexdigest() != sha256:
         raise ValueError("selected Detail manifest drift")
-    return load_release(path)
+    return load_release(path, manifest_name=manifest_name)
 
 
 def selected(loc_id: str) -> tuple[dict, dict] | None:
@@ -45,7 +48,7 @@ def selected(loc_id: str) -> tuple[dict, dict] | None:
     path = (base / relative).resolve(strict=not is_cloud_mode())
     if not path.is_relative_to(base):
         raise ValueError("selected Detail path escapes data root")
-    release = _open(str(path), digest)
+    release = _open(str(path), digest, spec.get("manifest_name", "release_manifest.json"))
     if release["release"]["unit"] != str(loc_id).strip().upper().split("-", 1)[0]:
         raise ValueError("selected Detail country mismatch")
     return release, spec

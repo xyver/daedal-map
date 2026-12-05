@@ -208,6 +208,8 @@ def _configure_httpfs(con) -> None:
 
 def _configure_common_runtime_settings(con) -> None:
     """Apply shared runtime safety settings to any DuckDB connection."""
+    # Published timestamps are UTC; cast calendar-year filters in UTC.
+    con.execute("SET TimeZone='UTC'")
     # Cap DuckDB's internal buffer pool so it doesn't grow unbounded under load.
     # Adjust DUCKDB_MEMORY_LIMIT env var to tune (default: 512MB).
     mem_limit = os.environ.get("DUCKDB_MEMORY_LIMIT", "512MB")
