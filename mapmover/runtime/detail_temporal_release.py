@@ -112,10 +112,14 @@ def _selected_package_routes(release: dict, bundle: dict) -> list[dict]:
 
 def load_release(root: Path, manifest_name: str = "release_manifest.json") -> dict:
     root = root.resolve(strict=not is_cloud_mode())
-    if not (manifest_name.startswith("release_manifest") and manifest_name.endswith(".json")
-            and Path(manifest_name).name == manifest_name):
+    if not (manifest_name == "manifest.json"
+            or (manifest_name.startswith("release_manifest") and manifest_name.endswith(".json")
+                and Path(manifest_name).name == manifest_name)):
         raise ValueError("unsafe Detail release manifest name")
     release = json.loads(_bytes(root / manifest_name))
+    if not release.get("source_bundle_manifest_sha256"):
+        from .detail_temporal_routes import load_routes
+        return load_routes(release)
     bundle_name = release.get("source_bundle_manifest", "manifest.json")
     if not (bundle_name.startswith("manifest") and bundle_name.endswith(".json")
             and Path(bundle_name).name == bundle_name):
@@ -239,6 +243,9 @@ def _single(root: Path, package: dict, suffix: str, *, loc_id: str,
 def find_admin_name(selected: dict, name: str, *, as_of: str,
                     levels: tuple[int, ...] = (0, 1, 2, 3)) -> list[dict]:
     """Find exact names only in the selected publisher editions."""
+    if selected.get("route_based"):
+        from .detail_temporal_routes import find_name
+        return find_name(selected, name, as_of=as_of, levels=levels)
     matches = []
     for level in levels:
         try:
@@ -268,6 +275,9 @@ def find_admin_name(selected: dict, name: str, *, as_of: str,
 def read_identity_metadata(selected: dict, level: int, loc_id: str, *,
                            as_of: str) -> dict:
     """Read only the selected source edition's identity and parent evidence."""
+    if selected.get("route_based"):
+        from .detail_temporal_routes import read_identity
+        return read_identity(selected, level, loc_id, as_of=as_of)
     edition = select_edition(selected, level, as_of=as_of)
     year, root = edition["source_year"], selected["root"]
     package = selected["packages"][(level, year)]
@@ -300,6 +310,10 @@ def read_identity_metadata(selected: dict, level: int, loc_id: str, *,
 def read_shape_metadata(selected: dict, level: int, loc_id: str, *,
                         source_year: int | None = None, as_of: str | None = None) -> dict:
     """Read selected identity and spatial facts without loading geometry WKB."""
+    if selected.get("route_based"):
+        from .detail_temporal_routes import read
+        edition = select_edition(selected, level, source_year=source_year, as_of=as_of)
+        return read(selected, level, edition["source_year"], loc_id)
     edition = select_edition(selected, level, source_year=source_year, as_of=as_of)
     year, root = edition["source_year"], selected["root"]
     package = selected["packages"][(level, year)]
@@ -363,6 +377,11 @@ def read_bbox_shapes(selected: dict, level: int, loc_ids: list[str], *, as_of: s
     """Read exact bbox candidates in one query per selected shape/identity bank."""
     if not loc_ids:
         return []
+    if selected.get("route_based"):
+        from .detail_temporal_routes import read
+        year = select_edition(selected, level, as_of=as_of)["source_year"]
+        return [read(selected, level, year, loc_id, geometry=True)
+                for loc_id in dict.fromkeys(loc_ids)]
     edition = select_edition(selected, level, as_of=as_of)
     year, root = edition["source_year"], selected["root"]
     package = selected["packages"][(level, year)]
@@ -417,6 +436,10 @@ def read_bbox_shapes(selected: dict, level: int, loc_ids: list[str], *, as_of: s
 
 def read_shape(selected: dict, level: int, loc_id: str, *,
                source_year: int | None = None, as_of: str | None = None) -> dict:
+    if selected.get("route_based"):
+        from .detail_temporal_routes import read
+        edition = select_edition(selected, level, source_year=source_year, as_of=as_of)
+        return read(selected, level, edition["source_year"], loc_id, geometry=True)
     edition = select_edition(selected, level, source_year=source_year, as_of=as_of)
     year, root = edition["source_year"], selected["root"]
     package = selected["packages"][(level, year)]

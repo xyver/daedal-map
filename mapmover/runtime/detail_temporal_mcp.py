@@ -26,8 +26,9 @@ def declaration(loc_id: str) -> dict | None:
 @lru_cache(maxsize=8)
 def _open(root: str, sha256: str, manifest_name: str = "release_manifest.json") -> dict:
     path = Path(root)
-    if not (manifest_name.startswith("release_manifest") and manifest_name.endswith(".json")
-            and Path(manifest_name).name == manifest_name):
+    if not (manifest_name == "manifest.json"
+            or (manifest_name.startswith("release_manifest") and manifest_name.endswith(".json")
+                and Path(manifest_name).name == manifest_name)):
         raise ValueError("unsafe Detail release manifest name")
     manifest = path / manifest_name
     payload = (read_artifact_bytes(relative_data_path(manifest, data_root=DATA_ROOT), lane="active")
@@ -112,11 +113,15 @@ def _read(loc_id: str, source_year: int | None, as_of: str | None) -> tuple[dict
     return (matches[0] if matches else {}, spec)
 
 
-def _bank(spec: dict, level: int, year: int) -> str:
+def _bank(spec: dict, level: int, year: int) -> str | None:
     value = (spec.get("bank_ids_by_source_edition") or {}).get(f"{level}:{year}")
-    if not isinstance(value, str) or not value:
-        raise ValueError("selected Detail catalog lacks material bank")
-    return value
+    if isinstance(value, str) and value:
+        return value
+    # Owner-partitioned editions are selected by a pinned route, not a single
+    # level/year physical bank. Do not invent a bank ID for their MCP response.
+    if spec.get("access_kind") == "owner_partitioned_temporal_routes":
+        return None
+    raise ValueError("selected Detail catalog lacks material bank")
 
 
 def access_rows(loc_ids: list[str], *, source_year=None, as_of=None, legacy_reader=None) -> list[dict]:

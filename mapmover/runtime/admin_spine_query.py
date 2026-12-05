@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from pathlib import Path
+import os
 from typing import Any
 from functools import lru_cache
 import threading
@@ -44,12 +45,35 @@ def layout_root(iso3: str) -> Path:
                 return clean_root
         except ValueError:
             pass
-        # The local authoring tree retains its admitted builder output. It is
-        # not a Published compatibility path and is never selected in cloud.
+        # Local authoring trees may retain a builder output outside the
+        # Published namespace. Cloud activation always uses the canonical path.
         relative = str(profiles[0].get("query_layout_manifest") or "").replace("\\", "/")
         if relative.endswith("/runtime/admin_spine/manifest.json"):
             return Path(DATA_ROOT) / Path(relative).parent
-    # Cloud activation is catalog-owned and fails closed.
+        if not is_cloud_mode():
+            from .geometry_storage_layout import catalog_artifact_path
+            manifest = catalog_artifact_path(Path(DATA_ROOT), {"path": relative})
+            parts = Path(relative).parts
+            release_id = str(profiles[0].get("release_id") or "")
+            if (len(parts) >= 7 and parts[:5] ==
+                    ("geometry", "units", country, "releases", release_id)
+                    and manifest is not None and manifest.name == "manifest.json"
+                    and manifest.is_file() and manifest.parent.joinpath("admin_0_3.parquet").is_file()
+                    and manifest.parent.joinpath(ROUTE_INDEX_NAME).is_file()):
+                return manifest.parent
+    if not is_cloud_mode() and os.getenv("GEOGRAPHY_GEOMETRY_CATALOG_CANDIDATE"):
+        candidates = [
+            profile for profile in load_geometry_catalog().get("country_profiles") or []
+            if isinstance(profile, dict) and str(profile.get("country_code") or "").upper() == country
+            and str(profile.get("release_status") or "") == "unpublished_local_candidate"
+        ]
+        if len(candidates) == 1:
+            from .geometry_storage_layout import catalog_artifact_path
+            manifest = catalog_artifact_path(Path(DATA_ROOT), {"path": candidates[0].get("query_layout_manifest")})
+            if (manifest is not None and manifest.name == "manifest.json"
+                    and manifest.is_file() and manifest.parent.joinpath("admin_0_3.parquet").is_file()
+                    and manifest.parent.joinpath(ROUTE_INDEX_NAME).is_file()):
+                return manifest.parent
     if is_cloud_mode():
         return Path(DATA_ROOT) / "__catalog_has_no_admitted_country_layout__" / country
     return Path(COUNTRY_GEOMETRY_DIR) / country / "admin_spine"

@@ -1,0 +1,203 @@
+"""Country-neutral reader for owner-partitioned temporal Detail routes."""
+from __future__ import annotations
+
+import hashlib
+import json
+import re
+from datetime import date
+from functools import lru_cache
+from pathlib import Path, PurePosixPath
+
+from shapely.wkb import loads as load_wkb
+
+from ..duckdb_helpers import is_cloud_mode
+from ..paths import DATA_ROOT
+from .published_artifacts import read_artifact_bytes, relative_data_path
+
+
+def safe_path(root: Path, relative: str) -> Path:
+    if not isinstance(relative, str) or not relative or chr(92) in relative:
+        raise ValueError("unsafe temporal route path")
+    path = PurePosixPath(relative)
+    if path.is_absolute() or ".." in path.parts:
+        raise ValueError("unsafe temporal route path")
+    resolved = (root / Path(*path.parts)).resolve(strict=not is_cloud_mode())
+    if not resolved.is_relative_to(root.resolve(strict=not is_cloud_mode())):
+        raise ValueError("temporal route escaped data root")
+    return resolved
+
+
+def payload(path: Path) -> bytes:
+    if is_cloud_mode():
+        return read_artifact_bytes(relative_data_path(path, data_root=DATA_ROOT), lane="active")
+    return path.read_bytes()
+
+
+@lru_cache(maxsize=512)
+def selected_package(path: Path, expected_sha256: str) -> dict:
+    content = payload(path)
+    if hashlib.sha256(content).hexdigest() != expected_sha256:
+        raise ValueError("selected temporal package manifest drift")
+    package = json.loads(content)
+    if package.get("status") != "PASS":
+        raise ValueError("selected temporal package did not pass")
+    return package
+
+
+def load_routes(release: dict) -> dict:
+    unit = release.get("unit")
+    if (release.get("contract") != "geometry_redo_detail_temporal_release_v1"
+            or release.get("profile") not in {"detail_only", "country_temporal_detail"}
+            or not isinstance(unit, str) or not re.fullmatch(r"[A-Z]{3}", unit)):
+        raise ValueError("selected country Detail release differs")
+    routes = release.get("routes")
+    if not isinstance(routes, list) or not routes or release.get("route_count") != len(routes):
+        raise ValueError("temporal route roster differs")
+    root = Path(DATA_ROOT).resolve(strict=not is_cloud_mode())
+    by_key, years, owners = {}, {}, {}
+    for route in routes:
+        level, year, owner = route.get("admin_level"), route.get("source_year"), route.get("owner") or ""
+        if (type(level) is not int or not 0 <= level <= 5
+                or type(year) is not int or not 1800 <= year <= 2200
+                or (level <= 3 and owner)
+                or (level >= 4 and (not isinstance(owner, str) or not owner.startswith(unit + "-")))):
+            raise ValueError("temporal route level, year, or owner differs")
+        key = level, year, owner
+        if key in by_key:
+            raise ValueError("duplicate temporal owner route")
+        for name, pin in (("source_package_manifest", "source_package_manifest_sha256"),
+                          ("identity", "identity_sha256"),
+                          ("geometry_index", "geometry_index_sha256")):
+            if not isinstance(route.get(pin), str) or not re.fullmatch(r"[0-9a-f]{64}", route[pin]):
+                raise ValueError("temporal route pin is absent")
+            safe_path(root, route.get(name))
+        by_key[key] = route
+        years.setdefault(level, set()).add(year)
+        owners.setdefault((level, year), set()).add(owner)
+    if sorted(years) != list(range(max(years) + 1)):
+        raise ValueError("temporal Admin levels differ")
+    declared = {int(level): set(values) for level, values in
+                (release.get("years_by_level") or {}).items()}
+    if declared != years:
+        raise ValueError("temporal source years differ from routes")
+    for (level, _year), roster in owners.items():
+        if level <= 3 and roster != {""}:
+            raise ValueError("temporal shallow route must be national")
+    records = {}
+    for level, editions in years.items():
+        ordered = sorted(editions)
+        records[level] = [{"admin_level": level, "source_year": year,
+                           "source_release_id": release["release_id"],
+                           "source_product": None, "source_evidence_url": None,
+                           "selection_start": date(year, 1, 1).isoformat(),
+                           "selection_end_exclusive": (
+                               date(ordered[index + 1], 1, 1).isoformat()
+                               if index + 1 < len(ordered) else None),
+                           "source_date_precision": "year"}
+                          for index, year in enumerate(ordered)]
+    return {"route_based": True, "root": root, "release": release,
+            "records": records, "routes": by_key}
+
+
+def route_for(selected: dict, level: int, year: int, loc_id: str) -> dict:
+    matches = [route for (route_level, route_year, owner), route in selected["routes"].items()
+               if route_level == level and route_year == year
+               and (not owner or loc_id == owner or loc_id.startswith(owner + "-"))]
+    if len(matches) != 1:
+        raise KeyError(f"temporal owner route unavailable: {loc_id}")
+    return matches[0]
+
+
+def members(selected: dict, route: dict) -> tuple[Path, Path, dict]:
+    root = selected["root"]
+    manifest = safe_path(root, route["source_package_manifest"])
+    package = selected_package(manifest, route["source_package_manifest_sha256"])
+    pins = package.get("output_hashes") or {}
+    if (pins.get(route["identity"]) != route["identity_sha256"]
+            or pins.get(route["geometry_index"]) != route["geometry_index_sha256"]
+            or package.get("admin_level") != route["admin_level"]
+            or package.get("source_year") != route["source_year"]
+            or (package.get("owner") or "") != (route.get("owner") or "")):
+        raise ValueError("selected temporal route differs from package")
+    return safe_path(root, route["identity"]), safe_path(root, route["geometry_index"]), package
+
+
+def read(selected: dict, level: int, year: int, loc_id: str, *,
+         geometry: bool = False) -> dict:
+    from .detail_temporal_release import _parquet_rows, edition_coverage, select_edition
+    route = route_for(selected, level, year, loc_id)
+    identity_path, geometry_path, package = members(selected, route)
+    identities = _parquet_rows(identity_path, filters={"loc_id": loc_id})
+    if len(identities) != 1:
+        raise KeyError(f"identity unavailable: {loc_id}")
+    shapes = _parquet_rows(geometry_path, filters={"loc_id": loc_id})
+    if len(shapes) != 1:
+        raise KeyError(f"shape unavailable: {loc_id}")
+    identity, shape = identities[0], shapes[0]
+    if level and not identity.get("parent_loc_id"):
+        raise ValueError("selected nonroot identity lacks parent")
+    wkb = shape["geometry"]
+    if isinstance(wkb, (bytearray, memoryview)):
+        wkb = bytes(wkb)
+    digest = hashlib.sha256(wkb).hexdigest()
+    if digest != shape["geometry_hash"]:
+        raise ValueError("selected exact geometry hash differs")
+    geom = load_wkb(wkb)
+    edition = select_edition(selected, level, source_year=year)
+    bbox = [shape[name] for name in ("bbox_min_lon", "bbox_min_lat",
+                                     "bbox_max_lon", "bbox_max_lat")]
+    result = {"loc_id": loc_id, "admin_level": level, "source_year": year,
+              "source_id": identity.get("source_id"),
+              "source_release": package["release_id"],
+              "source_edition": edition, "source_year_coverage": edition_coverage(selected)[level],
+              "parent_loc_id": identity.get("parent_loc_id"), "name": identity.get("name"),
+              "identity_valid_from": None, "identity_valid_to": None,
+              "geometry_hash": digest, "has_shape": True,
+              "bbox": bbox, "centroid_lon": geom.centroid.x,
+              "centroid_lat": geom.centroid.y}
+    if geometry:
+        result["geometry"] = wkb
+    return result
+
+def read_identity(selected: dict, level: int, loc_id: str, *, as_of: str) -> dict:
+    from .detail_temporal_release import _parquet_rows, select_edition
+    year = select_edition(selected, level, as_of=as_of)["source_year"]
+    route = route_for(selected, level, year, loc_id)
+    identity_path, _, _ = members(selected, route)
+    rows = _parquet_rows(identity_path, filters={"loc_id": loc_id})
+    if len(rows) != 1:
+        raise KeyError(f"identity unavailable: {loc_id}")
+    identity = rows[0]
+    if level and not identity.get("parent_loc_id"):
+        raise ValueError("selected nonroot identity lacks parent")
+    return {"source_year": year,
+            "source_edition": select_edition(selected, level, as_of=as_of),
+            "parent_loc_id": identity.get("parent_loc_id"),
+            "name": identity.get("name"), "valid_from": None, "valid_to": None}
+
+
+def find_name(selected: dict, name: str, *, as_of: str,
+              levels: tuple[int, ...]) -> list[dict]:
+    from .detail_temporal_release import select_edition
+    from ..queries.tables import select_rows
+    import pyarrow.parquet as pq
+    matches = []
+    for level in levels:
+        try:
+            edition = select_edition(selected, level, as_of=as_of)
+        except ValueError as exc:
+            if str(exc) == "source edition unavailable":
+                continue
+            raise
+        route = selected["routes"][(level, edition["source_year"], "")]
+        identity_path, _, _ = members(selected, route)
+        if is_cloud_mode():
+            rows = select_rows(identity_path, columns=["loc_id", "name"],
+                               exact_filters={"name": name}, limit=1000).to_dict("records")
+        else:
+            rows = pq.read_table(identity_path, columns=["loc_id", "name"],
+                                 filters=[("name", "=", name)]).to_pylist()
+        matches.extend({"loc_id": row["loc_id"], "name": row["name"],
+                        "admin_level": level, "source_year": edition["source_year"]}
+                       for row in rows)
+    return matches
