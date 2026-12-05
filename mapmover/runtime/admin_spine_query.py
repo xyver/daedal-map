@@ -480,7 +480,6 @@ def resolve_points(
                         "stack": [levels[level] for level in sorted(levels)],
                         "matched": levels[max(levels)] if levels else None,
                         "query_layout": True,
-                "selected_source_years": selected_source_years,
                         "error": error,
                     }
                     for levels in matches
@@ -558,6 +557,7 @@ def resolve_points(
                 "stack": ordered,
                 "matched": ordered[-1] if ordered else None,
                 "query_layout": True,
+                "selected_source_years": selected_source_years,
                 **({"geometry_review": geometry_review} if geometry_review else {}),
             })
         return outputs
