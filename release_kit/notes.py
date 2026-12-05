@@ -17,7 +17,7 @@ from __future__ import annotations
 import re
 from typing import Any
 
-from release_kit.format import ReleaseFormatError
+from release_kit.errors import ReleaseFormatError
 
 CHANGELOG_FILE = "CHANGELOG.md"
 DEFAULT_SECTION = "Changes"

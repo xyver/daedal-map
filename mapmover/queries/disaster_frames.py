@@ -29,3 +29,13 @@ def load_hurricane_positions(storm_id: str, *, limit: int | None = None) -> list
         {str(key): json_safe(value) for key, value in item.items()}
         for item in frame.to_dict(orient="records")
     ]
+
+
+def ensure_year_column(df):
+    """Extract year from timestamp column if needed."""
+    import pandas as pd
+
+    if "year" not in df.columns and "timestamp" in df.columns:
+        df["timestamp"] = pd.to_datetime(df["timestamp"], errors="coerce")
+        df["year"] = df["timestamp"].dt.year
+    return df

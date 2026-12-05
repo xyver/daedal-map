@@ -2196,6 +2196,9 @@ export const ChatManager = {
         catalog_surface: this.getEffectiveCatalogSurface(),
         force: options.force || false,  // Bypass dedup for recovery
         force_large_display: options.forceLargeDisplay || false
+      }).catch((error) => {
+        this.addMessage(error.message || 'Failed to load data.', 'assistant', { mode: requestMode });
+        throw error;
       });
 
     console.log('Received response:', {
@@ -2216,9 +2219,8 @@ export const ChatManager = {
       }
       if (orderPanel.switchTab) orderPanel.switchTab('loaded');
     } else if (data.type === 'error') {
-      if (!options.suppressResultMessage) {
-        this.addMessage(data.message || 'Failed to load data.', 'assistant');
-      }
+      // Curated default-load text can suppress success messages, never failures.
+      this.addMessage(data.message || 'Failed to load data.', 'assistant', { mode: requestMode });
       throw new Error(data.message || 'Order execution failed');
     } else if (data.action === 'remove') {
       // Handle removal orders (no geojson, just identifiers)

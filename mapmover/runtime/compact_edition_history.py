@@ -18,8 +18,16 @@ from ..queries.geometry import (
     read_compact_patch_payloads,
 )
 from ..paths import DATA_ROOT
+from ..duckdb_helpers import is_cloud_mode
+from .published_artifacts import read_artifact_bytes, relative_data_path
 
 DICT_LIMIT = 128 * 1024
+
+
+def _artifact_bytes(path: Path) -> bytes:
+    if is_cloud_mode():
+        return read_artifact_bytes(relative_data_path(path, data_root=DATA_ROOT), lane="active")
+    return path.read_bytes()
 
 
 def _contained(root: Path, relative: str) -> Path:
@@ -37,7 +45,10 @@ def _pinned_object(root: Path, record: dict) -> Path:
             any(char not in "0123456789abcdef" for char in digest)):
         raise ValueError(f"invalid compact history object digest: {digest!r}")
     path = _contained(root, f"{digest[:2]}/{digest}")
-    if path.stat().st_size != record["size_bytes"] or sha256_file(path) != digest:
+    # Cloud Parquet uses immutable artifact-lane range reads. Fetching and hashing
+    # a whole baseline on every point lookup would defeat selective queries;
+    # the frozen release pins the object and each returned WKB is hash checked.
+    if not is_cloud_mode() and (path.stat().st_size != record["size_bytes"] or sha256_file(path) != digest):
         raise ValueError(f"compact history object drift: {digest}")
     return path
 
@@ -53,21 +64,24 @@ def _decode(codec: str, payload: bytes, newer: bytes | None) -> bytes:
     raise ValueError(f"invalid compact history codec or dictionary: {codec}")
 
 
-def read_compact_edition_history_rows(bank_root: Path, loc_ids: list[str]) -> pd.DataFrame:
+def read_compact_edition_history_rows(
+    bank_root: Path, loc_ids: list[str], *, data_root: Path | None = None,
+) -> pd.DataFrame:
     """Return release-scoped source attributes and verified exact WKB."""
     if not loc_ids:
         return pd.DataFrame(columns=["loc_id", "source_id", "source_release", "geometry"])
-    release = json.loads((bank_root / "manifest.json").read_text(encoding="utf-8"))
+    release = json.loads(_artifact_bytes(bank_root / "manifest.json"))
     if (release.get("storage_backend") != "compact_edition_history_v1"
             or release.get("status") != "PASS"):
         raise ValueError(f"unrecognized compact edition history bank: {bank_root}")
-    root = DATA_ROOT.resolve()
+    root = (data_root or DATA_ROOT).resolve()
     manifest_pin = release["compact_history_manifest"]
     manifest_path = _contained(root, manifest_pin["path"])
-    if sha256_file(manifest_path) != manifest_pin["sha256"]:
+    manifest_bytes = _artifact_bytes(manifest_path)
+    if hashlib.sha256(manifest_bytes).hexdigest() != manifest_pin["sha256"]:
         raise ValueError(f"compact history manifest drift: {manifest_path}")
     object_root = _contained(root, release["compact_object_root"])
-    manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+    manifest = json.loads(manifest_bytes)
     if (manifest.get("schema_version") != "0.1.0" or
             manifest.get("profile") != "geometry_compact_edition_history" or
             manifest.get("status") != "PASS"):

@@ -21,6 +21,7 @@ from pathlib import PurePosixPath
 from typing import Any, Iterable
 
 from import_kit.hashing import is_sha256
+from release_kit.errors import ReleaseFormatError
 
 SCHEMA_VERSION = "1.0.0"
 MANIFEST_TYPE = "release_manifest"
@@ -29,10 +30,6 @@ PROFILES = frozenset({"data", "geometry", "program"})
 POINTER_FILE = "current.json"
 MANIFEST_FILE = "manifest.json"
 _TOKEN = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]*")
-
-
-class ReleaseFormatError(ValueError):
-    """A manifest, pointer, or inventory breaks the release format."""
 
 
 def token(value: Any, label: str) -> str:

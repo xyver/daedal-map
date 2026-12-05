@@ -1,53 +1,31 @@
 """Flood disaster endpoints."""
 
+from mapmover.queries.disaster_columns import FLOOD_EVENT_COLUMNS, FLOOD_EVENT_GEOMETRY_COLUMNS
+
 from fastapi import APIRouter
 
 from mapmover.disaster_filters import apply_location_filters, get_default_min_year
 from mapmover.duckdb_helpers import (
-    is_default_preload_range,
     make_cache_key,
-    make_preload_cache_key,
     parquet_available,
 )
 from mapmover.queries.events import (
     select_event_row_by_id,
-    select_filtered_event_rows,
     select_filtered_event_rows_cached,
+    select_preload_or_live_event_rows,
 )
 from mapmover.logging_analytics import logger
 from mapmover.paths import GLOBAL_DIR
 
-from .helpers import DISPLAY_LIFECYCLE_FIELDS, add_display_lifecycle_properties
+from mapmover.runtime.disaster_features import add_display_lifecycle_properties
 from mapmover.msgpack_transport import msgpack_error, msgpack_response
 
 
 router = APIRouter()
 
 
-FLOOD_EVENT_COLUMNS = (
-    "event_id",
-    "year",
-    "timestamp",
-    "end_timestamp",
-    "duration_days",
-    "country",
-    "area_km2",
-    "severity",
-    "deaths",
-    "displaced",
-    "source",
-    "has_geometry",
-    "latitude",
-    "longitude",
-    "loc_id",
-    "parent_loc_id",
-    "sibling_level",
-    "iso3",
-    "loc_confidence",
-) + tuple(DISPLAY_LIFECYCLE_FIELDS)
 
 # The heavy GeoJSON perimeter string is only read when the caller asks for it.
-FLOOD_EVENT_GEOMETRY_COLUMNS = FLOOD_EVENT_COLUMNS + ("perimeter",)
 
 
 @router.get("/api/floods/geojson")
@@ -85,31 +63,16 @@ async def get_floods_geojson(
                 min_value_filters={"severity": min_severity} if min_severity is not None else None,
             )
         elif start is not None or end is not None:
-            if (
-                loc_prefix is None and affected_loc_id is None
-                and is_default_preload_range(start, end)
-            ):
-                df = select_filtered_event_rows_cached(
-                    events_path,
-                    cache_key=make_preload_cache_key(
-                        "floods",
-                        min_severity=min_severity,
-                        include_geometry=include_geometry,
-                    ),
-                    permanent=True,
-                    columns=flood_columns,
-                    start=start,
-                    end=end,
-                    min_value_filters={"severity": min_severity} if min_severity is not None else None,
-                )
-            else:
-                df = select_filtered_event_rows(
-                    events_path,
-                    columns=flood_columns,
-                    start=start,
-                    end=end,
-                    min_value_filters={"severity": min_severity} if min_severity is not None else None,
-                )
+            df = select_preload_or_live_event_rows(
+                events_path,
+                source="floods",
+                start=start,
+                end=end,
+                preload_eligible=loc_prefix is None and affected_loc_id is None,
+                cache_params={"min_severity": min_severity, "include_geometry": include_geometry},
+                columns=flood_columns,
+                min_value_filters={"severity": min_severity} if min_severity is not None else None,
+            )
         else:
             min_filters = {}
             if min_year is not None:

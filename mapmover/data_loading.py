@@ -35,7 +35,7 @@ import json
 import logging
 import os
 import time
-from pathlib import Path
+from pathlib import Path, PurePosixPath, PureWindowsPath
 from copy import deepcopy
 from datetime import datetime, timezone
 
@@ -58,16 +58,10 @@ data_catalog = {}
 # Cache for source metadata
 _metadata_cache = {}
 
-# Cache for catalog.json with TTL so R2 updates are picked up without a restart.
-# After the TTL expires the next request re-reads catalog.json from disk.
-_catalog_cache = None
-_catalog_cache_time = 0.0
+# Raw catalog reads have one owner, separate from product admission/projection.
+_raw_catalog_cache = {}
 _CATALOG_TTL_SECONDS = CONTROL_CATALOG_CACHE_TTL_SECONDS
-_catalog_missing_time = 0.0
 _CATALOG_MISS_TTL_SECONDS = CONTROL_CATALOG_MISS_TTL_SECONDS
-_full_catalog_cache = None
-_full_catalog_cache_time = 0.0
-_full_catalog_missing_time = 0.0
 
 _api_catalog_cache = None
 _api_catalog_cache_time = 0.0
@@ -233,11 +227,6 @@ def _requested_product_surface() -> str | None:
     return catalog_product_surface(_requested_catalog_surface())
 
 
-def _allow_local_source_fallback() -> bool:
-    """Allow local source file fallback only for deliberate WIP/dev surfaces."""
-    return _requested_catalog_surface() == "wip"
-
-
 def _fetch_json_from_s3(relative_path: str) -> dict:
     """Fetch a JSON file directly from S3 into memory. Cloud mode only."""
     from .runtime.published_artifacts import read_artifact_json
@@ -278,80 +267,46 @@ def _load_json_from_runtime_or_s3(relative_path: str, *, use_agent_prefix: bool 
     return None
 
 
-def load_catalog(*, force_refresh: bool = False):
-    """
-    Load the unified catalog.json file.
-    Cached with a 5-minute TTL. In cloud mode, fetches directly from S3 into memory
-    on each TTL expiry so catalog updates go live without a restart.
-
-    Returns:
-        dict: Catalog with sources, or empty dict if not found
-    """
-    global _catalog_cache, _catalog_cache_time, _catalog_missing_time
-
-    if _requested_catalog_surface() == "wip":
-        return load_full_catalog()
-
+def _load_raw_catalog(surface: str, *, force_refresh: bool = False) -> dict:
+    """Read exactly one catalog; never substitute another surface or transport."""
+    mode = get_data_plane_mode()
+    filename = "wip_catalog.json" if surface == "wip" else "catalog.json"
+    path = get_wip_catalog_path() if surface == "wip" else get_catalog_path()
+    key = (mode, surface, str(DATA_ROOT.resolve()), str(path))
     now = time.time()
-    if not force_refresh and _catalog_cache is not None and (now - _catalog_cache_time) < _CATALOG_TTL_SECONDS:
-        return build_active_catalog(_catalog_cache, catalog_surface=_requested_product_surface())
-
-    runtime_mode = get_data_plane_mode()
-
-    if runtime_mode == "cloud":
-        if not force_refresh and (now - _catalog_missing_time) < _CATALOG_MISS_TTL_SECONDS and _catalog_cache is None:
-            return {"sources": [], "total_sources": 0}
-        try:
-            raw_catalog = _fetch_json_from_s3("catalog.json")
-            if force_refresh and not ((raw_catalog or {}).get("sources") or (raw_catalog or {}).get("packs")):
-                raise RuntimeError("published catalog refresh returned no records")
-            active_catalog = build_active_catalog(raw_catalog, catalog_surface=_requested_product_surface())
-            _catalog_cache = raw_catalog
-            _catalog_cache_time = now
-            logger.debug(f"Loaded catalog.json from S3 with {len(raw_catalog.get('sources', []))} sources")
-            return active_catalog
-        except Exception as e:
-            if force_refresh:
-                raise RuntimeError("published catalog refresh failed") from e
-            logger.warning(f"catalog.json S3 fetch failed: {e}")
-            local_catalog_path = get_catalog_path()
-            if local_catalog_path and local_catalog_path.exists():
-                try:
-                    with open(local_catalog_path, 'r', encoding='utf-8-sig') as f:
-                        raw_catalog = json.load(f)
-                    _catalog_cache = raw_catalog
-                    _catalog_cache_time = now
-                    active_catalog = build_active_catalog(raw_catalog, catalog_surface=_requested_product_surface())
-                    logger.debug(
-                        "Loaded catalog.json from local disk fallback with %d sources",
-                        len(raw_catalog.get('sources', [])),
-                    )
-                    return active_catalog
-                except Exception as local_error:
-                    logger.warning(f"catalog.json local fallback failed: {local_error}")
-            _catalog_missing_time = now
-            return {"sources": [], "total_sources": 0}
-
-    # Local mode: read from disk
-    use_wip_catalog = _use_wip_catalog_for_local_runtime()
-    catalog_path = get_wip_catalog_path() if use_wip_catalog else get_catalog_path()
-    if not catalog_path or not catalog_path.exists():
-        _catalog_missing_time = now
-        logger.warning(f"Catalog not found at {catalog_path}")
-        return {"sources": [], "total_sources": 0}
-
+    cached = _raw_catalog_cache.get(key)
+    if not force_refresh and cached is not None:
+        loaded_at, payload, available = cached
+        ttl = _CATALOG_TTL_SECONDS if available else _CATALOG_MISS_TTL_SECONDS
+        if now - loaded_at < ttl:
+            return payload
     try:
-        with open(catalog_path, 'r', encoding='utf-8-sig') as f:
-            raw_catalog = json.load(f)
-            _catalog_cache = raw_catalog
-            _catalog_cache_time = now
-            active_catalog = raw_catalog if use_wip_catalog else build_active_catalog(raw_catalog, catalog_surface=_requested_product_surface())
-            catalog_label = "wip_catalog.json" if use_wip_catalog else "catalog.json"
-            logger.debug(f"Loaded {catalog_label} with {len(raw_catalog.get('sources', []))} sources")
-            return active_catalog
-    except Exception as e:
-        logger.error(f"Error loading {'wip_catalog.json' if use_wip_catalog else 'catalog.json'}: {e}")
-        return {"sources": [], "total_sources": 0}
+        if mode == "cloud":
+            payload = _fetch_json_from_s3(filename)
+        else:
+            with open(path, encoding="utf-8-sig") as stream:
+                payload = json.load(stream)
+        if not isinstance(payload, dict) or not isinstance(payload.get("sources"), list):
+            raise ValueError(f"{filename} requires a sources list")
+        available = True
+    except Exception as error:
+        if force_refresh:
+            raise RuntimeError(f"{surface} catalog refresh failed") from error
+        logger.warning("%s catalog unavailable: %s", surface, error)
+        payload = {"sources": [], "packs": [], "total_sources": 0}
+        available = False
+    # A selector refresh also invalidates source contracts, even for unchanged IDs.
+    _metadata_cache.clear()
+    _raw_catalog_cache[key] = (now, payload, available)
+    return payload
+
+
+def load_catalog(*, force_refresh: bool = False):
+    """Project the caller's product admission from its selected raw catalog."""
+    if _requested_catalog_surface() == "wip":
+        return load_full_catalog(force_refresh=force_refresh)
+    raw = _load_raw_catalog("published", force_refresh=force_refresh)
+    return build_active_catalog(raw, catalog_surface=_requested_product_surface())
 
 
 def load_api_catalog(*, force_refresh: bool = False) -> dict:
@@ -632,86 +587,8 @@ def _hydrate_api_pack_detail_from_source_metadata(payload: dict | None) -> dict 
 
 
 def load_full_catalog(*, force_refresh: bool = False):
-    """Load the WIP/full catalog without active-pack filtering."""
-    global _full_catalog_cache, _full_catalog_cache_time, _full_catalog_missing_time
-
-    now = time.time()
-    if not force_refresh and _full_catalog_cache is not None and (now - _full_catalog_cache_time) < _CATALOG_TTL_SECONDS:
-        return _full_catalog_cache
-
-    runtime_mode = get_data_plane_mode()
-
-    if runtime_mode == "cloud":
-        if not force_refresh and (now - _full_catalog_missing_time) < _CATALOG_MISS_TTL_SECONDS and _full_catalog_cache is None:
-            fallback = load_catalog()
-            return fallback or {"sources": [], "total_sources": 0}
-        try:
-            raw_catalog = _fetch_json_from_s3("wip_catalog.json")
-            if force_refresh and not ((raw_catalog or {}).get("sources") or (raw_catalog or {}).get("packs")):
-                raise RuntimeError("WIP catalog refresh returned no records")
-            _full_catalog_cache = raw_catalog
-            _full_catalog_cache_time = now
-            logger.debug(f"Loaded wip_catalog.json from S3 with {len(raw_catalog.get('sources', []))} sources")
-            return raw_catalog
-        except Exception as e:
-            if force_refresh:
-                raise RuntimeError("WIP catalog refresh failed") from e
-            logger.warning(f"wip_catalog.json S3 fetch failed, falling back to local/runtime catalogs: {e}")
-            local_wip_path = get_wip_catalog_path()
-            if local_wip_path and local_wip_path.exists():
-                try:
-                    with open(local_wip_path, "r", encoding="utf-8-sig") as f:
-                        raw_catalog = json.load(f)
-                    _full_catalog_cache = raw_catalog
-                    _full_catalog_cache_time = now
-                    logger.debug(
-                        "Loaded wip_catalog.json from local disk fallback with %d sources",
-                        len(raw_catalog.get('sources', [])),
-                    )
-                    return raw_catalog
-                except Exception as local_error:
-                    logger.warning(f"wip_catalog.json local fallback failed: {local_error}")
-            _full_catalog_missing_time = now
-            override = get_catalog_surface_override()
-            if override == "wip":
-                token = None
-                try:
-                    from .catalog_surface import _catalog_surface_override
-                    token = _catalog_surface_override.set("published")
-                    fallback = load_catalog()
-                finally:
-                    if token is not None:
-                        _catalog_surface_override.reset(token)
-            else:
-                fallback = load_catalog()
-            return fallback or {"sources": [], "total_sources": 0}
-
-    catalog_path = get_wip_catalog_path()
-    if catalog_path and catalog_path.exists():
-        try:
-            with open(catalog_path, "r", encoding="utf-8-sig") as f:
-                raw_catalog = json.load(f)
-            _full_catalog_cache = raw_catalog
-            _full_catalog_cache_time = now
-            logger.debug(f"Loaded wip_catalog.json with {len(raw_catalog.get('sources', []))} sources")
-            return raw_catalog
-        except Exception as e:
-            logger.error(f"Error loading wip_catalog.json: {e}")
-
-    _full_catalog_missing_time = now
-    override = get_catalog_surface_override()
-    if override == "wip":
-        token = None
-        try:
-            from .catalog_surface import _catalog_surface_override
-            token = _catalog_surface_override.set("published")
-            fallback = load_catalog()
-        finally:
-            if token is not None:
-                _catalog_surface_override.reset(token)
-    else:
-        fallback = load_catalog()
-    return fallback or {"sources": [], "total_sources": 0}
+    """Read the explicit WIP inventory without active-pack filtering."""
+    return deepcopy(_load_raw_catalog("wip", force_refresh=force_refresh))
 
 
 def _coerce_int(value) -> int:
@@ -894,188 +771,72 @@ def get_pack_metadata(pack_id: str, catalog: dict | None = None) -> dict | None:
     return None
 
 
+def _selected_source(source_id: str):
+    """Resolve a catalog source independently of the adapter's admission gate."""
+    surface = "wip" if _requested_catalog_surface() == "wip" else "published"
+    catalog = _load_raw_catalog(surface)
+    source = next((row for row in catalog.get("sources", [])
+                   if isinstance(row, dict) and row.get("source_id") == source_id), None)
+    if source is None:
+        return None
+    relative = str(source.get("path") or "").strip().replace("\\", "/")
+    posix, windows = PurePosixPath(relative), PureWindowsPath(relative)
+    if (not relative or relative == "." or posix.is_absolute() or windows.drive
+            or windows.root or ".." in posix.parts):
+        raise ValueError(f"Selected source {source_id} requires a safe catalog path")
+    root = DATA_ROOT.resolve()
+    path = (root / relative).resolve()
+    if not path.is_relative_to(root):
+        raise ValueError(f"Selected source {source_id} escapes the data root")
+    return source, path, posix.as_posix(), surface
+
+
 def get_source_path(source_id: str):
-    """
-    Get the path to a source folder using the path field from catalog.
+    """Return the selected catalog path, or None for an unlisted source."""
+    selected = _selected_source(source_id)
+    return selected[1] if selected else None
 
-    Args:
-        source_id: Source identifier (e.g., 'owid_co2', 'usgs_earthquakes')
 
-    Returns:
-        Path: Full path to source folder, or None if not found
-    """
-    # A cold local load builds the overlay tree from catalog.json. Resolving
-    # metadata for one overlay must use that raw catalog already in memory;
-    # load_full_catalog() falls back to load_catalog() when no WIP catalog is
-    # installed, which would recurse back into overlay construction.
-    catalog = _full_catalog_cache or _catalog_cache or load_full_catalog()
-    for source in catalog.get("sources", []):
-        if source.get("source_id") == source_id:
-            # Use path field if present, otherwise fall back to old structure
-            source_path = source.get("path", f"global/{source_id}")
-            return DATA_ROOT / source_path
-
-    # Source not in catalog - try old path as fallback
-    return DATA_ROOT / "global" / source_id
+def _load_source_document(source_id: str, filename: str):
+    selected = _selected_source(source_id)
+    if selected is None:
+        return None
+    source, folder, relative, surface = selected
+    mode = get_data_plane_mode()
+    path = folder / filename
+    signature = None
+    if mode != "cloud" and path.is_file():
+        stat = path.stat()
+        signature = (stat.st_size, stat.st_mtime_ns)
+    key = (mode, surface, str(folder), source_id, filename, signature)
+    if filename == "metadata.json" and key in _metadata_cache:
+        return deepcopy(_metadata_cache[key])
+    try:
+        if mode == "cloud":
+            payload = _fetch_json_from_s3(f"{relative}/{filename}")
+        else:
+            with path.open(encoding="utf-8-sig") as stream:
+                payload = json.load(stream)
+        if not isinstance(payload, dict):
+            raise ValueError(f"{filename} must contain an object")
+    except Exception as error:
+        logger.warning("Selected %s for %s unavailable: %s", filename, source_id, error)
+        # The selected published row carries its discovery contract. Never cache
+        # this degraded response or consult WIP/local files after a cloud miss.
+        return deepcopy(source) if mode == "cloud" and filename == "metadata.json" else None
+    if filename == "metadata.json":
+        _metadata_cache[key] = payload
+    return deepcopy(payload)
 
 
 def load_source_metadata(source_id: str):
-    """
-    Load metadata.json for a specific source.
-
-    Args:
-        source_id: Source identifier (e.g., 'owid_co2', 'census_population')
-
-    Returns:
-        dict: Source metadata or None if not found
-    """
-    if source_id in _metadata_cache:
-        return _metadata_cache[source_id]
-
-    runtime_mode = get_data_plane_mode()
-
-    if runtime_mode == "cloud":
-        # Resolve published source paths from the raw published catalog, not
-        # load_catalog().  The latter builds the active product surface and can
-        # itself load source metadata while constructing overlay state.
-        # Consulting it here would recurse during a cold catalog load.
-        if _requested_catalog_surface() == "wip":
-            catalog = load_full_catalog() or {}
-        else:
-            catalog = _catalog_cache or {}
-            if not catalog:
-                try:
-                    catalog = _fetch_json_from_s3("catalog.json") or {}
-                except Exception as catalog_error:
-                    logger.warning(
-                        "Published catalog read failed while resolving metadata for %s: %s",
-                        source_id,
-                        catalog_error,
-                    )
-                    catalog = {}
-        full_catalog = None
-        source_rel_path = None
-        for source in catalog.get("sources", []):
-            if source.get("source_id") == source_id:
-                source_rel_path = source.get("path", f"global/{source_id}")
-                break
-        if source_rel_path is None and _requested_catalog_surface() != "wip":
-            full_catalog = load_full_catalog() or {}
-            for source in full_catalog.get("sources", []):
-                if source.get("source_id") == source_id:
-                    source_rel_path = source.get("path", f"global/{source_id}")
-                    break
-        if source_rel_path is None:
-            source_rel_path = f"global/{source_id}"
-        try:
-            metadata = _fetch_json_from_s3(f"{source_rel_path}/metadata.json")
-            _metadata_cache[source_id] = metadata
-            return metadata
-        except Exception as e:
-            logger.error(f"Error loading metadata for {source_id} from S3: {e}")
-            source_folder = get_source_path(source_id)
-            metadata_path = source_folder / "metadata.json" if source_folder else None
-            if _allow_local_source_fallback() and metadata_path and metadata_path.exists():
-                try:
-                    with open(metadata_path, 'r', encoding='utf-8-sig') as f:
-                        metadata = json.load(f)
-                    _metadata_cache[source_id] = metadata
-                    logger.warning(f"Loaded metadata for {source_id} from local fallback: {metadata_path}")
-                    return metadata
-                except Exception as local_error:
-                    logger.error(f"Error loading local fallback metadata for {source_id}: {local_error}")
-            # The published catalog deliberately embeds the source contract used
-            # for discovery and routing.  Use that contract during a transient
-            # per-source metadata read failure rather than allowing a request to
-            # be routed to an unrelated source.  It is a read-only resilience
-            # fallback; the source-side metadata.json remains authoritative.
-            fallback_catalogs = [catalog]
-            if full_catalog is not None:
-                fallback_catalogs.append(full_catalog)
-            for fallback_catalog in fallback_catalogs:
-                for source in fallback_catalog.get("sources", []):
-                    if source.get("source_id") != source_id:
-                        continue
-                    metadata = deepcopy(source)
-                    _metadata_cache[source_id] = metadata
-                    logger.warning(
-                        "Using catalog-embedded metadata fallback for %s after cloud metadata read failure",
-                        source_id,
-                    )
-                    return metadata
-            return None
-
-    source_folder = get_source_path(source_id)
-    if not source_folder or not source_folder.exists():
-        return None
-
-    metadata_path = source_folder / "metadata.json"
-    if not metadata_path.exists():
-        return None
-
-    try:
-        with open(metadata_path, 'r', encoding='utf-8-sig') as f:
-            metadata = json.load(f)
-            _metadata_cache[source_id] = metadata
-            return metadata
-    except Exception as e:
-        logger.error(f"Error loading metadata for {source_id}: {e}")
-        return None
+    """Read the selected source's metadata with surface/transport-aware caching."""
+    return _load_source_document(source_id, "metadata.json")
 
 
 def load_source_reference(source_id: str):
-    """
-    Load reference.json for a specific source.
-
-    Args:
-        source_id: Source identifier
-
-    Returns:
-        dict: Source reference data or None if not found
-    """
-    runtime_mode = get_data_plane_mode()
-
-    if runtime_mode == "cloud":
-        catalog = load_full_catalog()
-        source_rel_path = None
-        for source in catalog.get("sources", []):
-            if source.get("source_id") == source_id:
-                source_rel_path = source.get("path", f"global/{source_id}")
-                break
-        if source_rel_path is None:
-            source_rel_path = f"global/{source_id}"
-        try:
-            data = _fetch_json_from_s3(f"{source_rel_path}/reference.json")
-            return data if isinstance(data, dict) else None
-        except Exception as e:
-            logger.error(f"Error loading reference for {source_id} from S3: {e}")
-            source_folder = get_source_path(source_id)
-            reference_path = source_folder / "reference.json" if source_folder else None
-            if _allow_local_source_fallback() and reference_path and reference_path.exists():
-                try:
-                    with open(reference_path, 'r', encoding='utf-8-sig') as f:
-                        data = json.load(f)
-                    logger.warning(f"Loaded reference for {source_id} from local fallback: {reference_path}")
-                    return data if isinstance(data, dict) else None
-                except Exception as local_error:
-                    logger.error(f"Error loading local fallback reference for {source_id}: {local_error}")
-            return None
-
-    source_folder = get_source_path(source_id)
-    if not source_folder or not source_folder.exists():
-        return None
-
-    reference_path = source_folder / "reference.json"
-    if not reference_path.exists():
-        return None
-
-    try:
-        with open(reference_path, 'r', encoding='utf-8-sig') as f:
-            data = json.load(f)
-            return data if isinstance(data, dict) else None
-    except Exception as e:
-        logger.error(f"Error loading reference for {source_id}: {e}")
-        return None
+    """Read reference data through the same catalog selector as source queries."""
+    return _load_source_document(source_id, "reference.json")
 
 
 def initialize_catalog():
@@ -1146,14 +907,7 @@ def clear_api_discovery_cache():
 
 
 def clear_catalog_cache():
-    """Clear the cached published and WIP catalog payloads."""
-    global _catalog_cache, _catalog_cache_time, _catalog_missing_time
-    global _full_catalog_cache, _full_catalog_cache_time, _full_catalog_missing_time
-
-    _catalog_cache = None
-    _catalog_cache_time = 0.0
-    _catalog_missing_time = 0.0
-    _full_catalog_cache = None
-    _full_catalog_cache_time = 0.0
-    _full_catalog_missing_time = 0.0
+    """Clear selected catalogs and the source contracts derived from them."""
+    _raw_catalog_cache.clear()
+    clear_metadata_cache()
     logger.info("Catalog caches cleared")

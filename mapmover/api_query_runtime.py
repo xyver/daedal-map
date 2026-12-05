@@ -565,6 +565,19 @@ def _catalog_api_source(source_id: str) -> dict[str, Any] | None:
         )
 
 
+def _catalog_active_source(source_id: str) -> dict[str, Any] | None:
+    """Find a source admitted to the caller's active app/installed catalog."""
+    return next(
+        (
+            source
+            for source in (load_catalog() or {}).get("sources", [])
+            if isinstance(source, dict)
+            and str(source.get("source_id") or "").strip() == source_id
+        ),
+        None,
+    )
+
+
 def _normalize_string_tuple(value: Any) -> tuple[str, ...]:
     if not isinstance(value, list):
         return ()
@@ -839,21 +852,26 @@ def _build_metric_specs_from_metadata(metadata: dict[str, Any] | None) -> dict[s
     return built
 
 
-def _build_dynamic_source_spec(source_id: str) -> ApiSourceSpec | None:
+def _build_dynamic_source_spec(
+    source_id: str, *, catalog_source: dict[str, Any] | None = None,
+    metadata_override: dict[str, Any] | None = None,
+    parquet_path_override: Path | None = None,
+) -> ApiSourceSpec | None:
     source_defaults = dict(SUPPORTED_DYNAMIC_SOURCES.get(source_id) or {})
-    catalog_source = _catalog_api_source(source_id)
-    # API publication is the admission contract. The Python defaults above are
+    catalog_source = catalog_source if catalog_source is not None else _catalog_api_source(source_id)
+    # The caller selects the admitted catalog source. Python defaults above are
     # optional layout specializers; they must not be a second source registry.
     if catalog_source is None:
         return None
 
     metadata_source_id = str(source_defaults.get("metadata_source_id") or source_id)
-    metadata = load_source_metadata(metadata_source_id) or catalog_source or {}
+    metadata = metadata_override if metadata_override is not None else (load_source_metadata(metadata_source_id) or catalog_source or {})
     runtime_primary_file = str(metadata.get("runtime_primary_file") or "").strip()
     pack_id = str(metadata.get("pack_id") or source_defaults.get("pack_id") or "").strip()
     location_field_default = str(metadata.get("location_field") or "loc_id").strip()
     temporal_coverage = metadata.get("temporal_coverage") if isinstance(metadata.get("temporal_coverage"), dict) else {}
-    declared_time_field = temporal_coverage.get("field") or metadata.get("time_field")
+    static_source = str(temporal_coverage.get("kind") or "").strip().lower() == "static"
+    declared_time_field = None if static_source else (temporal_coverage.get("field") or metadata.get("time_field"))
     if not source_defaults:
         if not pack_id or not runtime_primary_file:
             return None
@@ -888,15 +906,15 @@ def _build_dynamic_source_spec(source_id: str) -> ApiSourceSpec | None:
     location_field = str(
         metadata.get("location_field") or source_defaults["location_field"]
     ).strip()
-    time_field = temporal_coverage.get("field") or source_defaults.get("time_field")
-    time_granularity = normalize_time_granularity(
+    time_field = None if static_source else (temporal_coverage.get("field") or source_defaults.get("time_field"))
+    time_granularity = None if static_source else normalize_time_granularity(
         temporal_coverage.get("granularity") or source_defaults.get("time_granularity")
     )
-    source_path = Path(get_source_path(source_id))
+    source_path = Path(parquet_path_override).parent if parquet_path_override is not None else Path(get_source_path(source_id))
     parquet_name = str(metadata.get("runtime_primary_file") or source_defaults["parquet_name"]).strip()
     primary_candidate = source_path / parquet_name
     wrapper_aggregate_path = None
-    if source_path.name.lower() == "aggregates" and source_path.parent.name.lower() == "sources":
+    if parquet_path_override is None and source_path.name.lower() == "aggregates" and source_path.parent.name.lower() == "sources":
         aggregate_dir = resolve_aggregate_admin2_dir(source_path, data_root=DATA_ROOT)
         wrapper_aggregate_path = aggregate_dir / parquet_name
 
@@ -905,7 +923,9 @@ def _build_dynamic_source_spec(source_id: str) -> ApiSourceSpec | None:
     # (for example, admin2/yearly.parquet). The wrapper path starts inside
     # aggregates/admin2, so appending that relative path again duplicates
     # admin2 and creates a nonexistent published object key.
-    if (
+    if parquet_path_override is not None:
+        parquet_path = Path(parquet_path_override)
+    elif (
         wrapper_aggregate_path is not None
         and Path(parquet_name).parent == Path(".")
         and (wrapper_aggregate_path.exists() or parquet_available(wrapper_aggregate_path))
@@ -980,13 +1000,14 @@ def _build_dynamic_source_spec(source_id: str) -> ApiSourceSpec | None:
         if field_name:
             sortable_fields.add(field_name)
     sortable_fields.update(metrics.keys())
+    sortable_fields.update(metric.column for metric in metrics.values())
     analysis_dimensions = parse_analysis_dimensions(metadata, available_columns=available_cols)
 
-    return ApiSourceSpec(
+    spec = ApiSourceSpec(
         source_id=source_id,
         pack_id=str(metadata.get("pack_id") or source_defaults["pack_id"]),
         parquet_name=parquet_name,
-        query_mode=str(source_defaults["query_mode"]),
+        query_mode="single_source_static" if static_source else str(source_defaults["query_mode"]),
         location_field=location_field,
         time_field=normalized_time_field,
         time_granularity=str(time_granularity) if time_granularity else None,
@@ -1018,6 +1039,9 @@ def _build_dynamic_source_spec(source_id: str) -> ApiSourceSpec | None:
         metadata_source_id=metadata_source_id,
         analysis_dimensions=analysis_dimensions,
     )
+    if parquet_path_override is not None:
+        object.__setattr__(spec, "local_parquet_path", str(parquet_path))
+    return spec
 
 
 def is_temporal_time_field(spec: ApiSourceSpec) -> bool:
@@ -1094,21 +1118,73 @@ def get_api_source_spec(source_id: str) -> ApiSourceSpec | None:
     return _get_dynamic_api_source_spec(normalized_source_id, control_catalog_cache_epoch())
 
 
+def build_installed_source_spec(
+    source_id: str,
+    *,
+    catalog_source: dict[str, Any],
+    metadata: dict[str, Any],
+    parquet_path: Path,
+) -> ApiSourceSpec | None:
+    """Build the shared query contract over a caller-selected local file."""
+    selected_path = Path(parquet_path)
+    effective_metadata = {**catalog_source, **metadata}
+    effective_metadata.setdefault("runtime_primary_file", selected_path.name)
+    spec = _build_dynamic_source_spec(
+        source_id,
+        catalog_source=catalog_source,
+        metadata_override=effective_metadata,
+        parquet_path_override=selected_path,
+    )
+    return spec if spec is not None and spec.metrics else None
+
+
+def get_explore_source_spec(source_id: str) -> ApiSourceSpec | None:
+    """Build a query spec for an active Explore or installed source.
+
+    API publication remains a separate admission rule at get_api_source_spec.
+    Do not cache this spec under the API key: local and WIP catalogs can select
+    different bytes for the same source_id.
+    """
+    normalized_source_id = str(source_id or "").strip()
+    catalog_source = _catalog_active_source(normalized_source_id)
+    if catalog_source is None:
+        return None
+    source_defaults = SUPPORTED_DYNAMIC_SOURCES.get(normalized_source_id) or {}
+    metadata_source_id = str(source_defaults.get("metadata_source_id") or normalized_source_id)
+    metadata = load_source_metadata(metadata_source_id) or {}
+    return _build_dynamic_source_spec(
+        normalized_source_id,
+        catalog_source=catalog_source,
+        metadata_override={**catalog_source, **metadata},
+    )
+
+
 def clear_api_source_spec_cache() -> None:
     """Invalidate source contracts derived from the current published catalog."""
     _get_dynamic_api_source_spec.cache_clear()
 
 
 def get_mixed_temporal_transition_year(spec: ApiSourceSpec) -> int | None:
-    cached = MIXED_TEMPORAL_TRANSITION_YEARS.get(spec.source_id, None)
-    if spec.source_id in MIXED_TEMPORAL_TRANSITION_YEARS:
+    # Local candidate specs can share source IDs with installed releases. Keep
+    # their transition decision separate and read the candidate's own metadata.
+    local_parquet = getattr(spec, "local_parquet_path", None)
+    cache_key = f"{spec.source_id}|{local_parquet}" if local_parquet else spec.source_id
+    cached = MIXED_TEMPORAL_TRANSITION_YEARS.get(cache_key, None)
+    if cache_key in MIXED_TEMPORAL_TRANSITION_YEARS:
         return cached
 
     if normalize_time_granularity(spec.time_granularity) != "yearly":
-        MIXED_TEMPORAL_TRANSITION_YEARS[spec.source_id] = None
+        MIXED_TEMPORAL_TRANSITION_YEARS[cache_key] = None
         return None
 
-    metadata = load_source_metadata(spec.metadata_source_id or spec.source_id) or {}
+    if local_parquet:
+        local_metadata_path = Path(local_parquet).parent / "metadata.json"
+        try:
+            metadata = json.loads(local_metadata_path.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            metadata = {}
+    else:
+        metadata = load_source_metadata(spec.metadata_source_id or spec.source_id) or {}
     if not metadata:
         local_metadata_path = (
             DATA_ROOT
@@ -1130,24 +1206,30 @@ def get_mixed_temporal_transition_year(spec: ApiSourceSpec) -> int | None:
         timestamp_coverage.get("complete_from_year") if isinstance(timestamp_coverage, dict) else None
     )
     if metadata_transition_year is not None:
-        MIXED_TEMPORAL_TRANSITION_YEARS[spec.source_id] = metadata_transition_year
+        MIXED_TEMPORAL_TRANSITION_YEARS[cache_key] = metadata_transition_year
         return metadata_transition_year
+
+    # A yearly source may carry a timestamp solely as its year anchor. Its
+    # explicit precision wins over an inferred contiguous timestamp suffix.
+    if str(metadata.get("time_precision") or "").lower() == "year":
+        MIXED_TEMPORAL_TRANSITION_YEARS[cache_key] = None
+        return None
 
     parquet_path = get_source_parquet_path(spec)
     try:
         available_cols = parquet_columns(parquet_path)
     except Exception:
-        MIXED_TEMPORAL_TRANSITION_YEARS[spec.source_id] = None
+        MIXED_TEMPORAL_TRANSITION_YEARS[cache_key] = None
         return None
     if "year" not in available_cols or "timestamp" not in available_cols:
-        MIXED_TEMPORAL_TRANSITION_YEARS[spec.source_id] = None
+        MIXED_TEMPORAL_TRANSITION_YEARS[cache_key] = None
         return None
 
     try:
         transition_year = _compute_contiguous_timestamp_suffix_start(parquet_path)
     except Exception:
         transition_year = None
-    MIXED_TEMPORAL_TRANSITION_YEARS[spec.source_id] = transition_year
+    MIXED_TEMPORAL_TRANSITION_YEARS[cache_key] = transition_year
     return transition_year
 
 
@@ -1605,6 +1687,7 @@ def execute_dataset_query(
     aggregate_dimension_columns: list[str] | None = None,
     aggregate_label_columns: list[str] | None = None,
     require_any_non_null_columns: list[str] | None = None,
+    count_only: bool = False,
 ) -> list[dict[str, Any]]:
     from .duckdb_helpers import _normalize_ts_for_duckdb
 
@@ -1617,7 +1700,7 @@ def execute_dataset_query(
         and "event_count" in [col for col in select_columns if col == "event_count"]
     )
     selected = [col for col in select_columns if col in available_cols]
-    if not selected and not requested_event_count_only:
+    if not selected and not requested_event_count_only and not count_only:
         return []
 
     groupable_selected = [col for col in selected if col in available_cols]
@@ -1649,7 +1732,7 @@ def execute_dataset_query(
         if col not in available_cols:
             raise ValueError(f"Filter column {col!r} is absent from source {spec.source_id!r}")
         if not normalized_values:
-            return []
+            return [{"row_count": 0}] if count_only else []
         if normalized_values:
             normalized_upper_values = [str(value).upper() for value in normalized_values]
             placeholders = ", ".join("?" for _ in normalized_upper_values)
@@ -1705,6 +1788,14 @@ def execute_dataset_query(
             order_parts.append(f"event_count {direction} NULLS LAST")
         elif sort_field and sort_field in available_cols:
             order_parts.append(f"{quote_ident(sort_field)} {direction} NULLS LAST")
+
+    if count_only:
+        if having_parts:
+            raise ValueError("Row count cannot apply an aggregate event_count filter")
+        count = dataset_queries.filtered_row_count(
+            parquet_path, where_parts=where_parts, where_params=params[1:],
+        )
+        return [{"row_count": count}]
 
     if requested_event_count_only:
         where_params = params[1:]

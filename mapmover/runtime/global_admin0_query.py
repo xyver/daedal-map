@@ -236,35 +236,12 @@ def resolve_global_scope_points(points: Iterable[dict[str, Any]]) -> list[dict[s
     return results
 
 
-def load_global_admin0_identities(loc_ids: Iterable[str]) -> dict[str, pd.Series] | None:
-    """Read country identity columns from the compact index, never Full CSV.
-
-    MCP_UPGRADE_REMOVE: remove the None fallback signal at the Admin0 index
-    cutover; the callers' broad-bank and graph fallbacks are marked separately.
-    """
-    layout = _active_layout()
-    if layout is None:
-        return None
+def load_global_admin0_identities(loc_ids: Iterable[str]) -> dict[str, pd.Series]:
+    """Use the same release-owned country names as every Display consumer."""
+    from .global_admin0_display import load_global_identity_rows
     wanted = {str(value).strip().upper() for value in loc_ids if str(value).strip()}
-    try:
-        rows = read_rows_by_ids(
-            layout.get("point_bank") or layout["bbox_index"], wanted,
-            id_column="loc_id",
-            columns=["name", "source_kind"],
-        )
-    except Exception:
-        logger.warning("Global Admin0 identity index failed; using Full CSV fallback", exc_info=True)
-        return None
-    identities: dict[str, pd.Series] = {}
-    for row in rows.to_dict("records"):
-        loc_id = str(row.get("loc_id") or "").strip().upper()
-        identities.setdefault(loc_id, pd.Series({
-            "loc_id": loc_id,
-            "name": row.get("name") or loc_id,
-            "admin_level": 0,
-            "source_system": row.get("source_kind"),
-        }))
-    return identities
+    rows = load_global_identity_rows(wanted).assign(admin_level=0)
+    return {str(row["loc_id"]): pd.Series(row) for row in rows.to_dict("records")}
 
 
 def load_global_admin0_geometries(loc_ids: Iterable[str]) -> pd.DataFrame | None:

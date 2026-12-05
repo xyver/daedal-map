@@ -115,25 +115,13 @@ async function applyCatalogSurface(catalogSurface, lane = currentCatalogLane()) 
   await OverlaySelector.init({ restoreState: true });
 }
 
-function getLocalLinkedSiteBase() {
-  if (!isLocalLikeHost(window.location.hostname)) return '';
-  return `${window.location.protocol}//${window.location.hostname}:8080`;
-}
-
 function getSiteBase() {
   const configured = String(authConfig?.site_url || '').trim().replace(/\/$/, '');
-  const localLinked = getLocalLinkedSiteBase();
-  if (localLinked) return localLinked;
-  if (configured) return configured;
-  return window.location.origin;
+  return configured || window.location.origin;
 }
 
 function getAccountUrl() {
-  const configured = String(currentProfile?.account_url || authConfig?.account_url || '/settings').trim() || '/settings';
-  const localLinked = getLocalLinkedSiteBase();
-  if (localLinked) return `${localLinked}/account`;
-  if (configured) return configured;
-  return '/settings';
+  return String(currentProfile?.account_url || authConfig?.account_url || '/settings').trim() || '/settings';
 }
 
 async function fetchProfile({ forceRefresh = false } = {}) {

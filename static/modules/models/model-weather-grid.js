@@ -642,20 +642,5 @@ export const WeatherGridModel = {
    */
   getFrameCount(overlayId) {
     return this.instances[overlayId]?.getFrameCount() || 0;
-  },
-
-  // ========================================================================
-  // Legacy compatibility (deprecated - use overlayId-specific methods)
-  // ========================================================================
-
-  /** @deprecated Use getInstance(overlayId) */
-  init() {
-    console.warn('WeatherGridModel.init() is deprecated - instances are created automatically');
-  },
-
-  /** @deprecated Use displayFromCache(overlayId, ...) */
-  async show() {
-    console.warn('WeatherGridModel.show() is deprecated - use displayFromCache(overlayId, ...)');
-    return false;
   }
 };

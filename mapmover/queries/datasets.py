@@ -133,3 +133,11 @@ def dataset_time_slice(
         sql += " LIMIT ?"
         params.append(limit)
     return run_df(sql, params)
+
+
+def filtered_row_count(parquet_path: Path, *, where_parts=(), where_params=()) -> int:
+    """Count rows using the dataset engine's already validated predicate."""
+    sql = "SELECT COUNT(*) AS row_count FROM read_parquet(?)"
+    if where_parts:
+        sql += " WHERE " + " AND ".join(where_parts)
+    return int(run_df(sql, [path_to_uri(parquet_path), *where_params]).iloc[0]["row_count"])

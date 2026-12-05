@@ -14,6 +14,7 @@ from fastapi import APIRouter, Request, Response
 from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, RedirectResponse
 
 from contracts.agent_surface import agent_ai_plugin_description_for_model
+from mapmover.admin_access import _require_admin, _require_local_or_admin
 from mapmover.auth_context import build_session_cache_key, get_authenticated_user
 from mapmover.paths import ACCOUNT_URL
 from mapmover.data_loading import clear_metadata_cache, initialize_catalog
@@ -221,7 +222,7 @@ def _start_runtime_prewarm_threads() -> list[str]:
 
     try:
         from mapmover.duckdb_helpers import is_cloud_mode
-        from mapmover.routes.disasters.prewarm import prewarm_disaster_sources
+        from mapmover.runtime.disaster_prewarm import prewarm_disaster_sources
         from mapmover.geometry_handlers import prewarm_geometry
         from mapmover.ops.report import prewarm_ops_snapshots
         from mapmover.paths import GLOBAL_DIR
@@ -308,59 +309,10 @@ def _is_localish_url(url: str) -> bool:
     return host in {"", "localhost", "127.0.0.1", "::1"}
 
 
-def _require_local_or_admin(req: Request):
-    client = getattr(req, "client", None)
-    client_host = getattr(client, "host", "") if client else ""
-    if is_loopback_host(client_host):
-        return None, None
-    return _require_admin(req)
 
 
-def _admin_error(req: Request, message: str, status_code: int):
-    if req.query_params.get("format") == "json":
-        return JSONResponse({"error": message}, status_code=status_code)
-    return msgpack_error(message, status_code)
 
 
-def _require_admin(req: Request):
-    """
-    Require a verified admin/master user for hosted runtime/admin operations.
-
-    For now we fail closed when the service-role key is absent so the hosted
-    surface cannot silently fall back to permissive local/dev behavior.
-    """
-    deployment = str(os.getenv("DEPLOYMENT", "")).strip().lower()
-    client_host = ((req.client.host if req.client else "") or "").strip().lower()
-    if deployment == "local" and client_host in {"127.0.0.1", "::1", "localhost"}:
-        return {"plan_id": "master", "is_admin": True, "local_dev_bypass": True}, None
-
-    auth_user = get_authenticated_user(req)
-    if not auth_user:
-        logger.warning(
-            "Denied hosted admin request: anonymous caller path=%s ip=%s",
-            req.url.path,
-            get_client_ip(req),
-        )
-        return None, _admin_error(req, "Unauthorized", 401)
-
-    context = load_account_context(str(auth_user.get("id") or ""))
-    if context is None:
-        logger.warning(
-            "Denied hosted admin request: account context unavailable path=%s user_id=%s",
-            req.url.path,
-            auth_user.get("id"),
-        )
-        return None, _admin_error(req, "Admin operations unavailable", 403)
-    if context.get("plan_id") != "master" and not context.get("is_admin"):
-        logger.warning(
-            "Denied hosted admin request: insufficient privileges path=%s user_id=%s plan_id=%s is_admin=%s",
-            req.url.path,
-            auth_user.get("id"),
-            context.get("plan_id"),
-            context.get("is_admin"),
-        )
-        return None, _admin_error(req, "Forbidden", 403)
-    return context, None
 
 
 def _best_source_text(*values) -> str:
@@ -1421,25 +1373,25 @@ def _current_agent_pack_ids() -> list[str]:
 
 
 def _pack_is_paid(pack_id: str | None) -> bool:
-    from mapmover.routes.mcp import _paid_pack_ids
+    from mapmover.mcp_facade_catalog import _paid_pack_ids
 
     return str(pack_id or "").strip() in _paid_pack_ids()
 
 
 def _free_pack_ids() -> frozenset[str]:
-    from mapmover.routes.mcp import _free_pack_ids as _mcp_free_pack_ids
+    from mapmover.mcp_facade_catalog import _free_pack_ids as _mcp_free_pack_ids
 
     return _mcp_free_pack_ids()
 
 
 def _paid_pack_ids() -> frozenset[str]:
-    from mapmover.routes.mcp import _paid_pack_ids as _mcp_paid_pack_ids
+    from mapmover.mcp_facade_catalog import _paid_pack_ids as _mcp_paid_pack_ids
 
     return _mcp_paid_pack_ids()
 
 
 def _normalize_mcp_facade_pack_id(pack_id: str | None) -> str | None:
-    from mapmover.routes.mcp import _normalize_pack_id
+    from mapmover.mcp_facade_catalog import _normalize_pack_id
 
     return _normalize_pack_id(pack_id)
 
@@ -1451,7 +1403,7 @@ def _mcp_remote_path(pack_id: str | None = None) -> str:
 
 def _mcp_pricing_payload(pack_id: str | None = None) -> dict:
     from contracts.access_policy import free_facade_data_row_limit
-    from mapmover.routes.mcp import _free_pack_ids
+    from mapmover.mcp_facade_catalog import _free_pack_ids
     from contracts.tool_access import (
         hosted_commercial_policy,
         tool_free_item_limit,
@@ -1483,7 +1435,7 @@ def _mcp_pricing_payload(pack_id: str | None = None) -> dict:
         **hosted_commercial_policy(),
     }
     if normalized in {"geography", "reverse-geocoding", "boundaries"}:
-        from mapmover.routes.mcp import _facade_tools
+        from mapmover.mcp_facade_catalog import _facade_tools
 
         rows = []
         for definition in _facade_tools(normalized):
@@ -1506,7 +1458,7 @@ def _mcp_pricing_payload(pack_id: str | None = None) -> dict:
 
 
 def _mcp_auth_notes() -> str:
-    from mapmover.routes.mcp import _free_pack_ids, _paid_pack_ids
+    from mapmover.mcp_facade_catalog import _free_pack_ids, _paid_pack_ids
 
     free = ", ".join(sorted(_free_pack_ids()))
     paid = ", ".join(sorted(_paid_pack_ids()))
@@ -1538,7 +1490,7 @@ def _mcp_server_card_auth_notes(pack_id: str | None) -> str:
 
 
 def _mcp_server_card_tools(pack_id: str | None) -> list[dict]:
-    from mapmover.routes.mcp import _facade_tools
+    from mapmover.mcp_facade_catalog import _facade_tools
     from contracts.tool_access import tool_is_paid_bulk
 
     normalized = _normalize_mcp_facade_pack_id(pack_id)
@@ -1565,7 +1517,7 @@ def _mcp_server_card_tools(pack_id: str | None) -> list[dict]:
 
 
 def _build_mcp_server_card_payload(pack_id: str | None = None) -> dict:
-    from mapmover.routes.mcp import get_server_description, get_server_info
+    from mapmover.mcp_facade_catalog import get_server_description, get_server_info
     from contracts.pack_registry import pack_kind
 
     app_url = public_app_url()
@@ -1676,7 +1628,7 @@ def _build_apis_json_payload() -> dict:
 
 
 def _build_mcp_server_json_payload(pack_id: str | None = None) -> dict:
-    from mapmover.routes.mcp import get_server_description, get_server_info, get_server_registry_meta
+    from mapmover.mcp_facade_catalog import get_server_description, get_server_info, get_server_registry_meta
 
     app_url = public_app_url()
     normalized = _normalize_mcp_facade_pack_id(pack_id)
@@ -2266,6 +2218,25 @@ async def add_local_catalog_archive(req: Request):
         return msgpack_response({"ok": False, "error": str(exc)}, 500)
 
 
+def _clear_geometry_runtime_caches() -> None:
+    """Clear the geometry caches together when an admin refresh changes data."""
+    from mapmover.duckdb_helpers import clear_parquet_metadata_cache
+    from mapmover.runtime.admin_spine_query import clear_admin_spine_query_cache
+    from mapmover.runtime.geometry_catalog import clear_geometry_catalog_cache
+    from mapmover.runtime.geometry_inventory import clear_geometry_inventory_cache
+    from mapmover.runtime.global_admin0_query import clear_global_admin0_query_cache
+    from mapmover.runtime.marine_geometry import clear_marine_geometry_cache
+    from mapmover.runtime.reference_graph import clear_reference_graph_cache
+
+    clear_geometry_catalog_cache()
+    clear_geometry_inventory_cache()
+    clear_admin_spine_query_cache()
+    clear_global_admin0_query_cache()
+    clear_marine_geometry_cache()
+    clear_reference_graph_cache()
+    clear_parquet_metadata_cache()
+
+
 @router.post("/api/admin/catalog/refresh")
 async def admin_catalog_refresh(req: Request):
     """
@@ -2274,8 +2245,7 @@ async def admin_catalog_refresh(req: Request):
     """
     import mapmover.data_loading as _dl
     from mapmover.ops_feed_registry import clear_ops_feed_registry_cache
-    from mapmover.runtime.geometry_catalog import clear_geometry_catalog_cache
-    from mapmover.routes.mcp import clear_catalog_derived_mcp_caches
+    from mapmover.mcp_facade_catalog import clear_catalog_derived_mcp_caches
 
     forbidden = _admin_catalog_refresh_forbidden_response(req)
     if forbidden is not None:
@@ -2299,7 +2269,7 @@ async def admin_catalog_refresh(req: Request):
         clear_metadata_cache()
         clear_public_pack_catalog_cache()
         clear_release_marker_cache()
-        clear_geometry_catalog_cache()
+        _clear_geometry_runtime_caches()
         clear_catalog_derived_mcp_caches()
         initialize_catalog()
         control_counts = await asyncio.to_thread(prewarm_control_catalogs)
@@ -2332,8 +2302,7 @@ async def admin_runtime_refresh(req: Request):
     from mapmover.duckdb_helpers import cache_clear, reset_thread_connection_pool
     from mapmover.geometry_handlers import clear_cache as clear_geometry_cache
     from mapmover.ops_feed_registry import clear_ops_feed_registry_cache
-    from mapmover.runtime.geometry_catalog import clear_geometry_catalog_cache
-    from mapmover.routes.mcp import clear_catalog_derived_mcp_caches
+    from mapmover.mcp_facade_catalog import clear_catalog_derived_mcp_caches
 
     forbidden = _admin_catalog_refresh_forbidden_response(req)
     if forbidden is not None:
@@ -2347,7 +2316,7 @@ async def admin_runtime_refresh(req: Request):
     clear_release_marker_cache()
     _dl.clear_api_discovery_cache()
     clear_ops_feed_registry_cache()
-    clear_geometry_catalog_cache()
+    _clear_geometry_runtime_caches()
     clear_catalog_derived_mcp_caches()
     clear_geometry_cache()
     cache_clear()
@@ -2385,8 +2354,7 @@ async def admin_runtime_soft_refresh(req: Request):
     from mapmover.duckdb_helpers import cache_clear, reset_thread_connection_pool
     from mapmover.geometry_handlers import clear_cache as clear_geometry_cache
     from mapmover.ops_feed_registry import clear_ops_feed_registry_cache
-    from mapmover.runtime.geometry_catalog import clear_geometry_catalog_cache
-    from mapmover.routes.mcp import clear_catalog_derived_mcp_caches
+    from mapmover.mcp_facade_catalog import clear_catalog_derived_mcp_caches
 
     forbidden = _admin_catalog_refresh_forbidden_response(req)
     if forbidden is not None:
@@ -2400,7 +2368,7 @@ async def admin_runtime_soft_refresh(req: Request):
     clear_release_marker_cache()
     _dl.clear_api_discovery_cache()
     clear_ops_feed_registry_cache()
-    clear_geometry_catalog_cache()
+    _clear_geometry_runtime_caches()
     clear_catalog_derived_mcp_caches()
     clear_geometry_cache()
     cache_clear()

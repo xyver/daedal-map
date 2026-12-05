@@ -45,9 +45,24 @@ def country_admin_spine_root(data_root: Path, country: str, profile: dict[str, A
 
 def country_reference_root(data_root: Path, country: str, profile: dict[str, Any]) -> Path:
     code = _country(country)
+    declared = catalog_artifact_path(data_root, {"path": profile.get("reference_graph_manifest")})
+    country_root = data_root / "geometry" / "countries" / code
+    if (declared is not None and declared.name == "manifest.json"
+            and declared.parent.is_relative_to(country_root)):
+        return declared.parent
     if profile.get("canonical_runtime_namespace_required") is True:
         return data_root / "geometry" / "countries" / code / "reference" / "graph"
     return data_root / "geometry" / "countries" / code / "reference" / country_release_id(profile)
+
+
+def country_admin_spine_relative(country: str, profile: dict[str, Any]) -> str:
+    """Published relative prefix for the selected country admin spine."""
+    return country_admin_spine_root(Path(), country, profile).as_posix().rstrip("/") + "/"
+
+
+def country_reference_relative(country: str, profile: dict[str, Any]) -> str:
+    """Published relative prefix for the selected country reference graph."""
+    return country_reference_root(Path(), country, profile).as_posix().rstrip("/") + "/"
 
 
 def country_crosswalk_artifact_path(
@@ -141,16 +156,8 @@ def global_admin0_exact_relative() -> str:
     return "geometry/global/exact/admin_0.parquet"
 
 
-def global_admin0_display_relative() -> str:
-    return "geometry/global/display/admin_0.parquet"
-
-
 def global_admin0_exact_path_from_geometry_root(geometry_root: Path) -> Path:
     return geometry_root / "global/exact/admin_0.parquet"
-
-
-def global_admin0_display_path_from_geometry_root(geometry_root: Path) -> Path:
-    return geometry_root / "global/display/admin_0.parquet"
 
 
 def global_admin0_point_path(data_root: Path, record: Any, *, cloud_mode: bool) -> Path | None:

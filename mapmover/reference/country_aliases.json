@@ -2,7 +2,6 @@
   "_description": "Country name aliases mapping various name formats to canonical names",
   "_note": "Used by geometry_enrichment.py to normalize country names from different data sources",
   "_schema_version": "1.0.0",
-
   "aliases": {
     "cape verde": "cabo verde",
     "central african republic": "central african rep.",
@@ -27,5 +26,8 @@
     "usa": "united states of america",
     "uk": "united kingdom",
     "britain": "united kingdom"
+  },
+  "code_aliases": {
+    "XKX": "XKS"
   }
 }

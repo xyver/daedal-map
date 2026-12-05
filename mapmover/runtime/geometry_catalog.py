@@ -8,6 +8,8 @@ API, and MCP path the same name -> canonical ``loc_id`` lookup.
 from __future__ import annotations
 
 import json
+import os
+from pathlib import Path, PurePosixPath
 import re
 from fnmatch import fnmatchcase
 from functools import lru_cache
@@ -15,6 +17,7 @@ from typing import Any, Callable
 
 from ..paths import GEOMETRY_DIR
 from ..catalog_cache_policy import control_catalog_cache_epoch
+from ..runtime_config import force_remote_data_reads
 from .published_artifacts import read_artifact_json
 from contracts.geometry_catalog import (
     build_geometry_capability_summary,
@@ -68,12 +71,27 @@ def _fetch_geometry_catalog_from_s3() -> dict[str, Any] | None:
     # The runtime-selected immutable lane is normally published. Release smoke
     # deliberately selects staging and must evaluate that catalog as one
     # coherent activation snapshot.
-    payload = read_artifact_json("geometry/geometry_catalog.json", lane="active")
+    key = os.environ.get("GEOGRAPHY_STAGING_CATALOG_KEY", "").strip()
+    if key:
+        normalized = PurePosixPath(key.replace("\\", "/"))
+        if (not force_remote_data_reads() or os.environ.get("S3_PREFIX") != "staging"
+                or normalized.is_absolute() or ".." in normalized.parts
+                or not (key.startswith("geometry/units/") or key.startswith("geometry/countries/"))
+                or not key.endswith(".json")):
+            raise ValueError("pinned staging catalog key is allowed only in strict staging QA")
+    payload = read_artifact_json(key or "geometry/geometry_catalog.json", lane="active")
     return payload if isinstance(payload, dict) else None
 
 
 def _catalog_cache_epoch() -> int:
     return control_catalog_cache_epoch()
+
+
+def _local_catalog_path():
+    # Explicit local release QA selection, shared by app and MCP processes.
+    # Artifact members must still resolve beneath DATA_ROOT.
+    candidate = os.environ.get("GEOGRAPHY_GEOMETRY_CATALOG_CANDIDATE", "").strip()
+    return Path(candidate).resolve() if candidate else CATALOG_PATH
 
 
 @lru_cache(maxsize=2)
@@ -89,7 +107,7 @@ def _load_geometry_catalog_cached(_epoch: int) -> dict[str, Any]:
 
     if not is_cloud_mode():
         try:
-            payload = json.loads(CATALOG_PATH.read_text(encoding="utf-8"))
+            payload = json.loads(_local_catalog_path().read_text(encoding="utf-8"))
             if isinstance(payload, dict):
                 return _merge_crosswalks(payload)
         except (OSError, json.JSONDecodeError):
@@ -123,7 +141,7 @@ def refresh_geometry_catalog(*, validate: Callable[[dict[str, Any]], None] | Non
     if is_cloud_mode():
         payload = _fetch_geometry_catalog_from_s3()
     else:
-        payload = json.loads(CATALOG_PATH.read_text(encoding="utf-8"))
+        payload = json.loads(_local_catalog_path().read_text(encoding="utf-8"))
     if not isinstance(payload, dict) or not any(
         payload.get(key) for key in ("geometry_banks", "geometry_products", "country_profiles", "geometry_collections")
     ):
@@ -174,22 +192,6 @@ def clear_geometry_catalog_cache() -> None:
     _load_country_geometry_catalog_cached.cache_clear()
     _named_index.cache_clear()
     _named_group_index.cache_clear()
-    # Imported late: geometry_inventory reads this module's catalog loader.
-    from .geometry_inventory import clear_geometry_inventory_cache
-
-    clear_geometry_inventory_cache()
-    from .admin_spine_query import clear_admin_spine_query_cache
-    from .global_admin0_query import clear_global_admin0_query_cache
-    from .marine_geometry import clear_marine_geometry_cache
-    from .reference_graph import clear_reference_graph_cache
-    from ..duckdb_helpers import clear_parquet_metadata_cache
-
-    clear_admin_spine_query_cache()
-    clear_global_admin0_query_cache()
-    clear_marine_geometry_cache()
-    clear_reference_graph_cache()
-    clear_parquet_metadata_cache()
-
 
 def geometry_capability_summary(catalog: dict[str, Any] | None = None) -> dict[str, Any]:
     """Read the generated capability contract, deriving it for older catalogs."""

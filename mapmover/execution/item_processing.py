@@ -302,7 +302,12 @@ def process_metric_items(
             )
         except Exception as exc:
             logger.error(f"Error loading {source_id}: {exc}", exc_info=True)
-            continue
+            return {"early_result": {
+                "type": "error", "error_code": "metric_source_load_failed",
+                "source_id": source_id,
+                "message": f"Could not load the requested metric data from {source_id}. Check the selected source and query contract.",
+                "geojson": {"type": "FeatureCollection", "features": []}, "count": 0,
+            }}
         t_after_load = executor_log_func(trace_id, "item_loaded", t_item_start, f"item={idx}/{len(items)} source={source_id} rows={len(df)} cols={len(df.columns)}")
 
         temporal_field, source_temporal_granularity, source_uses_timestamps = resolve_temporal_axis(
@@ -343,6 +348,14 @@ def process_metric_items(
         else:
             metric_col = None
         executor_log_func(trace_id, "metric_resolved", t_after_fx, f"item={idx}/{len(items)} source={source_id} metric={metric_col}")
+
+        if metric and metric_col is None:
+            return {"early_result": {
+                "type": "error", "error_code": "metric_column_unavailable",
+                "source_id": source_id,
+                "message": f"Requested metric {metric} is unavailable in {source_id}.",
+                "geojson": {"type": "FeatureCollection", "features": []}, "count": 0,
+            }}
 
         item_label = item.get("metric_label", metric_col)
         if metric_col and item_label:

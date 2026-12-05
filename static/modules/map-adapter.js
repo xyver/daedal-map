@@ -142,7 +142,6 @@ export const MapAdapter = {
     this.map.on('zoom', () => this.updateZoomDisplay(this.map.getZoom()));
 
     // Setup viewport-based loading events
-    this.map.on('zoomend', () => ViewportLoader.onZoomEnd());
     this.map.on('moveend', () => ViewportLoader.onMoveEnd());
 
     this.bindCanvasPointInspector();

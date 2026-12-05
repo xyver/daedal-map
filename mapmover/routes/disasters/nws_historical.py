@@ -1,4 +1,6 @@
 """Historical NWS alert frames for WIP review and published Explore playback."""
+
+from mapmover.queries.disaster_columns import NWS_EVENT_COLUMNS, NWS_EVENT_GEOMETRY_COLUMNS, NWS_YEARLY_TEXT_COLUMNS
 from functools import lru_cache
 import json
 import re
@@ -35,16 +37,7 @@ _TEXT_COVERAGE_YEARS = list(range(1986, 2026))
 
 # Fields that reach popup properties (see _event_properties), plus the frame
 # fields the route code reads directly.
-NWS_EVENT_COLUMNS = (
-    "event_id", "product_id", "event", "headline", "description", "instruction", "area",
-    "expires", "certainty", "status", "message_type", "sender_name",
-    "urgency", "severity", "is_emergency", "start_time", "end_time",
-    "affected_area_names", "source_product_url", "phenomenon_code",
-    "affected_loc_ids", "latitude", "longitude",
-)
 # Heavy per-event polygon string; only frame and history payloads draw it.
-NWS_EVENT_GEOMETRY_COLUMNS = NWS_EVENT_COLUMNS + ("native_geometry_geojson",)
-NWS_YEARLY_TEXT_COLUMNS = ("product_id", "headline", "description", "instruction", "area", "fetch_status")
 
 
 def _available_years() -> list[int]:

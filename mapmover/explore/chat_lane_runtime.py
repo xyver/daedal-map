@@ -5,7 +5,7 @@ from __future__ import annotations
 from datetime import datetime, timezone
 import re
 
-from mapmover.routes.disasters.related import search_named_event_candidates
+from mapmover.runtime.event_catalog_search import search_named_event_candidates
 from mapmover.runtime.explainer_response import (
     build_explainer_response,
     build_view_orientation_response,

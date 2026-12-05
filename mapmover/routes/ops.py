@@ -43,7 +43,7 @@ from mapmover.ops_point_feeds import (
 from mapmover.auth_context import get_authenticated_user
 from mapmover.catalog_surface import request_uses_wip_catalog
 from mapmover.orchestrator_registry import get_orchestrator
-from mapmover.routes.chat_shared import build_chat_error_payload, build_provider_error_payload
+from mapmover.runtime.chat_shared import build_chat_error_payload, build_provider_error_payload
 from mapmover.msgpack_transport import decode_request_body
 from mapmover.msgpack_transport import msgpack_error, msgpack_response
 from mapmover.runtime.chat_route_support import (

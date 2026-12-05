@@ -11,7 +11,7 @@ from mapmover.auth_context import build_session_cache_key, get_authenticated_use
 from mapmover.caller_identity import resolve_caller_identity
 from mapmover.llm_usage import classify_caller, extract_qa_http_label, extract_qa_suite_metadata
 from mapmover.logging_analytics import hash_ip_for_analytics
-from mapmover.routes.chat_shared import _catalog_surface_for_request
+from mapmover.runtime.chat_shared import _catalog_surface_for_request
 from mapmover.security import get_client_ip
 
 

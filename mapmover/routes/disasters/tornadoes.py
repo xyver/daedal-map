@@ -1,44 +1,29 @@
 """Tornado disaster endpoints."""
 
+from mapmover.queries.disaster_columns import TORNADO_MAP_COLUMNS, TORNADO_EVENT_COLUMNS
+
 from fastapi import APIRouter
 
 from mapmover.disaster_filters import apply_location_filters, get_default_min_year
 from mapmover.duckdb_helpers import (
-    is_default_preload_range,
     make_cache_key,
-    make_preload_cache_key,
     parquet_available,
 )
 from mapmover.queries.tables import select_rows_by_exact_value
-from mapmover.queries.events import select_filtered_event_rows, select_filtered_event_rows_cached
+from mapmover.queries.events import select_filtered_event_rows_cached, select_preload_or_live_event_rows
 from mapmover.logging_analytics import logger
 from mapmover.paths import GLOBAL_DIR
 
-from .helpers import DISPLAY_LIFECYCLE_FIELDS, add_display_lifecycle_properties
+from mapmover.runtime.disaster_features import add_display_lifecycle_properties
 from mapmover.msgpack_transport import msgpack_error, msgpack_response
 
 
+from mapmover.queries.disaster_observations import (
+    load_tornado_sequence_rows,
+)
+
 router = APIRouter()
 
-
-TORNADO_MAP_COLUMNS = (
-    "event_id", "tornado_scale", "tornado_length_mi", "tornado_width_yd",
-    "felt_radius_km", "damage_radius_km", "timestamp", "time", "year",
-    "deaths_direct", "injuries_direct", "damage_property", "location", "loc_id",
-    "latitude", "longitude", "end_latitude", "end_longitude", "sequence_id",
-    "sequence_position", "sequence_count", "display_start_timestamp",
-    "display_end_timestamp", "display_animation_kind",
-)
-
-# Detail and sequence routes: map columns plus indirect casualty/crop damage
-# fields and every display_* lifecycle field.
-TORNADO_EVENT_COLUMNS = tuple(
-    dict.fromkeys(
-        TORNADO_MAP_COLUMNS
-        + ("deaths_indirect", "injuries_indirect", "damage_crops")
-        + tuple(DISPLAY_LIFECYCLE_FIELDS)
-    )
-)
 
 
 def parse_scale(scale_value) -> int:
@@ -82,26 +67,18 @@ async def get_tornadoes_geojson(
                 cache_key=make_cache_key("tornadoes", year=year, min_scale=min_scale),
                 year=year,
             )
-        elif (
-            start is not None and end is not None and loc_prefix is None
-            and affected_loc_id is None and is_default_preload_range(start, end)
-        ):
-            df = select_filtered_event_rows_cached(
+        else:
+            min_filters = {"year": min_year} if year is None and start is None and end is None and min_year is not None else None
+            df = select_preload_or_live_event_rows(
                 events_path,
-                columns=TORNADO_MAP_COLUMNS,
-                cache_key=make_preload_cache_key("tornadoes", min_scale=min_scale),
-                permanent=True,
+                source="tornadoes",
                 start=start,
                 end=end,
-            )
-        else:
-            min_filters = {"year": min_year} if year is None and (start is None and end is None) and min_year is not None else None
-            df = select_filtered_event_rows(
-                events_path,
+                preload_eligible=(year is None and start is not None and end is not None
+                                  and loc_prefix is None and affected_loc_id is None),
+                cache_params={"min_scale": min_scale},
                 columns=TORNADO_MAP_COLUMNS,
                 year=year,
-                start=start,
-                end=end,
                 min_value_filters=min_filters,
             )
 
@@ -246,30 +223,6 @@ async def get_tornado_detail(event_id: str):
     except Exception as e:
         logger.error(f"Error fetching tornado detail: {e}")
         return msgpack_error(str(e), 500)
-
-
-def load_tornado_sequence_rows(event_id: str):
-    """Read one storm-system sequence for map and MCP projections."""
-    import pandas as pd
-
-    events_path = GLOBAL_DIR / "disasters/tornadoes/events.parquet"
-    seed = select_rows_by_exact_value(events_path, "event_id", str(event_id), columns=TORNADO_EVENT_COLUMNS)
-    if seed.empty:
-        return None
-    seed_row = seed.iloc[0]
-    sequence_id = seed_row.get("sequence_id")
-    if pd.isna(sequence_id) or sequence_id is None:
-        sequence_df = seed.copy()
-    else:
-        sequence_df = select_rows_by_exact_value(events_path, "sequence_id", sequence_id, columns=TORNADO_EVENT_COLUMNS, order_by="sequence_position")
-    if "sequence_position" in sequence_df.columns and sequence_df["sequence_position"].notna().any():
-        sequence_df = sequence_df.sort_values("sequence_position")
-    elif "timestamp" in sequence_df.columns:
-        sequence_df = sequence_df.sort_values("timestamp")
-    if "year" not in sequence_df.columns and "timestamp" in sequence_df.columns:
-        sequence_df["timestamp"] = pd.to_datetime(sequence_df["timestamp"], errors="coerce")
-        sequence_df["year"] = sequence_df["timestamp"].dt.year
-    return seed_row, sequence_id, sequence_df
 
 
 @router.get("/api/tornadoes/{event_id}/sequence")

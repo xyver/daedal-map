@@ -55,6 +55,7 @@ _CATALOG_CACHE: dict[str, Any] | None = None
 _PACK_DETAIL_CACHE: dict[str, dict[str, Any] | None] = {}
 _LOCAL_CATALOG_STAMP: tuple[int, int] | None = None
 _LOCAL_DATA_SOURCE: dict[str, Any] | None = None
+_DOWNLOADED_SOURCE_LOCKED = False
 LOCAL_CATALOG_CHOICES = ("catalog.json", "wip_catalog.json", "internal_catalog.json")
 LOCAL_DEFAULT_PACK_ID = "local_data"
 
@@ -122,6 +123,8 @@ def _refresh_local_catalog_cache() -> None:
     global _CATALOG_CACHE, _LOCAL_CATALOG_STAMP
     if not _local_override_active():
         return
+    if _LOCAL_DATA_SOURCE.get("source").kind == "cloud":
+        return  # The selected cloud snapshot is fixed until server restart.
     catalog_path = _LOCAL_DATA_SOURCE["data_root"] / _LOCAL_DATA_SOURCE["catalog_name"]
     try:
         stat = catalog_path.stat()
@@ -150,7 +153,11 @@ def _local_mode_allowed() -> bool:
 
 
 def _local_override_active() -> bool:
-    return _LOCAL_DATA_SOURCE is not None and _local_mode_allowed()
+    return _LOCAL_DATA_SOURCE is not None and (
+        _local_mode_allowed()
+        or (_DOWNLOADED_SOURCE_LOCKED
+            and os.environ.get("DAEDALMAP_DOWNLOADED_MCP_SOURCE") == "1")
+    )
 
 
 def set_local_data_source(
@@ -162,7 +169,8 @@ def set_local_data_source(
     The local server selects a root at startup; this function also supports
     source-run development with an explicit folder.
     """
-    global _LOCAL_DATA_SOURCE
+    global _LOCAL_DATA_SOURCE, _DOWNLOADED_SOURCE_LOCKED
+    _DOWNLOADED_SOURCE_LOCKED = False  # Direct operator setup; MCP clients cannot call this.
     if data_root is None:
         _LOCAL_DATA_SOURCE = None
         reset_caches()
@@ -181,7 +189,20 @@ def set_local_data_source(
         raise ValueError(f"data_root folder does not exist: {root}")
     if not (root / catalog_name).is_file():
         raise ValueError(f"{catalog_name} not found in {root}")
-    _LOCAL_DATA_SOURCE = {"data_root": root, "catalog_name": catalog_name}
+    from mcp_source_root_shared import MCPSourceRoot
+    source = MCPSourceRoot.local(root)
+    _LOCAL_DATA_SOURCE = {"data_root": root, "catalog_name": catalog_name,
+                          "source": source, "catalog_payload": source.read_json(catalog_name)}
+    reset_caches()
+
+
+def set_downloaded_data_source(source) -> None:
+    """Bind one local or cloud folder for the life of a downloaded server."""
+    global _LOCAL_DATA_SOURCE, _DOWNLOADED_SOURCE_LOCKED
+    catalog = source.read_json("catalog.json")
+    _LOCAL_DATA_SOURCE = {"data_root": source.root, "catalog_name": "catalog.json",
+                          "source": source, "catalog_payload": catalog}
+    _DOWNLOADED_SOURCE_LOCKED = True
     reset_caches()
 
 
@@ -333,9 +354,8 @@ def how_research_mcp_works(question: str | None = None) -> dict[str, Any]:
             {
                 "name": "where_is_research_data",
                 "use_for": (
-                    "See which data source is active. On a locally run "
-                    "server it can also point the tools at a local data "
-                    "folder."
+                    "See the local or cloud folder selected by the server and "
+                    "which Research packs it contains."
                 ),
             },
             {
@@ -383,14 +403,16 @@ def where_is_research_data(
     catalog_file: str | None = None,
     reset: bool = False,
 ) -> dict[str, Any]:
-    """Report the active data source; optionally point a local server at a folder.
+    """Report the source chosen at downloaded-server startup.
 
-    With no arguments this only reports. On a server running in local runtime
-    mode, data_root (plus optional catalog_file) switches the research tools to
-    read that folder, and reset clears the selection.
+    Direct source-run development retains the older local override arguments;
+    downloaded MCP clients cannot switch source folders through a tool call.
     """
     tool_name = "where_is_research_data"
     requested_root = str(data_root or "").strip()
+    if _DOWNLOADED_SOURCE_LOCKED and (requested_root or reset or catalog_file):
+        return _error_result(tool_name, "source_fixed_at_startup",
+                             "Restart the downloadable MCP with a different source folder.")
     if requested_root and reset:
         return _error_result(
             tool_name,
@@ -443,7 +465,7 @@ def get_research_catalog(catalog: str) -> dict[str, Any]:
         })
     return {
         "tool_name": "get_catalog", "outcome": OUTCOME_OK, "catalog": "data",
-        "catalog_kind": "local_installed" if _local_override_active() else "unconfigured",
+        "catalog_kind": f"{_LOCAL_DATA_SOURCE['source'].kind}_installed" if _local_override_active() else "unconfigured",
         "catalog_version": active.get("catalog_version"),
         "pack_count": len(packs), "packs": packs,
         "next_recommended_tool": "search_research_sources",
@@ -466,16 +488,16 @@ def _active_data_source_report() -> dict[str, Any]:
         return {
             "tool_name": "where_is_research_data",
             "outcome": OUTCOME_OK,
-            "active_data_source": "local_folder",
+            "active_data_source": f"{_LOCAL_DATA_SOURCE['source'].kind}_folder",
             "mode": "local",
-            "data_root": str(_LOCAL_DATA_SOURCE["data_root"]),
+            "data_root": _LOCAL_DATA_SOURCE["source"].location(),
             "catalog_file": str(_LOCAL_DATA_SOURCE["catalog_name"]),
-            "catalog_kind": "local_installed",
+            "catalog_kind": f"{_LOCAL_DATA_SOURCE['source'].kind}_installed",
             "source_count": len(source_ids),
             "source_ids": source_ids,
             "pack_count": len(pack_ids),
             "pack_ids": pack_ids,
-            "rule": fixed_rule,
+            "rule": "The selected folder is fixed at server startup." if _DOWNLOADED_SOURCE_LOCKED else fixed_rule,
             "next_recommended_tool": "get_catalog",
         }
     return {
@@ -1019,7 +1041,7 @@ async def _execute_shared_source_data_query(
 ) -> dict[str, Any]:
     try:
         from starlette.requests import Request
-        from mapmover.routes.api_query import execute_query_dataset_payload
+        from mapmover.dataset_query_service import execute_query_dataset_payload
     except ImportError as exc:
         return _error_result(
             "query_research_source_data",
@@ -1174,212 +1196,52 @@ def _local_primary_parquet(source_dir: Path, metadata: dict[str, Any], entry: di
         if value and value.lower().endswith(".parquet"):
             declared.append(value)
     for relative in declared:
-        candidate = source_dir / relative
-        if candidate.is_file():
-            return candidate
+        if not relative:
+            continue
+        try:
+            source = (_LOCAL_DATA_SOURCE or {}).get("source")
+            if source is not None and source.kind == "cloud":
+                candidate = source.local_file((source_dir / relative).as_posix())
+            else:
+                candidate = source_dir / relative
+            if candidate.is_file():
+                return candidate
+        except (OSError, ValueError):
+            continue
     return None
 
 
 def _local_source_spec(source_id: str):
-    """Build an execution spec for a source in the operator-chosen local folder.
-
-    Only reachable while the local override is active (local runtime mode plus
-    an explicit where_is_research_data set call). The spec is built and
-    returned directly: it is never written into
-    api_query_runtime.API_SOURCE_SPECS and the source is never added to
-    SUPPORTED_DYNAMIC_SOURCES, because both are process-wide and shared with
-    the public /api/v1/query/dataset route. The parquet path is stored as an
-    absolute path, so resolution never depends on the runtime's import-time
-    DATA_ROOT.
-    """
+    """Resolve one source from the selected local catalog into the shared query contract."""
     if not _local_override_active():
         return None
     source_id = str(source_id or "").strip()
     entry = _local_entry_by_source_id(source_id)
     if entry is None:
         return None
-
-    try:
-        from mapmover.api_query_runtime import (
-            ApiMetricSpec,
-            ApiSourceSpec,
-            _build_metric_specs_from_metadata,
-            normalize_time_granularity,
-            parse_analysis_dimensions,
-        )
-    except ImportError:
-        return None
-
     metadata = _local_source_metadata(entry)
     source_dir = _local_source_dir(entry)
     parquet_path = _local_primary_parquet(source_dir, metadata, entry)
     if parquet_path is None:
         return None
-
-    metrics_owner = metadata if isinstance(metadata.get("metrics"), dict) else entry
-    metrics = _build_metric_specs_from_metadata(
-        metrics_owner if isinstance(metrics_owner.get("metrics"), dict) else None
-    )
-    data_type = str(
-        entry.get("data_type") or metadata.get("data_type") or "metrics"
-    ).strip()
-    if data_type == "events":
-        metrics.setdefault(
-            "event_count",
-            ApiMetricSpec(
-                metric_id="event_count",
-                column="event_count",
-                description="Count of events matching the applied filters",
-            ),
-        )
-    if not metrics:
-        return None
-
-    metadata_temporal = metadata.get("temporal_coverage")
-    metadata_temporal = (
-        metadata_temporal if isinstance(metadata_temporal, dict) else {}
-    )
-    # A source's own metadata is authoritative when it explicitly marks the
-    # data static. Catalog snapshots can retain an old year field after a
-    # source is converted from time-series to a static assessment.
-    if str(metadata_temporal.get("kind") or "").strip().lower() == "static":
-        temporal = metadata_temporal
-    else:
-        temporal = entry.get("temporal_coverage")
-        if not isinstance(temporal, dict) or not temporal:
-            temporal = metadata_temporal
-    is_static = str(temporal.get("kind") or "").strip().lower() == "static"
-    time_field_raw = (
-        None
-        if is_static
-        else temporal.get("field") or entry.get("time_field") or metadata.get("time_field")
-    )
-    time_field = str(time_field_raw).strip() if time_field_raw else None
-    time_granularity = (
-        None
-        if is_static
-        else normalize_time_granularity(
-            temporal.get("granularity")
-            or entry.get("time_granularity")
-            or metadata.get("time_granularity")
-        )
-    )
-    if data_type == "events":
-        query_mode = "single_source_events"
-    elif time_field:
-        query_mode = "single_source"
-    else:
-        query_mode = "single_source_static"
-
-    location_field = str(
-        entry.get("location_field") or metadata.get("location_field") or "loc_id"
-    ).strip()
-    filterable_fields = {location_field}
-    sortable_fields = {location_field}
-    if time_field:
-        filterable_fields.add(time_field)
-        sortable_fields.add(time_field)
-    for owner in (metadata, entry):
-        declared_filterable = owner.get("filterable_fields")
-        if isinstance(declared_filterable, list):
-            filterable_fields.update(
-                str(field).strip() for field in declared_filterable if str(field).strip()
-            )
-        declared_sortable = owner.get("sortable_fields")
-        if isinstance(declared_sortable, list):
-            sortable_fields.update(
-                str(field).strip() for field in declared_sortable if str(field).strip()
-            )
-    sortable_fields.update(metrics.keys())
-    analysis_dimensions = parse_analysis_dimensions(metadata)
-
     try:
-        default_limit = int(entry.get("default_limit") or metadata.get("default_limit") or 100)
-        max_limit = int(entry.get("max_limit") or metadata.get("max_limit") or 1000)
-    except (TypeError, ValueError):
-        default_limit, max_limit = 100, 1000
-
-    spec = ApiSourceSpec(
-        source_id=source_id,
-        pack_id=str(
-            entry.get("pack_id") or metadata.get("pack_id") or LOCAL_DEFAULT_PACK_ID
-        ),
-        parquet_name=str(parquet_path),
-        query_mode=query_mode,
-        location_field=location_field,
-        time_field=time_field,
-        time_granularity=str(time_granularity) if time_granularity else None,
-        metrics=metrics,
-        filterable_fields=filterable_fields,
-        sortable_fields=sortable_fields,
-        location_filter_mode=str(
-            entry.get("location_filter_mode")
-            or metadata.get("location_filter_mode")
-            or "hierarchical_loc_id"
-        ).strip(),
-        hierarchical_filter_fields=tuple(
-            str(field).strip()
-            for field in (
-                metadata.get("hierarchical_filter_fields")
-                or entry.get("hierarchical_filter_fields")
-                or []
-            )
-            if str(field or "").strip()
-        ),
-        delimited_hierarchical_filter_fields=tuple(
-            str(field).strip()
-            for field in (
-                metadata.get("delimited_hierarchical_filter_fields")
-                or entry.get("delimited_hierarchical_filter_fields")
-                or []
-            )
-            if str(field or "").strip()
-        ),
-        derive_usa_iso3166_2_prefixes=bool(
-            metadata.get("derive_usa_iso3166_2_prefixes")
-            or entry.get("derive_usa_iso3166_2_prefixes")
-        ),
-        filter_value_aliases={
-            str(field).strip(): {
-                str(alias).strip().lower(): tuple(values if isinstance(values, list) else [values])
-                for alias, values in aliases.items()
-                if str(alias or "").strip() and values is not None
-            }
-            for field, aliases in (
-                metadata.get("filter_value_aliases")
-                or (
-                    metadata.get("routing_hints", {}).get("filter_value_aliases")
-                    if isinstance(metadata.get("routing_hints"), dict)
-                    else None
-                )
-                or entry.get("filter_value_aliases")
-                or (
-                    entry.get("routing_hints", {}).get("filter_value_aliases")
-                    if isinstance(entry.get("routing_hints"), dict)
-                    else None
-                )
-                or {}
-            ).items()
-            if str(field or "").strip() and isinstance(aliases, dict)
-        },
-        family_admin_crosswalks=tuple(
-            item
-            for item in (
-                metadata.get("family_admin_crosswalks")
-                or entry.get("family_admin_crosswalks")
-                or []
-            )
-            if isinstance(item, dict)
-        ),
-        default_limit=default_limit,
-        max_limit=max_limit,
-        analysis_dimensions=analysis_dimensions,
+        from mapmover.api_query_runtime import build_installed_source_spec
+    except ImportError:
+        return None
+    return build_installed_source_spec(
+        source_id, catalog_source=entry, metadata=metadata, parquet_path=parquet_path,
     )
-    object.__setattr__(spec, "local_parquet_path", str(parquet_path))
-    return spec
 
 
 def _execute_source_data_query(*, payload: dict[str, Any], boundary_source_ids: list[str]) -> dict[str, Any]:
+    if _local_override_active() and _LOCAL_DATA_SOURCE["source"].kind == "cloud":
+        from mapmover.duckdb_helpers import local_cached_query_mode
+        with local_cached_query_mode():
+            return _execute_source_data_query_impl(payload=payload, boundary_source_ids=boundary_source_ids)
+    return _execute_source_data_query_impl(payload=payload, boundary_source_ids=boundary_source_ids)
+
+
+def _execute_source_data_query_impl(*, payload: dict[str, Any], boundary_source_ids: list[str]) -> dict[str, Any]:
     try:
         from mapmover.api_query_runtime import get_api_source_spec
     except ImportError:
@@ -1691,9 +1553,27 @@ def _execute_source_data_query(*, payload: dict[str, Any], boundary_source_ids: 
         normalized_sort.append({"field": sort_field, "direction": sort_direction})
         sort_items.append((actual_sort_field, sort_direction))
 
+    # Return declared row identity fields with each value, separate from
+    # optional event-count aggregation dimensions.
+    pack_detail = _load_pack_detail(spec.pack_id) or {}
+    source_detail = next(
+        (item for item in pack_detail.get("sources", [])
+         if isinstance(item, dict) and item.get("source_id") == source_id),
+        {},
+    )
+    declared_dimensions = source_detail.get("dimensions") or {}
+    row_dimension_columns = [
+        column for column, definition in declared_dimensions.items()
+        if isinstance(definition, dict) and definition.get("return_in_rows") is True
+        and column in available_columns and column in spec.filterable_fields
+    ] if isinstance(declared_dimensions, dict) and not selected_dimensions else []
+
     select_columns = [] if selected_dimensions else [spec.location_field]
     if spec.time_field and not selected_dimensions:
         select_columns.append(spec.time_field)
+    for column in row_dimension_columns:
+        if column not in select_columns:
+            select_columns.append(column)
     for metric in metrics:
         column = spec.metrics[metric].column
         if column not in select_columns:
@@ -1731,6 +1611,11 @@ def _execute_source_data_query(*, payload: dict[str, Any], boundary_source_ids: 
             shaped["loc_id"] = json_safe(row.get(spec.location_field))
         if spec.time_field and not selected_dimensions:
             shaped[spec.time_field] = json_safe(format_query_time_value(row.get(spec.time_field)))
+        if row_dimension_columns:
+            shaped["row_dimensions"] = {
+                column: json_safe(row.get(column))
+                for column in row_dimension_columns if row.get(column) is not None
+            }
         non_null_metric_count = 0
         for metric in metrics:
             metric_value = json_safe(row.get(spec.metrics[metric].column))
@@ -1823,6 +1708,8 @@ def _execute_source_data_query(*, payload: dict[str, Any], boundary_source_ids: 
 def _local_catalog_raw() -> dict[str, Any]:
     if _LOCAL_DATA_SOURCE is None:
         return {}
+    if _DOWNLOADED_SOURCE_LOCKED and _LOCAL_DATA_SOURCE["source"].kind == "cloud":
+        return _LOCAL_DATA_SOURCE["catalog_payload"]
     catalog_path = _LOCAL_DATA_SOURCE["data_root"] / _LOCAL_DATA_SOURCE["catalog_name"]
     try:
         raw = json.loads(catalog_path.read_text(encoding="utf-8-sig"))
@@ -1852,13 +1739,18 @@ def _local_entry_by_source_id(source_id: str) -> dict[str, Any] | None:
 def _local_source_dir(entry: dict[str, Any]) -> Path:
     source_id = str(entry.get("source_id") or "").strip()
     relative = str(entry.get("path") or "").strip() or f"global/{source_id}"
-    return _LOCAL_DATA_SOURCE["data_root"] / relative
+    source = _LOCAL_DATA_SOURCE["source"]
+    from mcp_source_root_shared import relative_member
+    member = relative_member(relative)
+    return Path(member) if source.kind == "cloud" else source.root / member
 
 
 def _local_source_metadata(entry: dict[str, Any]) -> dict[str, Any]:
-    metadata_path = _local_source_dir(entry) / "metadata.json"
     try:
-        metadata = json.loads(metadata_path.read_text(encoding="utf-8-sig"))
+        source = _LOCAL_DATA_SOURCE["source"]
+        metadata = source.read_json((_local_source_dir(entry) / "metadata.json").as_posix()
+                                    if source.kind == "cloud" else
+                                    str((_local_source_dir(entry) / "metadata.json").relative_to(source.root)))
     except Exception:
         return {}
     return metadata if isinstance(metadata, dict) else {}
@@ -1910,7 +1802,7 @@ def _local_research_catalog() -> dict[str, Any]:
                 ],
             }
         )
-    return {"packs": packs, "catalog_kind": "local_data_folder"}
+    return {"packs": packs, "catalog_kind": f"{_LOCAL_DATA_SOURCE['source'].kind}_data_folder"}
 
 
 def _local_pack_detail(pack_id: str) -> dict[str, Any] | None:
@@ -1978,6 +1870,7 @@ def _local_pack_detail(pack_id: str) -> dict[str, Any] | None:
                 "metrics": deepcopy(metrics),
                 "metric_ids": sorted(str(key) for key in metrics.keys()),
                 "filterable_fields": [str(field) for field in filterable],
+                "dimensions": deepcopy(metadata.get("dimensions") or entry.get("dimensions") or {}),
                 "sortable_fields": [str(field) for field in sortable],
                 "reference_guidance": deepcopy(reference_guidance) if reference_guidance else None,
             }
@@ -1986,8 +1879,7 @@ def _local_pack_detail(pack_id: str) -> dict[str, Any] | None:
         "pack_id": pack_id,
         "title": pack_id.replace("_", " ").title(),
         "description": (
-            "Local data pack read from the folder chosen through "
-            "where_is_research_data."
+            "Data pack read from the folder selected at server startup."
         ),
         "source_ids": source_ids,
         "sources": sources,

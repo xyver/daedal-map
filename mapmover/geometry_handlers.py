@@ -78,6 +78,7 @@ from .runtime.global_admin0_query import (
     resolve_global_admin0_query_points,
 )
 from .runtime.marine_geometry import load_marine_geometry
+from .runtime.marine_point_resolution import resolve_points_to_marine_stacks
 from .runtime.reference_geometry_bank import (
     load_reference_graph_geometry,
     load_reference_graph_metadata,
@@ -91,9 +92,6 @@ _country_parquet_cache = OrderedDict()
 _country_parquet_cache_lock = threading.Lock()
 _country_parquet_inflight = set()  # keys currently being fetched from R2
 _country_parquet_waiters = {}  # key -> Event for concurrent waiters
-
-# Cache for country bounding boxes (for viewport filtering)
-_country_bounds_cache = None
 
 _GEOMETRY_CACHE_MAX_BYTES = max(32 * 1024 * 1024, int(float(os.environ.get("GEOMETRY_CACHE_MAX_MB", "256")) * 1024 * 1024))
 
@@ -893,56 +891,18 @@ COUNTRY_BOUNDS_DISPLAY_PAD_DEG = 0.05
 
 
 def load_country_bounds():
-    """
-    Load country bounding boxes for query filtering.
-    Returns dict of iso3 -> (min_lon, min_lat, max_lon, max_lat).
-
-    Bounds come from the bounded Admin0 Display bank, which stores them as
-    columns. The exact global bank is a 400 MB+ CSV whose polygons had to be
-    parsed with shapely just to recover numbers the Display bank already
-    carries, and loading it here pulled exact geometry into ordinary viewport
-    and map requests. Point containment still uses the exact bank; see
-    resolve_point_to_location and resolve_points_to_locations.
-    """
-    global _country_bounds_cache
-    if _country_bounds_cache is not None:
-        return _country_bounds_cache
-
-    _country_bounds_cache = {}
-
+    """Padded viewport bounds from the shared, release-keyed Display cache."""
     df = load_global_country_display_metadata()
     if df is None or df.empty:
-        logger.warning("Country bounds unavailable: Admin0 Display bank not loaded")
-        return _country_bounds_cache
-
-    bbox_columns = ("bbox_min_lon", "bbox_min_lat", "bbox_max_lon", "bbox_max_lat")
-    if not all(column in df.columns for column in bbox_columns):
-        logger.warning("Admin0 Display bank is missing bbox columns; country bounds empty")
-        return _country_bounds_cache
-
+        return {}
     pad = COUNTRY_BOUNDS_DISPLAY_PAD_DEG
-    for row in df[["loc_id", *bbox_columns]].to_dict("records"):
-        loc_id = row.get("loc_id")
-        if not loc_id:
-            continue
-        try:
-            min_lon = float(row["bbox_min_lon"])
-            min_lat = float(row["bbox_min_lat"])
-            max_lon = float(row["bbox_max_lon"])
-            max_lat = float(row["bbox_max_lat"])
-        except (TypeError, ValueError):
-            continue
-        if any(pd.isna(value) for value in (min_lon, min_lat, max_lon, max_lat)):
-            continue
-        _country_bounds_cache[loc_id] = (
-            max(min_lon - pad, -180.0),
-            max(min_lat - pad, -90.0),
-            min(max_lon + pad, 180.0),
-            min(max_lat + pad, 90.0),
-        )
-
-    logger.info("Loaded bounds for %d countries from Admin0 Display bank", len(_country_bounds_cache))
-    return _country_bounds_cache
+    return {
+        row.loc_id: (max(row.bbox_min_lon - pad, -180.0),
+                     max(row.bbox_min_lat - pad, -90.0),
+                     min(row.bbox_max_lon + pad, 180.0),
+                     min(row.bbox_max_lat + pad, 90.0))
+        for row in df.itertuples(index=False)
+    }
 
 
 def get_geometry_index(parent_loc_id: str | None = None, admin_level: int | None = None, bbox: tuple | None = None):
@@ -1062,14 +1022,15 @@ def get_countries_in_bbox(min_lon: float, min_lat: float, max_lon: float, max_la
             # of query geometry into a map request.
             if c_max_lon - c_min_lon >= 300:
                 try:
-                    from shapely.geometry import box, shape
+                    from shapely.geometry import box
 
                     if viewport_polygon is None:
                         viewport_polygon = box(min_lon, min_lat, max_lon, max_lat)
                     row = load_global_country_display_geometry([iso3])
                     if row is not None and not row.empty:
                         raw_geometry = row.iloc[0].get("geometry")
-                        geometry = shape(json.loads(raw_geometry) if isinstance(raw_geometry, str) else raw_geometry)
+                        from shapely import from_wkb
+                        geometry = from_wkb(bytes(raw_geometry))
                         if not geometry.intersects(viewport_polygon):
                             continue
                 except Exception:
@@ -1957,11 +1918,10 @@ def resolve_points_to_locations(
         and results[item["index"]].get("error") == "No containing country found"
     ]
     if marine_candidates and include_marine_context:
-        from .runtime.loc_id_resolution import _resolve_points_to_marine_stacks
-
         stage_started = time.perf_counter()
-        marine_results = _resolve_points_to_marine_stacks(
+        marine_results = resolve_points_to_marine_stacks(
             marine_candidates, include_geometry=include_geometry,
+            geometry_loader=get_selection_geometries,
         )
         for item, marine_result in zip(marine_candidates, marine_results):
             if marine_result is not None:
@@ -1985,11 +1945,10 @@ def resolve_points_to_locations(
         and results[item["index"]].get("country")
     ]
     if admin_candidates and not scope_iso3 and include_marine_context:
-        from .runtime.loc_id_resolution import _resolve_points_to_marine_stacks
-
         stage_started = time.perf_counter()
-        marine_results = _resolve_points_to_marine_stacks(
+        marine_results = resolve_points_to_marine_stacks(
             admin_candidates, include_geometry=False,
+            geometry_loader=get_selection_geometries,
         )
         for item, marine_result in zip(admin_candidates, marine_results):
             if marine_result is None:
@@ -2110,6 +2069,16 @@ def calculate_coverage_from_parquet(iso3: str, from_level: int = 1):
     }
 
 
+def wkb_to_geojson(value):
+    """Decode a shared-runtime WKB shape at the presentation boundary."""
+    from shapely import from_wkb
+    from shapely.geometry import mapping
+    geometry = from_wkb(bytes(value))
+    if geometry.is_empty:
+        raise ValueError("Cannot display an empty geometry")
+    return mapping(geometry)
+
+
 def df_to_geojson(df, polygon_only=False):
     """
     Convert a DataFrame with geometry column to GeoJSON FeatureCollection.
@@ -2142,9 +2111,7 @@ def df_to_geojson(df, polygon_only=False):
             if isinstance(geom_str, str):
                 geometry = fast_json_loads(geom_str)
             elif isinstance(geom_str, (bytes, bytearray, memoryview)):
-                from shapely import from_wkb
-                from shapely.geometry import mapping
-                geometry = mapping(from_wkb(bytes(geom_str)))
+                geometry = wkb_to_geojson(geom_str)
             elif hasattr(geom_str, "__geo_interface__"):
                 geometry = geom_str.__geo_interface__
             else:
@@ -3389,7 +3356,7 @@ def get_viewport_geometry(admin_level: int, bbox: tuple, debug: bool = False):
 
 def clear_cache():
     """Clear all cached geometry data. Useful when data files are updated."""
-    global _country_parquet_cache, _global_countries_cache, _country_bounds_cache, _subcounty_geometry_cache, _country_parquet_waiters
+    global _country_parquet_cache, _global_countries_cache, _subcounty_geometry_cache, _country_parquet_waiters
     with _country_parquet_cache_lock:
         _country_parquet_cache = OrderedDict()
         _country_parquet_inflight.clear()
@@ -3397,7 +3364,6 @@ def clear_cache():
             waiter.set()
         _country_parquet_waiters = {}
     _global_countries_cache = None
-    _country_bounds_cache = None
     _subcounty_geometry_cache = {}
     from .runtime.geometry_loader import resolve_country_display_release
     resolve_country_display_release.cache_clear()

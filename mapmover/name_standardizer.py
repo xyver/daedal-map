@@ -88,6 +88,13 @@ class NameStandardizer:
                 self._name_to_code[self._normalize_lookup_text(name)] = code
                 self._name_to_code[self._normalize_lookup_text(code)] = code
 
+            code_aliases = load_reference_json("country_aliases.json") or {}
+            for source, target in (code_aliases.get("code_aliases") or {}).items():
+                target_name = self._country_codes.get(str(target).upper())
+                if target_name:
+                    self._aliases[self._normalize_lookup_text(source)] = target_name
+                    self._name_to_code[self._normalize_lookup_text(source)] = str(target).upper()
+
             # Load aggregate names from regional_groupings and region_aliases
             # These are entities like "African Region", "Europe", etc. that will be removed
             for group_name in conv.get('regional_groupings', {}).keys():

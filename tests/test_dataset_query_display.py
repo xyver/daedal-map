@@ -1,0 +1,165 @@
+"""Shared Explore/MCP query behavior on deterministic local Parquet fixtures."""
+
+import duckdb
+import pandas as pd
+import pytest
+
+from mapmover import api_query_runtime as api, duckdb_helpers
+from mapmover.execution import dataset_query_display as display
+
+
+@pytest.fixture
+def source(tmp_path, monkeypatch):
+    path = tmp_path / "data.parquet"
+    pd.DataFrame({"loc_id": ["FRA", "FRA", "JPN"], "year": [2023, 2024, 2024],
+                  "gdp": [1.0, 2.0, 3.0]}).to_parquet(path, index=False)
+    metadata = {"source_id": "test_metric", "pack_id": "test_pack", "geographic_level": "admin_0",
+                "runtime_primary_file": "data.parquet", "metrics": {"gdp": {}},
+                "temporal_coverage": {"field": "year", "granularity": "yearly"}}
+    spec = api.ApiSourceSpec("test_metric", "test_pack", "data.parquet", "single_source",
+                             "loc_id", "year", "yearly", {}, {"loc_id", "year"}, {"year"})
+    monkeypatch.setattr(api, "get_source_parquet_path", lambda _spec: path)
+    monkeypatch.setattr(display, "get_source_parquet_path", lambda _spec: path)
+    monkeypatch.setattr(display, "get_api_source_columns", lambda _spec: set(pd.read_parquet(path).columns))
+    monkeypatch.setattr(display, "load_source_metadata", lambda _source: metadata)
+    with duckdb.connect() as connection:
+        monkeypatch.setattr(duckdb_helpers, "is_cloud_mode", lambda: False)
+        monkeypatch.setattr(duckdb_helpers, "_get_thread_connection", lambda: connection)
+        yield spec, path, metadata
+
+
+def test_display_and_dataset_query_agree(source):
+    spec, path, _ = source
+    fields = ["loc_id", "year", "gdp"]
+    expected = api.execute_dataset_query(spec, select_columns=fields, exact_filters={"year": 2024},
+                                        hierarchical_prefix_filters={"loc_id": ["FRA"]})
+    actual = display.query_display_rows(spec, path, columns=fields,
+                                        exact_filters={"year": 2024, "geo_level": "admin_0"},
+                                        starts_with_filters={"loc_id": "FRA"})
+    assert actual.to_dict("records") == expected == [{"loc_id": "FRA", "year": 2024, "gdp": 2.0}]
+
+
+def test_wrong_declared_geography_rejected(source):
+    spec, path, _ = source
+    with pytest.raises(ValueError, match="Requested geography"):
+        display.query_display_rows(spec, path, columns=["loc_id"], exact_filters={"geo_level": "admin_1"})
+
+
+def test_physical_geography_still_filters_rows(source):
+    spec, path, _ = source
+    frame = pd.read_parquet(path)
+    frame["geo_level"] = ["admin_0", "admin_1", "admin_0"]
+    frame.to_parquet(path, index=False)
+    result = display.query_display_rows(spec, path, columns=["loc_id"], exact_filters={"geo_level": "admin_1"})
+    assert result["loc_id"].tolist() == ["FRA"]
+
+
+@pytest.mark.parametrize("filters", [{"exact_filters": {"absent": 1}},
+    {"in_filters": {"absent": [1]}}, {"compare_filters": [("absent", ">", 1)]},
+    {"starts_with_filters": {"absent": "F"}}])
+def test_missing_filter_never_disappears(source, filters):
+    spec, path, _ = source
+    with pytest.raises(ValueError, match="filter columns"):
+        display.query_display_rows(spec, path, columns=["loc_id"], **filters)
+
+
+def test_count_matches_filter_without_row_limit(source):
+    spec, path, _ = source
+    assert display.count_display_rows(spec, path, exact_filters={"year": 2024}, limit=1) == 2
+    assert display.count_display_rows(spec, path, in_filters={"loc_id": []}) == 0
+    assert display.count_display_rows(spec, path, exact_filters={"year": 1900}) == 0
+
+
+def test_wrong_file_rejected(source):
+    spec, path, _ = source
+    with pytest.raises(ValueError, match="differs"):
+        display.query_display_rows(spec, path.with_name("other.parquet"), columns=["loc_id"])
+
+
+def test_empty_projection_rejected(source):
+    spec, path, _ = source
+    with pytest.raises(ValueError, match="No requested"):
+        display.query_display_rows(spec, path, columns=["absent"])
+
+
+def test_explore_admission_does_not_grant_api_admission(source, monkeypatch):
+    _spec, path, metadata = source
+    monkeypatch.setattr(api, "load_catalog", lambda: {"sources": [metadata]})
+    monkeypatch.setattr(api, "load_source_metadata", lambda _id: metadata)
+    monkeypatch.setattr(api, "get_source_path", lambda _id: path.parent)
+    monkeypatch.setattr(api, "_catalog_api_source", lambda _id: None)
+    assert api.get_explore_source_spec("test_metric").source_id == "test_metric"
+    assert api.get_explore_source_spec("unpublished") is None
+    assert api.get_api_source_spec("test_metric") is None
+
+
+@pytest.mark.parametrize("failure", ["load", "metric"])
+def test_failed_metric_item_is_not_partial_success(failure):
+    from inspect import signature
+    from unittest.mock import Mock
+    from mapmover.execution.item_processing import process_metric_items
+    kwargs = {name: Mock() for name in signature(process_metric_items).parameters}
+    loader = Mock(side_effect=ValueError("private/path")) if failure == "load" else Mock(
+        return_value=(pd.DataFrame({"geo_level": ["admin_0"]}), {}))
+    kwargs.update(order={}, items=[{"source_id": "broken", "metric": "gdp"},
+                                   {"source_id": "later", "metric": "gdp"}],
+                  temporal_mode=False, requested_geo_levels=set(),
+                  normalize_year_filters_func=lambda _item: (2024, None, None),
+                  normalize_geo_level_func=lambda _level: None,
+                  load_order_item_dataframe_func=loader,
+                  find_metric_column_func=lambda *_args, **_kwargs: None)
+    result = process_metric_items(**kwargs)["early_result"]
+    assert result["type"] == "error"
+    assert result["error_code"] == ("metric_source_load_failed" if failure == "load" else "metric_column_unavailable")
+    assert result["source_id"] == "broken"
+    assert "private/path" not in result["message"]
+    assert loader.call_count == 1
+
+
+def test_missing_selected_geometry_is_an_explicit_error():
+    from inspect import signature
+    from unittest.mock import Mock
+    from mapmover.execution.response_builder import build_metrics_response
+    kwargs = {name: Mock() for name in signature(build_metrics_response).parameters}
+    kwargs.update(order={}, items=[], summary="", temporal_mode=False,
+                  geo_levels={"admin_0"}, requested_geo_levels=set(), sources_used={},
+                  boxes={}, year_data={}, loc_level_map={}, location_features=[],
+                  all_region_codes=set(), special_geometry_levels=set(), all_years=set(),
+                  load_global_countries_func=lambda _ids: None)
+    result = build_metrics_response(**kwargs)
+    assert result["type"] == "error"
+    assert result["error_code"] == "metric_geometry_unavailable"
+
+
+@pytest.mark.parametrize("static", [False, True])
+def test_installed_spec_is_shared_without_leaking_into_api(source, monkeypatch, static):
+    _spec, path, metadata = source
+    declared = {**metadata, "temporal_coverage": {"kind": "static"}} if static else metadata
+    monkeypatch.setattr(api, "_catalog_api_source", lambda _id: None)
+    spec = api.build_installed_source_spec("test_metric", catalog_source=metadata,
+                                           metadata=declared, parquet_path=path)
+    assert spec.source_id == "test_metric"
+    assert spec.local_parquet_path == str(path)
+    assert spec.time_field == (None if static else "year")
+    assert api.get_api_source_spec("test_metric") is None
+    assert "test_metric" not in api.API_SOURCE_SPECS
+    assert "test_metric" not in api.SUPPORTED_DYNAMIC_SOURCES
+
+
+def test_research_local_spec_delegates_without_changing_selected_file(source, monkeypatch):
+    import importlib.util
+    from pathlib import Path
+    _spec, path, metadata = source
+    module_path = Path(__file__).parents[1] / "tools/research-mcp/research_mcp_module.py"
+    module_spec = importlib.util.spec_from_file_location("research_query_test", module_path)
+    research = importlib.util.module_from_spec(module_spec)
+    module_spec.loader.exec_module(research)
+    monkeypatch.setattr(research, "_local_override_active", lambda: True)
+    monkeypatch.setattr(research, "_local_entry_by_source_id", lambda _id: metadata)
+    monkeypatch.setattr(research, "_local_source_metadata", lambda _entry: metadata)
+    monkeypatch.setattr(research, "_local_source_dir", lambda _entry: path.parent)
+    monkeypatch.setattr(research, "_local_primary_parquet", lambda *_args: path)
+    result = research._local_source_spec("test_metric")
+    assert result.local_parquet_path == str(path)
+    assert result.metrics["gdp"].column == "gdp"
+    assert "test_metric" not in api.API_SOURCE_SPECS

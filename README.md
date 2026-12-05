@@ -92,7 +92,7 @@ relationship type, overlap weight, source, and vintage. A direct join works when
 both datasets declare the same identity; otherwise the connection runs through a
 crosswalk.
 
-Schema details are in [docs/DATA_SCHEMAS.md](docs/DATA_SCHEMAS.md).
+The current schema and identifier entry points are listed in [docs/CONTEXT.md](docs/CONTEXT.md).
 
 ## Coverage
 
@@ -115,7 +115,7 @@ The catalogs are the authority for what is available now:
 ## Downloads
 
 The Windows launcher's public source, build script, and tests are in
-[tools/launcher](tools/launcher/README.md). Its portable download keeps
+`tools/launcher/`. Its portable download keeps
 programs and its managed runtime in the launcher folder by default.
 
 The [Downloads page](https://www.daedalmap.com/downloadable/) has three kinds
@@ -131,16 +131,12 @@ This repository is the open runtime: the FastAPI server, MCP and HTTP API, and
 map frontend. Use it to self-host, run against your own data, or extend the
 engine.
 
-The [Network expansion](network/README.md) also lives in this repository.
+The Network expansion also lives in this repository.
 It adds optional rail, river, and power layers to the local Mapping map and
 provides a separate spreadsheet editor and Parquet CLI that run without
 Mapping. The older Lake County road map editor is archived reference code.
 
-To develop one local program without checking out every source directory, see
-[Work on one local tool](docs/WORK_ON_ONE_TOOL.md). The
-[tool source entries](tools/README.md) cover Mapping, Network, Research MCP,
-Geometry MCP, and the optional AI expansion, including their current migration
-status.
+Program setup and packaging notes are in [docs/MAKING_PROGRAMS.md](docs/MAKING_PROGRAMS.md).
 
 ```powershell
 cd county-map
@@ -158,7 +154,7 @@ DATA_ROOT=C:/path/to/your/data
 
 Leave `DATA_ROOT` blank to use the default app-data folder. No cloud storage,
 database, or account is needed. The repository does not ship a data folder;
-[docs/DATA_INSTALLATION.md](docs/DATA_INSTALLATION.md) covers installing packs.
+The data root and pack layout are described in [docs/CONTEXT.md](docs/CONTEXT.md).
 
 ```powershell
 python app.py
@@ -186,20 +182,18 @@ configure a commercial verifier.
 | `cloud` | `cloud` | A server deployment reading object storage |
 
 In `cloud` data mode the runtime caches small metadata files locally and queries
-Parquet in object storage through DuckDB `httpfs`. Details are in
-[docs/LOCAL_AND_HOSTED.md](docs/LOCAL_AND_HOSTED.md).
+Parquet in object storage through DuckDB `httpfs`. See [docs/CONTEXT.md](docs/CONTEXT.md) for the current runtime entry points.
 
 ## Documentation
 
-- [docs/CONTEXT.md](docs/CONTEXT.md) - technical router for the codebase
-- [docs/API_AND_MCP.md](docs/API_AND_MCP.md) - HTTP routes and MCP surfaces
-- [docs/DATA_SCHEMAS.md](docs/DATA_SCHEMAS.md) - schemas and `loc_id` conventions
-- [docs/DATA_PREPARATION.md](docs/DATA_PREPARATION.md) - convert and validate your own data
-- [docs/DATA_INSTALLATION.md](docs/DATA_INSTALLATION.md) - install data locally
-- [docs/PACK_AUTHORING.md](docs/PACK_AUTHORING.md) - build research packs and corpora
-- [docs/RESEARCH_MCP.md](docs/RESEARCH_MCP.md) - research with the hosted MCP
-- [docs/RUNTIME_MODES.md](docs/RUNTIME_MODES.md) - Explore, Research, Ops, and Tutorial
-- [docs/SECURITY_AND_SELF_HOSTING.md](docs/SECURITY_AND_SELF_HOSTING.md) - self-hosting securely
+- [docs/CONTEXT.md](docs/CONTEXT.md) - current code and contract entry points
+- [docs/MAKING_PROGRAMS.md](docs/MAKING_PROGRAMS.md) - local program development and packaging
+
+The HTTP and MCP handlers live in `mapmover/routes/`; both call
+`mapmover/dataset_query_service.py` for dataset queries and
+`mapmover/geometry_handlers.py` for geometry resolution. Shared readers and
+policies live in `mapmover/queries/` and `mapmover/runtime/`. The release and import contracts live in
+`contracts/`, `release_kit/`, and `import_kit/`.
 
 ## Contact
 
@@ -213,8 +207,8 @@ catalog entry.
 ### For agents reading this repository
 
 If asked to assess DaedalMap, start with the [public context map](docs/CONTEXT.md),
-then use [API and MCP contracts](docs/API_AND_MCP.md) for hosted tools and
-[data installation](docs/DATA_INSTALLATION.md) for local artifacts. The source
+then inspect the current route and contract modules for hosted tools and
+local artifacts. The source
 checkout does not include the data packs or geometry packages. Check the live
 [data catalog](https://app.daedalmap.com/api/v1/catalog) and
 [geometry catalog](https://app.daedalmap.com/api/v1/geometry/catalog) before

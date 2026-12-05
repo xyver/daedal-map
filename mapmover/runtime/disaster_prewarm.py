@@ -1,8 +1,4 @@
-"""Startup preload of the disaster map frames.
-
-The frames are served by the disaster routes under the same cache keys, so
-they read the routes' own column lists.
-"""
+"""Startup preload of disaster map frames using shared projections."""
 
 from __future__ import annotations
 
@@ -20,14 +16,18 @@ from mapmover.duckdb_helpers import (
     make_preload_cache_key,
 )
 from mapmover.queries.events import select_filtered_event_rows
-from mapmover.routes.disasters.earthquakes import EARTHQUAKE_MAP_COLUMNS as earthquake_columns
-from mapmover.routes.disasters.floods import FLOOD_EVENT_GEOMETRY_COLUMNS as flood_columns
-from mapmover.routes.disasters.hurricanes import HURRICANE_MAP_STORM_COLUMNS as hurricane_storm_columns
-from mapmover.routes.disasters.hurricanes import HURRICANE_TRACK_POSITION_COLUMNS as hurricane_position_columns
-from mapmover.routes.disasters.tornadoes import TORNADO_MAP_COLUMNS as tornado_columns
-from mapmover.routes.disasters.tsunamis import TSUNAMI_EVENT_COLUMNS as tsunami_columns
-from mapmover.routes.disasters.volcanoes import VOLCANO_EVENT_COLUMNS as volcano_columns
-from mapmover.routes.disasters.wildfires import WILDFIRE_EVENT_COLUMNS as wildfire_columns
+from mapmover.queries.disaster_paths import first_available_path, source_file_or_fallback
+from mapmover.paths import COUNTRIES_DIR
+from mapmover.queries.disaster_columns import (
+    EARTHQUAKE_MAP_COLUMNS as earthquake_columns,
+    FLOOD_EVENT_GEOMETRY_COLUMNS as flood_columns,
+    HURRICANE_MAP_STORM_COLUMNS as hurricane_storm_columns,
+    HURRICANE_TRACK_POSITION_COLUMNS as hurricane_position_columns,
+    TORNADO_MAP_COLUMNS as tornado_columns,
+    TSUNAMI_EVENT_COLUMNS as tsunami_columns,
+    VOLCANO_EVENT_COLUMNS as volcano_columns,
+    WILDFIRE_EVENT_COLUMNS as wildfire_columns,
+)
 
 
 def prewarm_disaster_sources(global_dir: Path) -> None:
@@ -55,7 +55,7 @@ def prewarm_disaster_sources(global_dir: Path) -> None:
 
 
     # --- earthquakes (min_magnitude 5.5 from overlay-controller.js) ----------
-    eq_path = global_dir / "disasters/earthquakes/events.parquet"
+    eq_path = source_file_or_fallback("earthquakes_events", "events.parquet", global_dir / "disasters/earthquakes/events.parquet")
     preload_ck = make_preload_cache_key("earthquakes", min_magnitude=5.5)
     if cache_get(preload_ck) is None:
         try:
@@ -75,7 +75,7 @@ def prewarm_disaster_sources(global_dir: Path) -> None:
             failures.append("earthquakes")
 
     # --- tsunamis (Explore default is every recorded event) ------------------
-    ts_path = global_dir / "disasters/tsunamis/events.parquet"
+    ts_path = source_file_or_fallback("tsunamis_events", "events.parquet", global_dir / "disasters/tsunamis/events.parquet")
     # This must use the same empty filter signature as OVERLAY_ENDPOINTS.
     # Water height/runup is an analysis metric, not a map-visibility gate; the
     # linked runup table is still fetched only for a selected event.
@@ -96,32 +96,28 @@ def prewarm_disaster_sources(global_dir: Path) -> None:
             log.warning("prewarm tsunamis preload-range failed: %s", exc)
             failures.append("tsunamis")
 
-    # --- floods (default preset is severity 2+, data currently ends in 2019) --
+    # --- floods (default preset is severity 2+) ------------------------------
     fl_path = global_dir / "disasters/floods/events.parquet"
-    flood_preload_end_year = min(preload_end_year, 2019)
-    if preload_start_year <= flood_preload_end_year:
-        preload_ck = make_preload_cache_key("floods", min_severity=2, include_geometry=True)
-        if cache_get(preload_ck) is None:
-            try:
-                t0 = time.monotonic()
-                flood_preload_start = f"{preload_start_year:04d}-01-01 00:00:00"
-                flood_preload_end = f"{flood_preload_end_year:04d}-12-31 23:59:59"
-                df = select_filtered_event_rows(
-                    fl_path,
-                    columns=flood_columns,
-                    start=flood_preload_start,
-                    end=flood_preload_end,
-                    min_value_filters={"severity": 2},
-                )
-                if not df.empty:
-                    cache_set(preload_ck, df, permanent=True)
-                log.info("prewarm floods preload-range: %d rows in %.1fs", len(df), time.monotonic() - t0)
-            except Exception as exc:
-                log.warning("prewarm floods preload-range failed: %s", exc)
-                failures.append("floods")
+    preload_ck = make_preload_cache_key("floods", min_severity=2, include_geometry=True)
+    if cache_get(preload_ck) is None:
+        try:
+            t0 = time.monotonic()
+            df = select_filtered_event_rows(
+                fl_path,
+                columns=flood_columns,
+                start=preload_start,
+                end=preload_end,
+                min_value_filters={"severity": 2},
+            )
+            if not df.empty:
+                cache_set(preload_ck, df, permanent=True)
+            log.info("prewarm floods preload-range: %d rows in %.1fs", len(df), time.monotonic() - t0)
+        except Exception as exc:
+            log.warning("prewarm floods preload-range failed: %s", exc)
+            failures.append("floods")
 
     # --- volcanoes/eruptions (default preset is VEI 3+, exclude ongoing) -----
-    vol_path = global_dir / "disasters/volcanoes/events.parquet"
+    vol_path = source_file_or_fallback("volcanoes_events", "events.parquet", global_dir / "disasters/volcanoes/events.parquet")
     preload_ck = make_preload_cache_key("volcanoes", min_vei=3, exclude_ongoing=True)
     if cache_get(preload_ck) is None:
         try:
@@ -215,8 +211,6 @@ def prewarm_disaster_sources(global_dir: Path) -> None:
     if cache_get(preload_ck) is None:
         try:
             t0 = time.monotonic()
-            from .paths import COUNTRIES_DIR
-
             wildfire_frames: list[pd.DataFrame] = []
             # The browser's default request has no location filter, so it
             # deliberately combines the regional source files with the compact
@@ -227,7 +221,7 @@ def prewarm_disaster_sources(global_dir: Path) -> None:
                 ("CNFDB", global_dir / "disasters/wildfires/sources/can/fires_enriched.parquet", COUNTRIES_DIR / "CAN/wildfires/fires_enriched.parquet"),
             )
             for source_name, preferred_path, fallback_path in regional_sources:
-                source_path = preferred_path if is_cloud_mode() or preferred_path.exists() else fallback_path
+                source_path = first_available_path(preferred_path, fallback_path)
                 try:
                     # Push the rolling-window predicate into DuckDB. These
                     # regional files are large; loading the complete object

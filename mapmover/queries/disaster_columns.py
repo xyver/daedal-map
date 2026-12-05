@@ -1,0 +1,300 @@
+"""Shared disaster projections used by routes, event reads, and prewarm."""
+
+# helpers
+DISPLAY_LIFECYCLE_FIELDS = (
+    "display_start_timestamp",
+    "display_end_timestamp",
+    "display_animation_kind",
+    "display_wave_speed_km_per_ms",
+    "display_max_radius_km",
+)
+
+
+# earthquakes
+EARTHQUAKE_MAP_COLUMNS = (
+    "event_id",
+    "magnitude",
+    "depth_km",
+    "felt_radius_km",
+    "damage_radius_km",
+    "place",
+    "timestamp",
+    "year",
+    "loc_id",
+    "latitude",
+    "longitude",
+    "mainshock_id",
+    "sequence_id",
+    "is_mainshock",
+)
+
+EARTHQUAKE_EVENT_COLUMNS = EARTHQUAKE_MAP_COLUMNS + (
+    "source_event_id", "display_start_timestamp", "display_end_timestamp",
+    "display_animation_kind", "display_wave_speed_km_per_ms", "display_max_radius_km",
+)
+
+TSUNAMI_LINK_SUMMARY_COLUMNS = (
+    "event_id",
+    "loc_id",
+    "year",
+    "cause",
+    "max_water_height_m",
+)
+
+
+# floods
+FLOOD_EVENT_COLUMNS = (
+    "event_id",
+    "year",
+    "timestamp",
+    "end_timestamp",
+    "duration_days",
+    "country",
+    "area_km2",
+    "severity",
+    "deaths",
+    "displaced",
+    "source",
+    "has_geometry",
+    "latitude",
+    "longitude",
+    "loc_id",
+    "parent_loc_id",
+    "sibling_level",
+    "iso3",
+    "loc_confidence",
+) + tuple(DISPLAY_LIFECYCLE_FIELDS)
+
+FLOOD_EVENT_GEOMETRY_COLUMNS = FLOOD_EVENT_COLUMNS + ("perimeter",)
+
+
+# hurricanes
+HURRICANE_MAP_STORM_COLUMNS = (
+    "storm_id", "name", "year", "basin", "max_wind_kt", "min_pressure_mb",
+    "max_category", "num_positions", "start_date", "end_date", "made_landfall",
+    "loc_id", "display_start_timestamp", "display_end_timestamp",
+    "display_animation_kind",
+)
+
+HURRICANE_TRACK_POSITION_COLUMNS = ("storm_id", "timestamp", "latitude", "longitude")
+
+HURRICANE_STORM_NAME_COLUMNS = ("storm_id", "name")
+
+
+# landslides
+LANDSLIDE_EVENT_COLUMNS = (
+    "event_id",
+    "year",
+    "timestamp",
+    "event_name",
+    "deaths",
+    "injuries",
+    "missing",
+    "affected",
+    "houses_destroyed",
+    "damage_usd",
+    "source",
+    "loc_id",
+    "latitude",
+    "longitude",
+) + tuple(DISPLAY_LIFECYCLE_FIELDS)
+
+
+# tornadoes
+TORNADO_MAP_COLUMNS = (
+    "event_id", "tornado_scale", "tornado_length_mi", "tornado_width_yd",
+    "felt_radius_km", "damage_radius_km", "timestamp", "time", "year",
+    "deaths_direct", "injuries_direct", "damage_property", "location", "loc_id",
+    "latitude", "longitude", "end_latitude", "end_longitude", "sequence_id",
+    "sequence_position", "sequence_count", "display_start_timestamp",
+    "display_end_timestamp", "display_animation_kind",
+)
+
+TORNADO_EVENT_COLUMNS = tuple(
+    dict.fromkeys(
+        TORNADO_MAP_COLUMNS
+        + ("deaths_indirect", "injuries_indirect", "damage_crops")
+        + tuple(DISPLAY_LIFECYCLE_FIELDS)
+    )
+)
+
+
+# tsunamis
+TSUNAMI_EVENT_COLUMNS = (
+    "event_id",
+    "year",
+    "timestamp",
+    "country",
+    "location",
+    "cause",
+    "cause_code",
+    "eq_magnitude",
+    "max_water_height_m",
+    "intensity",
+    "runup_count",
+    "deaths",
+    "damage_millions",
+    "loc_id",
+    "geometry_assignment_kind",
+    "geometry_family",
+    "geometry_bank",
+    "geometry_candidate_count",
+    "physical_surface",
+    "latitude",
+    "longitude",
+) + tuple(DISPLAY_LIFECYCLE_FIELDS)
+
+TSUNAMI_RUNUP_COLUMNS = (
+    "runup_id",
+    "event_id",
+    "year",
+    "timestamp",
+    "country",
+    "location",
+    "water_height_m",
+    "horizontal_inundation_m",
+    "dist_from_source_km",
+    "arrival_travel_time_min",
+    "deaths",
+    "loc_id",
+    "latitude",
+    "longitude",
+)
+
+TSUNAMI_LINK_COLUMNS = ("event_id", "loc_id")
+
+EARTHQUAKE_LINK_SUMMARY_COLUMNS = ("event_id", "loc_id", "year", "magnitude", "place")
+
+
+# volcanoes
+VOLCANO_EVENT_COLUMNS = (
+    "event_id",
+    "eruption_id",
+    "volcano_name",
+    "vei",
+    "VEI",
+    "felt_radius_km",
+    "damage_radius_km",
+    "activity_type",
+    "activity_area",
+    "year",
+    "end_year",
+    "timestamp",
+    "end_timestamp",
+    "duration_days",
+    "is_ongoing",
+    "loc_id",
+    "latitude",
+    "longitude",
+) + tuple(DISPLAY_LIFECYCLE_FIELDS)
+
+VOLCANO_RELATED_EARTHQUAKE_COLUMNS = ("event_id", "volcano_name", "earthquake_event_ids")
+
+
+# wildfires
+WILDFIRE_EVENT_COLUMNS = (
+    "event_id",
+    "fire_name",
+    "timestamp",
+    "latitude",
+    "longitude",
+    "area_km2",
+    "burned_acres",
+    "duration_days",
+    "source",
+    "has_progression",
+    "loc_id",
+    "parent_loc_id",
+    "sibling_level",
+    "iso3",
+    "loc_confidence",
+    "display_start_timestamp",
+    "display_end_timestamp",
+    "display_animation_kind",
+    "land_cover",
+)
+
+WILDFIRE_EVENT_RECORD_COLUMNS = (
+    "event_id",
+    "year",
+    "timestamp",
+    "has_progression",
+    "fire_name",
+    "source",
+    "loc_id",
+)
+
+WILDFIRE_PROGRESSION_COLUMNS = ("event_id", "frame_id", "frame_part_id", "day_num", "date", "area_km2", "loc_id", "source", "perimeter")
+
+
+# nws_historical
+NWS_EVENT_COLUMNS = (
+    "event_id", "product_id", "event", "headline", "description", "instruction", "area",
+    "expires", "certainty", "status", "message_type", "sender_name",
+    "urgency", "severity", "is_emergency", "start_time", "end_time",
+    "affected_area_names", "source_product_url", "phenomenon_code",
+    "affected_loc_ids", "latitude", "longitude",
+)
+
+NWS_EVENT_GEOMETRY_COLUMNS = NWS_EVENT_COLUMNS + ("native_geometry_geojson",)
+
+NWS_YEARLY_TEXT_COLUMNS = ("product_id", "headline", "description", "instruction", "area", "fetch_status")
+
+
+# Cross-hazard event projections and link limits
+LINK_COLUMNS = [
+    "parent_loc_id",
+    "child_loc_id",
+    "parent_event_id",
+    "child_event_id",
+    "link_type",
+    "source",
+    "confidence",
+]
+
+
+EVENT_SUMMARY_COLUMNS = [
+    "event_id", "source_event_id", "upstream_event_id", "storm_id", "eruption_id",
+    "event_type", "name", "place", "location", "volcano_name", "fire_name",
+    "loc_id", "parent_loc_id", "containing_loc_id", "iso3", "country", "region",
+    "timestamp", "start_date", "end_date", "end_timestamp", "year", "last_updated",
+    "latitude", "longitude", "end_latitude", "end_longitude",
+    "magnitude", "depth_km", "severity", "VEI", "is_ongoing", "status",
+    "area_km2", "burned_acres", "duration_days", "max_wind_kt", "min_pressure_mb",
+    "max_category", "num_positions", "made_landfall", "has_wind_radii",
+    "has_geometry", "has_progression", "runup_count", "aftershock_count",
+    "mainshock_id", "sequence_id", "sequence_position", "sequence_count",
+    "deaths", "injuries", "displaced", "damage_usd", "damage_millions",
+    "source", "source_url", "data_quality",
+]
+
+
+EVENT_GEOMETRY_COLUMNS = ["perimeter", "track_coords", "bbox"]
+
+
+_EVENT_ROW_PASSTHROUGH_COLUMNS = tuple(dict.fromkeys(
+    tuple(EVENT_SUMMARY_COLUMNS)
+    + EARTHQUAKE_EVENT_COLUMNS
+    + TSUNAMI_EVENT_COLUMNS
+    + VOLCANO_EVENT_COLUMNS
+    + LANDSLIDE_EVENT_COLUMNS
+    + TORNADO_EVENT_COLUMNS
+    + FLOOD_EVENT_COLUMNS
+    + HURRICANE_MAP_STORM_COLUMNS
+    + WILDFIRE_EVENT_COLUMNS
+    + ("lat", "lon", "centroid_lat", "centroid_lon", "vei")
+    + ("observed_at", "event_time", "start_time", "updated_at", "time", "date")
+    + tuple(DISPLAY_LIFECYCLE_FIELDS)
+))
+
+
+EXACT_EVENT_ROW_COLUMNS = tuple(dict.fromkeys(_EVENT_ROW_PASSTHROUGH_COLUMNS + tuple(EVENT_GEOMETRY_COLUMNS)))
+
+
+LINKED_EVENT_ROW_COLUMNS = _EVENT_ROW_PASSTHROUGH_COLUMNS
+
+
+EVENT_DETAIL_LIMIT = 500
+
+
+MAX_CHAIN_DEPTH = 2

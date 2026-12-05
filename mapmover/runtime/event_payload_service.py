@@ -1,0 +1,790 @@
+"""Shared exact-event and companion-layer execution for HTTP and MCP."""
+
+from __future__ import annotations
+
+import json
+import re
+from pathlib import Path
+
+import pandas as pd
+
+from mapmover.api_query_shared import json_safe
+from mapmover.data_loading import load_source_metadata
+from mapmover.duckdb_helpers import parquet_available
+from mapmover.execution.event_execution import _build_single_event_message
+from mapmover.logging_analytics import logger
+from mapmover.paths import GLOBAL_DIR
+from mapmover.queries.disaster_columns import (
+    LINK_COLUMNS, EVENT_SUMMARY_COLUMNS, EVENT_GEOMETRY_COLUMNS,
+    EXACT_EVENT_ROW_COLUMNS, EVENT_DETAIL_LIMIT, MAX_CHAIN_DEPTH,
+)
+from mapmover.queries.disaster_frames import load_hurricane_positions
+from mapmover.queries.disaster_observations import (
+    load_earthquake_aftershock_rows, load_tsunami_runup_rows,
+    tsunami_runups_available, load_tornado_sequence_rows,
+    load_wildfire_progression_matches,
+)
+from mapmover.queries.tables import select_rows
+from mapmover.runtime.event_catalog_search import (
+    _classify_exact_event_identifier, _get_exact_event_candidates,
+    _resolve_exact_event_parquet_for_candidate, _search_named_event_candidates,
+)
+
+LAT_FIELDS = ("lat", "latitude", "centroid_lat")
+LON_FIELDS = ("lon", "longitude", "centroid_lon")
+
+
+def _load_exact_event_metadata(candidate: dict) -> dict:
+    metadata_source_id = str(candidate.get("metadata_source_id") or "").strip()
+    if not metadata_source_id:
+        return {}
+    metadata = load_source_metadata(metadata_source_id)
+    return metadata if isinstance(metadata, dict) else {}
+
+
+def _find_first_present(row: dict, candidates: tuple[str, ...]):
+    for field in candidates:
+        value = row.get(field)
+        if value is not None and not pd.isna(value):
+            return value
+    return None
+
+
+def _parse_bbox_props(value) -> tuple[float, float, float, float] | None:
+    if value is None or pd.isna(value):
+        return None
+    parsed = value
+    if isinstance(value, str):
+        try:
+            parsed = json.loads(value)
+        except Exception:
+            return None
+    if not isinstance(parsed, (list, tuple)) or len(parsed) != 4:
+        return None
+    try:
+        min_lon, min_lat, max_lon, max_lat = [float(v) for v in parsed]
+    except Exception:
+        return None
+    return min_lon, min_lat, max_lon, max_lat
+
+
+def _parse_track_coords(value) -> list[list[float]] | None:
+    if value is None or pd.isna(value):
+        return None
+    parsed = value
+    if isinstance(value, str):
+        try:
+            parsed = json.loads(value)
+        except Exception:
+            return None
+    if not isinstance(parsed, list) or len(parsed) < 2:
+        return None
+    coords: list[list[float]] = []
+    for item in parsed:
+        if not isinstance(item, (list, tuple)) or len(item) < 2:
+            continue
+        try:
+            lon = float(item[0])
+            lat = float(item[1])
+        except Exception:
+            continue
+        coords.append([lon, lat])
+    return coords if len(coords) >= 2 else None
+
+
+def _build_exact_event_geometry(props: dict, event_type: str) -> dict | None:
+    lat = _find_first_present(props, LAT_FIELDS)
+    lon = _find_first_present(props, LON_FIELDS)
+    if lat is not None and lon is not None:
+        return {"type": "Point", "coordinates": [float(lon), float(lat)]}
+
+    bbox = _parse_bbox_props(props.get("bbox"))
+    if bbox is not None:
+        min_lon, min_lat, max_lon, max_lat = bbox
+        props.setdefault("bbox_min_lon", min_lon)
+        props.setdefault("bbox_min_lat", min_lat)
+        props.setdefault("bbox_max_lon", max_lon)
+        props.setdefault("bbox_max_lat", max_lat)
+        centroid_lon = (min_lon + max_lon) / 2.0
+        centroid_lat = (min_lat + max_lat) / 2.0
+        props.setdefault("centroid_lon", centroid_lon)
+        props.setdefault("centroid_lat", centroid_lat)
+        return {"type": "Point", "coordinates": [centroid_lon, centroid_lat]}
+
+    if event_type == "hurricane":
+        track_coords = _parse_track_coords(props.get("track_coords"))
+        if track_coords:
+            mid_index = max(0, len(track_coords) // 2)
+            centroid_lon = float(track_coords[mid_index][0])
+            centroid_lat = float(track_coords[mid_index][1])
+            props.setdefault("centroid_lon", centroid_lon)
+            props.setdefault("centroid_lat", centroid_lat)
+            return {"type": "Point", "coordinates": [centroid_lon, centroid_lat]}
+
+    return None
+
+
+def _build_exact_event_feature(row: dict, event_type: str, source_id: str, pack_id: str, identifier_field: str, metadata: dict | None = None) -> dict | None:
+    props = {}
+    for key, value in row.items():
+        if value is None or pd.isna(value):
+            continue
+        if hasattr(value, "item"):
+            value = value.item()
+        if isinstance(value, pd.Timestamp):
+            value = value.isoformat()
+        props[key] = value
+
+    exact_value = str(props.get(identifier_field) or "").strip()
+    if exact_value and "event_id" not in props:
+        props["event_id"] = exact_value
+    props["event_type"] = props.get("event_type") or event_type
+    geometry = _build_exact_event_geometry(props, event_type)
+    if geometry is None:
+        return None
+    metadata = metadata or {}
+    source_name = str(metadata.get("source_name", source_id))
+    source_url = str(metadata.get("source_url", ""))
+
+    payload = {
+        "type": "events",
+        "data_type": "events",
+        "source_id": source_id,
+        "pack_id": pack_id,
+        "event_type": event_type,
+        "geojson": {
+            "type": "FeatureCollection",
+            "features": [
+                {
+                    "type": "Feature",
+                    "geometry": geometry,
+                    "properties": props,
+                }
+            ],
+        },
+        "count": 1,
+        "summary": f"Showing {pack_id} event {props.get('event_id') or exact_value}",
+        "sources": [{
+            "id": source_id,
+            "name": source_name,
+            "url": source_url,
+        }],
+    }
+    message = _build_single_event_message(event_type, props, query_text=f"show {event_type} event")
+    if message:
+        payload["message"] = message
+    return payload
+
+
+def _select_event_candidate_row(
+    parquet_path: Path,
+    identifier_field: str,
+    identifier_value: str,
+    *,
+    columns: list[str],
+    exact_only: bool = False,
+) -> pd.DataFrame:
+    """Select one event row with the same ID matching on both transports."""
+    variants = [identifier_value]
+    if not exact_only and isinstance(identifier_value, str):
+        for variant in (identifier_value.lower(), identifier_value.upper()):
+            if variant not in variants:
+                variants.append(variant)
+    for variant in variants:
+        frame = select_rows(
+            parquet_path,
+            columns=columns,
+            exact_filters={identifier_field: variant},
+            limit=1,
+        )
+        if not frame.empty:
+            return frame
+    return pd.DataFrame()
+
+
+def _query_exact_event(candidate: dict, identifier_field: str, identifier_value: str) -> pd.DataFrame:
+    parquet_path, _metadata = _resolve_exact_event_parquet_for_candidate(candidate)
+    columns = list(dict.fromkeys(EXACT_EVENT_ROW_COLUMNS + (identifier_field,)))
+    return _select_event_candidate_row(
+        parquet_path, identifier_field, identifier_value, columns=columns,
+    )
+
+
+def _query_exact_event_projected(
+    candidate: dict,
+    identifier_field: str,
+    identifier_value: str,
+    *,
+    include_geometry: bool = False,
+    exact_only: bool = False,
+) -> pd.DataFrame:
+    """Resolve an event without loading shape fields unless requested."""
+    from mapmover.mcp_execution import mark_mcp_stage, record_mcp_file
+
+    mark_mcp_stage("event_exact_row")
+    parquet_path, _metadata = _resolve_exact_event_parquet_for_candidate(candidate)
+    record_mcp_file(parquet_path)
+    columns = list(EVENT_SUMMARY_COLUMNS)
+    if identifier_field not in columns:
+        columns.append(identifier_field)
+    if include_geometry:
+        columns.extend(EVENT_GEOMETRY_COLUMNS)
+    return _select_event_candidate_row(
+        parquet_path, identifier_field, identifier_value,
+        columns=columns, exact_only=exact_only,
+    )
+
+
+def _resolve_event_record(
+    identifier_value: str,
+    *,
+    pack_id: str | None = None,
+    source_id: str | None = None,
+    include_geometry: bool = False,
+) -> tuple[dict, dict] | None:
+    from mapmover.mcp_execution import mark_mcp_stage
+
+    mark_mcp_stage("event_candidate_catalog")
+    normalized_identifier = str(identifier_value or "").strip()
+    if not normalized_identifier:
+        return None
+    candidates = _get_exact_event_candidates(
+        str(pack_id).strip().lower() if pack_id else None,
+        identifier_value=normalized_identifier,
+    )
+    if source_id is not None:
+        normalized_source_id = str(source_id).strip()
+        if not pack_id or not normalized_source_id:
+            raise ValueError("Exact event lookup requires both pack_id and source_id.")
+        candidates = [candidate for candidate in candidates if candidate["source_id"] == normalized_source_id]
+        if len(candidates) != 1:
+            raise ValueError(f"Event source '{normalized_source_id}' is not published in pack '{pack_id}'.")
+        candidate = candidates[0]
+        df = _query_exact_event_projected(
+            candidate, "event_id", normalized_identifier,
+            include_geometry=include_geometry, exact_only=True,
+        )
+        if df.empty:
+            return None
+        row = {
+            str(key): json_safe(value)
+            for key, value in df.iloc[0].to_dict().items()
+            if json_safe(value) is not None
+        }
+        row.setdefault("event_id", normalized_identifier)
+        return candidate, row
+    if not pack_id:
+        hinted_packs, strict_hint = _classify_exact_event_identifier(normalized_identifier)
+        if hinted_packs:
+            hinted = set(hinted_packs)
+            candidates = sorted(candidates, key=lambda entry: 0 if entry["pack_id"] in hinted else 1)
+            if strict_hint:
+                candidates = [entry for entry in candidates if entry["pack_id"] in hinted]
+
+    failed_sources: set[str] = set()
+    for candidate in candidates:
+        for identifier_field in candidate.get("id_fields") or ("event_id",):
+            try:
+                df = _query_exact_event_projected(
+                    candidate,
+                    identifier_field,
+                    normalized_identifier,
+                    include_geometry=include_geometry,
+                )
+            except Exception as exc:
+                failed_sources.add(str(candidate.get("source_id") or "unknown"))
+                logger.warning(
+                    "Projected event lookup failed for %s.%s=%s: %s",
+                    candidate.get("source_id"), identifier_field, normalized_identifier, exc,
+                )
+                continue
+            if df.empty:
+                continue
+            row = {
+                str(key): json_safe(value)
+                for key, value in df.iloc[0].to_dict().items()
+                if json_safe(value) is not None
+            }
+            exact_value = str(row.get(identifier_field) or normalized_identifier).strip()
+            row.setdefault("event_id", exact_value)
+            return candidate, row
+    if failed_sources:
+        raise RuntimeError(
+            "Event lookup could not complete for source(s): "
+            + ", ".join(sorted(failed_sources))
+        )
+    return None
+
+
+def _event_relationship_rows(event_id: str, *, depth: int, limit: int) -> dict:
+    """Traverse the event graph by event IDs, never by shared geography loc_ids."""
+    links_path = GLOBAL_DIR / "disasters/links.parquet"
+    if not parquet_available(links_path):
+        return {"depth": depth, "links": [], "count": 0, "truncated": False}
+
+    effective_depth = max(1, min(int(depth or 1), MAX_CHAIN_DEPTH))
+    effective_limit = max(1, min(int(limit or 100), EVENT_DETAIL_LIMIT))
+    queue: list[tuple[str, int]] = [(event_id, 0)]
+    visited: set[str] = set()
+    seen_edges: set[tuple[str, str, str]] = set()
+    links: list[dict] = []
+
+    while queue and len(links) < effective_limit:
+        current_event_id, current_depth = queue.pop(0)
+        if current_event_id in visited:
+            continue
+        visited.add(current_event_id)
+        if current_depth >= effective_depth:
+            continue
+        parents = select_rows(
+            links_path,
+            columns=LINK_COLUMNS + ["derivation_method"],
+            exact_filters={"parent_event_id": current_event_id},
+            limit=effective_limit,
+        )
+        children = select_rows(
+            links_path,
+            columns=LINK_COLUMNS + ["derivation_method"],
+            exact_filters={"child_event_id": current_event_id},
+            limit=effective_limit,
+        )
+        directed = [(parents, "outgoing"), (children, "incoming")]
+        for frame, direction in directed:
+            for _, raw in frame.iterrows():
+                parent = str(raw.get("parent_event_id") or "").strip()
+                child = str(raw.get("child_event_id") or "").strip()
+                link_type = str(raw.get("link_type") or "linked").strip()
+                if not parent or not child:
+                    continue
+                edge_key = (parent, child, link_type)
+                if edge_key in seen_edges:
+                    continue
+                seen_edges.add(edge_key)
+                related_event_id = child if direction == "outgoing" else parent
+                links.append({
+                    "parent_event_id": parent,
+                    "child_event_id": child,
+                    "related_event_id": related_event_id,
+                    "related_event_type": _extract_event_type(related_event_id),
+                    "direction": direction,
+                    "relationship": link_type,
+                    "source": json_safe(raw.get("source")),
+                    "method": json_safe(raw.get("derivation_method")),
+                    "confidence": json_safe(raw.get("confidence")),
+                    "depth": current_depth + 1,
+                })
+                if len(links) >= effective_limit:
+                    break
+                if related_event_id not in visited:
+                    queue.append((related_event_id, current_depth + 1))
+            if len(links) >= effective_limit:
+                break
+    return {
+        "depth": effective_depth,
+        "links": links,
+        "count": len(links),
+        "truncated": bool(queue) or len(links) >= effective_limit,
+    }
+
+
+def _event_affected_places(candidate: dict, event_id: str, *, limit: int) -> dict:
+    pack_id = str(candidate.get("pack_id") or "").strip().lower()
+    source_id = str(candidate.get("source_id") or "").strip().lower()
+    event_area_name = pack_id
+    if pack_id == "wildfires" and source_id == "wildfires_usa":
+        event_area_name = "wildfires_usa"
+    elif pack_id == "wildfires" and source_id == "can_wildfires":
+        event_area_name = "wildfires_can"
+    candidate_paths = [GLOBAL_DIR / f"disasters/event_areas/{event_area_name}.parquet"]
+    try:
+        event_path, _ = _resolve_exact_event_parquet_for_candidate(candidate)
+        source_local_path = event_path.parent / "event_areas.parquet"
+        if source_local_path not in candidate_paths:
+            candidate_paths.append(source_local_path)
+    except Exception:
+        pass
+    effective_limit = max(1, min(int(limit or 100), EVENT_DETAIL_LIMIT))
+    rows = pd.DataFrame()
+    available = False
+    for path in candidate_paths:
+        if not parquet_available(path):
+            continue
+        available = True
+        rows = select_rows(
+            path,
+            columns=["event_id", "affected_loc_id", "impact_type", "area_km2", "pct_affected", "distance_km"],
+            exact_filters={"event_id": event_id},
+            limit=effective_limit + 1,
+        )
+        if not rows.empty:
+            break
+    if not available:
+        return {"places": [], "count": 0, "truncated": False, "available": False}
+    truncated = len(rows) > effective_limit
+    places = []
+    for _, row in rows.head(effective_limit).iterrows():
+        places.append({
+            str(key): json_safe(value)
+            for key, value in row.to_dict().items()
+            if key != "event_id" and json_safe(value) is not None
+        })
+    return {"places": places, "count": len(places), "truncated": truncated, "available": True}
+
+
+def _event_observations(candidate: dict, row: dict, *, limit: int) -> dict:
+    pack_id = str(candidate.get("pack_id") or "").strip().lower()
+    event_id = str(row.get("event_id") or "").strip()
+    effective_limit = max(1, min(int(limit or 100), EVENT_DETAIL_LIMIT))
+    if pack_id == "hurricanes":
+        storm_id = str(row.get("storm_id") or event_id)
+        rows = load_hurricane_positions(storm_id, limit=effective_limit + 1)
+        truncated = len(rows) > effective_limit
+        rows = rows[:effective_limit]
+        return {"kind": "track_positions", "rows": rows, "count": len(rows),
+                "truncated": truncated, "available": True}
+    elif pack_id == "tsunamis":
+        frame = load_tsunami_runup_rows(event_id, limit=effective_limit + 1)
+        truncated = len(frame) > effective_limit
+        rows = [
+            {str(key): json_safe(value) for key, value in item.items()
+             if json_safe(value) is not None}
+            for item in frame.head(effective_limit).to_dict(orient="records")
+        ]
+        return {"kind": "runups", "rows": rows, "count": len(rows),
+                "truncated": truncated, "available": tsunami_runups_available()}
+    elif pack_id == "earthquakes":
+        loaded = load_earthquake_aftershock_rows(event_id, limit=effective_limit + 1)
+        if loaded is None:
+            return {"kind": "aftershocks", "rows": [], "count": 0,
+                    "truncated": False, "available": False}
+        _, frame = loaded
+        truncated = len(frame) > effective_limit
+        rows = [
+            {str(key): json_safe(value) for key, value in item.items()
+             if json_safe(value) is not None}
+            for item in frame.head(effective_limit).to_dict(orient="records")
+        ]
+        return {"kind": "aftershocks", "rows": rows, "count": len(rows),
+                "truncated": truncated, "available": True}
+    elif pack_id == "wildfires":
+        year = row.get("year")
+        matches = load_wildfire_progression_matches(event_id, resolved_year=int(year) if year is not None else None, include_perimeter=False, limit=effective_limit + 1)
+        if not matches:
+            return {"kind": "progression_frames", "rows": [], "count": 0,
+                    "truncated": False, "available": False}
+        _, frame = matches[0]
+        truncated = len(frame) > effective_limit
+        rows = [
+            {str(key): json_safe(value) for key, value in item.items()
+             if json_safe(value) is not None}
+            for item in frame.head(effective_limit).to_dict(orient="records")
+        ]
+        return {"kind": "progression_frames", "rows": rows, "count": len(rows),
+                "truncated": truncated, "available": True}
+    elif pack_id == "tornadoes":
+        loaded = load_tornado_sequence_rows(event_id)
+        if loaded is None:
+            return {"kind": "event_sequence", "rows": [], "count": 0,
+                    "truncated": False, "available": False}
+        _, _, frame = loaded
+        truncated = len(frame) > effective_limit
+        rows = [
+            {str(key): json_safe(value) for key, value in item.items()
+             if json_safe(value) is not None}
+            for item in frame.head(effective_limit).to_dict(orient="records")
+        ]
+        return {"kind": "event_sequence", "rows": rows, "count": len(rows),
+                "truncated": truncated, "available": True}
+
+    return {"kind": "none", "rows": [], "count": 0, "truncated": False, "available": False}
+
+
+def _parse_event_geometry(value):
+    if value is None:
+        return None
+    if isinstance(value, str):
+        try:
+            value = json.loads(value)
+        except Exception:
+            return None
+    return value if isinstance(value, dict) and value.get("type") else None
+
+
+def _event_geometry(candidate: dict, row: dict, *, mode: str, limit: int) -> dict:
+    pack_id = str(candidate.get("pack_id") or "").strip().lower()
+    event_id = str(row.get("event_id") or "").strip()
+    if pack_id == "hurricanes":
+        positions = _event_observations(candidate, row, limit=limit)
+        coords = [
+            [item["longitude"], item["latitude"]]
+            for item in positions.get("rows", [])
+            if item.get("longitude") is not None and item.get("latitude") is not None
+        ]
+        return {"kind": "track", "geometry": {"type": "LineString", "coordinates": coords} if len(coords) >= 2 else None, "observation_count": len(coords), "truncated": positions.get("truncated", False)}
+    if pack_id == "tornadoes":
+        coords = []
+        for lon_key, lat_key in (("longitude", "latitude"), ("end_longitude", "end_latitude")):
+            if row.get(lon_key) is not None and row.get(lat_key) is not None:
+                coords.append([float(row[lon_key]), float(row[lat_key])])
+        geometry = {"type": "LineString", "coordinates": coords} if len(coords) == 2 else None
+        return {"kind": "path", "geometry": geometry}
+    progression_path: Path | None = None
+    if pack_id == "wildfires":
+        year = row.get("year")
+        if year is None:
+            match = re.search(r"(?:^|-)((?:19|20)\d{2})(?:-|$)", event_id)
+            year = int(match.group(1)) if match else None
+        progression_path = GLOBAL_DIR / f"disasters/wildfires/fire_progression_{int(year)}.parquet" if year is not None else None
+    if pack_id == "wildfires" and mode == "timeline":
+        if progression_path is not None and parquet_available(progression_path):
+            effective_limit = max(1, min(int(limit or 100), EVENT_DETAIL_LIMIT))
+            matches = load_wildfire_progression_matches(event_id, resolved_year=int(year) if year is not None else None, limit=effective_limit + 1)
+            frames = matches[0][1] if matches else pd.DataFrame()
+            features = []
+            for item in frames.head(effective_limit).to_dict(orient="records"):
+                geometry = _parse_event_geometry(item.pop("perimeter", None))
+                if geometry:
+                    features.append({"type": "Feature", "geometry": geometry, "properties": {key: json_safe(value) for key, value in item.items() if key != "event_id"}})
+            return {"kind": "progression", "features": features, "count": len(features), "truncated": len(frames) > effective_limit}
+    geometry = _parse_event_geometry(row.get("perimeter"))
+    if geometry:
+        return {"kind": "perimeter", "geometry": geometry}
+    if pack_id == "wildfires" and progression_path is not None and parquet_available(progression_path):
+        # Find the actual last frame using metadata-only columns first.  Do not
+        # mistake the last row inside a response limit for the event's current
+        # perimeter, and do not read every historical polygon to find it.
+        frame_index = select_rows(
+            progression_path,
+            columns=["event_id", "frame_id", "frame_part_id", "date", "day_num", "area_km2"],
+            exact_filters={"event_id": event_id},
+        )
+        if not frame_index.empty:
+            sort_columns = [column for column in ("date", "day_num", "frame_id") if column in frame_index.columns]
+            if sort_columns:
+                frame_index = frame_index.sort_values(sort_columns, ascending=True, na_position="first")
+            latest = frame_index.iloc[-1]
+            latest_frame_id = latest.get("frame_id")
+            frame_filters = {"event_id": event_id}
+            if latest_frame_id is not None and not pd.isna(latest_frame_id):
+                frame_filters["frame_id"] = latest_frame_id
+            frame_rows = select_rows(
+                progression_path,
+                columns=["event_id", "frame_id", "frame_part_id", "date", "day_num", "area_km2", "perimeter"],
+                exact_filters=frame_filters,
+                limit=EVENT_DETAIL_LIMIT,
+            )
+            features = []
+            for item in frame_rows.to_dict(orient="records"):
+                frame_geometry = _parse_event_geometry(item.pop("perimeter", None))
+                if frame_geometry:
+                    features.append({
+                        "type": "Feature",
+                        "geometry": frame_geometry,
+                        "properties": {
+                            key: json_safe(value)
+                            for key, value in item.items()
+                            if key != "event_id" and json_safe(value) is not None
+                        },
+                    })
+            if features:
+                representative = features[0]["geometry"] if len(features) == 1 else {
+                    "type": "FeatureCollection",
+                    "features": features,
+                }
+                return {
+                    "kind": "perimeter",
+                    "geometry": representative,
+                    "frame": features[0]["properties"],
+                    "part_count": len(features),
+                }
+    if row.get("longitude") is not None and row.get("latitude") is not None:
+        return {"kind": "point", "geometry": {"type": "Point", "coordinates": [float(row["longitude"]), float(row["latitude"])]}}
+    return {"kind": "none", "geometry": None}
+
+
+def get_event_payload(
+    event_id: str,
+    *,
+    pack_id: str | None = None,
+    source_id: str | None = None,
+    include: list[str] | None = None,
+    relationship_depth: int = 1,
+    geometry_mode: str = "current",
+    limit: int = 100,
+) -> dict | None:
+    """Return one event plus explicitly requested companion layers."""
+    from mapmover.mcp_execution import mark_mcp_stage
+
+    requested = {str(value or "").strip().lower() for value in (include or []) if str(value or "").strip()}
+    resolved = _resolve_event_record(
+        event_id,
+        pack_id=pack_id,
+        source_id=source_id,
+        include_geometry="geometry" in requested,
+    )
+    if resolved is None:
+        return None
+    candidate, row = resolved
+    resolved_pack_id = str(candidate.get("pack_id") or "").strip().lower()
+    canonical_event_id = str(row.get("event_id") or event_id).strip()
+    geometry_fields = {key: row.pop(key) for key in EVENT_GEOMETRY_COLUMNS if key in row}
+    geometry_row = {**row, **geometry_fields}
+    payload = {
+        "event": row,
+        "event_id": canonical_event_id,
+        "pack_id": resolved_pack_id,
+        "source_id": candidate.get("source_id"),
+        "event_type": candidate.get("event_type"),
+        "schema_class": (
+            "event_track" if resolved_pack_id == "hurricanes"
+            else "event_polygon_progression" if resolved_pack_id == "wildfires"
+            else "event_point"
+        ),
+        "available": {
+            "relationships": True,
+            "affected_places": resolved_pack_id in {"earthquakes", "floods", "hurricanes", "tornadoes", "tsunamis", "volcanoes", "wildfires"},
+            "observations": resolved_pack_id in {"earthquakes", "hurricanes", "tornadoes", "tsunamis", "wildfires"},
+            "geometry": True,
+        },
+        "included": sorted(requested),
+    }
+    if "relationships" in requested:
+        mark_mcp_stage("event_relationships")
+        payload["relationships"] = _event_relationship_rows(
+            canonical_event_id, depth=relationship_depth, limit=limit,
+        )
+    if "affected_places" in requested:
+        mark_mcp_stage("event_affected_places")
+        payload["affected_places"] = _event_affected_places(
+            candidate, canonical_event_id, limit=limit,
+        )
+    if "observations" in requested:
+        mark_mcp_stage("event_observations")
+        payload["observations"] = _event_observations(candidate, row, limit=limit)
+    if "geometry" in requested:
+        mark_mcp_stage("event_geometry")
+        payload["geometry"] = _event_geometry(
+            candidate, geometry_row, mode=geometry_mode, limit=limit,
+        )
+    payload["next_steps"] = {
+        key: {
+            "tool": "get_event",
+            "arguments": {"event_id": canonical_event_id, "pack_id": resolved_pack_id, "source_id": candidate.get("source_id"), "include": [key]},
+        }
+        for key, available in payload["available"].items()
+        if available and key not in requested
+    }
+    return payload
+
+
+
+
+def _resolve_exact_event_payload(identifier_value: str, pack_id: str | None = None) -> dict | None:
+    normalized_identifier = str(identifier_value or "").strip()
+    if not normalized_identifier:
+        return None
+
+    if pack_id:
+        normalized_pack = str(pack_id).strip().lower()
+        candidates = _get_exact_event_candidates(normalized_pack, identifier_value=normalized_identifier)
+    else:
+        candidates = _get_exact_event_candidates(identifier_value=normalized_identifier)
+        hinted_packs, strict_hint = _classify_exact_event_identifier(normalized_identifier)
+        if hinted_packs:
+            hinted_set = set(hinted_packs)
+            if strict_hint:
+                candidates = [entry for entry in candidates if entry["pack_id"] in hinted_set]
+            else:
+                candidates = sorted(
+                    candidates,
+                    key=lambda entry: (0 if entry["pack_id"] in hinted_set else 1, hinted_packs.index(entry["pack_id"]) if entry["pack_id"] in hinted_set else 999)
+                )
+
+    for candidate in candidates:
+        source_id = candidate["source_id"]
+        event_type = candidate["event_type"]
+        metadata = _load_exact_event_metadata(candidate)
+        for identifier_field in candidate["id_fields"]:
+            try:
+                df = _query_exact_event(candidate, identifier_field, normalized_identifier)
+            except Exception as exc:
+                logger.warning("Exact event lookup failed for %s.%s=%s: %s", source_id, identifier_field, normalized_identifier, exc)
+                continue
+            if df.empty:
+                continue
+            row = df.head(1).iloc[0].to_dict()
+            payload = _build_exact_event_feature(
+                row,
+                event_type=event_type,
+                source_id=source_id,
+                pack_id=candidate["pack_id"],
+                identifier_field=identifier_field,
+                metadata=metadata,
+            )
+            if payload:
+                return payload
+    named_candidates = _search_named_event_candidates(
+        normalized_identifier,
+        pack_id=pack_id,
+        limit=5,
+    )
+    if len(named_candidates) == 1:
+        matched_event_id = str(named_candidates[0].get("event_id") or "").strip()
+        matched_pack_id = str(named_candidates[0].get("pack_id") or "").strip().lower() or None
+        if matched_event_id:
+            return _resolve_exact_event_payload(matched_event_id, pack_id=matched_pack_id)
+
+    # Earthquake exact ids are a critical live/ops path. Keep a direct fallback
+    # to the earthquake loader so exact-event lookup still works even if the
+    # generic candidate resolution misses a cloud/runtime edge case.
+    normalized_pack = str(pack_id or "").strip().lower()
+    if normalized_pack == "earthquakes":
+        try:
+            df = _load_earthquake_exact_event_row(normalized_identifier)
+        except Exception as exc:
+            logger.warning(
+                "Earthquake exact fallback failed for %s: %s",
+                normalized_identifier,
+                exc,
+            )
+        else:
+            if not df.empty:
+                metadata = load_source_metadata("earthquakes_events") or {}
+                row = df.head(1).iloc[0].to_dict()
+                payload = _build_exact_event_feature(
+                    row,
+                    event_type="earthquake",
+                    source_id="earthquakes_events",
+                    pack_id="earthquakes",
+                    identifier_field="event_id",
+                    metadata=metadata,
+                )
+                if payload:
+                    return payload
+    return None
+
+
+def _load_earthquake_exact_event_row(event_id: str) -> pd.DataFrame:
+    events_path = GLOBAL_DIR / "disasters/earthquakes/events.parquet"
+    if not parquet_available(events_path):
+        return pd.DataFrame()
+    return select_rows(events_path, columns=EXACT_EVENT_ROW_COLUMNS, exact_filters={"event_id": event_id}, limit=1)
+
+
+
+def _extract_event_type(loc_id: str) -> str:
+    type_map = {
+        "EQ": "earthquake",
+        "TSUN": "tsunami",
+        "VOLC": "volcano",
+        "HRCN": "hurricane",
+        "TORN": "tornado",
+        "FIRE": "wildfire",
+        "FLOOD": "flood",
+        "LAND": "landslide",
+    }
+    parts = [part.strip().upper() for part in str(loc_id or "").split("-") if str(part or "").strip()]
+    for part in parts:
+        if part in type_map:
+            return type_map[part]
+    return "unknown"

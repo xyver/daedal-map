@@ -27,8 +27,8 @@ def test_time_columns_are_utc_microseconds():
         assert column.type == pa.timestamp("us", tz="UTC"), name
 
 
-def test_only_shapes_carry_geometry():
-    assert schema.GEOMETRY_TABLES == {"shapes"}
+def test_only_shape_banks_and_admin_serving_rows_carry_geometry():
+    assert schema.GEOMETRY_TABLES == {"shapes", "admin_spine"}
     assert "geometry" not in schema.TABLES["places"].columns
 
 

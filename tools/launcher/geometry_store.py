@@ -7,10 +7,17 @@ import json
 import os
 import re
 import shutil
+import sys
 import tempfile
 import zipfile
 from pathlib import Path
 from urllib.parse import quote
+
+# Source runs may import geometry_store directly, outside launcher.py's path setup.
+PUBLIC_SOURCE_ROOT = Path(__file__).resolve().parents[2]
+if not getattr(sys, "frozen", False) and str(PUBLIC_SOURCE_ROOT) not in sys.path:
+    sys.path.insert(0, str(PUBLIC_SOURCE_ROOT))
+from release_kit.archive_members import validated_zip_files
 
 
 class GeometryStoreError(ValueError):
@@ -143,14 +150,12 @@ def install_geometry_zip(archive_path: Path, data_root: Path, release: dict) -> 
     moved_old = False
     try:
         with zipfile.ZipFile(archive_path) as archive:
-            members = archive.infolist()
-            names = [member.filename for member in members if not member.is_dir()]
-            if len(names) != len(set(names)) or "geometry.json" not in names:
-                raise GeometryStoreError("Geometry ZIP has duplicate members or no geometry.json")
-            for member in members:
-                target = (stage / member.filename).resolve()
-                if not target.is_relative_to(stage.resolve()):
-                    raise GeometryStoreError(f"Unsafe Geometry ZIP member: {member.filename}")
+            try:
+                names = validated_zip_files(archive, stage)
+            except ValueError as exc:
+                raise GeometryStoreError(str(exc)) from exc
+            if "geometry.json" not in names:
+                raise GeometryStoreError("Geometry ZIP has no geometry.json")
             archive.extractall(stage)
         sidecar = json.loads((stage / "geometry.json").read_text(encoding="utf-8"))
         if (sidecar.get("profile") != "downloadable_geometry_package"

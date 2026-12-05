@@ -19,6 +19,7 @@ from ..paths import DATA_ROOT
 from .geometry_catalog import load_geometry_catalog
 from .admin_spine_query import layout_available, load_route_rows_by_loc_ids
 from .geometry_inventory import country_capability_record
+from .family_artifacts import family_artifacts
 from ..queries.points import read_bbox_candidates_for_points
 from .reference_geometry_bank import load_reference_graph_geometry, load_routed_family_geometry
 
@@ -31,10 +32,6 @@ POINT_INDEX_COLUMNS = (
 )
 
 # Published bank labels can predate canonical public family ids.
-MANIFEST_FAMILY_ALIASES = {
-    "map_grid": "reference_grid",
-    "named_geographical_feature": "named_feature",
-}
 
 
 def normalize_requested_family(value: Any) -> tuple[str, dict[str, str] | None]:
@@ -89,37 +86,6 @@ def shallow_scope(shallow_loc_id: str) -> tuple[str, str | None, dict[str, str] 
     return country, owner, None
 
 
-def family_artifacts(country: str) -> dict[str, dict[str, Any]]:
-    """Return published bank paths grouped by canonical family."""
-    grouped: dict[str, dict[str, Any]] = {}
-    catalog = load_geometry_catalog()
-    for bank in catalog.get("geometry_banks") or []:
-        if not isinstance(bank, dict):
-            continue
-        if str(bank.get("scope") or "").strip().upper() != country:
-            continue
-        hosted_access = ((bank.get("material_policy") or {}).get("hosted_access") or {})
-        if (
-            str(bank.get("bank_role") or "") != "graph_ready_sidechain"
-            or hosted_access.get("publication_ready") is not True
-            or hosted_access.get("paid_allowed") is not True
-        ):
-            continue
-        physical_family = str(bank.get("family") or "").strip()
-        family = MANIFEST_FAMILY_ALIASES.get(physical_family, physical_family)
-        path = str(bank.get("geometry_path") or "").strip().replace("\\", "/")
-        if not family or family.startswith("admin_") or not path.lower().endswith(".parquet"):
-            continue
-        card = grouped.setdefault(family, {"predicate_paths": [], "exact_paths": [], "shape_count": 0})
-        if path not in card["predicate_paths"]:
-            card["predicate_paths"].append(path)
-        if path not in card["exact_paths"]:
-            card["exact_paths"].append(path)
-        try:
-            card["shape_count"] += int(bank.get("row_count") or 0)
-        except (TypeError, ValueError):
-            pass
-    return grouped
 
 
 def _public_match(row: dict[str, Any]) -> dict[str, Any]:
@@ -154,7 +120,7 @@ def resolve_family_points(
     catalog = load_geometry_catalog()
     capability = country_capability_record(catalog, country) or {}
     available = set(capability.get("available_family_ids") or [])
-    artifacts = family_artifacts(country)
+    artifacts = family_artifacts(country, catalog=catalog)
     point_layouts = ((catalog.get("runtime_query_layouts") or {}).get("family_points") or {})
     country_layouts = point_layouts.get(country) or {}
     active_release = next((

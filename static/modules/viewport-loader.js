@@ -516,15 +516,6 @@ export const ViewportLoader = {
   },
 
   /**
-   * Handle zoom end - just update lastZoom for tracking
-   * The actual level-change logic is handled by onMoveEnd to avoid double-firing
-   */
-  onZoomEnd() {
-    // No-op: moveend handles everything now
-    // This method exists for API compatibility but does nothing
-  },
-
-  /**
    * Handle move end - detect zoom vs pan and respond appropriately
    * moveend fires for both zoom and pan, so we check if zoom changed
    */

@@ -21,7 +21,7 @@ from mapmover.runtime.explainer_response import (
 )
 from mapmover.runtime.chat_route_context import build_base_chat_route_context
 from mapmover.runtime.chat_route_support import anonymous_budget_rejection_payload
-from mapmover.routes.chat_shared import human_chat_rate_limit_response
+from mapmover.runtime.chat_shared import human_chat_rate_limit_response
 
 # The shared data-root registry is the one universe of logical Ops feeds.
 # Defaults and account selection are subsets defined by flags there.

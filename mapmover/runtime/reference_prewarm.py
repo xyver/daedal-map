@@ -38,7 +38,10 @@ def country_routing_selection_is_warm(catalog: dict[str, Any]) -> bool:
 def prewarm_country_routing_indexes(catalog: dict[str, Any] | None = None) -> dict[str, Any]:
     """Hydrate the selected country routing controls and Parquet indexes on disk."""
     from .geometry_catalog import load_geometry_catalog
-    from .geometry_storage_layout import country_release_manifest_relative
+    from .geometry_storage_layout import (
+        country_admin_spine_relative, country_reference_relative,
+        country_release_manifest_relative,
+    )
     from .published_artifacts import (
         artifact_cache_enabled, artifact_prefix, artifact_ref,
         pin_artifact_paths, read_artifact_bytes, resolve_artifact_path,
@@ -90,10 +93,8 @@ def prewarm_country_routing_indexes(catalog: dict[str, Any] | None = None) -> di
         if str((manifest.get("release_unit") or {}).get("id") or "").upper() != country:
             raise ValueError(f"Country routing manifest owner mismatch: {country}")
         exact = str((manifest.get("runtime") or {}).get("exact") or "")
-        canonical = profile.get("canonical_runtime_namespace_required") is True
-        graph = f"{base}/reference/graph/" if canonical else f"{base}/reference/{release_id}/"
-        expected_exact = (f"{base}/admin_spine/serving/exact/" if canonical
-                          else f"{base}/admin_spine/exact/{release_id}/")
+        graph = country_reference_relative(country, profile)
+        expected_exact = country_admin_spine_relative(country, profile)
         if exact != expected_exact or (manifest.get("runtime") or {}).get("reference") != f"{base}/reference/":
             raise ValueError(f"Country routing runtime paths mismatch: {country}")
         graph_manifest = control(graph + "manifest.json")

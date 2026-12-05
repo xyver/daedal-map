@@ -18,6 +18,7 @@ from .external_reference_adapters import (
     external_system_aliases,
     identifier_matches,
 )
+from .census_geoid import census_geoid_level, census_geoid_to_loc_id
 from .family_admin_crosswalk import admin_level_name
 
 
@@ -32,20 +33,6 @@ def _cancel_point(cancelled: Callable[[], bool] | None) -> None:
     if cancelled and cancelled():
         raise IdentificationCancelled("reference identification cancelled")
 
-US_STATE_FIPS_TO_ABBR = {
-    "01": "AL", "02": "AK", "04": "AZ", "05": "AR", "06": "CA",
-    "08": "CO", "09": "CT", "10": "DE", "11": "DC", "12": "FL",
-    "13": "GA", "15": "HI", "16": "ID", "17": "IL", "18": "IN",
-    "19": "IA", "20": "KS", "21": "KY", "22": "LA", "23": "ME",
-    "24": "MD", "25": "MA", "26": "MI", "27": "MN", "28": "MS",
-    "29": "MO", "30": "MT", "31": "NE", "32": "NV", "33": "NH",
-    "34": "NJ", "35": "NM", "36": "NY", "37": "NC", "38": "ND",
-    "39": "OH", "40": "OK", "41": "OR", "42": "PA", "44": "RI",
-    "45": "SC", "46": "SD", "47": "TN", "48": "TX", "49": "UT",
-    "50": "VT", "51": "VA", "53": "WA", "54": "WV", "55": "WI",
-    "56": "WY", "60": "AS", "66": "GU", "69": "MP", "72": "PR",
-    "78": "VI",
-}
 
 _SYSTEM_ALIASES = {
     **external_system_aliases(),
@@ -76,33 +63,6 @@ def normalize_identifier_system(value: Any) -> str:
 def _identifier_shape(value: str) -> str:
     return "".join("9" if char.isdigit() else "A" if char.isalpha() else char
                    for char in value)
-
-
-def census_geoid_level(value: Any) -> str | None:
-    text = str(value or "").strip()
-    if not text.isdigit() or text[:2] not in US_STATE_FIPS_TO_ABBR:
-        return None
-    return {2: "admin_1", 5: "admin_2", 11: "admin_3", 12: "admin_4", 15: "admin_5"}.get(len(text))
-
-
-def census_geoid_to_loc_id(value: Any) -> str | None:
-    text = str(value or "").strip()
-    level = census_geoid_level(text)
-    if not level:
-        return None
-    state = US_STATE_FIPS_TO_ABBR[text[:2]]
-    if level == "admin_1":
-        return f"USA-{state}"
-    county = text[2:5]
-    if level == "admin_2":
-        return f"USA-{state}-{county}"
-    tract = text[5:11]
-    if level == "admin_3":
-        return f"USA-{state}-{county}-{tract}"
-    block_group = text[11]
-    if level == "admin_4":
-        return f"USA-{state}-{county}-{tract}-{block_group}"
-    return f"USA-{state}-{county}-{tract}-{block_group}-{text[11:15]}"
 
 
 def _expected_level(value: Any) -> str | None:
@@ -688,16 +648,19 @@ def identify_reference_system(
     if not expected_system or expected_system == "geoboundaries.code":
         shaped = [value for value in values if re.fullmatch(r"[A-Za-z]{3}", value) and
                   (not country or country == "GLOBAL" or value.upper() == country)]
+        aliases = {}
         try:
             from .global_admin0_query import load_global_admin0_identities
+            from .geography_reference import load_country_code_aliases
 
-            identity_rows = load_global_admin0_identities(shaped) or {}
+            aliases = load_country_code_aliases()
+            identity_rows = load_global_admin0_identities([aliases.get(value.upper(), value.upper()) for value in shaped]) or {}
         except Exception:
             identity_rows = {}
         matches = {
-            value: [value.upper()]
+            value: [aliases.get(value.upper(), value.upper())]
             for value in shaped
-            if value.upper() in identity_rows
+            if aliases.get(value.upper(), value.upper()) in identity_rows
         }
         if matches:
             candidates.append(_candidate(

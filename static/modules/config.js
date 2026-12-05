@@ -142,11 +142,7 @@ export const CONFIG = {
     windRadii64: 'wind-radii-64',
     // Event layer base IDs (use getEventLayerId for type-specific IDs)
     // Legacy IDs kept for backwards compatibility during transition
-    eventSource: 'event-points',
     eventCircle: 'event-circle',
-    eventLabel: 'event-label',
-    eventRadiusOuter: 'event-radius-outer',
-    eventRadiusInner: 'event-radius-inner',
 
     /**
      * Generate type-specific layer ID for multi-overlay support.

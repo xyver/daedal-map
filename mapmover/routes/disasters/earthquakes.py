@@ -1,5 +1,7 @@
 """Earthquake disaster endpoints."""
 
+from mapmover.queries.disaster_columns import EARTHQUAKE_MAP_COLUMNS, EARTHQUAKE_EVENT_COLUMNS, TSUNAMI_LINK_SUMMARY_COLUMNS
+
 from datetime import timedelta
 
 import numpy as np
@@ -7,8 +9,6 @@ from fastapi import APIRouter
 from fastapi.responses import JSONResponse
 import pandas as pd
 
-from mapmover.disaster_filters import get_affected_event_ids
-from mapmover.data_loading import get_source_path
 from mapmover.duckdb_helpers import (
     cache_get,
     cache_set,
@@ -19,9 +19,7 @@ from mapmover.duckdb_helpers import (
     parquet_columns,
     select_compatible_preload_slice,
 )
-from mapmover.queries.tables import select_rows
 from mapmover.queries.events import (
-    select_earthquake_event_slice,
     select_earthquakes_in_box,
     select_filtered_event_rows,
     select_filtered_event_rows_cached,
@@ -30,170 +28,19 @@ from mapmover.queries.events import (
 from mapmover.logging_analytics import logger
 from mapmover.paths import GLOBAL_DIR
 
-from .helpers import build_geojson_features, ensure_year_column, safe_float, safe_int, safe_str
+from mapmover.runtime.disaster_features import build_geojson_features, safe_float, safe_int, get_earthquake_property_builders
+from mapmover.queries.disaster_frames import ensure_year_column
 from mapmover.msgpack_transport import msgpack_error, msgpack_response
 
 
+from mapmover.queries.disaster_observations import (
+    _earthquake_events_path,
+    _load_earthquakes_duckdb,
+    load_earthquake_aftershock_rows,
+)
+
+
 router = APIRouter()
-
-
-EARTHQUAKE_MAP_COLUMNS = (
-    "event_id",
-    "magnitude",
-    "depth_km",
-    "felt_radius_km",
-    "damage_radius_km",
-    "place",
-    "timestamp",
-    "year",
-    "loc_id",
-    "latitude",
-    "longitude",
-    "mainshock_id",
-    "sequence_id",
-    "is_mainshock",
-)
-
-# Map columns plus source_event_id (used to resolve aftershock anchors).
-# Sequence, aftershock, and nearby reads keep the event lifecycle fields the
-# point-radius display reads when the file carries them.
-EARTHQUAKE_EVENT_COLUMNS = EARTHQUAKE_MAP_COLUMNS + (
-    "source_event_id", "display_start_timestamp", "display_end_timestamp",
-    "display_animation_kind", "display_wave_speed_km_per_ms", "display_max_radius_km",
-)
-
-TSUNAMI_LINK_SUMMARY_COLUMNS = (
-    "event_id",
-    "loc_id",
-    "year",
-    "cause",
-    "max_water_height_m",
-)
-
-
-def _earthquake_events_path():
-    """Use the active catalog's source layout, with legacy data as fallback."""
-    source_path = get_source_path("earthquakes_events") / "events.parquet"
-    if parquet_available(source_path):
-        return source_path
-    return GLOBAL_DIR / "disasters/earthquakes/events.parquet"
-
-
-def get_earthquake_property_builders():
-    """Return property builders dict for earthquake GeoJSON features."""
-    return {
-        "event_id": lambda r: r.get("event_id", ""),
-        "magnitude": lambda r: safe_float(r, "magnitude"),
-        "depth_km": lambda r: safe_float(r, "depth_km"),
-        "felt_radius_km": lambda r: safe_float(r, "felt_radius_km", 0),
-        "damage_radius_km": lambda r: safe_float(r, "damage_radius_km", 0),
-        "place": lambda r: r.get("place", ""),
-        "time": lambda r: safe_str(r, "timestamp", None),
-        "timestamp": lambda r: safe_str(r, "timestamp", None),
-        "year": lambda r: safe_int(r, "year"),
-        "loc_id": lambda r: r.get("loc_id", ""),
-        "latitude": lambda r: safe_float(r, "latitude"),
-        "longitude": lambda r: safe_float(r, "longitude"),
-        "mainshock_id": lambda r: r.get("mainshock_id") if r.get("mainshock_id") else None,
-        "sequence_id": lambda r: r.get("sequence_id") if r.get("sequence_id") else None,
-    }
-
-
-def _load_earthquakes_duckdb(
-    *,
-    year: int = None,
-    start: str = None,
-    end: str = None,
-    min_magnitude: float = None,
-    limit: int = None,
-    loc_prefix: str = None,
-    affected_loc_id: str = None,
-    sequence_id: str = None,
-    event_id: str = None,
-    source_event_id: str = None,
-    mainshock_id: str = None,
-    columns=None,
-) -> pd.DataFrame:
-    """Load filtered earthquake rows via DuckDB."""
-    events_path = _earthquake_events_path()
-    if not parquet_available(events_path):
-        return pd.DataFrame()
-    event_ids = None
-    if affected_loc_id is not None:
-        event_ids = sorted(get_affected_event_ids("earthquakes", affected_loc_id))
-    return select_earthquake_event_slice(
-        events_path,
-        columns=columns or EARTHQUAKE_EVENT_COLUMNS,
-        year=year,
-        start=start,
-        end=end,
-        min_magnitude=min_magnitude,
-        loc_prefix=loc_prefix,
-        sequence_id=sequence_id,
-        event_id=event_id,
-        source_event_id=source_event_id,
-        mainshock_id=mainshock_id,
-        event_ids=event_ids,
-        limit=limit,
-    )
-
-
-def _load_earthquake_event_row(event_id: str) -> pd.DataFrame:
-    return _load_earthquakes_duckdb(event_id=event_id)
-
-
-def _load_earthquake_source_event_row(source_event_id: str) -> pd.DataFrame:
-    events_path = _earthquake_events_path()
-    if "source_event_id" not in parquet_columns(events_path):
-        return pd.DataFrame()
-    return _load_earthquakes_duckdb(source_event_id=source_event_id)
-
-
-def _resolve_aftershock_anchor_event_id(event_id: str) -> tuple[str | None, str | None, pd.DataFrame]:
-    main_df = _load_earthquake_event_row(event_id)
-    if len(main_df) == 0:
-        main_df = _load_earthquake_source_event_row(event_id)
-    if len(main_df) == 0:
-        return None, None, main_df
-
-    seed_row = main_df.iloc[0]
-    mainshock_id = seed_row.get("mainshock_id")
-    if pd.notna(mainshock_id) and mainshock_id:
-        anchor_df = _load_earthquake_event_row(str(mainshock_id))
-        if len(anchor_df) == 0:
-            anchor_df = _load_earthquake_source_event_row(str(mainshock_id))
-        if len(anchor_df) > 0:
-            return str(anchor_df.iloc[0]["event_id"]), str(mainshock_id), anchor_df
-    anchor = main_df.iloc[0]
-    source_id = anchor.get("source_event_id")
-    return str(anchor["event_id"]), str(source_id) if pd.notna(source_id) and source_id else str(anchor["event_id"]), main_df
-
-
-def load_earthquake_aftershock_rows(event_id: str, min_magnitude: float = None, *, limit: int | None = None):
-    """Read one anchored aftershock sequence for both map and MCP."""
-    events_path = _earthquake_events_path()
-    if not parquet_available(events_path):
-        return None
-    anchor_event_id, anchor_source_id, mainshock_df = _resolve_aftershock_anchor_event_id(event_id)
-    if not anchor_event_id or mainshock_df.empty:
-        return None
-    if limit is None:
-        aftershocks_df = _load_earthquakes_duckdb(mainshock_id=anchor_source_id, min_magnitude=min_magnitude)
-        if anchor_source_id != anchor_event_id:
-            alternate_df = _load_earthquakes_duckdb(mainshock_id=anchor_event_id, min_magnitude=min_magnitude)
-            aftershocks_df = pd.concat([aftershocks_df, alternate_df], ignore_index=True)
-    else:
-        aftershocks_df = select_rows(
-            events_path, columns=EARTHQUAKE_EVENT_COLUMNS,
-            in_filters={"mainshock_id": list(dict.fromkeys((anchor_source_id, anchor_event_id)))},
-            compare_filters=[("magnitude", ">=", min_magnitude)] if min_magnitude is not None else None,
-            order_by="timestamp", limit=limit,
-        )
-    result_df = pd.concat([mainshock_df, aftershocks_df], ignore_index=True)
-    if min_magnitude is not None:
-        result_df = result_df[(result_df["event_id"] == anchor_event_id) | (result_df["magnitude"] >= min_magnitude)]
-    result_df = ensure_year_column(result_df.drop_duplicates(subset=["event_id"]))
-    return anchor_event_id, result_df.sort_values("timestamp", kind="stable", na_position="last")
 
 
 def _build_aftershock_feature_collection(event_id: str, min_magnitude: float = None) -> dict | None:

@@ -20,8 +20,6 @@ from .paths import COUNTRIES_DIR, COUNTRY_GEOMETRY_DIR, DATA_ROOT, GEOMETRY_DIR
 from .queries.geometry import parquet_accessible, read_admin0_source, read_world_factbook
 from .runtime.explainer_response import build_explainer_response, looks_like_explainer_question
 from .runtime.geometry_storage_layout import (
-    global_admin0_display_path_from_geometry_root,
-    global_admin0_display_relative,
     global_admin0_exact_path_from_geometry_root,
     global_admin0_exact_relative,
 )
@@ -52,7 +50,7 @@ FOUNDATION_HELPER_REGISTRY = {
     "country_crosswalks": "geometry/countries/{ISO3}/crosswalk.json",
     "country_json_assets": "countries/{ISO3}/{filename}",
     "global_country_geometry": {
-        "display": global_admin0_display_relative(),
+        "display": "geometry_catalog.runtime_query_layouts.global_admin0_display",
         "full": global_admin0_exact_relative(),
     },
     "world_factbook_static": "global/world_factbook_static/all_countries.parquet",
@@ -81,8 +79,6 @@ _REFERENCE_JSON_CACHE: dict[str, Any] = {}
 _COUNTRY_CROSSWALK_CACHE: dict[tuple[str, str], dict | None] = {}
 _COUNTRY_JSON_ASSET_CACHE: dict[tuple[str, str, str], Any] = {}
 _GLOBAL_COUNTRIES_CACHE = None
-_GLOBAL_COUNTRY_NAMES_CACHE = None
-_GLOBAL_COUNTRY_DISPLAY_METADATA_CACHE = None
 _WORLD_FACTBOOK_STATIC_CACHE = None
 
 
@@ -284,76 +280,27 @@ def load_global_countries_frame():
 
 
 def load_global_country_names():
-    """Load loc_id and name for every exact Admin0 row without reading geometry.
-
-    The name standardizer builds its country tables from this two-column read;
-    the 147 MB exact bank's geometry column is never touched.
-    """
-    global _GLOBAL_COUNTRY_NAMES_CACHE
-    if _GLOBAL_COUNTRY_NAMES_CACHE is not None:
-        return _GLOBAL_COUNTRY_NAMES_CACHE
-    try:
-        source, label = _admin0_exact_source()
-        if source is not None:
-            frame = read_admin0_source(source, only=["loc_id", "name"])
-            _GLOBAL_COUNTRY_NAMES_CACHE = frame
-            logger.info("Loaded %d country names from %s", len(frame), label)
-            return frame
-    except Exception as e:
-        logger.warning("Failed to load Admin0 names: %s", e)
-    return None
-
-
-def _admin0_display_source():
-    """Return (source, label) for the Admin0 Display bank on the active read lane, or (None, None)."""
-    remote_path = global_admin0_display_relative()
-    display_file = global_admin0_display_path_from_geometry_root(GEOMETRY_DIR)
-    lane = resolve_artifact_read(display_file)
-    if lane == READ_LOCAL:
-        return display_file, str(display_file)
-    if lane == READ_REMOTE:
-        return BytesIO(read_artifact_bytes(remote_path, lane="published")), remote_path
-    return None, None
+    """Read country names through the same selected identity join as MCP."""
+    frame = load_global_country_display_metadata()
+    return frame[["loc_id", "name"]] if frame is not None else None
 
 
 def load_global_country_display_metadata():
-    """Load every Admin0 Display column except ``geometry``, cached.
-
-    Most Display consumers read names, ids, bboxes, or counts and never a
-    polygon. Callers that need shapes fetch only their rows through
-    ``load_global_country_display_geometry``.
-    """
-    global _GLOBAL_COUNTRY_DISPLAY_METADATA_CACHE
-    if _GLOBAL_COUNTRY_DISPLAY_METADATA_CACHE is not None:
-        return _GLOBAL_COUNTRY_DISPLAY_METADATA_CACHE
+    from .runtime.global_admin0_display import load_global_display_rows
     try:
-        source, label = _admin0_display_source()
-        if source is not None:
-            _GLOBAL_COUNTRY_DISPLAY_METADATA_CACHE = read_admin0_source(source, exclude=("geometry",))
-            logger.info(
-                "Loaded %d Admin0 Display metadata rows from %s",
-                len(_GLOBAL_COUNTRY_DISPLAY_METADATA_CACHE), label,
-            )
-            return _GLOBAL_COUNTRY_DISPLAY_METADATA_CACHE
-    except Exception as e:
-        logger.warning("Failed to load Admin0 Display metadata: %s", e)
-    logger.warning("Admin0 Display bootstrap unavailable")
-    return None
+        return load_global_display_rows(include_geometry=False)
+    except Exception as exc:
+        logger.warning("Selected Global Display metadata unavailable: %s", exc)
+        return None
 
 
 def load_global_country_display_geometry(loc_ids=None):
-    """Return loc_id and the Display ``geometry`` GeoJSON string for chosen rows.
-
-    ``loc_ids=None`` returns every row. The geometry column is read from the
-    Display artifact on each call and is not cached.
-    """
+    """Return raw WKB shapes from the shared selected release."""
+    from .runtime.global_admin0_display import load_global_display_rows
     try:
-        source, _label = _admin0_display_source()
-        if source is None:
-            return None
-        return read_admin0_source(source, only=["loc_id", "geometry"], loc_ids=loc_ids)
-    except Exception as e:
-        logger.warning("Failed to load Admin0 Display geometry: %s", e)
+        return load_global_display_rows(loc_ids)[["loc_id", "geometry"]]
+    except Exception as exc:
+        logger.warning("Selected Global Display geometry unavailable: %s", exc)
         return None
 
 

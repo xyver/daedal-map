@@ -692,9 +692,4 @@ export const PolygonModel = {
   isTypeActive(eventType) {
     return this.activeTypes.has(eventType);
   },
-
-  // Legacy getter for backwards compatibility
-  get activeType() {
-    return this.activeTypes.size > 0 ? [...this.activeTypes][0] : null;
-  }
 };

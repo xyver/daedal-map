@@ -25,6 +25,7 @@ from typing import Any, Literal
 
 from ..runtime_config import env_bool, get_runtime_config
 from ..paths import get_data_plane_mode
+from ..runtime_config import force_remote_data_reads
 from import_kit.hashing import sha256_file
 
 
@@ -115,7 +116,9 @@ def artifact_ref(
     relative = _normalize_relative_path(relative_path)
     prefix = artifact_prefix(lane)
     if (lane == "active" and get_data_plane_mode() == "cloud"
-            and prefix != artifact_prefix("published")):
+            and not force_remote_data_reads()
+            and prefix != artifact_prefix("published")
+            and os.environ.get("DAEDALMAP_DOWNLOADED_MCP_SOURCE") != "1"):
         raise RuntimeError("Hosted cloud tools require the published artifact lane")
     key = f"{prefix}/{relative}" if prefix else relative
     endpoint_url = os.environ.get("S3_ENDPOINT_URL", "").strip() or str(

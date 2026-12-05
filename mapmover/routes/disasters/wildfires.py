@@ -1,5 +1,7 @@
 """Wildfire disaster endpoints."""
 
+from mapmover.queries.disaster_columns import WILDFIRE_EVENT_COLUMNS
+
 from fastapi import APIRouter
 import pandas as pd
 
@@ -14,260 +16,27 @@ from mapmover.duckdb_helpers import (
     parquet_available,
 )
 from mapmover.queries.tables import select_rows
-from mapmover.queries.events import select_filtered_event_rows, select_filtered_partitioned_rows
+from mapmover.queries.disaster_paths import first_available_path
+from mapmover.queries.events import select_filtered_event_rows
 from mapmover.logging_analytics import logger
 from mapmover.paths import COUNTRIES_DIR, GLOBAL_DIR
 
-from .helpers import add_display_lifecycle_properties
+from mapmover.runtime.disaster_features import add_display_lifecycle_properties
 from mapmover.msgpack_transport import msgpack_error, msgpack_response
 
 
+from mapmover.queries.disaster_observations import (
+    list_wildfire_year_files,
+    wildfire_year_from_path,
+    _load_wildfire_event_record,
+    _wildfire_source_supports_progression,
+    _extract_wildfire_event_year,
+    _split_wildfire_detail_years,
+    _resolve_wildfire_event_year,
+    load_wildfire_progression_matches,
+)
+
 router = APIRouter()
-
-
-WILDFIRE_SUMMARY_SOURCES = (
-    ("global_fire_atlas", GLOBAL_DIR / "disasters/wildfires/events.parquet"),
-    ("wildfires_usa", GLOBAL_DIR / "disasters/wildfires/sources/usa/fires_enriched.parquet"),
-    ("can_wildfires", GLOBAL_DIR / "disasters/wildfires/sources/can/fires_enriched.parquet"),
-)
-
-
-WILDFIRE_EVENT_COLUMNS = (
-    "event_id",
-    "fire_name",
-    "timestamp",
-    "latitude",
-    "longitude",
-    "area_km2",
-    "burned_acres",
-    "duration_days",
-    "source",
-    "has_progression",
-    "loc_id",
-    "parent_loc_id",
-    "sibling_level",
-    "iso3",
-    "loc_confidence",
-    "display_start_timestamp",
-    "display_end_timestamp",
-    "display_animation_kind",
-    "land_cover",
-)
-WILDFIRE_EVENT_RECORD_COLUMNS = (
-    "event_id",
-    "year",
-    "timestamp",
-    "has_progression",
-    "fire_name",
-    "source",
-    "loc_id",
-)
-WILDFIRE_PROGRESSION_COLUMNS = ("event_id", "frame_id", "frame_part_id", "day_num", "date", "area_km2", "loc_id", "source", "perimeter")
-
-
-def _resolve_first_existing(*paths):
-    """Return the first existing path from a set of data-layout candidates."""
-    if is_cloud_mode():
-        return paths[0] if paths else None
-    for path in paths:
-        if path.exists():
-            return path
-    return paths[0] if paths else None
-
-
-def list_wildfire_year_files():
-    """Return available yearly wildfire parquet files (year, path), sorted by year."""
-    if is_cloud_mode():
-        # In S3 mode, generate the currently published year paths.
-        # This avoids probing missing future partitions like 2025 when the
-        # wildfire package only goes through 2024.
-        files = []
-        base = GLOBAL_DIR / "disasters/wildfires/by_year_enriched"
-        for yr in range(2002, 2025):
-            path = base / f"fires_{yr}_enriched.parquet"
-            files.append((yr, path))
-        return files
-
-    files_by_year = {}
-    for base, suffix in [
-        (GLOBAL_DIR / "disasters/wildfires/by_year_enriched", "_enriched.parquet"),
-        (GLOBAL_DIR / "disasters/wildfires/by_year", ".parquet"),
-    ]:
-        if not base.exists():
-            continue
-        for path in base.glob(f"fires_*{suffix}"):
-            stem = path.stem
-            parts = stem.split("_")
-            if len(parts) < 2:
-                continue
-            try:
-                yr = int(parts[1])
-                # Prefer the enriched partition when both enriched and raw
-                # yearly files exist for the same year.
-                if yr not in files_by_year or suffix == "_enriched.parquet":
-                    files_by_year[yr] = path
-            except Exception:
-                continue
-    return sorted(files_by_year.items(), key=lambda x: x[0])
-
-
-def wildfire_year_from_path(path) -> int | None:
-    """Extract 4-digit year from wildfire file names."""
-    stem = path.stem
-    parts = stem.split("_")
-    if len(parts) < 2:
-        return None
-    try:
-        return int(parts[2]) if parts[0] == "fire" and parts[1] == "progression" else int(parts[1])
-    except Exception:
-        return None
-
-
-def _load_wildfire_event_record(event_id: str, include_perimeter: bool = True):
-    """Return the first matching wildfire event row across all event sources.
-
-    The heavy perimeter string is read only when include_perimeter is true.
-    """
-    normalized_event_id = str(event_id or "").strip()
-    if not normalized_event_id:
-        return None
-
-    for source_id, summary_path in WILDFIRE_SUMMARY_SOURCES:
-        if not parquet_available(summary_path):
-            continue
-        try:
-            df = select_rows(
-                summary_path,
-                columns=WILDFIRE_EVENT_RECORD_COLUMNS + (("perimeter",) if include_perimeter else ()),
-                exact_filters={"event_id": normalized_event_id},
-            )
-        except Exception:
-            continue
-        if df is None or df.empty:
-            continue
-        row = df.iloc[0].to_dict()
-        row["source_id"] = source_id
-        return row
-    return None
-
-
-def _wildfire_source_supports_progression(source_id: str, row: dict | None = None) -> bool:
-    if str(source_id or "").strip() != "global_fire_atlas":
-        return False
-    if isinstance(row, dict):
-        value = row.get("has_progression")
-        if value is not None and not pd.isna(value):
-            try:
-                return bool(value)
-            except Exception:
-                return False
-    return True
-
-
-def _extract_wildfire_event_year(row: dict | None) -> int | None:
-    if not isinstance(row, dict):
-        return None
-    value = row.get("year")
-    if value is not None and not pd.isna(value):
-        try:
-            return int(value)
-        except Exception:
-            pass
-    timestamp_value = row.get("timestamp")
-    if timestamp_value is None or pd.isna(timestamp_value):
-        return None
-    try:
-        ts = pd.to_datetime(timestamp_value, errors="coerce")
-    except Exception:
-        return None
-    if ts is None or pd.isna(ts):
-        return None
-    return int(ts.year)
-
-
-def _candidate_wildfire_detail_years(resolved_year: int | None) -> list[int]:
-    """Return likely year partitions for detail lookups, including year edges."""
-    available_years = {int(year) for year, _path in list_wildfire_year_files()}
-    if resolved_year is None:
-        return sorted(available_years)
-
-    candidates: list[int] = []
-    for candidate_year in (resolved_year - 1, resolved_year, resolved_year + 1):
-        if candidate_year in available_years and candidate_year not in candidates:
-            candidates.append(candidate_year)
-    return candidates
-
-
-def _split_wildfire_detail_years(resolved_year: int | None) -> tuple[list[int], list[int]]:
-    """Return exact-year candidates first, with boundary years as fallback."""
-    if resolved_year is None:
-        return [], []
-    exact_years = _candidate_wildfire_detail_years(resolved_year)
-    primary = [year for year in exact_years if year == resolved_year]
-    fallback = [year for year in exact_years if year != resolved_year]
-    return primary, fallback
-
-
-def _resolve_wildfire_event_year(event_id: str, year: int | None = None) -> int | None:
-    """Resolve a wildfire event's year from summary data before scanning detail files."""
-    import pandas as pd
-
-    if year is not None:
-        return year
-
-    event_row = _load_wildfire_event_record(event_id, include_perimeter=False)
-    resolved_from_event = _extract_wildfire_event_year(event_row)
-    if resolved_from_event is not None:
-        return resolved_from_event
-
-    summary_candidates = [
-        GLOBAL_DIR / "disasters/wildfires/fires.parquet",
-        _resolve_first_existing(
-            GLOBAL_DIR / "disasters/wildfires/sources/usa/fires_enriched.parquet",
-            COUNTRIES_DIR / "USA/disasters/wildfires/fires_enriched.parquet",
-        ),
-        _resolve_first_existing(
-            GLOBAL_DIR / "disasters/wildfires/sources/can/fires_enriched.parquet",
-            COUNTRIES_DIR / "CAN/wildfires/fires_enriched.parquet",
-        ),
-    ]
-
-    for summary_path in summary_candidates:
-        if summary_path is None or not parquet_available(summary_path):
-            continue
-        try:
-            df = select_rows(
-                summary_path,
-                columns=["event_id", "timestamp"],
-                exact_filters={"event_id": event_id},
-            )
-            if df is None or df.empty:
-                continue
-            row = df.iloc[0]
-            ts = pd.to_datetime(row.get("timestamp"), errors="coerce")
-            if pd.notna(ts):
-                return int(ts.year)
-        except Exception:
-            continue
-
-    matched_years: list[int] = []
-    for candidate_year, summary_path in list_wildfire_year_files():
-        if not parquet_available(summary_path):
-            continue
-        try:
-            df = select_rows(
-                summary_path,
-                columns=["event_id"],
-                exact_filters={"event_id": event_id},
-            )
-            if df is not None and not df.empty:
-                matched_years.append(candidate_year)
-        except Exception:
-            continue
-
-    if len(matched_years) == 1:
-        return matched_years[0]
-    return None
 
 
 @router.get("/api/wildfires/geojson")
@@ -358,11 +127,11 @@ async def get_wildfires_geojson(
                     "metadata": {"count": len(features), "min_area_km2": min_area_km2, "cached": True},
                 })
 
-        usa_fires_path = _resolve_first_existing(
+        usa_fires_path = first_available_path(
             GLOBAL_DIR / "disasters/wildfires/sources/usa/fires_enriched.parquet",
             COUNTRIES_DIR / "USA/disasters/wildfires/fires_enriched.parquet",
         )
-        can_fires_path = _resolve_first_existing(
+        can_fires_path = first_available_path(
             GLOBAL_DIR / "disasters/wildfires/sources/can/fires_enriched.parquet",
             COUNTRIES_DIR / "CAN/wildfires/fires_enriched.parquet",
         )
@@ -505,7 +274,7 @@ async def get_wildfires_geojson(
                         year_files.append(year_file)
 
                 if year_files:
-                    global_df = select_filtered_partitioned_rows(
+                    global_df = select_filtered_event_rows(
                         year_files,
                         columns=query_columns,
                         start=start,
@@ -738,36 +507,6 @@ async def get_wildfire_perimeter(event_id: str, year: int = None):
     except Exception as e:
         logger.error(f"Error fetching wildfire perimeter: {e}")
         return msgpack_error(str(e), 500)
-
-
-def load_wildfire_progression_matches(event_id: str, *, resolved_year: int | None = None, include_perimeter: bool = True, limit: int | None = None):
-    """Read matching year-partitioned progression frames for map and MCP."""
-    progression_path = GLOBAL_DIR / "disasters/wildfires"
-    if resolved_year is None:
-        resolved_year = _resolve_wildfire_event_year(event_id)
-    primary_years, fallback_years = _split_wildfire_detail_years(resolved_year)
-    candidate_groups = []
-    if primary_years:
-        candidate_groups.append([progression_path / f"fire_progression_{candidate_year}.parquet" for candidate_year in primary_years])
-    if fallback_years:
-        candidate_groups.append([progression_path / f"fire_progression_{candidate_year}.parquet" for candidate_year in fallback_years])
-    if not candidate_groups:
-        candidate_groups = [sorted(progression_path.glob("fire_progression_*.parquet"), reverse=True)]
-    columns = WILDFIRE_PROGRESSION_COLUMNS if include_perimeter else tuple(name for name in WILDFIRE_PROGRESSION_COLUMNS if name != "perimeter")
-    matches = []
-    for candidate_files in candidate_groups:
-        for prog_file in candidate_files:
-            if not is_cloud_mode() and not prog_file.exists():
-                continue
-            frame = select_rows(
-                prog_file, columns=columns, exact_filters={"event_id": str(event_id)},
-                order_by="date", limit=limit,
-            )
-            if not frame.empty:
-                matches.append((wildfire_year_from_path(prog_file), frame))
-        if matches:
-            break
-    return matches
 
 
 @router.get("/api/wildfires/{event_id}/progression")

@@ -61,6 +61,7 @@ from tkinter import (
 PUBLIC_SOURCE_ROOT = Path(__file__).resolve().parents[2]
 if not getattr(sys, "frozen", False) and str(PUBLIC_SOURCE_ROOT) not in sys.path:
     sys.path.insert(0, str(PUBLIC_SOURCE_ROOT))
+from release_kit.archive_members import validated_zip_files
 from release_kit.program import program_issues
 from release_kit.verify import ReleaseCheckError, read_release, verify_release_metadata, verify_release_payload
 
@@ -1008,19 +1009,11 @@ def sha256_file(path: Path) -> str:
 
 
 def safe_extract_zip(zip_path: Path, dest_dir: Path) -> None:
-    dest_root = dest_dir.resolve()
     with zipfile.ZipFile(zip_path) as archive:
-        names = [member.filename for member in archive.infolist() if not member.is_dir()]
-        if len(names) != len(set(names)) or len(names) != len({name.casefold() for name in names}):
-            raise LauncherError("Program ZIP has duplicate or case-colliding file paths")
-        for member in archive.infolist():
-            member_name = member.filename
-            member_path = Path(member_name)
-            if member_path.is_absolute() or ".." in member_path.parts:
-                raise LauncherError(f"Unsafe archive path: {member_name}")
-            resolved = (dest_dir / member_name).resolve()
-            if not resolved.is_relative_to(dest_root):
-                raise LauncherError(f"Unsafe archive path: {member_name}")
+        try:
+            validated_zip_files(archive, dest_dir)
+        except ValueError as exc:
+            raise LauncherError(str(exc)) from exc
         archive.extractall(dest_dir)
 
 

@@ -82,6 +82,19 @@ def test_global_admin0_places_have_no_parent():
     assert ids.check_places(rows, "GLOBAL") == []
 
 
+def test_marine_water_body_spine_has_nine_admin0_roots():
+    rows = [_place("MARINE", None, "MARINE", family="water_body", level=-1)]
+    rows += [_place(f"MARINE-{code}", "MARINE", code, family="water_body", level=0)
+             for code in ("XOA", "XOI", "XON", "XOP", "XOS", "XLG", "MRG23619", "MRG23621", "MRG23623")]
+    rows.append(_place("MARINE-XOA-MRG24001", "MARINE-XOA", "MRG24001", family="water_body", level=1))
+    rows.append(_place("MARINE-XOA-IHO-240001002", "MARINE-XOA", "240001002",
+                       system="IHO", family="named_feature"))
+    assert ids.check_places(rows, "MARINE", tokens={"IHO": "named_feature"}) == []
+    rows[-2]["family"] = "administrative"
+    assert ("MARINE-XOA-MRG24001", "system") in {
+        (issue.loc_id, issue.rule) for issue in ids.check_places(rows, "MARINE", tokens={"IHO": "named_feature"})}
+
+
 def test_each_identity_rule_reports():
     rows = [
         _place("USA", None, "USA", level=0),

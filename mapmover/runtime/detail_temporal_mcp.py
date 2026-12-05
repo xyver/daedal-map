@@ -1,0 +1,178 @@
+﻿"""Selected Detail temporal release access for MCP candidates."""
+from __future__ import annotations
+
+import hashlib
+from functools import lru_cache
+from pathlib import Path
+
+from shapely.geometry import mapping
+from shapely.wkb import loads as load_wkb
+
+from ..paths import DATA_ROOT
+from ..duckdb_helpers import is_cloud_mode
+from .published_artifacts import read_artifact_bytes, relative_data_path
+from .detail_temporal_release import edition_coverage, load_release, read_shape, read_shape_metadata
+from .geometry_catalog import load_geometry_catalog
+
+
+def declaration(loc_id: str) -> dict | None:
+    country = str(loc_id).strip().upper().split("-", 1)[0]
+    for profile in load_geometry_catalog().get("country_profiles") or []:
+        if str(profile.get("country_code") or "").upper() == country:
+            return profile.get("detail_temporal_release")
+    return None
+
+
+@lru_cache(maxsize=8)
+def _open(root: str, sha256: str) -> dict:
+    path = Path(root)
+    manifest = path / "release_manifest.json"
+    payload = (read_artifact_bytes(relative_data_path(manifest, data_root=DATA_ROOT), lane="active")
+               if is_cloud_mode() else manifest.read_bytes())
+    if hashlib.sha256(payload).hexdigest() != sha256:
+        raise ValueError("selected Detail manifest drift")
+    return load_release(path)
+
+
+def selected(loc_id: str) -> tuple[dict, dict] | None:
+    spec = declaration(loc_id)
+    if not spec:
+        return None
+    relative, digest = spec.get("path"), spec.get("sha256")
+    if not isinstance(relative, str) or not relative or not isinstance(digest, str):
+        raise ValueError("selected Detail catalog entry incomplete")
+    base = DATA_ROOT.resolve(strict=not is_cloud_mode())
+    path = (base / relative).resolve(strict=not is_cloud_mode())
+    if not path.is_relative_to(base):
+        raise ValueError("selected Detail path escapes data root")
+    release = _open(str(path), digest)
+    if release["release"]["unit"] != str(loc_id).strip().upper().split("-", 1)[0]:
+        raise ValueError("selected Detail country mismatch")
+    return release, spec
+
+
+def _level(value, family=None) -> int | None:
+    if value is not None:
+        try:
+            return int(value)
+        except (TypeError, ValueError):
+            pass
+    text = str(family or value or "").lower()
+    if text.startswith("admin_") and text[6:].isdigit():
+        return int(text[6:])
+    return None
+
+
+def coverage(loc_id: str, level: int | str | None) -> dict | None:
+    match = selected(loc_id)
+    number = _level(level)
+    if match is None or number is None:
+        return None
+    return edition_coverage(match[0]).get(number)
+
+
+def _read(loc_id: str, source_year: int | None, as_of: str | None) -> tuple[dict, dict] | None:
+    match = selected(loc_id)
+    if match is None:
+        return None
+    release, spec = match
+    matches = []
+    available_editions = 0
+    for level in release["records"]:
+        try:
+            from .detail_temporal_release import select_edition
+            select_edition(release, level, source_year=source_year, as_of=as_of)
+            available_editions += 1
+            matches.append(read_shape_metadata(release, level, loc_id, source_year=source_year, as_of=as_of))
+        except KeyError:
+            continue
+        except ValueError as exc:
+            if str(exc) != "source edition unavailable":
+                raise
+    if not available_editions:
+        raise ValueError("source edition unavailable")
+    if not matches and source_year is not None:
+        from .loc_id_graph_info import graph_info_items
+        identity = graph_info_items([loc_id])[0]
+        level = _level(identity.get("admin_level"), identity.get("family"))
+        if level is not None and source_year not in {
+            row["source_year"] for row in release["records"].get(level, [])
+        }:
+            raise ValueError("source edition unavailable")
+    if len(matches) > 1:
+        raise ValueError("Detail identity spans multiple Admin levels")
+    # The temporal component owns Admin only. A carried non-Admin family may
+    # share the country prefix; let the selected family geometry banks answer
+    # current-time requests instead of treating it as a missing Admin shape.
+    if not matches and source_year is None and as_of is None:
+        return None
+    return (matches[0] if matches else {}, spec)
+
+
+def _bank(spec: dict, level: int, year: int) -> str:
+    value = (spec.get("bank_ids_by_source_edition") or {}).get(f"{level}:{year}")
+    if not isinstance(value, str) or not value:
+        raise ValueError("selected Detail catalog lacks material bank")
+    return value
+
+
+def access_rows(loc_ids: list[str], *, source_year=None, as_of=None, legacy_reader=None) -> list[dict]:
+    rows, legacy = [], []
+    for loc_id in loc_ids:
+        found = _read(loc_id, source_year, as_of)
+        if found is None:
+            legacy.append(loc_id)
+        elif found[0]:
+            metadata, spec = found
+            rows.append({**metadata, "bank_id": _bank(spec, metadata["admin_level"], metadata["source_year"])})
+    if legacy:
+        if source_year is not None or as_of is not None:
+            raise ValueError("time selection unavailable for selected legacy release")
+        rows.extend(legacy_reader(legacy))
+    return rows
+
+
+def references(loc_ids: list[str], *, source_year=None, as_of=None,
+               include_polygon=False, legacy_reader=None, preselected_rows=None) -> dict:
+    rows, legacy = {}, []
+    preselected = {str(row.get("loc_id") or "").upper(): row for row in preselected_rows or []}
+    for loc_id in loc_ids:
+        spec = declaration(loc_id)
+        found = ((preselected.get(loc_id.upper(), {}), spec) if spec
+                 else None)
+        if found is None:
+            legacy.append(loc_id)
+            continue
+        metadata, spec = found
+        if not metadata or "source_year_coverage" not in metadata:
+            if source_year is None and as_of is None:
+                legacy.append(loc_id)
+                continue
+            rows[loc_id] = {"ok": False, "loc_id": loc_id, "has_shape": False,
+                            "error": "no shape in selected source edition"}
+            continue
+        level = metadata["admin_level"]
+        item = {"ok": True, "has_shape": True, "loc_id": loc_id,
+                "name": metadata["name"], "family": f"admin_{level}", "admin_level": level,
+                "parent_id": metadata["parent_loc_id"],
+                "centroid": {"lon": metadata["centroid_lon"], "lat": metadata["centroid_lat"]},
+                "bbox": metadata["bbox"], "bank_id": _bank(spec, level, metadata["source_year"]),
+                "source_year": metadata["source_year"], "source_edition": metadata["source_edition"],
+                "source_year_coverage": metadata["source_year_coverage"],
+                "geometry_hash": metadata["geometry_hash"]}
+        if include_polygon:
+            release, _ = selected(loc_id)
+            exact = read_shape(release, level, loc_id, source_year=source_year, as_of=as_of)
+            if len(exact["geometry"]) > 16 * 1024 * 1024:
+                raise ValueError("exact geometry too large for inline MCP response")
+            item["geometry"] = mapping(load_wkb(exact["geometry"]))
+        rows[loc_id] = item
+    if legacy:
+        if source_year is not None or as_of is not None:
+            raise ValueError("time selection unavailable for selected legacy release")
+        old = legacy_reader(legacy, include_polygon=include_polygon, include_info=False)
+        rows.update({row["loc_id"]: row for row in old.get("results") or old.get("items") or []})
+    ordered = [rows.get(loc_id, {"ok": False, "loc_id": loc_id, "has_shape": False}) for loc_id in loc_ids]
+    available = sum(bool(row.get("has_shape")) for row in ordered)
+    return {"ok": available > 0, "requested": len(ordered), "available": available,
+            "missing": len(ordered) - available, "results": ordered}

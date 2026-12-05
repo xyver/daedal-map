@@ -2,7 +2,6 @@
 
 import asyncio
 import os
-import hashlib
 import time
 from fastapi import APIRouter, Request
 from fastapi.responses import JSONResponse
@@ -14,19 +13,19 @@ from mapmover.logging_analytics import hash_ip_for_analytics, log_api_query_even
 from mapmover.api_query_commercial import (
     commercial_access_enabled,
     commercial_access_response,
-    get_trusted_artifact_token,
     settle_commercial_access,
     settlement_headers,
 )
 from mapmover.caller_identity import request_caller_identity
-from mapmover.routes.mcp import (
-    _access_lane,
-    _commercial_access_decision,
-    _tool_effective_access,
+from mapmover.tool_access_runtime import (
+    access_lane as _access_lane,
+    commercial_access_decision as _commercial_access_decision,
+    tool_effective_access as _tool_effective_access,
+    paid_batch_limit, caller_included_item_limit, trusted_artifact_access,
 )
 from mapmover.security import get_client_ip
 from contracts.tool_access import tool_effective_item_limit, tool_payment_required_payload, tool_quote
-from mapmover.routes.system import _require_admin, _require_local_or_admin
+from mapmover.admin_access import _require_admin, _require_local_or_admin
 from mapmover.geometry_handlers import (
     clear_cache as clear_geometry_cache,
     get_countries_geometry as get_countries_geometry_handler,
@@ -42,8 +41,11 @@ from mapmover.geometry_handlers import (
 from mapmover.paths import COUNTRIES_DIR
 from mapmover.queries.geometry import read_overture_divisions
 from mapmover.msgpack_transport import msgpack_error, msgpack_response
-from mapmover.point_bulk_policy import point_bulk_shape_error
+from mapmover.point_bulk_policy import (
+    point_bulk_shape_error, point_lookup_target_admin_level,
+)
 from mapmover.msgpack_transport import decode_request_body
+from mapmover.runtime.point_lookup_service import resolve_single_point
 
 
 router = APIRouter()
@@ -65,21 +67,6 @@ def _geometry_inventory_internal_view(req: Request) -> bool:
 
 def _point_lookup_batch_limit() -> int:
     return int(tool_effective_item_limit("resolve_point", lane="free", default=25) or 25)
-
-
-def _point_lookup_paid_batch_limit() -> int:
-    free_limit = _point_lookup_batch_limit()
-    paid_limit = int(tool_effective_item_limit("resolve_point", lane="paid", default=free_limit) or free_limit)
-    return max(free_limit, paid_limit)
-
-
-def _caller_included_point_limit(caller_identity, *, free_limit: int, paid_limit: int) -> int:
-    """Included point allowance for this caller, clamped between free and paid."""
-    lane = caller_identity.included_item_lane
-    if lane == "paid":
-        return paid_limit
-    resolved = tool_effective_item_limit("resolve_point", lane=lane, default=free_limit)
-    return max(free_limit, min(int(resolved or free_limit), paid_limit))
 
 
 def _onboarding_context(body: dict) -> dict:
@@ -122,26 +109,6 @@ def _point_lookup_quote_payload(*, request_id: str | None, batch_id: str | None,
         request_id=request_id,
         batch_id=batch_id,
     )
-
-
-def _trusted_artifact_access(request: Request) -> tuple[str | None, str | None]:
-    token = get_trusted_artifact_token(request)
-    if token is None:
-        return None, None
-    return token, hashlib.sha256(token.encode("utf-8")).hexdigest()[:8]
-
-
-def _point_lookup_target_admin_level(value=None) -> int | None:
-    default = os.getenv("POINT_LOOKUP_TARGET_ADMIN_LEVEL", os.getenv("POINT_LOOKUP_MAX_ADMIN_LEVEL", "deepest"))
-    raw = str(value if value is not None else default).strip().lower()
-    if raw in {"", "none", "null", "deepest", "all"}:
-        return None
-    if raw.startswith("admin_"):
-        raw = raw.split("_", 1)[1]
-    try:
-        return max(0, int(raw))
-    except ValueError:
-        return None
 
 
 @router.get("/geometry/countries")
@@ -388,30 +355,12 @@ async def resolve_point_endpoint(req: Request):
     started_at = time.perf_counter()
     try:
         body = await decode_request_body(req)
-        lon = body.get("lon")
-        lat = body.get("lat")
-        if lon is None or lat is None:
-            return msgpack_error("lon and lat are required", 400)
-
-        target_admin_level = _point_lookup_target_admin_level(body.get("target_admin_level", body.get("max_admin_level")))
-        country_scope = str(body.get("country_scope") or body.get("country_hint") or "").strip().upper() or None
-        admin_1_scope = str(body.get("admin_1_scope") or "").strip() or None
-        from mapmover.point_bulk_policy import apply_point_lookup_mode
-        lookup_mode, target_admin_level, max_admin_level, mode_error = apply_point_lookup_mode(
-            body.get("lookup_mode"), country_scope=country_scope,
-            target_admin_level=target_admin_level,
-            admin_1_scope=admin_1_scope,
-        )
-        if mode_error is not None:
-            return msgpack_error(mode_error["message"], 400)
-        results = resolve_points_to_locations(
-            [{"lon": lon, "lat": lat}], include_geometry=False,
-            target_admin_level=target_admin_level, max_admin_level=max_admin_level,
-            country_scope=country_scope,
-            admin_1_scope=admin_1_scope,
-            shallow_banks_only=lookup_mode == "standard",
-        )
-        result = results[0] if results else {"error": "point did not resolve"}
+        result, options, request_error = resolve_single_point(body)
+        if request_error is not None:
+            return msgpack_error(request_error["message"], 400)
+        target_admin_level = options["target_admin_level"]
+        max_admin_level = options["max_admin_level"]
+        country_scope = options["country_scope"]
         interaction_source = str(body.get("interaction_source") or "point_lookup").strip().lower()
         if interaction_source not in {"address_autocomplete", "point_lookup"}:
             interaction_source = "point_lookup"
@@ -467,32 +416,12 @@ async def resolve_point_json_endpoint(req: Request):
     except Exception:
         return JSONResponse({"error": "Invalid JSON request body"}, status_code=400)
 
-    lon = body.get("lon")
-    lat = body.get("lat")
-    if lon is None or lat is None:
-        return JSONResponse({"error": "lon and lat are required"}, status_code=400)
-
-    include_geometry = False
-    target_admin_level = _point_lookup_target_admin_level(body.get("target_admin_level", body.get("max_admin_level")))
-    country_scope = str(body.get("country_scope") or body.get("country_hint") or "").strip().upper() or None
-    admin_1_scope = str(body.get("admin_1_scope") or "").strip() or None
-    from mapmover.point_bulk_policy import apply_point_lookup_mode
-    lookup_mode, target_admin_level, max_admin_level, mode_error = apply_point_lookup_mode(
-        body.get("lookup_mode"), country_scope=country_scope,
-        target_admin_level=target_admin_level,
-        admin_1_scope=admin_1_scope,
-    )
-    if mode_error is not None:
-        return JSONResponse({"error": mode_error}, status_code=400)
     try:
-        results = resolve_points_to_locations(
-            [{"lon": lon, "lat": lat}], include_geometry=include_geometry,
-            target_admin_level=target_admin_level, max_admin_level=max_admin_level,
-            country_scope=country_scope,
-            admin_1_scope=admin_1_scope,
-            shallow_banks_only=lookup_mode == "standard",
-        )
-        result = results[0] if results else {"error": "point did not resolve"}
+        result, _options, request_error = resolve_single_point(body)
+        if request_error is not None:
+            if request_error.get("code") == "missing_coordinates":
+                return JSONResponse({"error": request_error["message"]}, status_code=400)
+            return JSONResponse({"error": request_error}, status_code=400)
         if result.get("error"):
             return JSONResponse(result, status_code=404)
         return JSONResponse(result)
@@ -515,11 +444,11 @@ async def resolve_points_json_endpoint(req: Request):
         return JSONResponse({"error": "points must be a list"}, status_code=400)
 
     limit = _point_lookup_batch_limit()
-    paid_limit = _point_lookup_paid_batch_limit()
-    trusted_token, trusted_token_id = _trusted_artifact_access(req)
+    paid_limit = paid_batch_limit("resolve_point", limit)
+    trusted_token, trusted_token_id = trusted_artifact_access(req)
     caller_identity = request_caller_identity(req, ip_hash=hash_ip_for_analytics(get_client_ip(req)))
-    included_limit = _caller_included_point_limit(caller_identity, free_limit=limit, paid_limit=paid_limit)
-    target_admin_level = _point_lookup_target_admin_level(body.get("target_admin_level", body.get("max_admin_level")))
+    included_limit = caller_included_item_limit("resolve_point", caller_identity, free_limit=limit, paid_limit=paid_limit)
+    target_admin_level = point_lookup_target_admin_level(body)
     country_scope = str(body.get("country_scope") or body.get("country_hint") or "").strip().upper() or None
     admin_1_scope = str(body.get("admin_1_scope") or "").strip() or None
     from mapmover.point_bulk_policy import apply_global_bulk_preset, apply_point_lookup_mode
@@ -592,6 +521,7 @@ async def resolve_points_json_endpoint(req: Request):
         if commercial_access_enabled() and effective_access.get("settlement_required"):
             decision, verifier_payload = await _commercial_access_decision(
                 req,
+                required_permission="geometry:bulk",
                 tool_name="resolve_point",
                 capability_id="point_lookup",
                 units=len(points),

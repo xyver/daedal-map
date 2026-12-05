@@ -46,7 +46,7 @@ from mapmover.runtime.chat_route_support import (
     register_anonymous_chat_turn,
 )
 from mapmover.orchestrator_registry import get_orchestrator
-from mapmover.routes.chat_shared import build_chat_error_payload, build_provider_error_payload, _chat_log_timing, _confirmed_order_rate_limit, _maybe_attach_memory_relief, _set_chat_analytics
+from mapmover.runtime.chat_shared import build_chat_error_payload, build_provider_error_payload, _chat_log_timing, _confirmed_order_rate_limit, _maybe_attach_memory_relief, _set_chat_analytics
 from mapmover.msgpack_transport import decode_request_body
 from mapmover.msgpack_transport import STREAM_HEADERS, encode_stream_frame, stage_payload, progress_payload
 

@@ -1,5 +1,7 @@
 """Hurricane and tropical storm disaster endpoints."""
 
+from mapmover.queries.disaster_columns import HURRICANE_MAP_STORM_COLUMNS, HURRICANE_TRACK_POSITION_COLUMNS, HURRICANE_STORM_NAME_COLUMNS
+
 from fastapi import APIRouter
 
 from mapmover.disaster_filters import apply_location_filters, get_default_min_year
@@ -18,7 +20,7 @@ from mapmover.queries.events import select_filtered_event_rows, select_peak_posi
 from mapmover.logging_analytics import logger
 from mapmover.paths import GLOBAL_DIR
 
-from .helpers import add_display_lifecycle_properties, filter_by_time_range
+from mapmover.runtime.disaster_features import add_display_lifecycle_properties, filter_by_time_range
 from mapmover.msgpack_transport import msgpack_error, msgpack_response
 
 
@@ -27,14 +29,6 @@ router = APIRouter()
 
 CAT_ORDER = {"TD": 0, "TS": 1, "Cat1": 2, "Cat2": 3, "Cat3": 4, "Cat4": 5, "Cat5": 6}
 
-HURRICANE_MAP_STORM_COLUMNS = (
-    "storm_id", "name", "year", "basin", "max_wind_kt", "min_pressure_mb",
-    "max_category", "num_positions", "start_date", "end_date", "made_landfall",
-    "loc_id", "display_start_timestamp", "display_end_timestamp",
-    "display_animation_kind",
-)
-HURRICANE_TRACK_POSITION_COLUMNS = ("storm_id", "timestamp", "latitude", "longitude")
-HURRICANE_STORM_NAME_COLUMNS = ("storm_id", "name")
 
 
 def _apply_storm_filters_pandas(storms_df, *, year=None, start=None, end=None, min_year=None, basin=None, min_category=None):

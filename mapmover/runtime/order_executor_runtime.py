@@ -27,15 +27,13 @@ from ..geometry_handlers import (
     df_to_geojson,
 )
 
+from ..api_query_runtime import get_explore_source_spec, get_source_parquet_path
+from ..execution.dataset_query_display import query_display_rows, count_display_rows
 from ..paths import DATA_ROOT
 from ..data_loading import load_source_metadata
 from ..source_time_contract import available_years_for_range, metadata_metric_year_range
 from ..aggregation_system import build_aggregation_spec, apply_temporal_aggregation
 from ..foundation_helpers import load_runtime_result_cap_helpers
-from ..foundation_helpers import (
-    load_global_country_display_geometry,
-    load_global_country_display_metadata,
-)
 from ..duckdb_helpers import (
     can_query_event_source,
     is_cloud_mode,
@@ -44,7 +42,7 @@ from ..duckdb_helpers import (
     quote_ident,
 )
 from ..queries.tables import select_columns_from_parquet, select_rows
-from ..queries.events import count_rows, select_event_ids_by_regions, select_peak_positions_by_storm_ids
+from ..queries.events import select_event_ids_by_regions, select_peak_positions_by_storm_ids
 from ..execution.event_loading import (
     load_event_data as load_event_data_impl,
     load_event_data_duckdb as load_event_data_duckdb_impl,
@@ -52,7 +50,6 @@ from ..execution.event_loading import (
     resolve_event_source_id as resolve_event_source_id_impl,
 )
 from ..execution.source_loading import (
-    candidate_parquet_paths as candidate_parquet_paths_impl,
     get_source_path as get_source_path_impl,
     load_source_data as load_source_data_impl,
 )
@@ -176,16 +173,15 @@ _country_subdivision_slug_cache = {}
 
 def _load_global_country_display_rows(loc_ids=None) -> pd.DataFrame | None:
     """Return loc_id, name, and Display geometry for the requested Admin0 rows."""
-    metadata = load_global_country_display_metadata()
-    if metadata is None:
+    from .global_admin0_display import load_global_display_rows
+    from ..geometry_handlers import wkb_to_geojson
+    try:
+        rows = load_global_display_rows(loc_ids)
+        rows["geometry"] = rows["geometry"].map(wkb_to_geojson)
+        return rows[["loc_id", "name", "geometry"]]
+    except Exception:
+        logger.warning("Selected Global Display could not be assembled", exc_info=True)
         return None
-    rows = metadata[["loc_id", "name"]]
-    if loc_ids is not None:
-        rows = rows[rows["loc_id"].isin(set(loc_ids))]
-    geometry = load_global_country_display_geometry(rows["loc_id"])
-    if geometry is None:
-        return None
-    return rows.merge(geometry, on="loc_id", how="left")
 
 
 def _load_catalog() -> dict:
@@ -288,6 +284,13 @@ def load_source_data(
     requested_limit: int | None = None,
     data_file: str | None = None,
 ) -> tuple:
+    spec = get_explore_source_spec(source_id)
+    if spec is None:
+        raise ValueError(f"Dataset-query source is unavailable: {source_id}")
+    if data_file and Path(data_file).name != Path(spec.parquet_name).name:
+        raise ValueError(f"Display file is outside the dataset-query contract for {source_id}: {data_file}")
+    row_reader = lambda parquet_path, **filters: query_display_rows(spec, parquet_path, **filters)
+    row_counter = lambda parquet_path, **filters: count_display_rows(spec, parquet_path, **filters)
     return load_runtime_source_data(
         source_id,
         load_source_data_func=load_source_data_impl,
@@ -302,11 +305,11 @@ def load_source_data(
         data_file=data_file,
         get_source_path_func=_get_source_path,
         load_source_metadata_func=load_source_metadata,
-        candidate_parquet_paths_func=candidate_parquet_paths_impl,
+        candidate_parquet_paths_func=lambda *_args, **_kwargs: [get_source_parquet_path(spec)],
         is_cloud_mode_func=is_cloud_mode,
         path_to_uri_func=path_to_uri,
-        select_rows_func=select_rows,
-        count_rows_func=count_rows,
+        select_rows_func=row_reader,
+        count_rows_func=row_counter,
         logger=logger,
     )
 

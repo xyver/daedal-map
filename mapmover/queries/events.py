@@ -12,7 +12,8 @@ from ..duckdb_helpers import (
     _normalize_ts_for_duckdb,
     cache_get,
     cache_set,
-    is_cloud_mode,
+    is_default_preload_range,
+    make_preload_cache_key,
     parquet_available,
     parquet_columns,
     path_to_uri,
@@ -34,7 +35,7 @@ def _utc_frame(frame: pd.DataFrame) -> pd.DataFrame:
 
 
 def select_filtered_event_rows(
-    parquet_path: Path,
+    parquet_path: Path | str | Iterable[Path],
     *,
     columns: Iterable[str],
     year: int | None = None,
@@ -47,13 +48,26 @@ def select_filtered_event_rows(
     order_by_desc: str | None = None,
     limit: int | None = None,
 ) -> pd.DataFrame:
-    if not parquet_available(parquet_path):
+    """Query one optional table or an explicit selection of same-schema partitions.
+
+    A missing optional table returns no rows. Every selected partition must be
+    readable: missing/corrupt files and transport errors propagate, preventing
+    partial results from masquerading as a complete query. Ordering and limits
+    apply to the entire selection in one DuckDB query, locally and in the cloud.
+    """
+    if isinstance(parquet_path, (str, Path)):
+        paths = [Path(parquet_path)]
+        if not parquet_available(paths[0]):
+            return pd.DataFrame()
+    else:
+        paths = [Path(path) for path in parquet_path]
+    if not paths:
         return pd.DataFrame()
 
-    uri = path_to_uri(parquet_path)
-    available_cols = parquet_columns(parquet_path)
+    columns = tuple(columns)
+    available_cols = parquet_columns(paths[0])
     where: list[str] = []
-    params: list = [uri]
+    params: list = [[path_to_uri(path) for path in paths]]
 
     if year is not None and "year" in available_cols:
         where.append('"year" = ?')
@@ -65,7 +79,7 @@ def select_filtered_event_rows(
         where.append('"timestamp" <= CAST(? AS TIMESTAMP)')
         params.append(_normalize_ts_for_duckdb(end))
     if (start is not None or end is not None) and "timestamp" not in available_cols:
-        warning_key = (str(parquet_path), tuple(sorted(available_cols)))
+        warning_key = (str(paths[0]), tuple(sorted(available_cols)))
         if warning_key not in _MISSING_TIME_FILTER_WARNING_KEYS:
             _MISSING_TIME_FILTER_WARNING_KEYS.add(warning_key)
             logger.warning(
@@ -148,113 +162,26 @@ def select_filtered_event_rows_cached(
     return df
 
 
-def select_filtered_partitioned_rows(
-    parquet_paths: Iterable[Path],
+def select_preload_or_live_event_rows(
+    parquet_path: Path,
     *,
-    columns: Iterable[str],
-    year: int | None = None,
-    start: str | None = None,
-    end: str | None = None,
-    min_value_filters: dict | None = None,
-    exact_filters: dict | None = None,
-    like_filters: dict | None = None,
-    in_filters: dict | None = None,
+    source: str,
+    start: str | None,
+    end: str | None,
+    preload_eligible: bool,
+    cache_params: dict | None = None,
+    **query_kwargs,
 ) -> pd.DataFrame:
-    if is_cloud_mode():
-        # In S3 mode, convert paths to s3:// URIs - skip local exists check
-        uris = [path_to_uri(Path(p)) for p in parquet_paths]
-    else:
-        uris = [str(Path(p)) for p in parquet_paths if Path(p).exists()]
-
-    if not uris:
-        return pd.DataFrame()
-
-    # Get columns from first reachable file to build WHERE clause
-    available_cols: set[str] = set()
-    if is_cloud_mode():
-        for uri in uris:
-            try:
-                rows = run_rows("DESCRIBE SELECT * FROM read_parquet(?)", [uri])
-                available_cols = {row[0] for row in rows}
-                break
-            except Exception:
-                continue
-    else:
-        available_cols = parquet_columns(Path(uris[0]))
-
-    # Resolve the shared schema before building the projection. Previously
-    required = [
-        *(str(col) for col in columns),
-        *(str(col) for col in (exact_filters or {})),
-        *(str(col) for col in (in_filters or {})),
-        *(str(col) for col in (like_filters or {})),
-        *(str(col) for col in (min_value_filters or {})),
-    ]
-    if year is not None:
-        required.append("year")
-    if start is not None or end is not None:
-        required.append("timestamp")
-    selected = list(dict.fromkeys(col for col in required if col in available_cols))
-    if not selected:
-        raise ValueError(f"None of the requested columns exist in {list(parquet_paths)}: {list(columns)}")
-    select_expr = ", ".join(quote_ident(col) for col in selected)
-
-    # Build WHERE clause and filter params (not including the URI placeholder)
-    where: list[str] = []
-    filter_params: list = []
-
-    if year is not None and "year" in available_cols:
-        where.append('"year" = ?')
-        filter_params.append(year)
-    if start is not None and "timestamp" in available_cols:
-        where.append('"timestamp" >= CAST(? AS TIMESTAMP)')
-        filter_params.append(_normalize_ts_for_duckdb(start))
-    if end is not None and "timestamp" in available_cols:
-        where.append('"timestamp" <= CAST(? AS TIMESTAMP)')
-        filter_params.append(_normalize_ts_for_duckdb(end))
-
-    for col, value in (min_value_filters or {}).items():
-        if col in available_cols and value is not None:
-            where.append(f"{quote_ident(col)} >= ?")
-            filter_params.append(value)
-
-    for col, value in (exact_filters or {}).items():
-        if col in available_cols and value is not None:
-            where.append(f"{quote_ident(col)} = ?")
-            filter_params.append(value)
-
-    for col, value in (like_filters or {}).items():
-        if col in available_cols and value is not None:
-            where.append(f"{quote_ident(col)} LIKE ?")
-            filter_params.append(value)
-
-    for col, values in (in_filters or {}).items():
-        values = list(values or [])
-        if col in available_cols and values:
-            placeholders_w = ", ".join("?" for _ in values)
-            where.append(f"{quote_ident(col)} IN ({placeholders_w})")
-            filter_params.extend(values)
-
-    where_clause = " WHERE " + " AND ".join(where) if where else ""
-
-    if is_cloud_mode():
-        # Query each file individually so missing S3 files are silently skipped
-        dfs = []
-        for uri in uris:
-            try:
-                df = run_df(f"SELECT {select_expr} FROM read_parquet(?){where_clause}", [uri] + filter_params)
-                if not df.empty:
-                    dfs.append(df)
-            except Exception as e:
-                err = str(e)
-                if "No files found" in err or "404" in err or "HTTP" in err:
-                    continue
-                raise
-        return pd.concat(dfs, ignore_index=True) if dfs else pd.DataFrame()
-    else:
-        placeholders = ", ".join("?" for _ in uris)
-        sql = f"SELECT {select_expr} FROM read_parquet([{placeholders}]){where_clause}"
-        return run_df(sql, list(uris) + filter_params)
+    """Reuse a warmed frame only for the complete default window and unscoped query."""
+    query_kwargs = {**query_kwargs, "start": start, "end": end}
+    if preload_eligible and is_default_preload_range(start, end):
+        return select_filtered_event_rows_cached(
+            parquet_path,
+            cache_key=make_preload_cache_key(source, **(cache_params or {})),
+            permanent=True,
+            **query_kwargs,
+        )
+    return select_filtered_event_rows(parquet_path, **query_kwargs)
 
 
 def select_distinct_event_ids(areas_path: Path, affected_loc_id: str, exact: bool = False, limit: int | None = None) -> list[str]:

@@ -8,9 +8,9 @@ fields.
 
 Two inputs, with a strict division of labour:
 
-- ``geometry/global/display/admin_0.parquet`` supplies **shapes only**. It is the
-  bounded 2.3 MB simplified Admin0 bootstrap the map already loads, so the
-  browser never receives exact world geometry for a status view.
+- The catalog-selected Global Display release supplies shapes and joined
+  identity names through the shared runtime. The browser receives Display
+  polygons, never exact world geometry for a status view.
 - ``geometry/geometry_catalog.json`` supplies **every fact**. The route then
   selects either the public capability projection or the internal lifecycle
   projection from the authenticated account context.
@@ -273,9 +273,9 @@ def country_capability_record(catalog: dict[str, Any], country_scope: str) -> di
     program = resolved.get("program") or {}
     # Shape eligibility is derived from published geometry banks. It is a
     # property on existing family cards, not a second caller-facing registry.
-    from .family_point_resolution import family_artifacts
+    from .family_artifacts import family_artifacts
 
-    shape_artifacts = family_artifacts(country_code)
+    shape_artifacts = family_artifacts(country_code, catalog=catalog)
     available_families = [
         {
             **{
@@ -559,7 +559,8 @@ def _build_geometry_inventory_payload_cached(_epoch: int) -> dict[str, Any]:
                 continue
             name = str(getattr(row, "name", "") or loc_id)
             try:
-                shape = json.loads(geometry) if isinstance(geometry, str) else geometry
+                from ..geometry_handlers import wkb_to_geojson
+                shape = wkb_to_geojson(geometry)
             except (TypeError, ValueError):
                 continue
             properties = _feature_properties(loc_id, name, depth_index.get(loc_id), global_entry)
@@ -588,7 +589,7 @@ def _build_geometry_inventory_payload_cached(_epoch: int) -> dict[str, Any]:
         "view": "internal",
         "features": features,
         "count": len(features),
-        "shape_source": "geometry/global/display/admin_0.parquet",
+        "shape_source": frame.attrs.get("shape_source") if frame is not None else None,
         "data_source": "geometry/geometry_catalog.json",
         "catalog": {
             "schema_version": catalog.get("schema_version") or catalog.get("_schema_version"),

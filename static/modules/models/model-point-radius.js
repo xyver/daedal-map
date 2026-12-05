@@ -501,14 +501,6 @@ export const PointRadiusModel = {
     if (val) this.activeTypes.add(val);
   },
 
-  // Legacy single click handler for backwards compatibility
-  get clickHandler() {
-    return this.clickHandlers.size > 0 ? [...this.clickHandlers.values()][0] : null;
-  },
-  set clickHandler(val) {
-    // Legacy setter - handled by type-specific handlers now
-  },
-
   /**
    * Render point events on the map.
    * Supports multiple event types simultaneously (earthquakes + volcanoes + tornadoes, etc.)

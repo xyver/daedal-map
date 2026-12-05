@@ -14,7 +14,6 @@ OWNERS = (
     ('foundation_assets', 'mapmover.foundation_helpers', '_COUNTRY_JSON_ASSET_CACHE'),
     ('foundation_crosswalks', 'mapmover.foundation_helpers', '_COUNTRY_CROSSWALK_CACHE'),
     ('foundation_exact', 'mapmover.foundation_helpers', '_GLOBAL_COUNTRIES_CACHE'),
-    ('foundation_display', 'mapmover.foundation_helpers', '_GLOBAL_COUNTRY_DISPLAY_METADATA_CACHE'),
     ('admin_hierarchy', 'mapmover.runtime.admin_hierarchy', '_BASE_GEOMETRY_CACHE'),
     ('admin_identity', 'mapmover.runtime.admin_spine_query', '_SHALLOW_IDENTITY_CACHE'),
     ('sessions', 'mapmover.session_cache', 'session_manager'),

@@ -6,7 +6,7 @@ import re
 from datetime import datetime, timedelta, timezone
 from mapmover.foundation_helpers import REFERENCE_DIR, load_reference_dict
 from mapmover.preprocessor_locations import detect_location_candidates
-from mapmover.routes.disasters.related import _classify_exact_event_identifier
+from mapmover.runtime.event_catalog_search import _classify_exact_event_identifier
 from mapmover.runtime.preprocess_user_intents import normalize_query_for_location_matching
 from mapmover.ops.config import (
     AREA_IMPACT_PATTERNS,

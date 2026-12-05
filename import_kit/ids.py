@@ -22,6 +22,7 @@ SEGMENT = re.compile(r"^[A-Z0-9]+$")
 ISO3 = re.compile(r"^[A-Z]{3}$")
 WORLD_UNITS = ("GLOBAL", "MARINE")
 SPINE_FAMILY = "administrative"
+MARINE_SPINE_FAMILY = "water_body"
 
 
 def segments(loc_id: str) -> list[str]:
@@ -184,9 +185,11 @@ def check_places(
             issues.append(IdentityIssue(loc_id, "parent", f"parent {parent!r} not in places"))
 
         if system is None:
-            if family != SPINE_FAMILY:
+            spine_family = MARINE_SPINE_FAMILY if unit == "MARINE" else SPINE_FAMILY
+            if family != spine_family:
                 issues.append(IdentityIssue(loc_id, "system", f"no system token outside the spine (family {family!r})"))
-            expected_level = len(segments(loc_id)) - 1
+            # MARINE is a shapeless unit root at -1; its nine water roots are Admin 0.
+            expected_level = len(segments(loc_id)) - (2 if unit == "MARINE" else 1)
             if row.get("level") != expected_level:
                 issues.append(IdentityIssue(loc_id, "level",
                                             f"spine level {row.get('level')!r}, segment count gives {expected_level}"))

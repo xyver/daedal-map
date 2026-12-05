@@ -1,87 +1,37 @@
 """Volcano and eruption disaster endpoints."""
 
+from mapmover.queries.disaster_columns import VOLCANO_EVENT_COLUMNS, VOLCANO_RELATED_EARTHQUAKE_COLUMNS
+
 import numpy as np
 from fastapi import APIRouter
 import pandas as pd
 
 from mapmover.disaster_filters import apply_location_filters
-from mapmover.data_loading import get_source_path
+from mapmover.queries.disaster_paths import source_file_or_fallback
 from mapmover.duckdb_helpers import (
     make_cache_key,
     parquet_available,
-    is_default_preload_range,
-    make_preload_cache_key,
 )
 from mapmover.queries.events import (
     select_filtered_event_rows,
     select_filtered_event_rows_cached,
+    select_preload_or_live_event_rows,
     select_volcanoes_in_box,
 )
 from mapmover.logging_analytics import logger
 from mapmover.paths import GLOBAL_DIR
 
-from .helpers import DISPLAY_LIFECYCLE_FIELDS, build_geojson_features, nearby_time_window, safe_bool, safe_float, safe_int, safe_str
+from mapmover.runtime.disaster_features import build_geojson_features, nearby_time_window, get_eruption_property_builders
 from mapmover.msgpack_transport import msgpack_error, msgpack_response
 
 
 router = APIRouter()
 
 
-# VEI casing differs between pack builds, so both spellings are listed; the
-# helpers drop whichever one the file does not have.
-VOLCANO_EVENT_COLUMNS = (
-    "event_id",
-    "eruption_id",
-    "volcano_name",
-    "vei",
-    "VEI",
-    "felt_radius_km",
-    "damage_radius_km",
-    "activity_type",
-    "activity_area",
-    "year",
-    "end_year",
-    "timestamp",
-    "end_timestamp",
-    "duration_days",
-    "is_ongoing",
-    "loc_id",
-    "latitude",
-    "longitude",
-) + tuple(DISPLAY_LIFECYCLE_FIELDS)
-
-VOLCANO_RELATED_EARTHQUAKE_COLUMNS = ("event_id", "volcano_name", "earthquake_event_ids")
-
 
 def _eruption_events_path():
     """Resolve the installed volcano pack's event source, with legacy fallback."""
-    source_path = get_source_path("volcanoes_events") / "events.parquet"
-    if parquet_available(source_path):
-        return source_path
-    return GLOBAL_DIR / "disasters/volcanoes/events.parquet"
-
-
-def get_eruption_property_builders():
-    """Return property builders dict for volcanic eruption GeoJSON features."""
-    return {
-        "event_id": lambda r: r.get("event_id", ""),
-        "eruption_id": lambda r: safe_int(r, "eruption_id"),
-        "volcano_name": lambda r: r.get("volcano_name", ""),
-        "VEI": lambda r: safe_int(r, "vei") or safe_int(r, "VEI"),
-        "felt_radius_km": lambda r: safe_float(r, "felt_radius_km", 10.0),
-        "damage_radius_km": lambda r: safe_float(r, "damage_radius_km", 3.0),
-        "activity_type": lambda r: r.get("activity_type", ""),
-        "activity_area": lambda r: safe_str(r, "activity_area", None),
-        "year": lambda r: safe_int(r, "year"),
-        "end_year": lambda r: safe_int(r, "end_year"),
-        "timestamp": lambda r: safe_str(r, "timestamp", None),
-        "end_timestamp": lambda r: safe_str(r, "end_timestamp", None),
-        "duration_days": lambda r: safe_float(r, "duration_days"),
-        "is_ongoing": lambda r: safe_bool(r, "is_ongoing", False),
-        "loc_id": lambda r: r.get("loc_id", ""),
-        "latitude": lambda r: safe_float(r, "latitude"),
-        "longitude": lambda r: safe_float(r, "longitude"),
-    }
+    return source_file_or_fallback("volcanoes_events", "events.parquet", GLOBAL_DIR / "disasters/volcanoes/events.parquet")
 
 
 @router.get("/api/eruptions/geojson")
@@ -108,26 +58,17 @@ async def get_eruptions_geojson(
                 cache_key=make_cache_key("volcanoes", year=year),
                 year=year,
             )
-        elif (
-            start is not None and end is not None and loc_prefix is None
-            and affected_loc_id is None and is_default_preload_range(start, end)
-        ):
-            df = select_filtered_event_rows_cached(
+        else:
+            df = select_preload_or_live_event_rows(
                 eruptions_path,
-                cache_key=make_preload_cache_key("volcanoes", min_vei=min_vei, exclude_ongoing=exclude_ongoing),
-                permanent=True,
-                columns=VOLCANO_EVENT_COLUMNS,
+                source="volcanoes",
                 start=start,
                 end=end,
-                min_value_filters={"VEI": min_vei} if min_vei is not None else None,
-            )
-        else:
-            df = select_filtered_event_rows(
-                eruptions_path,
+                preload_eligible=(year is None and start is not None and end is not None
+                                  and loc_prefix is None and affected_loc_id is None),
+                cache_params={"min_vei": min_vei, "exclude_ongoing": exclude_ongoing},
                 columns=VOLCANO_EVENT_COLUMNS,
                 year=year,
-                start=start,
-                end=end,
                 min_value_filters={"VEI": min_vei},
                 like_filters={"loc_id": f"{loc_prefix}%"} if loc_prefix else None,
             )

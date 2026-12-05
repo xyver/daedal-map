@@ -67,7 +67,8 @@ ACCOUNT_URL = f"{SITE_URL}/account"
 
 def get_data_plane_mode() -> str:
     """Return the runtime mode frozen with the startup paths."""
-    return RUNTIME_MODE
+    from .runtime_config import get_data_plane_mode as selected_mode
+    return selected_mode()
 
 
 def validate_paths(verbose: bool = False) -> dict:

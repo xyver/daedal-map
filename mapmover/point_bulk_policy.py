@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import os
 from typing import Any
 
 
@@ -145,3 +146,39 @@ def point_bulk_shape_error(
         "missing_fields": missing,
         "supported_cross_country_presets": list(GLOBAL_BULK_PRESETS),
     }
+
+
+def point_lookup_target_admin_level(body: dict[str, Any]) -> int | None:
+    """Read the shared target-level setting and request override."""
+    default = os.getenv("POINT_LOOKUP_TARGET_ADMIN_LEVEL", os.getenv("POINT_LOOKUP_MAX_ADMIN_LEVEL", "deepest"))
+    raw = body.get("target_admin_level", body.get("max_admin_level", default))
+    text = str(raw if raw is not None else default).strip().lower()
+    if text in {"", "none", "null", "deepest", "all"}:
+        return None
+    if text.startswith("admin_"):
+        text = text.split("_", 1)[1]
+    try:
+        return max(0, int(text))
+    except (TypeError, ValueError):
+        return None
+
+
+def point_lookup_request_options(
+    body: dict[str, Any], *, bulk_preset: str | None = None,
+) -> tuple[dict[str, Any], dict[str, Any] | None]:
+    """Normalize point scope and mode identically for app and MCP callers."""
+    country_scope = str(body.get("country_scope") or body.get("country_hint") or "").strip().upper() or None
+    admin_1_scope = str(body.get("admin_1_scope") or "").strip() or None
+    lookup_mode, target_admin_level, max_admin_level, error = apply_point_lookup_mode(
+        body.get("lookup_mode"), country_scope=country_scope,
+        target_admin_level=point_lookup_target_admin_level(body), admin_1_scope=admin_1_scope,
+        bulk_preset=bulk_preset,
+    )
+    return {
+        "target_admin_level": target_admin_level,
+        "max_admin_level": max_admin_level,
+        "country_scope": country_scope,
+        "admin_1_scope": admin_1_scope,
+        "shallow_banks_only": lookup_mode == "standard",
+        "lookup_mode": lookup_mode,
+    }, error

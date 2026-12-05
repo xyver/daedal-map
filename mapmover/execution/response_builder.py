@@ -232,6 +232,13 @@ def build_metrics_response(
 
     executor_log_func(trace_id, "geometry_loaded", t_execute_start, f"level={primary_level} geometry_rows={len(geometry_df) if geometry_df is not None else 0}")
 
+    if geometry_df is None:
+        return {
+            "type": "error", "error_code": "metric_geometry_unavailable",
+            "message": f"Selected display geometry is unavailable for {primary_level}. Install the required geometry release.",
+            "geojson": {"type": "FeatureCollection", "features": []}, "count": 0,
+        }
+
     features = []
     if geometry_df is not None and not geometry_df.empty and "loc_id" in geometry_df.columns:
         t_geom_lookup = perf_counter_func()

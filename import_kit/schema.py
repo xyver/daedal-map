@@ -27,8 +27,8 @@ BBOX = pa.struct([
 GEOMETRY_TYPES = ("polygon", "line", "point", "none")
 TOPOLOGIES = ("coverage", "independent")
 SHAPE_FORMS = ("exact", "display")
-EDITION_OUTCOMES = ("created", "unchanged", "renamed", "redrawn", "datum_shift", "reused", "recoded",
-                    "split", "merged", "dissolved")
+EDITION_OUTCOMES = ("created", "ended", "unchanged", "renamed", "redrawn", "datum_shift", "reused", "recoded",
+                    "split", "merged", "redesigned", "dissolved")
 WEIGHT_BASES = ("area", "length", "count", "population", "official")
 TIME_PRECISIONS = ("year", "month", "week", "day", "instant")
 GEOPARQUET_GEOMETRY_TYPES = {
@@ -59,6 +59,7 @@ _COLUMN_LIST = [
     _c("system", pa.string(), True, "Registered system token of the code scheme; null for spine places."),
     _c("code", pa.string(), False, "The place's own code without its parent's digits, plus any reuse ordinal."),
     _c("level", pa.int8(), True, "Admin level of a spine place; null for non-spine places."),
+    _c("admin_1_loc_id", pa.string(), True, "Admin 1 owner used to route deep admin-spine rows."),
     _c("name", pa.string(), False, "Display name; nonblank."),
     _c("native_code", pa.string(), True, "The publisher's code exactly as published."),
     _c("classification", pa.string(), True, "Class code from an established classification in the vocabulary file."),
@@ -102,6 +103,8 @@ _COLUMN_LIST = [
     # shapes
     _c("geometry", pa.binary(), False, "WKB in OGC:CRS84, of the series' geometry type."),
     _c("bbox", BBOX, False, "GeoParquet 1.1 covering of geometry."),
+    _c("centroid_lon", pa.float64(), True, "Detail-derived CRS84 centroid longitude; null on standalone Display shape rows."),
+    _c("centroid_lat", pa.float64(), True, "Detail-derived CRS84 centroid latitude; null on standalone Display shape rows."),
     # relationships
     _c("from_loc_id", pa.string(), False, "Relationship start; may be in another unit."),
     _c("to_loc_id", pa.string(), False, "Relationship end; may be in another unit."),
@@ -180,6 +183,9 @@ TABLES: dict[str, TableSpec] = {spec.name: spec for spec in (
                          "name", "native_code", "classification", "valid_from", "valid_to",
                          "valid_precision"),
               sort=("loc_id",)),
+    TableSpec("identity_presence", ("source_id", "series_id", "edition_id", "loc_id"),
+              sort=("series_id", "edition_id", "loc_id"),
+              note="A place observed without a shape in this source edition, after native components are grouped."),
     TableSpec("shape_history", ("series_id", "loc_id", "form", "shape_hash", "first_edition",
                                 "last_edition", "anchor_loc_id", "size_level", "valid_from",
                                 "valid_to"),
@@ -188,9 +194,19 @@ TABLES: dict[str, TableSpec] = {spec.name: spec for spec in (
                                     "outcome", "previous_shape_hash", "current_shape_hash",
                                     "evidence_url"),
               sort=("series_id", "edition_id", "loc_id")),
-    TableSpec("shapes", ("shape_hash", "form", "geometry", "bbox"),
+    TableSpec("shapes", ("shape_hash", "form", "geometry", "bbox",
+                         "centroid_lon", "centroid_lat"),
               sort=(), geometry_column="geometry",
               note="Sorted by the loc_id of the first history row that uses each shape."),
+    TableSpec("admin_spine", ("loc_id", "parent_loc_id", "level", "admin_1_loc_id",
+                               "name", "series_id", "edition_id", "shape_hash",
+                               "geometry", "bbox", "centroid_lon", "centroid_lat"),
+              sort=("loc_id",), geometry_column="geometry",
+              overrides={"parent_loc_id": True, "admin_1_loc_id": True, "level": False},
+              note="Current-edition serving geometry, partitioned nationally at Admin 0-3 and by Admin 1 owner below."),
+    TableSpec("admin_spine_routes", ("loc_id", "level", "admin_1_loc_id"),
+              sort=("loc_id",), overrides={"level": False, "admin_1_loc_id": True},
+              note="Current spatial admin ID to national or Admin 1-owned serving file."),
     TableSpec("relationships", ("from_loc_id", "to_loc_id", "kind", "weight", "weight_basis",
                                 "edition_id", "source_id"),
               sort=("from_loc_id",), overrides={"edition_id": True},

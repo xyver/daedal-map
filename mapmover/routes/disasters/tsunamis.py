@@ -1,13 +1,12 @@
 """Tsunami disaster endpoints."""
 
+from mapmover.queries.disaster_columns import TSUNAMI_EVENT_COLUMNS, TSUNAMI_LINK_COLUMNS, EARTHQUAKE_LINK_SUMMARY_COLUMNS
+
 from fastapi import APIRouter
 
 from mapmover.disaster_filters import apply_location_filters, get_default_min_year
-from mapmover.data_loading import get_source_path
 from mapmover.duckdb_helpers import (
-    is_default_preload_range,
     make_cache_key,
-    make_preload_cache_key,
     parquet_available,
     parquet_columns,
 )
@@ -15,112 +14,23 @@ from mapmover.queries.tables import select_rows_by_exact_value
 from mapmover.queries.events import (
     select_filtered_event_rows,
     select_filtered_event_rows_cached,
+    select_preload_or_live_event_rows,
     select_linked_values,
 )
 from mapmover.logging_analytics import logger
 from mapmover.paths import GLOBAL_DIR
 
-from .helpers import DISPLAY_LIFECYCLE_FIELDS, build_geojson_features, safe_float, safe_int, safe_str
+from mapmover.runtime.disaster_features import build_geojson_features, safe_float, safe_int, get_tsunami_property_builders
 from mapmover.msgpack_transport import msgpack_error, msgpack_response
 
 
-router = APIRouter()
-
-
-TSUNAMI_EVENT_COLUMNS = (
-    "event_id",
-    "year",
-    "timestamp",
-    "country",
-    "location",
-    "cause",
-    "cause_code",
-    "eq_magnitude",
-    "max_water_height_m",
-    "intensity",
-    "runup_count",
-    "deaths",
-    "damage_millions",
-    "loc_id",
-    "geometry_assignment_kind",
-    "geometry_family",
-    "geometry_bank",
-    "geometry_candidate_count",
-    "physical_surface",
-    "latitude",
-    "longitude",
-) + tuple(DISPLAY_LIFECYCLE_FIELDS)
-
-TSUNAMI_RUNUP_COLUMNS = (
-    "runup_id",
-    "event_id",
-    "year",
-    "timestamp",
-    "country",
-    "location",
-    "water_height_m",
-    "horizontal_inundation_m",
-    "dist_from_source_km",
-    "arrival_travel_time_min",
-    "deaths",
-    "loc_id",
-    "latitude",
-    "longitude",
+from mapmover.queries.disaster_observations import (
+    _tsunami_file,
+    load_tsunami_runup_rows,
 )
 
-TSUNAMI_LINK_COLUMNS = ("event_id", "loc_id")
 
-EARTHQUAKE_LINK_SUMMARY_COLUMNS = ("event_id", "loc_id", "year", "magnitude", "place")
-
-
-def _tsunami_file(name: str):
-    source = get_source_path("tsunamis_events") / name
-    if parquet_available(source):
-        return source
-    return GLOBAL_DIR / "disasters/tsunamis" / name
-
-
-def get_tsunami_property_builders():
-    """Return property builders dict for tsunami source event GeoJSON features."""
-    return {
-        "event_id": lambda r: r.get("event_id", ""),
-        "year": lambda r: safe_int(r, "year"),
-        "timestamp": lambda r: safe_str(r, "timestamp", None),
-        "country": lambda r: r.get("country", ""),
-        "location": lambda r: safe_str(r, "location", None),
-        "cause": lambda r: r.get("cause", ""),
-        "cause_code": lambda r: safe_int(r, "cause_code"),
-        "eq_magnitude": lambda r: safe_float(r, "eq_magnitude"),
-        "max_water_height_m": lambda r: safe_float(r, "max_water_height_m"),
-        "intensity": lambda r: safe_float(r, "intensity"),
-        "runup_count": lambda r: safe_int(r, "runup_count", 0),
-        "deaths": lambda r: safe_int(r, "deaths"),
-        "damage_millions": lambda r: safe_float(r, "damage_millions"),
-        "loc_id": lambda r: r.get("loc_id", ""),
-        # ``loc_id`` above is the one geometry-spine key. These generic
-        # provenance fields explain its point-in-polygon derivation without
-        # introducing a second marine-specific location namespace.
-        "geometry_assignment_kind": lambda r: safe_str(r, "geometry_assignment_kind", None),
-        "geometry_family": lambda r: safe_str(r, "geometry_family", None),
-        "geometry_bank": lambda r: safe_str(r, "geometry_bank", None),
-        "geometry_candidate_count": lambda r: safe_int(r, "geometry_candidate_count"),
-        "physical_surface": lambda r: safe_str(r, "physical_surface", None),
-        "latitude": lambda r: safe_float(r, "latitude"),
-        "longitude": lambda r: safe_float(r, "longitude"),
-        "is_source": lambda r: True,
-    }
-
-
-def tsunami_runups_available() -> bool:
-    return parquet_available(_tsunami_file("runups.parquet"))
-
-
-def load_tsunami_runup_rows(event_id: str, *, limit: int | None = None):
-    """Read ordered runups for map displays and MCP observations."""
-    return select_rows_by_exact_value(
-        _tsunami_file("runups.parquet"), "event_id", event_id,
-        columns=TSUNAMI_RUNUP_COLUMNS, order_by="timestamp", limit=limit,
-    )
+router = APIRouter()
 
 
 @router.get("/api/tsunamis/geojson")
@@ -152,27 +62,16 @@ async def get_tsunamis_geojson(
                 min_value_filters={"max_water_height_m": min_height_m} if min_height_m is not None else None,
             )
         elif start is not None or end is not None:
-            if (
-                loc_prefix is None and affected_loc_id is None and cause is None
-                and is_default_preload_range(start, end)
-            ):
-                df = select_filtered_event_rows_cached(
-                    events_path,
-                    cache_key=make_preload_cache_key("tsunamis", min_height_m=min_height_m),
-                    permanent=True,
-                    columns=TSUNAMI_EVENT_COLUMNS,
-                    start=start,
-                    end=end,
-                    min_value_filters={"max_water_height_m": min_height_m} if min_height_m is not None else None,
-                )
-            else:
-                df = select_filtered_event_rows(
-                    events_path,
-                    columns=TSUNAMI_EVENT_COLUMNS,
-                    start=start,
-                    end=end,
-                    min_value_filters={"max_water_height_m": min_height_m} if min_height_m is not None else None,
-                )
+            df = select_preload_or_live_event_rows(
+                events_path,
+                source="tsunamis",
+                start=start,
+                end=end,
+                preload_eligible=loc_prefix is None and affected_loc_id is None and cause is None,
+                cache_params={"min_height_m": min_height_m},
+                columns=TSUNAMI_EVENT_COLUMNS,
+                min_value_filters={"max_water_height_m": min_height_m} if min_height_m is not None else None,
+            )
         else:
             min_filters = {}
             if min_year is not None:

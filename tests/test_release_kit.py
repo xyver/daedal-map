@@ -14,6 +14,7 @@ from pathlib import Path
 import pytest
 
 from release_kit import build, format as release_format, notes, program, verify
+from release_kit.archive_members import validated_zip_files
 
 
 def program_doc(**changes):
@@ -262,3 +263,21 @@ def test_zip_entries_are_fixed(tmp_path):
     assert [info.filename for info in infos] == ["a.txt", "b.txt"]
     assert {info.date_time for info in infos} == {build.FIXED_TIMESTAMP}
     assert {info.external_attr >> 16 for info in infos} == {0o100644}
+
+
+@pytest.mark.parametrize("member", ["../escape.txt", "/absolute.txt", "C:/drive.txt", "safe/../escape.txt", r"safe\..\escape.txt"])
+def test_archive_member_validator_rejects_traversal(tmp_path, member):
+    archive_path = tmp_path / "unsafe.zip"
+    with zipfile.ZipFile(archive_path, "w") as archive:
+        archive.writestr(member, b"unsafe")
+    with zipfile.ZipFile(archive_path) as archive, pytest.raises(ValueError):
+        validated_zip_files(archive, tmp_path / "extract")
+
+
+def test_archive_member_validator_rejects_case_collisions(tmp_path):
+    archive_path = tmp_path / "collision.zip"
+    with zipfile.ZipFile(archive_path, "w") as archive:
+        archive.writestr("Data/Rows.parquet", b"one")
+        archive.writestr("data/rows.parquet", b"two")
+    with zipfile.ZipFile(archive_path) as archive, pytest.raises(ValueError):
+        validated_zip_files(archive, tmp_path / "extract")
