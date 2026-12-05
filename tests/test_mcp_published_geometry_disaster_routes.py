@@ -43,15 +43,17 @@ class PublishedDisasterGeometryRoutes(unittest.TestCase):
             self.assertEqual(reference_graph.identities([country_id, global_id], require_route=True), [])
         self.assertEqual(routed, [(country, [country_id]), (global_root, [global_id])])
 
-    def test_marine_1_1_point_contract_omits_legacy_water_kind(self) -> None:
+    def test_catalog_family_bank_contract_omits_legacy_water_kind(self) -> None:
         from mapmover.routes import mcp
 
         selected = {"domain_profiles": [{
             "release_unit_id": "MARINE",
             "active_release": {
-                "release_version": "1.1.0",
+                "release_version": "1.2.0",
                 "publication_status": "published",
-                "runtime_artifacts": {"family_shape_banks": {"water_body": {}}},
+                "runtime_artifacts": {"family_shape_banks": {"water_body": {}},
+                                      "bbox_index": {"path": "bbox"},
+                                      "reference_graph": {"path": "graph"}},
             },
         }]}
         dispatched = object()
@@ -68,7 +70,31 @@ class PublishedDisasterGeometryRoutes(unittest.TestCase):
         self.assertNotIn("water_kind", lookup.call_args.args[1])
         self.assertEqual(lookup.call_args.args[1]["point_scope_id"], "MARINE")
 
-    def test_marine_1_1_water_body_returns_spine_identity(self) -> None:
+    def test_future_marine_release_uses_declared_family_banks(self) -> None:
+        profile = {"domain_profiles": [{
+            "release_unit_id": "MARINE",
+            "active_release": {
+                "release_version": "1.2.0",
+                "publication_status": "published",
+                "runtime_artifacts": {
+                    "bbox_index": {"path": "bbox"},
+                    "reference_graph": {"path": "graph"},
+                    "family_shape_banks": {"water_body": {"path": "water"}},
+                },
+            },
+        }]}
+        with (
+            patch.object(marine_geometry, "load_geometry_catalog", return_value=profile),
+            patch.object(marine_geometry, "is_cloud_mode", return_value=True),
+            patch.object(reference_graph, "marine_reference_graph_root", return_value=Path("graph")),
+            patch.object(marine_geometry, "catalog_artifact_path",
+                         side_effect=lambda root, record: Path(record["path"])),
+        ):
+            layout = marine_geometry._marine_family_point_paths()
+        self.assertEqual(layout, {"bbox": Path("bbox"),
+                                  "banks": {"water_body": Path("water")}})
+
+    def test_catalog_family_bank_water_body_returns_spine_identity(self) -> None:
         shape = Polygon([(-1, -1), (1, -1), (1, 1), (-1, 1)])
         bbox = pd.DataFrame([{"point_position": 0, "loc_id": "XOP",
                               "family": "water_body", "name": "PACIFIC OCEAN",
@@ -83,7 +109,7 @@ class PublishedDisasterGeometryRoutes(unittest.TestCase):
                          return_value=[{"loc_id": "XOP", "family": "water_body",
                                         "admin_level": 0, "parent_loc_id": "MARINE"}]),
         ):
-            result = marine_geometry._resolve_marine_1_1_points(
+            result = marine_geometry._resolve_marine_family_bank_points(
                 [{"lon": 0, "lat": 0}], "water_body", None,
                 {"bbox": Path("bbox.parquet"),
                  "banks": {"water_body": Path("water.parquet")}},

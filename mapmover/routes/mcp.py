@@ -2184,12 +2184,16 @@ async def _execute_resolve_point_tool(request: Request, arguments: dict[str, Any
     marine_profile = next((row for row in load_geometry_catalog().get("domain_profiles") or []
                            if isinstance(row, dict) and row.get("release_unit_id") == "MARINE"), {})
     marine_active = marine_profile.get("active_release") or {}
-    marine_1_1 = (marine_active.get("release_version") == "1.1.0"
-                  and marine_active.get("publication_status") in {
-                      "approved_for_publication", "published"})
+    marine_artifacts = marine_active.get("runtime_artifacts") or {}
+    marine_family_banks = marine_artifacts.get("family_shape_banks")
+    marine_unified_spine = (
+        marine_active.get("publication_status") in {"approved_for_publication", "published"}
+        and isinstance(marine_family_banks, dict) and bool(marine_family_banks)
+        and bool(marine_artifacts.get("bbox_index"))
+        and bool(marine_artifacts.get("reference_graph"))
+    )
     marine_families = (
-        set(((marine_active.get("runtime_artifacts") or {}).get("family_shape_banks") or {}))
-        if marine_1_1 else set(MARINE_POINT_FAMILIES)
+        set(marine_family_banks) if marine_unified_spine else set(MARINE_POINT_FAMILIES)
     )
     allowed_families = {"GLOBAL": {"administrative"}, "MARINE": marine_families}
     if not family:
@@ -2202,15 +2206,15 @@ async def _execute_resolve_point_tool(request: Request, arguments: dict[str, Any
             request_id, rpc_request_id, code="invalid_point_family",
             message=f"family {family} has no point route in {scope}; select one published family for that scope.",
         )
-    if family == "water_body" and scope == "MARINE" and not marine_1_1 and water_kind not in {"named", "zone"}:
+    if family == "water_body" and scope == "MARINE" and not marine_unified_spine and water_kind not in {"named", "zone"}:
         return _point_tool_contract_error(
             request_id, rpc_request_id, code="water_kind_required",
             message="Marine water_body requires water_kind named or zone to select one bank.",
         )
-    if water_kind and (scope != "MARINE" or family != "water_body" or marine_1_1):
+    if water_kind and (scope != "MARINE" or family != "water_body" or marine_unified_spine):
         return _point_tool_contract_error(
             request_id, rpc_request_id, code="water_kind_not_applicable",
-            message="water_kind applies only to Marine 1.0.5 water_body.",
+            message="water_kind applies only to a selected Marine split water-body layout.",
         )
     payload["point_scope_id"] = scope
     payload["family"] = family
