@@ -476,6 +476,8 @@ def _hydrate_api_pack_detail_from_source_metadata(payload: dict | None) -> dict 
     pack_live_updates_enabled = False
     pack_last_updated = None
     pack_processing_states: list[str] = []
+    pack_countries: set[str] = set()
+    explicit_country_coverage = False
 
     for source in source_rows:
         if not isinstance(source, dict):
@@ -486,6 +488,14 @@ def _hydrate_api_pack_detail_from_source_metadata(payload: dict | None) -> dict 
         source_id = str(refreshed.get("source_id") or "").strip()
         metadata = load_source_metadata(source_id) if source_id else None
         if isinstance(metadata, dict) and metadata:
+            geographic = metadata.get("geographic_coverage")
+            if isinstance(geographic, dict) and isinstance(geographic.get("countries"), list):
+                explicit_country_coverage = True
+                pack_countries.update(str(code) for code in geographic["countries"])
+                refreshed["geographic_coverage"] = deepcopy(geographic)
+            for field_list in ("filterable_fields", "sortable_fields"):
+                if isinstance(metadata.get(field_list), list) and metadata[field_list]:
+                    refreshed[field_list] = deepcopy(metadata[field_list])
             source_temporal = metadata.get("temporal_coverage")
             if isinstance(source_temporal, dict) and source_temporal:
                 refreshed["temporal_coverage"] = deepcopy(source_temporal)
@@ -545,6 +555,29 @@ def _hydrate_api_pack_detail_from_source_metadata(payload: dict | None) -> dict 
         refreshed_sources.append(refreshed)
 
     hydrated["sources"] = refreshed_sources
+    if explicit_country_coverage:
+        location = deepcopy(hydrated.get("location") or {})
+        contract = deepcopy(location.get("coverage_contract") or {})
+        contract.update({
+            "assertions": ["explicit_countries"],
+            "worldwide": False,
+            "countries": sorted(pack_countries),
+            "unknown_country_coverage": False,
+        })
+        # Generated discovery can carry a stale common-country exception list.
+        # Exact selected source IDs are authoritative for this pack's membership.
+        contract["excluded_countries"] = sorted(
+            set(contract.get("excluded_countries") or []) - pack_countries
+        )
+        location["scopes"] = sorted(pack_countries)
+        location["coverage_contract"] = contract
+        location["coverage_description"] = hydrated.get("coverage_description") or location.get("coverage_description") or ""
+        location["geographic_coverage"] = {
+            "type": "global",
+            "countries": sorted(pack_countries),
+            "country_count": len(pack_countries),
+        }
+        hydrated["location"] = location
 
     temporal = hydrated.get("temporal_coverage")
     if not isinstance(temporal, dict):

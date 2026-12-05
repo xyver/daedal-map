@@ -641,6 +641,79 @@ _CACHE: dict[str, tuple[pd.DataFrame, float]] = {}  # key -> (df, expires_at)
 
 DEFAULT_CACHE_TTL = int(os.environ.get("DUCKDB_CACHE_TTL", "300"))  # seconds
 
+def select_rows(
+    parquet_path: Path,
+    *,
+    columns: Iterable[str] | None = None,
+    exact_filters: dict | None = None,
+    in_filters: dict | None = None,
+    compare_filters: list[tuple[str, str, object]] | None = None,
+    starts_with_filters: dict | None = None,
+    order_by: str | None = None,
+    limit: int | None = None,
+    raw_geoparquet: bool = False,
+) -> pd.DataFrame:
+    if duckdb is None or not parquet_available(parquet_path):
+        return pd.DataFrame()
+
+    uri = path_to_uri(parquet_path)
+    available_cols = parquet_columns(parquet_path, raw_geoparquet=raw_geoparquet)
+    selected = [c for c in (columns or []) if c in available_cols]
+    select_expr = ", ".join(quote_ident(c) for c in selected) if selected else "*"
+
+    requested_filter_columns = {
+        *(exact_filters or {}).keys(),
+        *(in_filters or {}).keys(),
+        *(starts_with_filters or {}).keys(),
+        *(column for column, _operator, _value in (compare_filters or [])),
+    }
+    missing_filter_columns = sorted(requested_filter_columns - available_cols)
+    if missing_filter_columns:
+        raise ValueError(
+            f"Parquet filter column(s) are absent from {parquet_path}: "
+            + ", ".join(missing_filter_columns)
+        )
+
+    where: list[str] = []
+    params: list = [uri]
+
+    for col, value in (exact_filters or {}).items():
+        if col in available_cols and value is not None:
+            where.append(f"{quote_ident(col)} = ?")
+            params.append(value)
+
+    for col, values in (in_filters or {}).items():
+        values = [v for v in (values or []) if v is not None]
+        if not values:
+            return pd.DataFrame(columns=selected or list(available_cols))
+        placeholders = ", ".join("?" for _ in values)
+        where.append(f"{quote_ident(col)} IN ({placeholders})")
+        params.extend(values)
+
+    for col, op, value in (compare_filters or []):
+        if col not in available_cols or value is None:
+            continue
+        if op not in {"=", "!=", ">", ">=", "<", "<="}:
+            continue
+        where.append(f"{quote_ident(col)} {op} ?")
+        params.append(value)
+
+    for col, prefix in (starts_with_filters or {}).items():
+        if col in available_cols and prefix is not None:
+            where.append(f"starts_with({quote_ident(col)}, ?)")
+            params.append(prefix)
+
+    sql = f"SELECT {select_expr} FROM read_parquet(?)"
+    if where:
+        sql += " WHERE " + " AND ".join(where)
+    if order_by and order_by in available_cols:
+        sql += f" ORDER BY {quote_ident(order_by)} ASC NULLS LAST"
+    if limit is not None and int(limit) > 0:
+        sql += " LIMIT ?"
+        params.append(int(limit))
+    return run_df(sql, params, raw_geoparquet=raw_geoparquet)
+
+
 def get_default_preload_year_window(relative_years: int = 10) -> tuple[int, int]:
     current_year = datetime.now(timezone.utc).year
     start_year = max(1900, current_year - max(1, relative_years) + 1)

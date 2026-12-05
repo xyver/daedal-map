@@ -63,6 +63,7 @@ def grouped_event_count(
     having_params: Iterable[Any] = (),
     order_parts: Iterable[str] = (),
     limit: int | None = None,
+    offset: int = 0,
 ) -> pd.DataFrame:
     """COUNT(*) AS event_count grouped by validated columns.
 
@@ -107,6 +108,9 @@ def grouped_event_count(
     if limit is not None and limit > 0:
         sql += " LIMIT ?"
         params.append(limit)
+        if offset:
+            sql += " OFFSET ?"
+            params.append(offset)
     return run_df(sql, params)
 
 
@@ -118,6 +122,7 @@ def dataset_time_slice(
     where_params: Iterable[Any] = (),
     order_parts: Iterable[str] = (),
     limit: int | None = None,
+    offset: int = 0,
 ) -> pd.DataFrame:
     """Selected validated columns of a dataset parquet under pre-built filters."""
     select_expr = ", ".join(quote_ident(col) for col in columns)
@@ -132,6 +137,9 @@ def dataset_time_slice(
     if limit is not None and limit > 0:
         sql += " LIMIT ?"
         params.append(limit)
+        if offset:
+            sql += " OFFSET ?"
+            params.append(offset)
     return run_df(sql, params)
 
 

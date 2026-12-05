@@ -9,23 +9,24 @@ from __future__ import annotations
 
 import json
 import os
-from pathlib import Path, PurePosixPath
 import re
 from fnmatch import fnmatchcase
 from functools import lru_cache
+from pathlib import Path, PurePosixPath
 from typing import Any, Callable
 
 from ..paths import GEOMETRY_DIR
 from ..catalog_cache_policy import control_catalog_cache_epoch
-from ..runtime_config import force_remote_data_reads
+from ..runtime_config import get_data_plane_mode, force_remote_data_reads
 from .published_artifacts import read_artifact_json
 from contracts.geometry_catalog import (
     build_geometry_capability_summary,
     merge_crosswalk_catalog,
+    published_geometry_catalog_records,
+    public_geometry_catalog_records,
 )
 from contracts.material_policy import combine_material_access
 from .geometry_storage_layout import country_catalog_relative
-from mapmover.duckdb_helpers import is_cloud_mode
 
 
 CATALOG_PATH = GEOMETRY_DIR / "geometry_catalog.json"
@@ -50,12 +51,12 @@ def _merge_crosswalks(payload: dict[str, Any]) -> dict[str, Any]:
     if payload.get("crosswalks"):
         return payload
     crosswalks = None
-    if is_cloud_mode():
+    if _is_cloud_mode():
         try:
             crosswalks = read_artifact_json("geometry/crosswalk_catalog.json", lane="active")
         except Exception:
             crosswalks = None
-    if not isinstance(crosswalks, dict) and not is_cloud_mode():
+    if not isinstance(crosswalks, dict) and not _is_cloud_mode():
         try:
             crosswalks = json.loads(CROSSWALK_CATALOG_PATH.read_text(encoding="utf-8"))
         except (OSError, json.JSONDecodeError):
@@ -65,6 +66,10 @@ def _merge_crosswalks(payload: dict[str, Any]) -> dict[str, Any]:
 
 def _normalize(value: str | None) -> str:
     return re.sub(r"[^a-z0-9]+", " ", str(value or "").lower()).strip()
+
+
+def _is_cloud_mode() -> bool:
+    return get_data_plane_mode() == "cloud"
 
 
 def _fetch_geometry_catalog_from_s3() -> dict[str, Any] | None:
@@ -87,17 +92,10 @@ def _catalog_cache_epoch() -> int:
     return control_catalog_cache_epoch()
 
 
-def _local_catalog_path():
-    # Explicit local release QA selection, shared by app and MCP processes.
-    # Artifact members must still resolve beneath DATA_ROOT.
-    candidate = os.environ.get("GEOGRAPHY_GEOMETRY_CATALOG_CANDIDATE", "").strip()
-    return Path(candidate).resolve() if candidate else CATALOG_PATH
-
-
 @lru_cache(maxsize=2)
 def _load_geometry_catalog_cached(_epoch: int) -> dict[str, Any]:
     """Load the generated schema-1.1 geometry catalog."""
-    if is_cloud_mode():
+    if _is_cloud_mode():
         try:
             payload = _fetch_geometry_catalog_from_s3()
             if isinstance(payload, dict):
@@ -105,9 +103,13 @@ def _load_geometry_catalog_cached(_epoch: int) -> dict[str, Any]:
         except Exception:
             pass
 
-    if not is_cloud_mode():
+    if not _is_cloud_mode():
         try:
-            payload = json.loads(_local_catalog_path().read_text(encoding="utf-8"))
+            candidate = str(os.getenv("GEOGRAPHY_GEOMETRY_CATALOG_CANDIDATE", "")).strip()
+            path = Path(candidate).resolve() if candidate else CATALOG_PATH
+            if candidate and not path.is_relative_to(GEOMETRY_DIR.parent.resolve()):
+                raise ValueError("candidate geometry catalog escaped DATA_ROOT")
+            payload = json.loads(path.read_text(encoding="utf-8"))
             if isinstance(payload, dict):
                 return _merge_crosswalks(payload)
         except (OSError, json.JSONDecodeError):
@@ -138,10 +140,10 @@ def load_geometry_catalog() -> dict[str, Any]:
 def refresh_geometry_catalog(*, validate: Callable[[dict[str, Any]], None] | None = None) -> dict[str, Any]:
     """Prefetch the next catalog epoch without changing the current geometry view."""
     global _geometry_catalog_prefetch
-    if is_cloud_mode():
+    if _is_cloud_mode():
         payload = _fetch_geometry_catalog_from_s3()
     else:
-        payload = json.loads(_local_catalog_path().read_text(encoding="utf-8"))
+        payload = json.loads(CATALOG_PATH.read_text(encoding="utf-8"))
     if not isinstance(payload, dict) or not any(
         payload.get(key) for key in ("geometry_banks", "geometry_products", "country_profiles", "geometry_collections")
     ):
@@ -159,14 +161,14 @@ def _load_country_geometry_catalog_cached(country: str, _epoch: int) -> dict[str
     if not re.fullmatch(r"[A-Z]{3}", country):
         return _empty_country_catalog(country)
     relative = country_catalog_relative(country)
-    if is_cloud_mode():
+    if _is_cloud_mode():
         try:
             payload = read_artifact_json(relative, lane="active")
             if isinstance(payload, dict) and str(payload.get("country_code") or "").upper() == country:
                 return payload
         except Exception:
             pass
-    if not is_cloud_mode():
+    if not _is_cloud_mode():
         for path in (
             GEOMETRY_DIR.parent / relative,
             GEOMETRY_DIR / "countries" / country / f"{country}_catalog.json",
@@ -192,6 +194,22 @@ def clear_geometry_catalog_cache() -> None:
     _load_country_geometry_catalog_cached.cache_clear()
     _named_index.cache_clear()
     _named_group_index.cache_clear()
+    # Imported late: geometry_inventory reads this module's catalog loader.
+    from .geometry_inventory import clear_geometry_inventory_cache
+
+    clear_geometry_inventory_cache()
+    from .admin_spine_query import clear_admin_spine_query_cache
+    from .global_admin0_query import clear_global_admin0_query_cache
+    from .marine_geometry import clear_marine_geometry_cache
+    from .reference_graph import clear_reference_graph_cache
+    from ..duckdb_helpers import clear_parquet_metadata_cache
+
+    clear_admin_spine_query_cache()
+    clear_global_admin0_query_cache()
+    clear_marine_geometry_cache()
+    clear_reference_graph_cache()
+    clear_parquet_metadata_cache()
+
 
 def geometry_capability_summary(catalog: dict[str, Any] | None = None) -> dict[str, Any]:
     """Read the generated capability contract, deriving it for older catalogs."""
@@ -454,6 +472,11 @@ def geometry_bank_id_map_for_metadata(rows: list[dict[str, Any]]) -> dict[str, s
         if len(candidates) == 1:
             resolved[loc_id] = candidates[0]
     return resolved
+
+
+def geometry_bank_ids_for_metadata(rows: list[dict[str, Any]]) -> set[str]:
+    """Return the exact source-granular catalog bank ids for metadata rows."""
+    return set(geometry_bank_id_map_for_metadata(rows).values())
 
 
 def geometry_bank_lineage(bank_reference: str | None) -> dict[str, Any]:

@@ -8,6 +8,8 @@ claims.
 
 from __future__ import annotations
 
+import hashlib
+import json
 from typing import Any
 
 
@@ -150,6 +152,52 @@ def public_geometry_catalog_records(catalog: dict[str, Any], key: str) -> list[d
     return rows
 
 
+def geometry_scope_fingerprint(catalog: dict[str, Any], scope_id: str) -> str:
+    """Pin only catalog inputs belonging to one discovery scope.
+
+    A new release in another scope must not invalidate this scope's compact
+    identifier metadata. Selected profile/graph, coverage, systems, and
+    edition rows are included so changes within the scope still fail closed.
+    """
+    scope = str(scope_id or "").strip().upper()
+    if not scope:
+        raise ValueError("scope_id is required")
+
+    def rows(key: str, field: str) -> list[dict[str, Any]]:
+        selected = [
+            row for row in catalog.get(key) or []
+            if isinstance(row, dict) and str(row.get(field) or "").upper() == scope
+        ]
+        return sorted(selected, key=lambda row: json.dumps(row, sort_keys=True, separators=(",", ":")))
+
+    profile = rows("country_profiles", "country_code") or rows("domain_profiles", "release_unit_id")
+    coverage = rows("country_family_coverage", "country_code")
+    families = {
+        str(family.get("family_id") or "")
+        for owner in profile + coverage
+        for family in owner.get("family_coverage") or owner.get("families") or []
+        if isinstance(family, dict)
+    }
+    families.update(str(value) for owner in profile for value in owner.get("family_ids") or [])
+    payload = {
+        "schema_version": 1,
+        "scope_id": scope,
+        "profile": profile,
+        "coverage": coverage,
+        "reference_systems": rows("reference_systems", "country_code"),
+        "family_edition_index": rows("family_edition_index", "scope_id"),
+        "family_edition_gap_reviews": rows("family_edition_gap_reviews", "scope_id"),
+        "family_definitions": sorted(
+            (row for row in catalog.get("geometry_family_definitions") or []
+             if isinstance(row, dict) and str(row.get("family_id") or "") in families),
+            key=lambda row: json.dumps(row, sort_keys=True, separators=(",", ":")),
+        ),
+    }
+    return hashlib.sha256(
+        json.dumps(payload, sort_keys=True, separators=(",", ":")).encode("utf-8")
+    ).hexdigest()
+
+
 def published_geometry_catalog_records(catalog: dict[str, Any], key: str) -> list[dict[str, Any]]:
     """Return records admitted to the public MCP and download surfaces."""
     filtered_catalog = dict(catalog)
@@ -165,7 +213,14 @@ def published_geometry_catalog_records(catalog: dict[str, Any], key: str) -> lis
             )
             if str(item.get(field) or "").strip()
         }
-        if any("candidate" in state for state in states):
+        active = item.get("active_release") if isinstance(item.get("active_release"), dict) else {}
+        selected_domain = (
+            key == "domain_profiles"
+            and active.get("publication_status") in {"approved_for_publication", "published"}
+            and bool(active.get("version_manifest_path"))
+            and bool(active.get("version_manifest_sha256"))
+        )
+        if any("candidate" in state for state in states) and not selected_domain:
             continue
         if any(
             token in state
@@ -175,7 +230,7 @@ def published_geometry_catalog_records(catalog: dict[str, Any], key: str) -> lis
             continue
         if key in {"country_profiles", "domain_profiles"}:
             release_status = str(item.get("release_status") or "").strip().lower()
-            if release_status and release_status not in {"approved_for_publication", "published"}:
+            if release_status and release_status not in {"approved_for_publication", "published"} and not selected_domain:
                 continue
         if key in {"crosswalks", "reference_systems"} and item.get("callable") is not True:
             continue
@@ -194,6 +249,139 @@ def _without_candidate_fields(value: Any) -> Any:
     if isinstance(value, list):
         return [_without_candidate_fields(item) for item in value]
     return value
+
+
+def _without_fields(record: dict[str, Any], fields: set[str]) -> dict[str, Any]:
+    return {key: value for key, value in record.items() if key not in fields}
+
+
+def _compact_material_policy(value: Any) -> dict[str, Any] | None:
+    """Keep public legal/citation facts while dropping repeated source receipts."""
+    if not isinstance(value, dict):
+        return None
+    return {
+        key: item
+        for key, item in value.items()
+        if key not in {"provenance", "object_license_policy"}
+    }
+
+
+def _compact_family_rows(rows: Any) -> list[dict[str, Any]]:
+    return [
+        _without_fields(row, _PUBLIC_FAMILY_DETAIL_FIELDS)
+        for row in (rows or [])
+        if isinstance(row, dict)
+    ]
+
+
+def _compact_public_record(key: str, record: dict[str, Any]) -> dict[str, Any]:
+    """Keep discovery facts while referring detailed evidence to its owner."""
+    result = dict(record)
+    if key == "geometry_banks":
+        result = _without_fields(result, _PUBLIC_BANK_DETAIL_FIELDS)
+    elif key == "geometry_products":
+        result = _without_fields(result, _PUBLIC_PRODUCT_DETAIL_FIELDS)
+    elif key == "crosswalk_artifacts":
+        result = _without_fields(result, _PUBLIC_CROSSWALK_ARTIFACT_DETAIL_FIELDS)
+    elif key in {"country_profiles", "domain_profiles"}:
+        result["family_coverage"] = _compact_family_rows(result.get("family_coverage"))
+        if key == "country_profiles" and isinstance(result.get("active_release"), dict):
+            result["active_release"] = _without_fields(
+                result["active_release"],
+                {
+                    "source_pointer_path",
+                    "source_pointer_sha256",
+                    "version_manifest_path",
+                    "version_manifest_sha256",
+                },
+            )
+        country = _country_code(result.get("country_code"))
+        if country:
+            result["country_catalog_path"] = (
+                f"geometry/countries/{country}/{country}_catalog.json"
+            )
+    compact_policy = _compact_material_policy(result.get("material_policy"))
+    if compact_policy is not None:
+        result["material_policy"] = compact_policy
+    return result
+
+
+def build_published_geometry_catalog(catalog: dict[str, Any]) -> dict[str, Any]:
+    """Build the compact public directory without internal lifecycle records.
+
+    The global document answers what exists and where its deeper catalog lives.
+    Complete provenance/license closures stay in the composed internal catalog,
+    country catalogs, and referenced source/release metadata.
+    """
+    result = {
+        key: value
+        for key, value in catalog.items()
+        if key not in GEOMETRY_CATALOG_RECORD_KEYS
+        and key not in {"reference_systems", "crosswalks"}
+    }
+    for key in GEOMETRY_CATALOG_RECORD_KEYS:
+        if key in {"reference_systems", "crosswalks"}:
+            continue
+        result[key] = [
+            _compact_public_record(key, record)
+            for record in published_geometry_catalog_records(catalog, key)
+        ]
+
+    published_country_codes = {
+        _country_code(item.get("country_code"))
+        for item in result.get("country_profiles") or []
+        if isinstance(item, dict) and _country_code(item.get("country_code"))
+    }
+    coverage_rows: list[dict[str, Any]] = []
+    for raw_row in public_geometry_catalog_records(catalog, "country_family_coverage"):
+        country_code = _country_code(raw_row.get("country_code"))
+        if country_code != "GLOBAL" and country_code not in published_country_codes:
+            continue
+        row = _without_fields(
+            _without_candidate_fields(raw_row), _PUBLIC_COVERAGE_DETAIL_FIELDS,
+        )
+        families = [
+            _without_fields(
+                _without_candidate_fields(family), _PUBLIC_FAMILY_DETAIL_FIELDS,
+            )
+            for family in raw_row.get("families") or []
+            if isinstance(family, dict) and family.get("available") is True
+        ]
+        row["families"] = families
+        row["available_family_ids"] = sorted({
+            str(family.get("family_id") or "").strip()
+            for family in families
+            if str(family.get("family_id") or "").strip()
+        })
+        row["complete_family_ids"] = sorted({
+            str(family.get("family_id") or "").strip()
+            for family in families
+            if str(family.get("family_id") or "").strip()
+            and family.get("coverage_complete") is True
+        })
+        coverage_rows.append(row)
+    result["country_family_coverage"] = coverage_rows
+    result = _without_candidate_fields(result)
+    result["crosswalk_catalog_path"] = "geometry/crosswalk_catalog.json"
+    result["detail_model"] = {
+        "global": "directory",
+        "country": "geometry/countries/{ISO3}/{ISO3}_catalog.json",
+        "source_and_release": "referenced metadata and version manifests",
+    }
+    result["purpose"] = (
+        "Published geometry capability and discovery catalog. Internal candidate and WIP "
+        "lifecycle records are excluded."
+    )
+    result["capability_summary"] = build_geometry_capability_summary(result)
+    result["source_catalog_fingerprint"] = catalog.get("catalog_fingerprint")
+    fingerprint_payload = {
+        key: value for key, value in result.items()
+        if key not in {"generated_at", "catalog_fingerprint"}
+    }
+    result["catalog_fingerprint"] = hashlib.sha256(
+        json.dumps(fingerprint_payload, sort_keys=True, separators=(",", ":")).encode("utf-8")
+    ).hexdigest()
+    return result
 
 
 def build_geometry_capability_summary(catalog: dict[str, Any]) -> dict[str, Any]:

@@ -190,6 +190,7 @@ class _DatasetQueryRun:
         self.metric_error_details: dict[str, Any] = {}
         self.filters: dict[str, Any] = {}
         self.normalized_region_ids: list[str] = []
+        self.unrecognized_region_ids: list[str] = []
         self.time_filter: Any = None
         self.exact_filters: dict[str, Any] = {}
         self.in_filters: dict[str, list[Any]] = {}
@@ -202,6 +203,10 @@ class _DatasetQueryRun:
         self.selected_dimensions: list[Any] = []
         self.label_columns: list[str] = []
         self.limit = 0
+        self.offset = 0
+        self.truncated = False
+        self.next_offset: int | None = None
+        self.sort_defaulted = False
         self.requested_sort_count = 0
         self.metric_columns: list[str] = []
         self.normalized_sort: list[dict[str, str]] = []
@@ -633,14 +638,28 @@ class _DatasetQueryRun:
                 400,
                 retry_hint="Pass region_ids as a list of ISO/admin loc_ids.",
             )
-        normalized_region_ids, region_error = normalize_region_ids(region_ids)
-        if region_error:
-            error_code = "invalid_region_id" if "invalid characters" in region_error else "location_not_supported"
+        normalized_region_ids: list[str] = []
+        for region_id in region_ids:
+            expanded_ids, region_error = normalize_region_ids([region_id])
+            if region_error:
+                self.unrecognized_region_ids.append(str(region_id).strip())
+            else:
+                normalized_region_ids.extend(expanded_ids or [])
+        normalized_region_ids = list(dict.fromkeys(normalized_region_ids))
+        if self.unrecognized_region_ids and not normalized_region_ids:
+            source_geographic_level = str(
+                (load_source_metadata(self.spec.metadata_source_id or self.spec.source_id) or {}).get("geographic_level") or ""
+            ).strip().lower()
+            retry_hint = (
+                "Use country loc_ids from this source's catalog such as JPN or CAN."
+                if source_geographic_level in {"country", "admin_0", "0"}
+                else "Use valid loc_ids from the catalog such as JPN or USA-CA-001."
+            )
             return self.spec_error(
-                error_code,
-                region_error,
+                "location_not_supported",
+                f"Region ids are not recognized: {', '.join(self.unrecognized_region_ids)}.",
                 400,
-                retry_hint="Use valid loc_ids from the catalog such as G_JPN or C_US_06_001.",
+                retry_hint=retry_hint,
             )
         self.normalized_region_ids = normalized_region_ids
 
@@ -950,6 +969,13 @@ class _DatasetQueryRun:
                 400,
                 retry_hint=f"Reduce limit to {spec.max_limit} or less.",
             )
+        requested_offset = self.payload.get("offset", 0)
+        if type(requested_offset) is not int or not 0 <= requested_offset <= 10000:
+            return self.spec_error(
+                "invalid_offset", "offset must be an integer from 0 to 10000.", 400,
+                retry_hint="Use next_offset from the previous response.",
+            )
+        self.offset = requested_offset
         if self.selected_dimensions:
             max_groups = min(dimension.max_groups for dimension in self.selected_dimensions)
             if limit > max_groups:
@@ -983,7 +1009,11 @@ class _DatasetQueryRun:
             spec.time_field if spec.time_field in spec.sortable_fields else
             metric_columns[0] if metric_columns else spec.time_field
         )
+        self.sort_defaulted = not sort
         sort_entries = sort or [{"field": default_sort_field, "direction": "asc"}]
+        if (self.sort_defaulted and default_sort_field == spec.location_field and spec.time_field
+                and spec.time_field != spec.location_field and spec.time_field in self.available_columns):
+            sort_entries.append({"field": spec.time_field, "direction": "asc"})
         for entry in sort_entries:
             if not isinstance(entry, dict):
                 return self.spec_error(
@@ -1009,7 +1039,8 @@ class _DatasetQueryRun:
                     retry_hint="Use sort.direction of 'asc' or 'desc'.",
                 )
             actual_sort_field = metric_columns[0] if sort_field == "value" and len(metric_columns) == 1 else sort_field
-            if actual_sort_field not in spec.sortable_fields:
+            default_spine_sort = self.sort_defaulted and actual_sort_field in {spec.time_field, spec.location_field}
+            if actual_sort_field not in spec.sortable_fields and not default_spine_sort:
                 return self.spec_error(
                     "invalid_sort_field",
                     f"Field '{sort_field}' is not sortable for source '{spec.source_id}'.",
@@ -1368,7 +1399,8 @@ class _DatasetQueryRun:
                     hierarchical_prefix_filters=self.hierarchical_prefix_filters or None,
                     compare_filters=self.compare_filters or None,
                     sort_items=self.sort_items,
-                    limit=self.limit,
+                    limit=self.limit + 1,
+                    offset=self.offset,
                     aggregate_dimension_columns=[dimension.column for dimension in selected_dimensions] if selected_dimensions else None,
                     aggregate_label_columns=self.label_columns or None,
                     require_any_non_null_columns=self.metric_columns if not selected_dimensions else None,
@@ -1406,6 +1438,10 @@ class _DatasetQueryRun:
         source_metadata = load_source_metadata(spec.metadata_source_id or spec.source_id) or {}
         declared_row_dimensions = source_metadata.get("dimensions") or {}
         row_annotations = source_metadata.get("row_annotations") or {}
+        metric_units = {
+            metric: (source_metadata.get("metrics") or {}).get(metric, {}).get("unit")
+            for metric in self.metrics
+        }
         response_rows: list[dict[str, Any]] = []
         null_only_rows_omitted = 0
         for row in rows:
@@ -1445,6 +1481,9 @@ class _DatasetQueryRun:
             if non_null_metric_count == 0:
                 null_only_rows_omitted += 1
                 continue
+            stated_units = {metric: unit for metric, unit in metric_units.items() if unit}
+            if stated_units:
+                shaped["metric_units"] = stated_units
             response_rows.append(shaped)
         return response_rows, null_only_rows_omitted
 
@@ -1465,7 +1504,23 @@ class _DatasetQueryRun:
             filters_applied["compare"] = self.raw_compare_filters
 
         warnings: list[dict[str, Any]] = []
+        if self.unrecognized_region_ids:
+            warnings.append({
+                "code": "unrecognized_region_ids",
+                "message": "Some requested region ids were not recognized and were omitted; check the catalog for valid loc_ids.",
+                "region_ids": self.unrecognized_region_ids,
+            })
         source_metadata = load_source_metadata(spec.metadata_source_id or spec.source_id) or {}
+        if not response_rows:
+            warnings.append({"code": "no_rows_matched",
+                             "message": "No rows matched these metrics and filters; this does not mean the measured value is zero. Inspect get_pack coverage and the requested geography level.",
+                             **({"region_ids": self.normalized_region_ids} if self.normalized_region_ids else {})})
+        if self.truncated:
+            warnings.append({"code": "result_limit_reached",
+                             "message": ("More rows match. Pass next_offset with the same filters and sort to continue."
+                                         if self.next_offset is not None else
+                                         "More rows match beyond the paging ceiling; narrow the filters to continue."),
+                             "next_offset": self.next_offset})
         if (self.normalized_region_ids and not self.selected_dimensions
                 and len(response_rows) < self.limit
                 and source_metadata.get("geographic_level") in {"country", "admin_0", 0}):
@@ -1508,7 +1563,10 @@ class _DatasetQueryRun:
                 else None
             ),
             "row_count": len(response_rows),
-            "truncated": False,
+            "offset": self.offset,
+            "truncated": self.truncated,
+            "next_offset": self.next_offset,
+            "sort_defaulted": self.sort_defaulted,
             "rows": response_rows,
             "metric_units": {
                 metric: (source_metadata.get("metrics") or {}).get(metric, {}).get("unit")
@@ -1612,6 +1670,12 @@ class _DatasetQueryRun:
         if isinstance(rows, Response):
             return rows
         response_rows, null_only_rows_omitted = self.shape_rows(rows)
+        self.truncated = len(response_rows) > self.limit
+        response_rows = response_rows[:self.limit]
+        self.next_offset = (
+            self.offset + len(response_rows)
+            if self.truncated and self.offset + len(response_rows) <= 10000 else None
+        )
         payload_out, warnings = self.build_response_payload(response_rows, null_only_rows_omitted)
         rejection = await self.settle()
         if rejection is not None:

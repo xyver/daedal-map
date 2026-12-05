@@ -24,14 +24,15 @@ from contracts.access_policy import free_facade_data_row_limit, resolve_effectiv
 from contracts.mcp_surface import MARINE_POINT_FAMILIES
 from contracts.mcp_data_contract import normalize_data_tool_error
 from contracts.mcp_tool_help import topic_help_payload, tool_help_payload
-from contracts.mcp_discovery import CATALOG_DOWNLOADS, mcp_full_pack_detail
+from contracts.mcp_discovery import (CATALOG_DOWNLOADS, mcp_full_pack_detail, mcp_pack_source_detail,
+                                     mcp_pack_metric_detail, mcp_pack_metric_search)
 from contracts.mcp_runtime import jsonrpc_error_envelope, jsonrpc_result_envelope, mcp_tool_error_payload
 from contracts.pack_registry import (
     pack_prompt_allowlists,
     tool_family_alias_ids,
     tool_family_ids,
 )
-from mapmover.data_loading import load_api_catalog, load_api_pack_detail
+from mapmover.data_loading import load_api_catalog, load_api_pack_detail, load_source_metadata
 from mapmover.live_earthquake_usgs import fetch_live_earthquakes
 from mapmover.live_volcano_smithsonian import fetch_live_volcanoes
 from mapmover.mcp_execution import (
@@ -3181,7 +3182,7 @@ async def _execute_resolve_deep_bbox_tool(request: Request, arguments: dict[str,
 @_guard_mcp_execution("get_loc_id_info")
 async def _execute_get_loc_id_info_tool(request: Request, arguments: dict[str, Any], rpc_request_id: Any) -> Response:
     started_at = time.perf_counter()
-    allowed = {"loc_id", "loc_ids", "batch_id", "request_id"}
+    allowed = {"loc_id", "loc_ids", "batch_id", "request_id", "connection_offset", "min_overlap_share", "connection_group"}
     unknown = set(arguments) - allowed
     if unknown or ("loc_id" in arguments) == ("loc_ids" in arguments):
         return _jsonrpc_error(rpc_request_id, -32602, "use exactly one of loc_id or loc_ids; no other fields are accepted")
@@ -3191,7 +3192,27 @@ async def _execute_get_loc_id_info_tool(request: Request, arguments: dict[str, A
                                    or not 1 <= len(arguments["loc_ids"]) <= 10
                                    or any(not isinstance(value, str) or not value.strip() for value in arguments["loc_ids"])):
         return _jsonrpc_error(rpc_request_id, -32602, "loc_ids must contain 1 to 10 nonempty strings")
+    offset = arguments.get("connection_offset", 0)
+    if isinstance(offset, str) and offset.isascii() and offset.isdecimal():
+        offset = int(offset)
+    if isinstance(offset, bool) or not isinstance(offset, int) or not 0 <= offset <= 10000:
+        return _jsonrpc_error(rpc_request_id, -32602, "connection_offset must be an integer from 0 to 10000")
+    minimum = arguments.get("min_overlap_share", 0.0)
+    if isinstance(minimum, str):
+        try:
+            minimum = float(minimum)
+        except ValueError:
+            minimum = None
+    if (isinstance(minimum, bool) or not isinstance(minimum, (int, float))
+            or not 0 <= minimum <= 1):
+        return _jsonrpc_error(rpc_request_id, -32602, "min_overlap_share must be a number from 0 to 1")
     payload = _ensure_request_id(arguments, "get_loc_id_info")
+    payload["connection_offset"] = offset
+    payload["min_overlap_share"] = float(minimum)
+    group = arguments.get("connection_group", "all")
+    if group not in {"all", "parent", "children", "overlaps"}:
+        return _jsonrpc_error(rpc_request_id, -32602, "connection_group must be all, parent, children, or overlaps")
+    payload["connection_group"] = group
     request_id = str(payload.get("request_id") or "")
     batch_id = str(payload.get("batch_id") or "").strip() or None
     if "loc_ids" in payload:
@@ -3364,7 +3385,9 @@ async def _execute_get_loc_id_info_tool(request: Request, arguments: dict[str, A
 def _get_loc_id_info_items(loc_ids: list[str], payload: dict[str, Any]) -> list[dict[str, Any]]:
     from mapmover.runtime.loc_id_graph_info import graph_info_items
 
-    return graph_info_items(loc_ids)
+    return graph_info_items(loc_ids, connection_offset=payload.get("connection_offset", 0),
+                            min_overlap_share=payload.get("min_overlap_share", 0.0),
+                            connection_group=payload.get("connection_group", "all"))
 
 
 def _normalize_tool_error(value: Any, *, default_code: str, default_message: str) -> dict[str, str]:
@@ -5778,8 +5801,21 @@ async def _mcp_endpoint_impl(request: Request, pack_id: str | None = None):
                                    error_code=(payload.get("error") or {}).get("code"))
 
     if tool_name == "get_pack":
-        if set(arguments) != {"pack_id"} or not isinstance(arguments.get("pack_id"), str) or not arguments["pack_id"].strip():
-            return _jsonrpc_error(request_id, -32602, "get_pack requires only a nonempty data pack_id")
+        allowed = {"pack_id", "source_id", "search", "metrics"}
+        if (set(arguments) - allowed or not isinstance(arguments.get("pack_id"), str)
+                or not arguments["pack_id"].strip()):
+            return _jsonrpc_error(request_id, -32602, "get_pack takes a nonempty pack_id and at most one of source_id, search, or metrics")
+        selectors = [key for key in ("source_id", "search", "metrics") if key in arguments]
+        if len(selectors) > 1:
+            return _jsonrpc_error(request_id, -32602, "Choose at most one of source_id, search, or metrics")
+        if "source_id" in arguments and (not isinstance(arguments["source_id"], str) or not arguments["source_id"].strip()):
+            return _jsonrpc_error(request_id, -32602, "source_id must be a nonempty string")
+        if "search" in arguments and (not isinstance(arguments["search"], str) or not 2 <= len(arguments["search"].strip()) <= 100):
+            return _jsonrpc_error(request_id, -32602, "search must be 2 to 100 characters")
+        if "metrics" in arguments and (not isinstance(arguments["metrics"], list)
+                or not 1 <= len(arguments["metrics"]) <= 10
+                or any(not isinstance(metric, str) or not metric.strip() for metric in arguments["metrics"])):
+            return _jsonrpc_error(request_id, -32602, "metrics must be 1 to 10 nonempty metric ids")
         pack_id = arguments["pack_id"].strip()
         if pack_id.lower() in set(tool_family_ids()) | set(tool_family_alias_ids()):
             return _jsonrpc_error(request_id, -32602, "Geometry families use get_geography(family_id=...) instead of get_pack")
@@ -5791,11 +5827,21 @@ async def _mcp_endpoint_impl(request: Request, pack_id: str | None = None):
             if pack_id.lower() in {item["family_id"] for item in geography_directory()["families"]}:
                 return _jsonrpc_error(request_id, -32602, "Geometry families use get_geography(family_id=...) instead of get_pack")
             return _finish_data_helper(request, tool_name=tool_name, started_at=helper_started_at,
-                                       payload={"error": "Pack not found", "pack_id": pack_id},
+                                       payload={"error": {"code": "pack_not_found", "message": f"Pack '{pack_id}' is not published."}, "pack_id": pack_id},
                                        rpc_request_id=request_id, is_error=True, error_code="pack_not_found")
-        payload = mcp_full_pack_detail(payload, catalog="data")
+        if "source_id" in arguments:
+            payload = mcp_pack_source_detail(payload, source_id=arguments["source_id"].strip(), source_metadata=load_source_metadata)
+        elif "metrics" in arguments:
+            payload = mcp_pack_metric_detail(payload, metric_ids=[metric.strip() for metric in arguments["metrics"]], source_metadata=load_source_metadata)
+        elif "search" in arguments:
+            payload = mcp_pack_metric_search(payload, query=arguments["search"].strip(), source_metadata=load_source_metadata)
+        else:
+            payload = mcp_full_pack_detail(payload, catalog="data", source_metadata=load_source_metadata)
+        pack_error = payload.get("error") if isinstance(payload, dict) else None
         return _finish_data_helper(request, tool_name=tool_name, started_at=helper_started_at,
-                                   payload=payload, rpc_request_id=request_id)
+                                   payload=payload, rpc_request_id=request_id,
+                                   is_error=bool(pack_error),
+                                   error_code=pack_error.get("code") if isinstance(pack_error, dict) else None)
 
     if tool_name == "get_live_earthquake_events":
         return _log_passthrough_data_helper(

@@ -8,6 +8,7 @@ from typing import Any
 import pandas as pd
 
 from ..foundation_helpers import load_country_crosswalk, load_country_json_asset, load_reference_json
+from .geometry_compatibility import translate_compatibility_loc_id
 
 _BASE_DIR = Path(__file__).resolve().parent.parent
 _CONVERSIONS_PATH = _BASE_DIR / "conversions.json"
@@ -18,10 +19,12 @@ _USA_ADMIN_CACHE: dict[str, Any] | None = None
 _COUNTRY_METADATA_CACHE: dict[str, Any] | None = None
 _COUNTRY_NAME_TO_ISO3_CACHE: dict[str, str] | None = None
 _COUNTRY_CODE_ALIASES_CACHE: dict[str, str] | None = None
+_UN_M49_TO_ISO3_CACHE: dict[str, str] | None = None
 _CAPITAL_TO_ISO3_CACHE: dict[str, str] | None = None
 _CAPITAL_COORDINATES_CACHE: dict[str, dict[str, Any]] | None = None
 _COUNTRY_SUBDIVISION_SLUG_CACHE: dict[tuple[str, str], str | None] = {}
 _WATER_BODY_CODES_CACHE: set[str] | None = None
+_USA_LEGACY_GEOMETRY_TO_LOCAL_CACHE: dict[str, str] | None = None
 
 _EVENT_ENTITY_MARKER_SEGMENTS = {
     "EQ",
@@ -121,6 +124,10 @@ def _looks_like_event_or_entity_loc_id(value: str) -> bool:
     return any(segment in _EVENT_ENTITY_MARKER_SEGMENTS for segment in parts[1:])
 
 
+def _looks_like_zcta_loc_id(value: str) -> bool:
+    return bool(re.fullmatch(r"USA-Z-\d{5}", value))
+
+
 def _looks_like_tribal_loc_id(value: str) -> bool:
     parts = [segment for segment in str(value or "").strip().upper().split("-") if segment]
     return "TRIBAL" in parts
@@ -160,6 +167,8 @@ def classify_loc_id_family(loc_id: str | None) -> str | None:
         return "water_body"
     if re.fullmatch(r"[A-Z]{3}", value):
         return "admin_0"
+    if _looks_like_zcta_loc_id(value):
+        return "overlay_zcta"
     if _looks_like_tribal_loc_id(value):
         return "overlay_tribal"
     if _looks_like_nws_public_zone_loc_id(value):
@@ -207,6 +216,38 @@ def build_crosswalk_maps(crosswalk_data: dict[str, Any] | None) -> tuple[dict[st
     return local_to_geo, geo_to_local
 
 
+def _load_usa_legacy_geometry_to_local_map() -> dict[str, str]:
+    """Return legacy bundled USA GeoBoundaries ids mapped back to loc_id.
+
+    The generated country crosswalk points at the current geometry bank. Older
+    runtime payloads and reference fixtures can still contain the previous
+    shorter GeoBoundaries ids. Keep those ids resolvable through loc_id without
+    treating them as the current storage id.
+    """
+    global _USA_LEGACY_GEOMETRY_TO_LOCAL_CACHE
+    if _USA_LEGACY_GEOMETRY_TO_LOCAL_CACHE is not None:
+        return _USA_LEGACY_GEOMETRY_TO_LOCAL_CACHE
+
+    payload = load_reference_json("usa/usa_counties.json")
+    rows = (payload or {}).get("counties") if isinstance(payload, dict) else {}
+    out: dict[str, str] = {}
+    if isinstance(rows, dict):
+        for item in rows.values():
+            if not isinstance(item, dict):
+                continue
+            local = canonicalize_loc_id(str(item.get("loc_id") or ""))
+            geometry = canonicalize_loc_id(str(item.get("geometry_loc_id") or ""))
+            state = str(item.get("state_abbr") or "").strip().upper()
+            if local and geometry:
+                out.setdefault(geometry, local)
+                parts = geometry.split("-")
+                if len(parts) >= 2 and state:
+                    out.setdefault(f"{parts[0]}-{parts[1]}", f"USA-{state}")
+
+    _USA_LEGACY_GEOMETRY_TO_LOCAL_CACHE = out
+    return _USA_LEGACY_GEOMETRY_TO_LOCAL_CACHE
+
+
 def translate_loc_id_to_geometry_id(loc_id: str) -> str:
     """
     Translate a dataset loc_id into the geometry join id used by runtime geometry rows.
@@ -218,6 +259,10 @@ def translate_loc_id_to_geometry_id(loc_id: str) -> str:
     canonical = canonicalize_loc_id(loc_id)
     if not isinstance(canonical, str) or "-" not in canonical:
         return canonical
+
+    compatibility_target = translate_compatibility_loc_id(canonical)
+    if compatibility_target != canonical:
+        return compatibility_target
 
     iso3 = canonical.split("-", 1)[0]
     crosswalk = load_country_crosswalk(iso3)
@@ -253,6 +298,10 @@ def translate_geometry_id_to_local_id(loc_id: str) -> str:
         return direct
 
     if iso3 == "USA":
+        legacy_direct = _load_usa_legacy_geometry_to_local_map().get(canonical)
+        if legacy_direct:
+            return legacy_direct
+
         parts = canonical.split("-")
         if len(parts) == 3 and parts[2].isdigit() and len(parts[2]) > 3:
             county_only = f"{parts[0]}-{parts[1]}-{parts[2][-3:]}"
@@ -260,6 +309,19 @@ def translate_geometry_id_to_local_id(loc_id: str) -> str:
                 return county_only
 
     return canonical
+
+
+def legacy_geometry_ids_for_local_id(loc_id: str | None) -> list[str]:
+    """Return accepted legacy geometry ids that resolve to a local loc_id."""
+    canonical = canonicalize_loc_id(loc_id or "")
+    if not canonical or not canonical.startswith("USA"):
+        return []
+    aliases = [
+        geometry_id
+        for geometry_id, local_id in _load_usa_legacy_geometry_to_local_map().items()
+        if local_id == canonical and geometry_id != canonical
+    ]
+    return sorted(set(aliases))
 
 
 def load_conversions() -> dict[str, Any]:
@@ -318,7 +380,7 @@ def load_country_code_aliases() -> dict[str, str]:
         return _COUNTRY_CODE_ALIASES_CACHE
     payload = load_reference_json("country_aliases.json")
     raw = payload.get("code_aliases") if isinstance(payload, dict) else {}
-    known = (load_iso_codes().get("iso3_to_name") or {})
+    known = load_iso_codes().get("iso3_to_name") or {}
     aliases: dict[str, str] = {}
     for source, target in (raw or {}).items():
         source_code = str(source or "").strip().upper()
@@ -327,6 +389,24 @@ def load_country_code_aliases() -> dict[str, str]:
             aliases[source_code] = target_code
     _COUNTRY_CODE_ALIASES_CACHE = aliases
     return aliases
+
+
+def load_un_m49_to_iso3() -> dict[str, str]:
+    """Return reviewed UN M49 country/area IDs; never infer aggregates."""
+    global _UN_M49_TO_ISO3_CACHE
+    if _UN_M49_TO_ISO3_CACHE is not None:
+        return _UN_M49_TO_ISO3_CACHE
+    payload = load_reference_json("country_aliases.json")
+    raw = payload.get("un_m49_to_iso3") if isinstance(payload, dict) else {}
+    known = load_iso_codes().get("iso3_to_name") or {}
+    mapping: dict[str, str] = {}
+    for source, target in (raw or {}).items():
+        key = str(source or "").strip()
+        code = str(target or "").strip().upper()
+        if re.fullmatch(r"[0-9]{1,3}", key) and code in known:
+            mapping[str(int(key))] = code
+    _UN_M49_TO_ISO3_CACHE = mapping
+    return mapping
 
 
 def load_country_name_to_iso3_map() -> dict[str, str]:
@@ -450,6 +530,11 @@ def normalize_subdivision_slug(value: str, *, strip_suffixes: tuple[str, ...] = 
     return " ".join(text.split())
 
 
+def normalize_county_slug(value: str) -> str:
+    """Normalize US county/parish/borough-style slug text for lookup."""
+    return normalize_subdivision_slug(value, strip_suffixes=USA_COUNTY_EQUIVALENT_SUFFIXES)
+
+
 def derive_eurostat_geo_level(loc_id: str | None) -> str | None:
     """
     Infer canonical admin level from a Eurostat/NUTS loc_id shape.
@@ -552,3 +637,11 @@ def resolve_country_subdivision_slug_loc_id(
     return None
 
 
+def resolve_us_county_slug_loc_id(
+    region: str,
+    *,
+    load_country_parquet_func=None,
+    cache_dict: dict[tuple[str, str], str | None] | None = None,
+) -> str | None:
+    """Compatibility wrapper for the shared country subdivision slug resolver."""
+    return resolve_country_subdivision_slug_loc_id(region, cache_dict=cache_dict)

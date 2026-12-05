@@ -9,12 +9,237 @@ from __future__ import annotations
 
 from copy import deepcopy
 from datetime import date
+import re
 from typing import Any, Callable
 
 from .geography_reference import canonicalize_loc_id, classify_loc_id_family
 
 
-from .historical_countries import _parse_date, _valid_on, historical_entity_info
+UN_YUGOSLAVIA_SOURCE = "https://www.un.org/en/about-us/member-states/yugoslavia"
+ISO_YUGOSLAVIA_SOURCE = "https://www.iso.org/files/live/sites/isoorg/files/archive/pdf/en/iso_3166-3_newsletter_i-3.pdf"
+ISO_SERBIA_MONTENEGRO_SOURCE = "https://www.iso.org/files/live/sites/isoorg/files/archive/pdf/en/iso_3166-3_newsletter_i-4.pdf"
+
+
+# These are referents, not merely strings.  The ISO YUG assertion spans more
+# than one referent, so time-aware resolution selects SFRY before 1992 and FRY
+# afterwards instead of pretending that the code denotes one immutable state.
+HISTORICAL_ENTITIES: dict[str, dict[str, Any]] = {
+    "HIST-YUG-SFRY": {
+        "loc_id": "HIST-YUG-SFRY",
+        "name": "Socialist Federal Republic of Yugoslavia",
+        "short_name": "Yugoslavia",
+        "family": "historical_admin_boundary",
+        "valid_from": "1945-11-29",
+        "valid_to": "1992-04-27",
+        "authority": "United Nations",
+        "source_url": UN_YUGOSLAVIA_SOURCE,
+        "successors": [
+            {"loc_id": "BIH", "name": "Bosnia and Herzegovina", "relationship_type": "equal_legal_successor", "effective_from": "1992-05-22"},
+            {"loc_id": "HRV", "name": "Croatia", "relationship_type": "equal_legal_successor", "effective_from": "1992-05-22"},
+            {"loc_id": "SVN", "name": "Slovenia", "relationship_type": "equal_legal_successor", "effective_from": "1992-05-22"},
+            {"loc_id": "MKD", "name": "North Macedonia", "relationship_type": "equal_legal_successor", "effective_from": "1993-04-08", "name_at_transition": "The former Yugoslav Republic of Macedonia"},
+            {"loc_id": "HIST-YUG-FRY", "name": "Federal Republic of Yugoslavia", "relationship_type": "equal_legal_successor", "effective_from": "1992-04-27"},
+        ],
+    },
+    "HIST-YUG-FRY": {
+        "loc_id": "HIST-YUG-FRY",
+        "name": "Federal Republic of Yugoslavia",
+        "short_name": "Yugoslavia",
+        "family": "historical_admin_boundary",
+        "valid_from": "1992-04-27",
+        "valid_to": "2003-02-04",
+        "authority": "ISO 3166 Maintenance Agency / United Nations",
+        "source_url": ISO_YUGOSLAVIA_SOURCE,
+        "successors": [
+            {
+                "loc_id": "HIST-SCG",
+                "name": "Serbia and Montenegro",
+                "relationship_type": "renamed_state",
+                "effective_from": "2003-02-04",
+                "source_url": ISO_YUGOSLAVIA_SOURCE,
+            }
+        ],
+    },
+    "HIST-SCG": {
+        "loc_id": "HIST-SCG",
+        "name": "Serbia and Montenegro",
+        "family": "historical_admin_boundary",
+        "valid_from": "2003-02-04",
+        "valid_to": "2006-06-03",
+        "authority": "ISO 3166 Maintenance Agency / United Nations",
+        "source_url": ISO_SERBIA_MONTENEGRO_SOURCE,
+        "successors": [
+            {"loc_id": "SRB", "name": "Serbia", "relationship_type": "continuing_state", "effective_from": "2006-06-03"},
+            {"loc_id": "MNE", "name": "Montenegro", "relationship_type": "separated_state", "effective_from": "2006-06-03"},
+        ],
+    },
+}
+
+
+def _parse_date(value: str | date | None, *, field: str) -> date | None:
+    if value in (None, ""):
+        return None
+    if isinstance(value, date):
+        return value
+    text = str(value).strip()
+    try:
+        if len(text) == 4:
+            return date(int(text), 1, 1)
+        if len(text) == 7:
+            return date.fromisoformat(f"{text}-01")
+        return date.fromisoformat(text[:10])
+    except ValueError as exc:
+        raise ValueError(f"{field} must be an ISO date or year") from exc
+
+
+def _valid_on(entity: dict[str, Any], when: date | None) -> bool | None:
+    if when is None:
+        return None
+    start = _parse_date(entity.get("valid_from"), field="valid_from")
+    end = _parse_date(entity.get("valid_to"), field="valid_to")
+    return (start is None or when >= start) and (end is None or when < end)
+
+
+def _terminal_successors(
+    loc_id: str,
+    *,
+    seen: set[str] | None = None,
+    path: list[str] | None = None,
+    relationship_chain: list[str] | None = None,
+    terminal_hint: dict[str, Any] | None = None,
+) -> list[dict[str, Any]]:
+    visited = set(seen or set())
+    canonical = str(loc_id).strip().upper()
+    if canonical in visited:
+        return []
+    visited.add(canonical)
+    current_path = [*(path or []), canonical]
+    entity = HISTORICAL_ENTITIES.get(canonical)
+    if not entity:
+        hint = terminal_hint or {}
+        return [{
+            "loc_id": canonical,
+            "name": hint.get("name"),
+            "relationship_type": "present_day_descendant",
+            "path": current_path,
+            "relationship_chain": list(relationship_chain or []),
+            "geometry_request": {"tool": "get_geometry", "loc_id": canonical, "include_polygon": True},
+        }]
+    terminals: list[dict[str, Any]] = []
+    for successor in entity.get("successors") or []:
+        successor_id = str(successor.get("loc_id") or "").strip().upper()
+        if not successor_id:
+            continue
+        nested = _terminal_successors(
+            successor_id,
+            seen=visited,
+            path=current_path,
+            relationship_chain=[*(relationship_chain or []), str(successor.get("relationship_type") or "successor")],
+            terminal_hint=successor,
+        )
+        if nested:
+            terminals.extend(nested)
+        else:
+            terminals.append(dict(successor))
+    unique: dict[str, dict[str, Any]] = {}
+    for item in terminals:
+        item_id = str(item.get("loc_id") or "").strip().upper()
+        if item_id:
+            unique.setdefault(item_id, item)
+    return list(unique.values())
+
+
+def historical_entity_info(loc_id: str, *, as_of: str | date | None = None) -> dict[str, Any] | None:
+    canonical = str(loc_id or "").strip().upper()
+    entity = HISTORICAL_ENTITIES.get(canonical)
+    if not entity:
+        return None
+    when = _parse_date(as_of, field="as_of")
+    direct = []
+    for item in entity.get("successors") or []:
+        direct.append({
+            **dict(item),
+            "authority": item.get("authority") or entity.get("authority"),
+            "source_url": item.get("source_url") or entity.get("source_url"),
+        })
+    return {
+        **{key: value for key, value in entity.items() if key != "successors"},
+        "as_of": when.isoformat() if when else None,
+        "valid_at_requested_time": _valid_on(entity, when),
+        "lifecycle_status": "historical",
+        "direct_successors": direct,
+        "present_day_descendants": _terminal_successors(canonical),
+        "successor_cardinality": "many" if len(direct) > 1 else ("one" if direct else "none"),
+        "successor_semantics": "Successor relationships are a graph; they do not assert identity equivalence or require one replacement.",
+    }
+
+
+def resolve_historical_country_reference(value: str, *, as_of: str | date | None = None) -> dict[str, Any] | None:
+    """Resolve the maintained Yugoslavia/Serbia-Montenegro temporal assertions."""
+    text = str(value or "").strip().upper().replace("_", "-")
+    when = _parse_date(as_of, field="as_of")
+    yugoslavia_aliases = {"YUG", "YU", "YUCS", "YUGOSLAVIA", "ISO3166-3-YUG", "HIST-YUG-SFRY", "HIST-YUG-FRY"}
+    scg_aliases = {"SCG", "CS", "CSHH", "SERBIA AND MONTENEGRO", "HIST-SCG"}
+    if text in yugoslavia_aliases:
+        if text == "HIST-YUG-SFRY":
+            selected = "HIST-YUG-SFRY"
+        elif text == "HIST-YUG-FRY":
+            selected = "HIST-YUG-FRY"
+        elif when and when < date(1992, 4, 27):
+            selected = "HIST-YUG-SFRY"
+        else:
+            selected = "HIST-YUG-FRY"
+    elif text in scg_aliases:
+        selected = "HIST-SCG"
+    else:
+        return None
+    info = historical_entity_info(selected, as_of=when)
+    result = {
+        "ok": True,
+        "from_system": "historical_country",
+        "input": value,
+        "as_of": when.isoformat() if when else None,
+        "resolved_loc_id": selected,
+        "resolved_family": "historical_admin_boundary",
+        "match_type": "time_scoped_historical_identity",
+        "valid_at_requested_time": info.get("valid_at_requested_time") if info else None,
+        "lifecycle": info,
+    }
+    successor_ids = [
+        str(item.get("loc_id") or "").strip().upper()
+        for item in (info or {}).get("direct_successors") or []
+        if str(item.get("loc_id") or "").strip()
+    ]
+    if successor_ids:
+        successor_text = successor_ids[0] if len(successor_ids) == 1 else ", ".join(successor_ids)
+        result["supersession"] = {
+            "status": "superseded",
+            "requested_loc_id": selected,
+            "successor_loc_ids": successor_ids,
+            "successor_included": False,
+            "requires_explicit_selection": True,
+            "prompt": f"This has been superseded by {successor_text}. Would you like that instead?",
+        }
+        if len(successor_ids) == 1:
+            result["supersession"]["successor_loc_id"] = successor_ids[0]
+    if text in yugoslavia_aliases and text not in {"HIST-YUG-SFRY", "HIST-YUG-FRY"}:
+        assertions = []
+        for referent_id in ("HIST-YUG-SFRY", "HIST-YUG-FRY"):
+            referent = historical_entity_info(referent_id, as_of=when) or {}
+            assertions.append({
+                "loc_id": referent_id,
+                "name": referent.get("name"),
+                "valid_from": referent.get("valid_from"),
+                "valid_to": referent.get("valid_to"),
+                "valid_at_requested_time": referent.get("valid_at_requested_time"),
+                "present_day_descendants": referent.get("present_day_descendants") or [],
+            })
+        result["name_history"] = assertions
+        result["selection_note"] = (
+            "Yugoslavia is a reused historical name/code assertion. The requested date selects a referent; "
+            "when the date is later than every assertion, the latest expired referent is returned without creating a current country."
+        )
+    return result
 
 
 def _identity_state(loc_id: str, when: date | None) -> dict[str, Any]:
@@ -22,21 +247,42 @@ def _identity_state(loc_id: str, when: date | None) -> dict[str, Any]:
     if historical:
         return historical
     canonical = canonicalize_loc_id(loc_id)
-    from .reference_graph import identity_at
+    from .reference_graph import identity_at, lifecycle_successors
 
     graph_identity = identity_at(canonical, when)
+    successors = lifecycle_successors(canonical)
     if graph_identity:
         valid_at = _valid_on(graph_identity, when)
+        metadata = dict(graph_identity)
+        family_level = re.fullmatch(r"admin_(\d+)", str(metadata.get("geography_family") or ""))
+        if metadata.get("admin_level") is None and family_level:
+            metadata["admin_level"] = int(family_level.group(1))
+            metadata["admin_level_source"] = "geography_family"
         return {
-            **graph_identity,
+            **metadata,
             "loc_id": canonical,
             "as_of": when.isoformat() if when else None,
             "valid_at_requested_time": valid_at,
             "lifecycle_status": "reference_graph_versioned",
             "temporal_confidence": "authority_release_window",
-            "direct_successors": [],
+            "direct_successors": successors,
             "present_day_descendants": [],
         }
+    if when is not None:
+        from .reference_graph import identity
+
+        known = identity(canonical)
+        if known and str(known.get("geography_family") or "").startswith("admin_"):
+            return {
+                **known,
+                "loc_id": canonical,
+                "as_of": when.isoformat(),
+                "valid_at_requested_time": False,
+                "lifecycle_status": "absent_from_selected_source_edition",
+                "temporal_confidence": "authority_release_window",
+                "direct_successors": successors,
+                "present_day_descendants": [],
+            }
     return {
         "loc_id": canonical,
         "family": classify_loc_id_family(canonical),
@@ -60,8 +306,10 @@ def _admin_spine_relationship(left_loc_id: str, right_loc_id: str,
     """
     left = canonicalize_loc_id(left_loc_id)
     right = canonicalize_loc_id(right_loc_id)
-    left_family = str(left_identity.get("family") or "")
-    right_family = str(right_identity.get("family") or "")
+    # Source-specific bank families name a physical edition; the graph's
+    # geography_family is the canonical Admin level for versioned rows.
+    left_family = str(left_identity.get("geography_family") or left_identity.get("family") or "")
+    right_family = str(right_identity.get("geography_family") or right_identity.get("family") or "")
     if not (left_family.startswith("admin_") and right_family.startswith("admin_")):
         return None
 
@@ -168,6 +416,17 @@ def _direct_graph_relationship(left_loc_id: str, right_loc_id: str,
     }
 
 
+def _comparison_country_alias(loc_id: str) -> str:
+    """Resolve a unique published country ID before opening the graph."""
+    canonical = canonicalize_loc_id(loc_id)
+    country = canonical.split("-", 1)[0]
+    if not canonical.startswith(country + "-G") or len(country) != 3:
+        return canonical
+    from .external_reference_adapters import country_loc_id_aliases
+
+    return country_loc_id_aliases(country, [canonical]).get(canonical, canonical)
+
+
 def compare_geographies(
     left_loc_id: str,
     right_loc_id: str,
@@ -185,8 +444,12 @@ def compare_geographies(
 
     resolution_fetcher = resolution_fetcher or resolve_loc_id_input
     identity_fetcher = identity_fetcher or _identity_state
-    left_resolution = resolution_fetcher(left_loc_id)
-    right_resolution = resolution_fetcher(right_loc_id)
+    left_requested = canonicalize_loc_id(left_loc_id)
+    right_requested = canonicalize_loc_id(right_loc_id)
+    left_alias = _comparison_country_alias(left_requested)
+    right_alias = _comparison_country_alias(right_requested)
+    left_resolution = resolution_fetcher(left_alias)
+    right_resolution = resolution_fetcher(right_alias)
     failed = [item for item in (left_resolution, right_resolution) if not item.get("ok")]
     if failed:
         return {
@@ -207,6 +470,12 @@ def compare_geographies(
     right_when = _parse_date(right_as_of, field="right_as_of") or common_when
     left_identity = identity_fetcher(left_id, left_when)
     right_identity = identity_fetcher(right_id, right_when)
+    for identity, requested, alias in ((left_identity, left_requested, left_alias),
+                                       (right_identity, right_requested, right_alias)):
+        if requested != alias:
+            identity["requested_loc_id"] = requested
+            identity["resolved_from_country_geometry_alias"] = True
+            identity["country_geometry_alias_source"] = "bridge_bundled_global_to_preferred_lookup"
     if any(item.get("lifecycle_status") == "unversioned" for item in (left_identity, right_identity)):
         return {
             "ok": False,
@@ -315,7 +584,7 @@ def compare_geographies_batch(items: list[dict[str, Any]]) -> list[dict[str, Any
     seen_requested: set[str] = set()
     for item in items:
         for field in ("left_loc_id", "right_loc_id"):
-            requested = canonicalize_loc_id(str(item.get(field) or ""))
+            requested = _comparison_country_alias(str(item.get(field) or ""))
             if requested and requested not in seen_requested:
                 seen_requested.add(requested)
                 requested_ids.append(requested)

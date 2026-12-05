@@ -13,12 +13,14 @@ from collections import defaultdict
 from typing import Any, Callable
 
 from .external_reference_adapters import (
+    GERS_SYSTEM,
+    ExternalReferenceUnavailable,
     admitted_external_adapters,
     external_equivalence_matches,
     external_system_aliases,
     identifier_matches,
+    get_external_adapter,
 )
-from .census_geoid import census_geoid_level, census_geoid_to_loc_id
 from .family_admin_crosswalk import admin_level_name
 
 
@@ -33,6 +35,20 @@ def _cancel_point(cancelled: Callable[[], bool] | None) -> None:
     if cancelled and cancelled():
         raise IdentificationCancelled("reference identification cancelled")
 
+US_STATE_FIPS_TO_ABBR = {
+    "01": "AL", "02": "AK", "04": "AZ", "05": "AR", "06": "CA",
+    "08": "CO", "09": "CT", "10": "DE", "11": "DC", "12": "FL",
+    "13": "GA", "15": "HI", "16": "ID", "17": "IL", "18": "IN",
+    "19": "IA", "20": "KS", "21": "KY", "22": "LA", "23": "ME",
+    "24": "MD", "25": "MA", "26": "MI", "27": "MN", "28": "MS",
+    "29": "MO", "30": "MT", "31": "NE", "32": "NV", "33": "NH",
+    "34": "NJ", "35": "NM", "36": "NY", "37": "NC", "38": "ND",
+    "39": "OH", "40": "OK", "41": "OR", "42": "PA", "44": "RI",
+    "45": "SC", "46": "SD", "47": "TN", "48": "TX", "49": "UT",
+    "50": "VT", "51": "VA", "53": "WA", "54": "WV", "55": "WI",
+    "56": "WY", "60": "AS", "66": "GU", "69": "MP", "72": "PR",
+    "78": "VI",
+}
 
 _SYSTEM_ALIASES = {
     **external_system_aliases(),
@@ -63,6 +79,40 @@ def normalize_identifier_system(value: Any) -> str:
 def _identifier_shape(value: str) -> str:
     return "".join("9" if char.isdigit() else "A" if char.isalpha() else char
                    for char in value)
+
+
+def census_geoid_level(value: Any) -> str | None:
+    text = str(value or "").strip()
+    if not text.isdigit() or text[:2] not in US_STATE_FIPS_TO_ABBR:
+        return None
+    return {2: "admin_1", 5: "admin_2", 11: "admin_3", 12: "admin_4", 15: "admin_5"}.get(len(text))
+
+
+def invalid_census_geoid_message(value: Any) -> str:
+    text = str(value or "").strip()
+    if text.isdigit() and len(text) in {2, 5, 11, 12, 15} and text[:2] not in US_STATE_FIPS_TO_ABBR:
+        return f"unrecognized US state or territory FIPS prefix: {text[:2]}"
+    return "expected a 2, 5, 11, 12, or 15 digit US Census GEOID"
+
+
+def census_geoid_to_loc_id(value: Any) -> str | None:
+    text = str(value or "").strip()
+    level = census_geoid_level(text)
+    if not level:
+        return None
+    state = US_STATE_FIPS_TO_ABBR[text[:2]]
+    if level == "admin_1":
+        return f"USA-{state}"
+    county = text[2:5]
+    if level == "admin_2":
+        return f"USA-{state}-{county}"
+    tract = text[5:11]
+    if level == "admin_3":
+        return f"USA-{state}-{county}-{tract}"
+    block_group = text[11]
+    if level == "admin_4":
+        return f"USA-{state}-{county}-{tract}-{block_group}"
+    return f"USA-{state}-{county}-{tract}-{block_group}-{text[11:15]}"
 
 
 def _expected_level(value: Any) -> str | None:
@@ -117,7 +167,7 @@ def _identity_metadata_for_loc_ids(loc_ids: list[str]) -> dict[str, dict[str, An
         if loc_id:
             grouped[loc_id.split("-", 1)[0]].append(loc_id)
     # Admin identity metadata is already encoded in each country's compact
-    # route index. Family identities absent from the spine retain the graph
+    # route index. Sidechain identities absent from the spine retain the graph
     # fallback because full reference-system identification may need them.
     found = _admin_route_metadata_for_loc_ids(loc_ids)
     for values in grouped.values():
@@ -167,6 +217,59 @@ def _candidates_resolve_alike(candidates: list[dict[str, Any]]) -> bool:
         elif resolved != baseline:
             return False
     return baseline is not None
+
+
+def _usa_candidate_groups(candidates: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Present exact USA aliases by referent, retaining every source-system name."""
+    grouped: dict[tuple[tuple[str, tuple[str, ...]], ...], list[dict[str, Any]]] = {}
+    for candidate in candidates:
+        signature = tuple(sorted(
+            (str(row.get("identifier")), tuple(sorted(str(loc_id) for loc_id in row.get("loc_ids") or [])))
+            for row in candidate.get("sample_matches") or []
+        ))
+        if not signature:
+            continue
+        grouped.setdefault(signature, []).append(candidate)
+    result = []
+    for rows in grouped.values():
+        def preference(row: dict[str, Any]) -> tuple[int, int, str]:
+            system = str(row.get("system") or "")
+            years = [int(year) for year in re.findall(r"(?:19|20)\d{2}", system)]
+            return (
+                0 if system == US_CENSUS_GEOID_SYSTEM else
+                1 if system == "admin.native_id" else 2,
+                -max(years or [0]), system,
+            )
+        preferred = min(rows, key=preference)
+        system = str(preferred.get("system") or "")
+        if any(str(row.get("system") or "") == US_CENSUS_GEOID_SYSTEM for row in rows):
+            label, kind = "County (Census GEOID)", "county"
+        elif ".sldl." in system:
+            label, kind = "State legislative lower district", "state_legislative_lower"
+        elif ".sldu." in system:
+            label, kind = "State legislative upper district", "state_legislative_upper"
+        elif system == "overlay_zcta":
+            label, kind = "ZIP Code Tabulation Area (ZCTA)", "postal_area"
+        else:
+            label, kind = system.replace(".", " ").replace("_", " ").strip().title(), "other"
+        result.append({
+            "system": system, "label": label, "geography_type": kind,
+            **({"hierarchy_warning": (
+                "The published district loc_id embeds an Admin path; that path does not prove "
+                "county or tract containment. Use district identity and geometry for location."
+            )} if kind in {"state_legislative_lower", "state_legislative_upper"} else {}),
+            "systems": [str(row.get("system") or "") for row in rows],
+            "source_vintages": sorted({
+                year for row in rows
+                for year in re.findall(r"(?:19|20)\d{2}", str(row.get("system") or ""))
+            } | ({"2020"} if any(str(row.get("system") or "") == US_CENSUS_GEOID_SYSTEM
+                                 for row in rows) else set())),
+            "geo_levels": preferred.get("geo_levels") or [],
+            "match_rate": preferred.get("match_rate"),
+            "matched_identifiers": preferred.get("match_count"),
+            "sample_matches": preferred.get("sample_matches") or [],
+        })
+    return result
 
 
 def _verified_loc_ids(values: list[str]) -> set[str]:
@@ -298,10 +401,11 @@ def _reference_graph_candidates(
             for values in matches.values()
             for loc_id in values
         })
-    elif expected_level:
+    elif expected_level or "admin.native_id" in grouped:
         try:
+            level_matches = grouped.values() if expected_level else [grouped["admin.native_id"]]
             loc_ids = list(dict.fromkeys(
-                loc_id for matches in grouped.values() for values in matches.values() for loc_id in values
+                loc_id for matches in level_matches for values in matches.values() for loc_id in values
                 if loc_id not in identity_levels
             ))
             for row in _identity_metadata_for_loc_ids(loc_ids).values():
@@ -644,6 +748,26 @@ def identify_reference_system(
                 country_scope=country or "USA",
             ))
 
+    if not expected_system or expected_system == "un.m49":
+        shaped = [value for value in values if re.fullmatch(r"[0-9]{1,3}", value)
+                  and (not country or country == "GLOBAL")]
+        try:
+            from .global_admin0_query import load_global_admin0_identities
+            from .geography_reference import load_un_m49_to_iso3
+
+            mapping = load_un_m49_to_iso3()
+            targets = {value: mapping.get(str(int(value))) for value in shaped}
+            identity_rows = load_global_admin0_identities([target for target in targets.values() if target]) or {}
+        except Exception:
+            targets, identity_rows = {}, {}
+        matches = {value: [target] for value, target in targets.items() if target in identity_rows}
+        if matches:
+            candidates.append(_candidate(
+                system="un.m49", identifiers=values, matches=matches,
+                levels={value: "admin_0" for value in matches},
+                method="exact_identifier_crosswalk", country_scope="GLOBAL",
+            ))
+
     geoboundaries_code_checked = False
     if not expected_system or expected_system == "geoboundaries.code":
         shaped = [value for value in values if re.fullmatch(r"[A-Za-z]{3}", value) and
@@ -723,13 +847,18 @@ def identify_reference_system(
         # equivalence edge is the evidence; containment and overlap edges
         # deliberately cannot produce a recommended loc_id binding.
         shaped = [value for value in values if identifier_matches(adapter, value)]
-        evidence = external_equivalence_matches(
-            adapter.system,
-            shaped,
-            country_scope=country or None,
-            source_release=expected_source_release,
-            internal_release=expected_internal_release,
-        ) if shaped else {"matches": {}}
+        try:
+            evidence = external_equivalence_matches(
+                adapter.system,
+                shaped,
+                country_scope=country or None,
+                source_release=expected_source_release,
+                internal_release=expected_internal_release,
+            ) if shaped else {"matches": {}}
+        except ExternalReferenceUnavailable:
+            return {"ok": False, "status": "route_unavailable",
+                    "error": {"code": "external_system_unavailable",
+                              "message": "The selected external-reference bridge could not be read. No identifier match or absence was established."}}
         matches = evidence.get("matches") or {}
         if matches:
             candidate = _candidate(
@@ -856,6 +985,15 @@ def identify_reference_system(
                 candidate["country_scopes"] = sorted({loc_id.split("-", 1)[0] for loc_id in candidate_loc_ids if loc_id})
     except Exception:
         pass
+    if country == "CAN":
+        for candidate in candidates:
+            if candidate.get("geo_levels"):
+                continue
+            system = str(candidate.get("system") or "")
+            if ".csduid" in system or ".admin_3." in system:
+                candidate["geo_levels"] = ["admin_3"]
+            elif "census_consolidated_subdivision" in system:
+                candidate["geo_levels"] = ["census_consolidated_subdivision"]
     candidates.sort(key=lambda item: (
         -float(item.get("match_rate") or 0),
         int(item.get("ambiguous_identifier_count") or 0),
@@ -905,6 +1043,58 @@ def identify_reference_system(
         {key: value for key, value in candidate.items() if not key.startswith("_")}
         for candidate in candidates
     ]
+    # Source-detail suffixes are graph storage identities, never public IDs.
+    for candidate in public_candidates:
+        for match in candidate.get("sample_matches") or []:
+            match["loc_ids"] = list(dict.fromkeys(
+                str(loc_id).split("::source_detail", 1)[0]
+                for loc_id in match.get("loc_ids") or []
+            ))
+    canada_census_groups = []
+    if country == "CAN" and not expected_system and status == "ambiguous":
+        grouped_census: dict[str, list[dict[str, Any]]] = {"census_subdivision": [], "census_consolidated_subdivision": []}
+        for candidate in public_candidates:
+            system = str(candidate.get("system") or "")
+            if "consolidated_subdivision" in system:
+                group = "census_consolidated_subdivision"
+                candidate["geo_levels"] = ["census_consolidated_subdivision"]
+            elif ".csduid" in system or ".admin_3." in system:
+                group = "census_subdivision"
+                candidate["geo_levels"] = ["admin_3"]
+            else:
+                continue
+            candidate["geography_type"] = group
+            grouped_census[group].append(candidate)
+        if sum(len(rows) for rows in grouped_census.values()) >= 5:
+            for group, rows in grouped_census.items():
+                if not rows:
+                    continue
+                # The source-detail alias and the admitted Statistics Canada
+                # code describe the same 2021 CCS geography. Prefer the public
+                # source system and one latest-vintage representative per type.
+                canonical = [row for row in rows if "source_detail" not in str(row["system"])]
+                canonical_years = {
+                    year for row in canonical
+                    for year in re.findall(r"(?:19|20)\d{2}", str(row["system"]))
+                }
+                systems = canonical + [
+                    row for row in rows
+                    if "source_detail" in str(row["system"])
+                    and not canonical_years.intersection(
+                        re.findall(r"(?:19|20)\d{2}", str(row["system"])))
+                ]
+                latest = max(systems, key=lambda row: (
+                    max([int(year) for year in re.findall(r"(?:19|20)\d{2}", row["system"])] or [0]),
+                    str(row["system"]),
+                ))
+                canada_census_groups.append({
+                    "geography_type": group,
+                    "label": "Census subdivision (CSDUID)" if group == "census_subdivision" else "Census consolidated subdivision (CCS)",
+                    "system": latest["system"],
+                    "matched_identifiers": max(row.get("match_count") or 0 for row in rows),
+                    "geo_levels": rows[0]["geo_levels"],
+                    "source_vintages": sorted({year for row in systems for year in re.findall(r"(?:19|20)\d{2}", row["system"])}),
+                })
     if public_candidates:
         if listing.get("ok"):
             examples_by_system: dict[str, list[str]] = {}
@@ -921,6 +1111,12 @@ def identify_reference_system(
                     candidate["example_format_match_rate"] = round(
                         sum(_identifier_shape(value) in shapes for value in values) / len(values), 6
                     )
+    usa_groups = (
+        _usa_candidate_groups([candidate for candidate in public_candidates
+                               if candidate.get("match_rate") == 1.0])
+        if country == "USA" and not expected_system and status == "ambiguous"
+        else []
+    )
     dataset_interpretations = _dataset_interpretations(
         values,
         dataset_context=dataset_context or {},
@@ -948,7 +1144,7 @@ def identify_reference_system(
         selected_scopes = selected.get("country_scopes") or []
         if len(selected_scopes) != 1:
             mixed_binding_reason = "more than one country scope"
-        elif len(selected_levels) != 1:
+        elif len(selected_levels) > 1:
             mixed_binding_reason = "more than one administrative level"
         if mixed_binding_reason:
             selected = None
@@ -986,9 +1182,10 @@ def identify_reference_system(
             "code": "sample_validation_only",
             "message": (
                 "Only the supplied sample was checked to identify the reference system. "
-                "Use estimate_conversion_job with a representative row sample, then "
-                "create_conversion_job with the complete dataset; conversion validates "
-                "every row and reports structured failures for unmatched keys."
+                "When next_call is supplied, use convert_reference for bounded conversions in the selected country scope. "
+                "Conversion validates each submitted identifier and reports unmatched keys; "
+                "it does not validate rows that were not submitted. Consult get_tool_help "
+                "for the active batch limit. Large conversion jobs are not exposed."
             ),
         })
     if status == "mixed_geography":
@@ -1023,6 +1220,15 @@ def identify_reference_system(
             }
             for candidate in full_matches
         ]
+        if usa_groups:
+            choices = [
+                {"value": group["system"], "label": group["label"],
+                 "geography_type": group["geography_type"],
+                 "geo_levels": group["geo_levels"],
+                 "source_vintages": group["source_vintages"],
+                 "match_rate": group["match_rate"]}
+                for group in usa_groups
+            ]
         warnings.append({"code": "ambiguous_identifier_system", "message": "More than one maintained reference system matches every supplied identifier; no binding was selected."})
         guidance = {"action": "ask_user_then_retry", "message": "Ask which candidate system the dataset uses, then retry with expected.system (and level/vintage when known)."}
         clarification = {
@@ -1056,18 +1262,23 @@ def identify_reference_system(
             "reason": code,
             "questions": [{
                 "id": field,
-                "prompt": "What source vintage does the dataset use?" if vintage_conflict else "Do all rows use the same geography identifier system?",
-                "answer_schema": {"type": "string" if vintage_conflict else "boolean"},
+                "prompt": "What source vintage does the dataset use?" if vintage_conflict else "Which sampled identifiers failed to match, and what source, geography level, and vintage do those rows use? Remove unrelated values or confirm one exact system before retrying.",
+                "answer_schema": {"type": "string"},
                 "maps_to": "expected.vintage" if vintage_conflict else None,
             }],
         }
         guidance = {"action": "ask_user_then_retry", "message": message,
                     "recommended_tool": "identify_reference_system"}
     elif status == "unmatched":
-        code = "unknown_expected_system" if expected_system else "no_reference_system_match"
+        known_systems = {normalize_identifier_system(item.get("system"))
+                         for item in listing.get("systems") or []}
+        known_systems.update(_SYSTEM_ALIASES.values())
+        unknown_system = bool(expected_system and expected_system not in known_systems
+                              and get_external_adapter(expected_system) is None)
+        code = "unknown_expected_system" if unknown_system else "no_reference_system_match"
         warnings.append({
             "code": code,
-            "message": "The expected.system value is not a supported canonical name or alias." if expected_system else "No maintained exact identifier system matched the supplied values.",
+            "message": "The expected.system value is not a supported canonical name or alias." if unknown_system else "No maintained exact identifier system matched the supplied values.",
         })
         guidance = {
             "action": "ask_user_then_retry",
@@ -1094,6 +1305,55 @@ def identify_reference_system(
             }],
         }
 
+    if canada_census_groups:
+        choices = [{"value": row["system"], "label": row["label"],
+                    "geography_type": row["geography_type"], "geo_levels": row["geo_levels"],
+                    "default_vintage": max(row["source_vintages"])}
+                   for row in canada_census_groups]
+        clarification = {
+            "required": True,
+            "reason": "canadian_census_geography_ambiguous",
+            "questions": [{
+                "id": "geography_type",
+                "prompt": "Are these Canadian census subdivision (CSDUID) or census consolidated subdivision (CCS) codes? If no source vintage is known, the latest admitted vintage is offered for each type.",
+                "answer_schema": {"type": "string", "enum": [choice["value"] for choice in choices]},
+                "choices": choices,
+                "maps_to": "expected.system",
+            }],
+            "retry": {"tool": "identify_reference_system", "base_arguments": {
+                "identifiers": values, "country_scope": country,
+            }, "answer_maps_to": "expected.system",
+               "instruction": "Choose CSD or CCS once; pass its choice value as expected.system. The choice uses the latest admitted source vintage unless the dataset documents an older one."},
+        }
+        guidance = {"action": "ask_user_then_retry", "message": "Choose CSD or CCS once; the offered system defaults to its latest admitted source vintage. Supply the dataset's actual vintage when known."}
+
+    next_call = None
+    if recommended_binding and recommended_binding.get("country_scope") and values:
+        from .reference_exchange import reference_source_admission_error
+
+        admission_error = reference_source_admission_error(
+            recommended_binding["system"], recommended_binding["country_scope"],
+        )
+        if admission_error:
+            warnings.append({
+                "code": "conversion_unavailable",
+                "message": "The reference system was identified, but conversion is not admitted in the selected catalog.",
+            })
+            guidance = {
+                "action": "conversion_unavailable",
+                "message": "Keep the verified identification. No conversion call is recommended until this source system has an admitted execution route.",
+                "reason": admission_error["code"],
+            }
+        else:
+            next_call = {
+                "tool": "convert_reference",
+                "arguments": {
+                    "iso3": recommended_binding["country_scope"],
+                    "from_system": recommended_binding["system"],
+                    "value": values[0],
+                },
+            }
+
     return {
         "ok": status in {"matched", "ambiguous", "partial_match", "mixed_geography"},
         "status": status,
@@ -1108,15 +1368,17 @@ def identify_reference_system(
             "internal_release": expected_internal_release,
             "country_scope": country or None,
         },
-        "candidates": public_candidates,
+        "candidates": [] if canada_census_groups or usa_groups else public_candidates,
+        **({"candidate_groups": canada_census_groups or usa_groups,
+            "grouped_candidate_count": (
+                sum(len(group["systems"]) for group in usa_groups)
+                if usa_groups else len(public_candidates)
+            )} if canada_census_groups or usa_groups else {}),
         "dataset_context": dataset_context or None,
-        "dataset_interpretations": dataset_interpretations,
+        "dataset_interpretations": [] if canada_census_groups else dataset_interpretations,
         "concurring_systems": concurring_systems,
         "recommended_binding": recommended_binding,
-        "next_call": {
-            "tool": "estimate_conversion_job",
-            "arguments": {"geography_binding": recommended_binding},
-        } if recommended_binding else None,
+        "next_call": next_call,
         "needed_context": ["system", "geo_level", "vintage"] if status == "ambiguous" else [],
         "warnings": warnings,
         "guidance": guidance,

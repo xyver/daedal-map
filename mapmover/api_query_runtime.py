@@ -1263,7 +1263,9 @@ def resolve_effective_time_spec(spec: ApiSourceSpec, time_filter: dict[str, Any]
 
 def _get_mcp_pack_source_ids(pack_id: str) -> list[str]:
     source_ids: list[str] = []
-    catalog = load_catalog()
+    # MCP packs can be published for the API without appearing in Explore.
+    with catalog_surface_scope("api"):
+        catalog = load_catalog()
     normalized_pack_id = str(pack_id or "").strip()
     for source in catalog.get("sources", []):
         if str(source.get("pack_id") or "").strip() != normalized_pack_id:
@@ -1684,6 +1686,7 @@ def execute_dataset_query(
     compare_filters: list[tuple[str, str, Any]] | None = None,
     sort_items: list[tuple[str, str]] | None = None,
     limit: int | None = None,
+    offset: int = 0,
     aggregate_dimension_columns: list[str] | None = None,
     aggregate_label_columns: list[str] | None = None,
     require_any_non_null_columns: list[str] | None = None,
@@ -1830,6 +1833,7 @@ def execute_dataset_query(
             having_params=having_params,
             order_parts=order_parts,
             limit=limit,
+            offset=offset,
         )
         if df.empty:
             return []
@@ -1853,6 +1857,7 @@ def execute_dataset_query(
         where_params=params[1:],
         order_parts=order_parts,
         limit=limit,
+        offset=offset,
     )
     if df.empty:
         return []

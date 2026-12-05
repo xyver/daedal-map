@@ -8,36 +8,43 @@ their own ZIP, NWS, tribal, or admin-specific conversion logic.
 
 from __future__ import annotations
 
+import math
+import os
 import re
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
-from ..duckdb_helpers import is_cloud_mode
-from ..queries.reference import crosswalk_rows, crosswalk_rows_ranked
+from ..duckdb_helpers import is_cloud_mode, path_to_uri, quote_ident, run_df, select_rows
 from ..geometry_handlers import get_location_info, get_selection_geometries, get_selection_geometry_metadata
 from ..paths import DATA_ROOT
 from .admin_hierarchy import infer_admin_level_from_loc_id
-from .census_geoid import census_geoid_level, census_geoid_to_loc_id
 from .geography_reference import (
     canonicalize_loc_id,
     classify_loc_id_family,
     load_country_code_aliases,
+    load_un_m49_to_iso3,
+    legacy_geometry_ids_for_local_id,
     translate_geometry_id_to_local_id,
     translate_loc_id_to_geometry_id,
 )
-from contracts.geometry_catalog import published_geometry_catalog_records
 from .geometry_catalog import (
+    geometry_capability_summary,
     load_country_geometry_catalog,
     load_geometry_catalog,
+    published_geometry_catalog_records,
+    public_geometry_catalog_records,
     resolve_geometry_name,
 )
 from .external_reference_adapters import (
     GERS_SYSTEM,
+    ExternalReferenceUnavailable,
     adapter_available,
     adapter_public_entry,
     admitted_external_adapters,
+    country_loc_id_aliases,
     edge_dict,
+    external_primary_loc_ids,
     external_system_aliases,
     get_external_adapter,
     lookup_external_edges,
@@ -45,7 +52,7 @@ from .external_reference_adapters import (
     lookup_loc_id_edges,
     lookup_loc_id_edges_batch,
 )
-from .historical_countries import resolve_historical_country_reference
+from .geography_relationships import resolve_historical_country_reference
 from .loc_id_resolution import resolve_admin_text_to_loc_id
 from .family_admin_crosswalk import (
     admin_level_name,
@@ -54,7 +61,6 @@ from .family_admin_crosswalk import (
     resolve_family_to_admin,
     resolve_family_ids_to_admin,
 )
-import math
 
 
 LOC_ID_SYSTEM = "daedalmap.loc_id"
@@ -111,23 +117,6 @@ SYSTEM_ALIASES = {
     "census_fips": "us_census_geoid",
     **external_system_aliases(),
 }
-
-
-def _clean_json(value: Any) -> Any:
-    if value is None or isinstance(value, (str, bool, int)):
-        return value
-    if isinstance(value, float):
-        return None if math.isnan(value) or math.isinf(value) else value
-    if hasattr(value, "item"):
-        try:
-            return _clean_json(value.item())
-        except Exception:
-            pass
-    if isinstance(value, dict):
-        return {str(key): _clean_json(item) for key, item in value.items()}
-    if isinstance(value, (list, tuple)):
-        return [_clean_json(item) for item in value]
-    return str(value)
 
 
 def _normalize_system(system: str | None) -> str:
@@ -209,6 +198,11 @@ def verify_loc_ids(values: Any) -> set[str]:
     return verified
 
 
+def _external_route_error(system: str) -> dict[str, str]:
+    return {"code": "external_system_unavailable",
+            "message": f"The selected {system} bridge could not be read or verified. This is not evidence that the identifier is absent."}
+
+
 def resolve_external_reference(
     system: str,
     value: str,
@@ -236,13 +230,17 @@ def resolve_external_reference(
     if not adapter_available(adapter):
         return {"ok": False, "from_system": adapter.system, "input": value,
                 "error": {"code": "external_system_unavailable", "message": "external reference system has no admitted, verified crosswalk"}}
-    edges = lookup_external_edges(
-        adapter.system,
-        text,
-        source_release=source_release,
-        internal_release=internal_release,
-        country_scope=country_scope,
-    )
+    try:
+        edges = lookup_external_edges(
+            adapter.system,
+            text,
+            source_release=source_release,
+            internal_release=internal_release,
+            country_scope=country_scope,
+        )
+    except ExternalReferenceUnavailable:
+        return {"ok": False, "from_system": adapter.system, "input": value,
+                "error": _external_route_error(adapter.system)}
     return _external_reference_payload(adapter, value, text, edges, limit=limit)
 
 
@@ -263,7 +261,16 @@ def _external_reference_payload(
     relationships.sort(key=lambda edge: (-(edge.geometry_confidence or 0.0), edge.loc_id))
     if limit is not None:
         relationships = relationships[: max(0, int(limit) - (1 if equivalences else 0))]
-    relationship_rows = [edge_dict(edge) for edge in relationships]
+    from bridge_tools_shared import bridge_edge
+
+    relationship_rows = []
+    for edge in relationships:
+        row = edge_dict(edge)
+        evidence = bridge_edge(row, system=adapter.system)
+        row.update({key: evidence[key] for key in (
+            "loc_area_share", "external_area_share", "area_overlap_status",
+        )})
+        relationship_rows.append(row)
     if not equivalences:
         return _clean_json({
             "ok": False,
@@ -297,12 +304,17 @@ def _external_reference_payload(
         })
     equivalences.sort(key=lambda edge: (edge.partition_id or "", edge.edge_id or ""))
     primary = equivalences[0]
-    return _clean_json({
+    stored_loc_id = primary.loc_id
+    country = primary.country or stored_loc_id.split("-", 1)[0]
+    country_alias = (country_loc_id_aliases(country, [stored_loc_id]).get(stored_loc_id)
+                     if stored_loc_id.startswith(country + "-G") else None)
+    resolved_loc_id = country_alias or stored_loc_id
+    payload = {
         "ok": True,
         "from_system": adapter.system,
         "input": original_value,
-        "resolved_loc_id": primary.loc_id,
-        "resolved_family": _reference_family(primary.loc_id),
+        "resolved_loc_id": resolved_loc_id,
+        "resolved_family": _reference_family(resolved_loc_id),
         "match_type": "exact_identifier_equivalence",
         "relationship_type": primary.relationship_type,
         "identity_confidence": primary.identity_confidence,
@@ -318,11 +330,51 @@ def _external_reference_payload(
         "internal_release": primary.internal_release,
         "relationships": relationship_rows,
         "relationship_count": len(relationships),
-    })
+    }
+    if country_alias:
+        payload["bridge_loc_id"] = stored_loc_id
+        payload["identity_translation"] = {
+            "bridge_loc_id": stored_loc_id,
+            "country_loc_id": country_alias,
+            "source": "bridge_bundled_global_to_preferred_lookup",
+        }
+    return _clean_json(payload)
+
+
+def resolve_gers_division(value: str, *, limit: int | None = 10) -> dict[str, Any]:
+    """Compatibility wrapper for the generic admitted external adapter."""
+    payload = resolve_external_reference(GERS_SYSTEM, value, limit=limit)
+    # Preserve the pre-registry response vocabulary while callers migrate to
+    # source_release/internal_release/external_subtype/source_level.
+    payload.setdefault("overture_release", payload.get("source_release"))
+    payload.setdefault("spine_vintage", payload.get("internal_release"))
+    payload.setdefault("overture_subtype", payload.get("external_subtype"))
+    payload.setdefault("admin_level", payload.get("source_level"))
+    payload.setdefault("iso3", payload.get("country"))
+    payload.setdefault("overlaps", payload.get("relationships") or [])
+    payload.setdefault("overlap_count", payload.get("relationship_count") or 0)
+    if payload.get("match_type") == "exact_identifier_equivalence":
+        payload["match_type"] = "exact_identifier_crosswalk"
+    if payload.get("relationship_type") == "equivalent_identity":
+        payload["relationship_type"] = "equivalence"
+    error = payload.get("error") if isinstance(payload.get("error"), dict) else {}
+    compatibility_codes = {
+        "external_id_required": "gers_id_required",
+        "external_reference_not_found": "gers_division_not_found",
+        "external_reference_has_no_equivalence": "gers_division_has_no_primary_match",
+    }
+    if error.get("code") in compatibility_codes:
+        payload["error"] = {**error, "code": compatibility_codes[error["code"]]}
+    return payload
+
+
+def gers_primary_loc_ids(values: Any) -> dict[str, list[str]]:
+    """Compatibility wrapper; only equivalence edges participate."""
+    return external_primary_loc_ids(GERS_SYSTEM, list(values or []))
 
 
 def _reference_family(loc_id: str, *, admin_level: Any = None) -> str | None:
-    if admin_level is not None:
+    if admin_level is not None and not str(loc_id).upper().startswith("MARINE"):
         return classify_loc_id_family(loc_id)
     try:
         from .reference_graph import identity as graph_identity
@@ -334,6 +386,20 @@ def _reference_family(loc_id: str, *, admin_level: Any = None) -> str | None:
     except Exception:
         pass
     return classify_loc_id_family(loc_id)
+
+
+def _canonical_graph_loc_id(loc_id: str) -> str:
+    """Resolve a preferred public loc_id without guessing between targets."""
+    canonical = canonicalize_loc_id(loc_id)
+    try:
+        from .reference_graph import resolve_public_loc_id
+
+        resolved = resolve_public_loc_id(canonical)
+        if resolved.get("ok") and resolved.get("loc_id"):
+            return str(resolved["loc_id"])
+    except Exception:
+        pass
+    return canonical
 
 
 def resolve_loc_id_input(loc_id: str) -> dict[str, Any]:
@@ -399,6 +465,23 @@ def _attach_public_alias_resolution(result: dict[str, Any], resolution: dict[str
         "public_alias": resolution.get("public_alias"),
         "public_alias_reference_system": resolution.get("reference_system"),
     }
+
+
+def _clean_json(value: Any) -> Any:
+    if value is None or isinstance(value, (str, bool, int)):
+        return value
+    if isinstance(value, float):
+        return None if math.isnan(value) or math.isinf(value) else value
+    if hasattr(value, "item"):
+        try:
+            return _clean_json(value.item())
+        except Exception:
+            pass
+    if isinstance(value, dict):
+        return {str(key): _clean_json(item) for key, item in value.items()}
+    if isinstance(value, (list, tuple)):
+        return [_clean_json(item) for item in value]
+    return str(value)
 
 
 def geometry_supersession_notice(
@@ -764,16 +847,17 @@ def _direct_crosswalk_matches(
         if path is None or (not is_cloud_mode() and not path.is_file()):
             continue
         input_prefix = "source" if forward else "target"
-        frame = crosswalk_rows(
+        output_prefix = "target" if forward else "source"
+        frame = select_rows(
             path,
-            exact={f"{input_prefix}_loc_id": normalized},
+            exact_filters={f"{input_prefix}_loc_id": normalized},
             order_by=f"rank_by_{input_prefix}_area",
             limit=max(1, min(int(limit or 10), 100)),
         )
         if frame.empty:
-            frame = crosswalk_rows(
+            frame = select_rows(
                 path,
-                exact={f"{input_prefix}_id": text},
+                exact_filters={f"{input_prefix}_id": text},
                 order_by=f"rank_by_{input_prefix}_area",
                 limit=max(1, min(int(limit or 10), 100)),
             )
@@ -806,6 +890,28 @@ def _shape_direct_crosswalk_rows(
     } for raw in raw_rows]
 
 
+def _select_direct_crosswalk_rows(
+    path: Path, *, input_column: str, normalized_values: list[str], raw_values: list[str],
+    rank_column: str, limit: int,
+):
+    """Read canonical and native IDs from one selected artifact in one query."""
+    canonical = list(dict.fromkeys(value for value in normalized_values if value))
+    raw = list(dict.fromkeys(value for value in raw_values if value))
+    if not canonical and not raw:
+        return None
+    canonical_placeholders = ", ".join("?" for _ in canonical)
+    raw_placeholders = ", ".join("?" for _ in raw)
+    id_column = input_column.removesuffix("_loc_id") + "_id"
+    sql = (
+        f"SELECT * FROM read_parquet(?) WHERE "
+        f"{quote_ident(input_column)} IN ({canonical_placeholders}) "
+        f"OR {quote_ident(id_column)} IN ({raw_placeholders}) "
+        f"QUALIFY ROW_NUMBER() OVER (PARTITION BY {quote_ident(input_column)} "
+        f"ORDER BY {quote_ident(rank_column)} ASC NULLS LAST) <= ?"
+    )
+    return run_df(sql, [path_to_uri(path), *canonical, *raw, limit])
+
+
 def _direct_crosswalk_matches_batch(
     *, from_system: str, values: list[str], to_system: str, iso3: str, limit: int,
     crosswalk_id: str | None = None, catalog_records: list[dict[str, Any]] | None = None,
@@ -827,9 +933,10 @@ def _direct_crosswalk_matches_batch(
     input_prefix = "source" if forward else "target"
     rank_column = f"rank_by_{input_prefix}_area"
     normalized = {value: _normalize_source_loc_id(source_system, value, iso3) for value in requested}
-    frame = crosswalk_rows_ranked(
-        _direct_crosswalk_path(record), f"{input_prefix}_loc_id",
-        list(normalized.values()), requested, rank_column, maximum,
+    frame = _select_direct_crosswalk_rows(
+        _direct_crosswalk_path(record), input_column=f"{input_prefix}_loc_id",
+        normalized_values=list(normalized.values()), raw_values=requested,
+        rank_column=rank_column, limit=maximum,
     )
     rows = [] if frame is None or frame.empty else frame.to_dict(orient="records")
     by_normalized: dict[str, list[int]] = {}
@@ -856,21 +963,39 @@ def list_reference_systems(
     if lite_scope_only:
         if not country:
             return {"ok": False, "error": {"code": "country_scope_required"}}
-        from .reference_graph import graph_json
+        from .reference_graph import _graph_json
 
-        scope = graph_json(DATA_ROOT / "geometry" / "discovery" / "scopes" / f"{country}.json") or {}
-        if not any("identifier_systems" in family for family in scope.get("families") or []):
-            return {"ok": False, "error": {"code": "reference_examples_not_selected"}}
+        scope = _graph_json(DATA_ROOT / "geometry" / "discovery" / "scopes" / f"{country}.json") or {}
         catalog = load_geometry_catalog()
-        if scope.get("catalog_fingerprint") != catalog.get("catalog_fingerprint"):
-            return {"ok": False, "error": {"code": "reference_scope_metadata_unavailable"}}
-        systems = [
-            {**system, "family_id": family["family_id"], "country_scope": country}
-            for family in scope.get("families") or []
-            for system in family.get("identifier_systems") or []
-        ]
+        from contracts.geometry_catalog import geometry_scope_fingerprint
+
+        scope_fingerprint = scope.get("scope_fingerprint")
+        expected_fingerprint = geometry_scope_fingerprint(catalog, country)
+        if scope_fingerprint and scope_fingerprint == expected_fingerprint:
+            systems = [
+                {**system, "family_id": family["family_id"], "country_scope": country}
+                for family in scope.get("families") or []
+                for system in family.get("identifier_systems") or []
+            ]
+            source = "scope_sidecar"
+        else:
+            # A catalog revision in another scope must not disable identifier
+            # lookup. Stale sidecar examples are omitted; the selected catalog
+            # remains the callable-system authority for this country.
+            systems = [
+                {**system, "country_scope": country}
+                for system in published_geometry_catalog_records(catalog, "reference_systems")
+                if str(system.get("country_code") or "").upper() == country
+                and system.get("callable") is True
+            ]
+            source = "selected_catalog"
+        if not systems:
+            code = ("reference_examples_not_selected" if not is_cloud_mode()
+                    else "reference_scope_metadata_unavailable")
+            return {"ok": False, "error": {"code": code}}
         return {"ok": True, "country_scope": country, "systems": systems,
-                "system_count": len(systems), "catalog_fingerprint": scope["catalog_fingerprint"]}
+                "system_count": len(systems), "scope_fingerprint": expected_fingerprint,
+                "metadata_source": source}
     global_catalog = load_geometry_catalog()
     has_profile = any(
         isinstance(item, dict)
@@ -1026,6 +1151,7 @@ def list_reference_systems(
                     "label": system.replace("_", " ").title(),
                     "role": "reference_graph_family",
                     "identity_count": family.get("identity_count"),
+                    "shape_count": family.get("shape_count"),
                 })
         except Exception:
             pass
@@ -1119,9 +1245,246 @@ def list_reference_systems(
     })
 
 
+def _marine_local_candidate_selected(catalog: dict[str, Any]) -> bool:
+    """True only for an explicitly selected local Marine graph/catalog pair."""
+    return (
+        not is_cloud_mode()
+        and bool(os.getenv("GEOGRAPHY_GEOMETRY_CATALOG_CANDIDATE"))
+        and bool(os.getenv("GEOGRAPHY_MARINE_REFERENCE_GRAPH_ROOT"))
+        and any(
+            isinstance(row, dict)
+            and row.get("release_unit_id") == "MARINE"
+            and row.get("release_status") == "unpublished_local_candidate"
+            and (row.get("active_release") or {}).get("publication_status") == "unpublished_local_candidate"
+            and (row.get("active_release") or {}).get("release_version") == "1.1.0"
+            for row in catalog.get("domain_profiles") or []
+        )
+    )
+
+
 def _public_catalog_records(catalog: dict[str, Any], key: str) -> list[dict[str, Any]]:
-    """Return the MCP published lane, excluding every candidate lifecycle."""
-    return published_geometry_catalog_records(catalog, key)
+    """Return published MCP rows plus the explicitly selected local Marine candidate."""
+    rows = published_geometry_catalog_records(catalog, key)
+    if key == "domain_profiles" and _marine_local_candidate_selected(catalog):
+        rows.extend(row for row in catalog.get(key) or []
+                    if isinstance(row, dict) and row.get("release_unit_id") == "MARINE")
+    return rows
+
+
+def _geometry_catalog_records(
+    catalog: dict[str, Any], key: str, *, read_wip: bool,
+) -> list[dict[str, Any]]:
+    if not read_wip:
+        return _public_catalog_records(catalog, key)
+    return [dict(item) for item in catalog.get(key) or [] if isinstance(item, dict)]
+
+
+def _geometry_catalog_counts(catalog: dict[str, Any], *, read_wip: bool = False) -> dict[str, int]:
+    counts = {
+        key: len(_geometry_catalog_records(catalog, key, read_wip=read_wip))
+        for key in (
+            "geometry_collections",
+            "geometry_banks",
+            "geometry_families",
+            "crosswalk_artifacts",
+            "crosswalks",
+            "reference_systems",
+            "geometry_products",
+            "release_packages",
+            "resolver_groups",
+            "named_reference_objects",
+        )
+    }
+    counts["country_profiles"] = len(_geometry_catalog_records(catalog, "country_profiles", read_wip=read_wip))
+    return counts
+
+
+def _geometry_catalog_countries(catalog: dict[str, Any], *, read_wip: bool = False) -> list[dict[str, Any]]:
+    """Project the catalog-owned active country and family inventory."""
+    coverage_by_country = {
+        str(item.get("country_code") or "").strip().upper(): item
+        for item in catalog.get("country_family_coverage") or []
+        if isinstance(item, dict) and str(item.get("country_code") or "").strip()
+    }
+    countries: list[dict[str, Any]] = []
+    for profile in _geometry_catalog_records(catalog, "country_profiles", read_wip=read_wip):
+        country_code = str(profile.get("country_code") or "").strip().upper()
+        if not country_code:
+            continue
+        coverage = coverage_by_country.get(country_code) or {}
+        levels = [
+            int(item["level"])
+            for item in profile.get("admin_levels") or []
+            if isinstance(item, dict) and str(item.get("level", "")).isdigit()
+        ]
+        families = [
+            {
+                "family_id": family.get("family_id"),
+                "label": family.get("label"),
+                "publication_status": family.get("publication_status"),
+                "native_tier_names": family.get("native_tier_names") or [],
+                "gap_or_disposition": family.get("gap_or_disposition"),
+                "coverage_status": family.get("coverage_status") or "unknown",
+                "coverage_complete": bool(family.get("coverage_complete")),
+                "coverage_basis": family.get("coverage_basis"),
+                "coverage_denominator": family.get("coverage_denominator") or {},
+                "covered_jurisdictions": family.get("covered_jurisdictions") or [],
+                "unresolved_jurisdictions": family.get("unresolved_jurisdictions") or [],
+                "hierarchy_coverage_status": family.get("hierarchy_coverage_status"),
+                "hierarchy_coverage_complete": bool(family.get("hierarchy_coverage_complete")),
+                "hierarchy_node_count": family.get("hierarchy_node_count"),
+            }
+            for family in coverage.get("families") or []
+            if isinstance(family, dict) and (read_wip or family.get("available") is True)
+        ]
+        country = {
+            "country_code": country_code,
+            "label": profile.get("label") or coverage.get("label") or country_code,
+            "release_version": profile.get("release_version"),
+            "active_admin_depth": coverage.get("active_admin_depth") if coverage.get("active_admin_depth") is not None else (max(levels) if levels else None),
+            "available_family_ids": list(coverage.get("available_family_ids") or []),
+            "complete_family_ids": list(coverage.get("complete_family_ids") or []),
+            "admin_hierarchy_coverage_status": coverage.get("admin_hierarchy_coverage_status"),
+            "admin_hierarchy_coverage_complete": bool(coverage.get("admin_hierarchy_coverage_complete")),
+            "admin_hierarchy_node_count": coverage.get("admin_hierarchy_node_count"),
+            "families": families,
+            "query_layout_available": bool(profile.get("query_layout_manifest")),
+            "reference_graph_available": bool(profile.get("reference_graph_manifest")),
+        }
+        if read_wip:
+            country.update({
+                "release_status": profile.get("release_status"),
+                "publication_status": profile.get("publication_status"),
+                "runtime_state": profile.get("runtime_state"),
+                "candidate_state": profile.get("candidate_state"),
+            })
+        countries.append(country)
+    return sorted(countries, key=lambda item: (str(item.get("label") or ""), item["country_code"]))
+
+
+def _geometry_catalog_admin_coverage(catalog: dict[str, Any], *, read_wip: bool = False) -> list[dict[str, Any]]:
+    rows: list[dict[str, Any]] = []
+    assets = _geometry_catalog_records(catalog, "geometry_products", read_wip=read_wip)
+    for asset in assets:
+        if not isinstance(asset, dict):
+            continue
+        coverage = asset.get("admin_coverage")
+        if not isinstance(coverage, dict):
+            continue
+        levels = coverage.get("levels") if isinstance(coverage.get("levels"), list) else []
+        rows.append({
+            "product_id": asset.get("product_id"),
+            "label": asset.get("label"),
+            "scope": asset.get("scope") or coverage.get("scope"),
+            "family": asset.get("family"),
+            "feature_count": asset.get("feature_count"),
+            "has_shapes": bool(asset.get("has_shapes")),
+            "min_admin_level": coverage.get("min_admin_level"),
+            "max_admin_level": coverage.get("max_admin_level"),
+            "levels": [
+                {
+                    "admin_level": item.get("admin_level"),
+                    "label": item.get("label"),
+                    "row_count": item.get("row_count"),
+                    "file_count": item.get("file_count"),
+                }
+                for item in levels
+                if isinstance(item, dict)
+            ],
+        })
+    rows.sort(key=lambda item: (str(item.get("scope") or ""), str(item.get("product_id") or "")))
+    return rows
+
+
+def _geometry_catalog_crosswalk_artifacts(catalog: dict[str, Any], *, read_wip: bool = False) -> list[dict[str, Any]]:
+    rows: list[dict[str, Any]] = []
+    for artifact in _geometry_catalog_records(catalog, "crosswalk_artifacts", read_wip=read_wip):
+        if not isinstance(artifact, dict):
+            continue
+        source_license = artifact.get("source_license") if isinstance(artifact.get("source_license"), dict) else {}
+        rows.append({
+            "source_system": artifact.get("source_family"),
+            "target_system": LOC_ID_SYSTEM,
+            "target_family": artifact.get("target_family"),
+            "target_admin_level": artifact.get("target_admin_level"),
+            "relationship_vintage": artifact.get("relationship_vintage"),
+            "status": artifact.get("status"),
+            "row_count": artifact.get("row_count"),
+            "source_count": artifact.get("source_count"),
+            "target_count": artifact.get("target_count"),
+            "license": source_license.get("license"),
+            "license_review_status": source_license.get("license_review_status"),
+        })
+    return rows
+
+
+def _geometry_catalog_products(catalog: dict[str, Any], *, read_wip: bool = False) -> list[dict[str, Any]]:
+    rows: list[dict[str, Any]] = []
+    for package in _geometry_catalog_records(catalog, "geometry_products", read_wip=read_wip):
+        if not isinstance(package, dict):
+            continue
+        coverage = package.get("admin_coverage") if isinstance(package.get("admin_coverage"), dict) else {}
+        rows.append({
+            "product_id": package.get("product_id"),
+            "label": package.get("label"),
+            "group": package.get("product_group") or package.get("group"),
+            "family": package.get("family"),
+            "scope": package.get("scope"),
+            "summary": package.get("summary"),
+            "feature_count": package.get("feature_count"),
+            "has_shapes": bool(package.get("has_shapes")),
+            "artifact_kind": package.get("artifact_kind"),
+            "max_admin_level": coverage.get("max_admin_level"),
+            "cloud_probe_path": package.get("cloud_probe_path"),
+        })
+    return rows
+
+
+def _geometry_catalog_domains(catalog: dict[str, Any], *, read_wip: bool = False) -> list[dict[str, Any]]:
+    """Project independently versioned non-country geometry activation."""
+    rows: list[dict[str, Any]] = []
+    for profile in _geometry_catalog_records(catalog, "domain_profiles", read_wip=read_wip):
+        active = profile.get("active_release") if isinstance(profile.get("active_release"), dict) else {}
+        artifacts = active.get("runtime_artifacts") if isinstance(active.get("runtime_artifacts"), dict) else {}
+        country_components = artifacts.get("country_components") if isinstance(artifacts.get("country_components"), dict) else {}
+        rows.append({
+            "release_unit_id": profile.get("release_unit_id"),
+            "release_unit_kind": profile.get("release_unit_kind"),
+            "label": profile.get("label"),
+            "family_ids": profile.get("family_ids") or [],
+            "release_id": active.get("release_id") or profile.get("release_id"),
+            "release_version": active.get("release_version") or profile.get("release_version"),
+            "publication_status": active.get("publication_status") or profile.get("release_status"),
+            "version_manifest_path": active.get("version_manifest_path"),
+            "version_manifest_sha256": active.get("version_manifest_sha256"),
+            "runtime_artifacts": {
+                key: value for key, value in artifacts.items()
+                if key != "country_components"
+            },
+            "country_component_count": len(country_components),
+        })
+    return sorted(rows, key=lambda item: str(item.get("release_unit_id") or ""))
+
+
+def _geometry_catalog_named_reference_objects(
+    catalog: dict[str, Any], *, limit: int, read_wip: bool = False,
+) -> dict[str, Any]:
+    rows: list[dict[str, Any]] = []
+    items = [
+        item
+        for item in _geometry_catalog_records(catalog, "named_reference_objects", read_wip=read_wip)
+    ]
+    for item in items[: max(0, limit)]:
+        rows.append({
+            "loc_id": item.get("loc_id"),
+            "label": item.get("label"),
+            "family": item.get("family"),
+            "resolvable": item.get("resolvable"),
+            "parent_loc_id": item.get("parent_loc_id"),
+            "geometry_path": item.get("geometry_path"),
+            "bank_id": item.get("bank_id"),
+        })
+    return {"items": rows, "returned": len(rows), "total": len(items), "truncated": len(rows) < len(items)}
 
 
 def _published_geometry_family_index(catalog: dict[str, Any]) -> dict[str, dict[str, Any]]:
@@ -1178,9 +1541,9 @@ def _published_geometry_family_index(catalog: dict[str, Any]) -> dict[str, dict[
         scope = str(profile.get("release_unit_id") or "").strip().upper()
         active = profile.get("active_release") if isinstance(profile.get("active_release"), dict) else {}
         publication_status = str(active.get("publication_status") or profile.get("release_status") or "").lower()
-        if not scope or publication_status not in {
+        if not scope or (publication_status not in {
             "published", "approved_for_publication", "active", "current",
-        }:
+        } and not (scope == "MARINE" and _marine_local_candidate_selected(catalog))):
             continue
         for family_id in profile.get("family_ids") or []:
             family_id = str(family_id or "").strip()
@@ -1217,9 +1580,79 @@ def _published_geometry_family_index(catalog: dict[str, Any]) -> dict[str, dict[
     return families
 
 
+def geometry_catalog_discovery(
+    *, detail: str = "lite", country_scope: str | None = None,
+) -> dict[str, Any]:
+    """Return the agent-facing geometry catalog used by the unified get_catalog."""
+    catalog = load_geometry_catalog()
+    selected_country = str(country_scope or "").strip().upper()
+    family_index = _published_geometry_family_index(catalog)
+    families = []
+    for family_id, entry in sorted(family_index.items()):
+        countries = entry["countries"]
+        if selected_country:
+            countries = [item for item in countries if item["country_code"] == selected_country]
+            if not countries:
+                continue
+        row = {
+            "pack_id": family_id,
+            "label": entry["label"],
+            "short_label": entry.get("short_label"),
+            "countries": [item["country_code"] for item in countries],
+            "country_count": len(countries),
+            "scopes": entry.get("scopes") or [],
+            "release_units": [
+                {"unit_id": item["country_code"], "kind": "country", "label": item["label"]}
+                for item in countries
+            ] + list(entry.get("domain_units") or []),
+            "next_call": {
+                "tool": "get_pack",
+                "arguments": {"catalog": "geometry", "pack_id": family_id, "detail": "lite"},
+            },
+        }
+        if selected_country:
+            row["next_call"]["arguments"]["country_scope"] = selected_country
+        if detail == "full":
+            row.update({
+                "description": entry.get("description"),
+                "examples": entry.get("examples") or [],
+                "search_terms": entry.get("search_terms") or [],
+                "country_details": countries,
+                "reference_systems": sorted({
+                    str(item.get("system") or "")
+                    for item in _public_catalog_records(catalog, "reference_systems")
+                    if item.get("callable") is True
+                    and str(item.get("family_id") or "") == family_id
+                    and (not selected_country or str(item.get("country_code") or "").upper() == selected_country)
+                    and str(item.get("system") or "")
+                }),
+            })
+        families.append(_clean_json(row))
+    return _clean_json({
+        "ok": True,
+        "catalog": "geometry",
+        "detail": detail,
+        "country_scope": selected_country or None,
+        "family_count": len(families),
+        "families": families,
+        "usage": {
+            "meaning": "A listed family release unit exists and can be used through loc_id. Release units are countries or global domains.",
+            "next_step": "Call get_pack for a family. Add country_scope for a country or release_unit for a global domain when versions, vintages, levels, or artifacts are needed.",
+        },
+        "download": {
+            "download_url": "https://app.daedalmap.com/api/v1/geometry/catalog/download",
+            "media_type": "application/json",
+        },
+    })
+
+
 def geography_directory() -> dict[str, Any]:
     """Small published family/scope directory; no geometry or graph reads."""
     catalog = load_geometry_catalog()
+    if not isinstance(catalog, dict) or not catalog.get("schema_version"):
+        return {"ok": False, "catalog": "geometry",
+                "error": {"code": "geometry_catalog_unavailable",
+                          "message": "The selected geometry catalog is unavailable."}}
     index = _published_geometry_family_index(catalog)
     scopes: dict[str, dict[str, Any]] = {}
     descriptions = {str(item.get("country_code") or "").upper(): item.get("description")
@@ -1253,12 +1686,68 @@ def geography_directory() -> dict[str, Any]:
     }
 
 
+def _scope_spine_metadata(profile: dict[str, Any], coverage: dict[str, Any]) -> dict[str, Any]:
+    """Shared country/domain spine contract; domain profiles carry their own coverage."""
+    spine = profile.get("spine_coverage") if isinstance(profile.get("spine_coverage"), dict) else coverage
+    family_id = spine.get("spine_family_id") or (
+        "administrative" if profile.get("country_code") else None)
+    active = profile.get("active_release") if isinstance(profile.get("active_release"), dict) else {}
+    result = {
+        "spine_family_id": family_id,
+        "release_unit_kind": profile.get("release_unit_kind") or (
+            "country" if profile.get("country_code") else None),
+        "description": profile.get("description"),
+        "release_version": active.get("release_version") or profile.get("release_version"),
+        "admin_levels": profile.get("admin_levels") or spine.get("admin_levels") or [],
+        "active_admin_depth": spine.get("active_admin_depth"),
+        "max_admin_level": spine.get("max_admin_level"),
+        "hierarchy_levels": spine.get("admin_hierarchy_levels"),
+        "hierarchy_node_count": spine.get("admin_hierarchy_node_count"),
+        "hierarchy_coverage_status": spine.get("admin_hierarchy_coverage_status") or next(
+            (row.get("coverage_status") for row in profile.get("family_coverage") or []
+             if isinstance(row, dict) and row.get("family_id") == family_id), None
+        ),
+    }
+    if family_id == "administrative" and spine.get("admin_hierarchy_node_count") is not None:
+        result["hierarchy_count_basis"] = "current_selected_admin_view_by_level"
+        result["hierarchy_count_note"] = (
+            "This counts the selected hierarchy once; hierarchy_levels reports node counts, "
+            "while source years are reported by selected source edition where available. "
+            "It is not a total across historical editions."
+        )
+        if profile.get("release_unit_id") == "GLOBAL":
+            result["hierarchy_count_note"] += (
+                " GLOBAL includes 16 hierarchy-only reference identities without polygons "
+                "(52,860 nodes versus 52,844 selected Admin shapes)."
+            )
+    for key in ("root_loc_id", "strict_parent_count", "graph_manifest_sha256"):
+        if key in spine:
+            result[key] = spine[key]
+    nodes = spine.get("nodes")
+    if isinstance(nodes, list):
+        result["nodes"] = [dict(node) for node in nodes
+                           if isinstance(node, dict) and node.get("level") in (-1, 0)]
+        if family_id == "water_body":
+            from .marine_name_presentation import present_marine_name
+            for node in result["nodes"]:
+                name, source_name = present_marine_name(node.get("name"), family_id)
+                node["name"] = name
+                if source_name is not None:
+                    node["source_name"] = source_name
+        result["nodes_omitted_count"] = len(nodes) - len(result["nodes"])
+    return result
+
+
 def geography_detail(*, family_id: str | None = None, scope_id: str | None = None,
                      year: int | None = None) -> dict[str, Any]:
     """Bounded metadata projection from the selected public catalog only."""
     import re
 
     catalog = load_geometry_catalog()
+    if not isinstance(catalog, dict) or not catalog.get("schema_version"):
+        return {"ok": False, "catalog": "geometry",
+                "error": {"code": "geometry_catalog_unavailable",
+                          "message": "The selected geometry catalog is unavailable."}}
     selection_year = year if year is not None else datetime.now(timezone.utc).year
     index = _published_geometry_family_index(catalog)
     scope = str(scope_id or "").strip().upper()
@@ -1271,8 +1760,17 @@ def geography_detail(*, family_id: str | None = None, scope_id: str | None = Non
         return {"ok": False, "error": {"code": "scope_not_found", "message": f"Scope '{scope}' is not published."}}
 
     public_banks = _public_catalog_records(catalog, "geometry_banks")
+    from .family_point_resolution import MANIFEST_FAMILY_ALIASES
     country_coverage = {str(item.get("country_code") or "").upper(): item
                         for item in _public_catalog_records(catalog, "country_family_coverage")}
+    domain_profiles = {
+        str(item.get("release_unit_id") or "").upper(): item
+        for item in _public_catalog_records(catalog, "domain_profiles")
+    }
+    country_profiles = {
+        str(item.get("country_code") or "").upper(): item
+        for item in _public_catalog_records(catalog, "country_profiles")
+    }
     admitted_index = catalog.get("family_edition_index")
     has_edition_index = isinstance(admitted_index, list)
     admitted_rows = [item for item in admitted_index or [] if isinstance(item, dict)
@@ -1286,12 +1784,45 @@ def geography_detail(*, family_id: str | None = None, scope_id: str | None = Non
         for unit in sorted(set(units)):
             if scope and unit != scope:
                 continue
+            domain_profile = domain_profiles.get(unit)
+            domain_coverage = {
+                str(item.get("family_id") or ""): item
+                for item in (domain_profile or {}).get("family_coverage") or []
+                if isinstance(item, dict)
+            }
             # Bank vintages are hints; the catalog does not yet prove an
             # admitted edition timeline or effective year intervals.
             banks = [bank for bank in public_banks
                      if str(bank.get("scope") or "").upper() == unit
                      and (str(bank.get("family_id") or "") == fid
+                          or MANIFEST_FAMILY_ALIASES.get(str(bank.get("family") or ""), str(bank.get("family") or "")) == fid
                           or fid == "administrative" and re.fullmatch(r"admin_[0-6]", str(bank.get("family") or "")))]
+            active_release = (domain_profile or {}).get("active_release") or {}
+            active_artifacts = active_release.get("runtime_artifacts") or {}
+            selected_family_banks = active_artifacts.get("family_shape_banks") or {}
+            active_bank = selected_family_banks.get(fid) if isinstance(selected_family_banks, dict) else None
+            bank_count = (
+                1 if isinstance(active_bank, dict) and active_bank.get("sha256")
+                else len(banks)
+            )
+            selected_bank_count = (
+                active_bank.get("row_count")
+                if isinstance(active_bank, dict) and type(active_bank.get("row_count")) is int
+                and active_bank["row_count"] >= 0 and active_bank.get("sha256")
+                else None
+            )
+            legacy_bank_count = (
+                sum(int(bank["feature_count"]) for bank in banks)
+                if banks and all(type(bank.get("feature_count")) is int
+                                 and bank["feature_count"] >= 0 for bank in banks)
+                and len({bank.get("geometry_path") for bank in banks}) == len(banks)
+                else None
+            )
+            shape_count = selected_bank_count if selected_bank_count is not None else legacy_bank_count
+            shape_count_basis = (
+                "selected_release_parquet_footer" if selected_bank_count is not None else
+                "sum_of_distinct_selected_bank_feature_counts" if legacy_bank_count is not None else None
+            )
             vintage_years: set[int] = set()
             for bank in banks:
                 match = re.search(r"(?:19|20)\d{2}", str(bank.get("vintage") or ""))
@@ -1299,15 +1830,53 @@ def geography_detail(*, family_id: str | None = None, scope_id: str | None = Non
                     vintage_years.add(int(match.group()))
             family_coverage = next((item for item in country_coverage.get(unit, {}).get("families") or []
                                     if item.get("family_id") == fid), {})
+            if domain_profile:
+                family_coverage = domain_coverage.get(fid, {})
             row = {"family_id": fid, "scope_id": unit, "label": entry["label"],
                    "coverage_status": family_coverage.get("coverage_status"),
                    "available_levels": family_coverage.get("hierarchy_levels") or family_coverage.get("native_tier_names"),
-                   "known_vintage_years": sorted(vintage_years), "effective_year_ranges": None,
+                   "known_vintage_years": sorted(vintage_years),
+                   "known_vintage_years_basis": "source_bank_vintage_hint_not_admitted_edition",
+                   "effective_year_ranges": None,
+                   "selected_geometry_bank_count": bank_count, "has_shapes": bool(bank_count),
+                   "selected_shape_count": shape_count,
+                   "selected_shape_count_status": "declared" if shape_count is not None else "not_declared",
+                   "selected_shape_count_basis": shape_count_basis,
                    "edition_index_status": "available" if has_edition_index else "not_published"}
-            editions = [item for item in admitted_rows
+            if domain_profile:
+                row["source_editions"] = family_coverage.get("source_editions") or []
+                row["release_version"] = domain_profile.get("release_version")
+                node_counts = [item.get("node_count") for item in row["source_editions"]
+                               if type(item.get("node_count")) is int]
+                if node_counts:
+                    row["reference_node_count"] = sum(node_counts)
+                    row["has_reference_nodes"] = bool(row["reference_node_count"])
+                    row["geometry_availability_note"] = (
+                        "Reference identities can exist without a selected polygon geometry bank."
+                        if not bank_count else "Selected geometry banks and reference identities are counted separately."
+                    )
+                spine_family = (domain_profile.get("spine_coverage") or {}).get("spine_family_id") or (
+                    "administrative" if unit == "GLOBAL" else "water_body" if unit == "MARINE" else None
+                )
+                if fid == spine_family and family_coverage.get("hierarchy_levels"):
+                    row["available_levels"] = family_coverage["hierarchy_levels"]
+                elif fid != spine_family and not row["available_levels"]:
+                    row["available_levels"] = []
+                    row["available_levels_status"] = "no_numbered_levels_declared"
+                    row["available_levels_note"] = (
+                        "This family publishes features but no numbered hierarchy levels."
+                    )
+            editions = [dict(item) for item in admitted_rows
                         if str(item.get("scope_id") or "").upper() == unit
                         and str(item.get("family_id") or "") == fid
                         and type(item.get("edition_year")) is int]
+            if unit == "CAN" and fid in {"health_region", "school_district", "watershed"}:
+                for edition in editions:
+                    if (str(edition.get("bank_id") or "").startswith("can_can_provincial_")
+                            and len(edition.get("source_reference_urls") or []) > 1):
+                        edition["source_authority"] = edition.get("authority")
+                        edition["authority"] = "Multiple provincial sources"
+                        edition["authority_basis"] = "composite_bank_source_reference_urls"
             years = sorted({item["edition_year"] for item in editions})
             if has_edition_index:
                 row["edition_years"] = years
@@ -1333,23 +1902,457 @@ def geography_detail(*, family_id: str | None = None, scope_id: str | None = Non
                     "double_check": selected is not None and selected != selection_year,
                     "editions": [item for item in editions if item["edition_year"] == selected],
                 }
+            if not years and (bank_count or domain_profile and row.get("source_editions")):
+                row["edition_index_status"] = (
+                    "source_editions_only"
+                    if any(item.get("source_edition") for item in row.get("source_editions") or [])
+                    else "source_edition_unrecorded"
+                )
+                row["year_selection"] = {"status": "no_dated_edition",
+                                         "requested_year": selection_year,
+                                         "year_defaulted": year is None,
+                                         "selected_edition_year": None, "double_check": False,
+                                         "editions": []}
+            if unit == "CAN" and fid in {"health_region", "school_district", "watershed"}:
+                row["authority_scope_note"] = (
+                    "This family combines provincial sources. A bank's singular authority field is source metadata, "
+                    "not exclusive credit for every source; inspect that bank's source_reference_urls."
+                )
+                row["year_selection"]["authority_scope_note"] = row["authority_scope_note"]
+            if unit == "CAN" and fid == "electoral_district":
+                row["family_edition_scope_note"] = (
+                    "Vintage hints include banks that are not admitted as selectable editions. "
+                    "Each selected edition covers its own bank, subtype, and region; a family-wide year "
+                    "does not promise national electoral coverage."
+                )
+            if unit == "CAN" and fid == "indigenous_land_or_region" and banks and not row["available_levels"]:
+                row["available_levels_status"] = "not_hierarchical"
+                row["available_feature_types"] = sorted({str(bank["label"]) for bank in banks
+                                                         if isinstance(bank.get("label"), str) and bank["label"]})
+                row["available_levels_note"] = "These selected feature types do not form a numbered Admin hierarchy."
+            # Country Admin temporal editions live in the selected Detail
+            # profile by level. A bank vintage alone cannot represent this
+            # mixed-depth timeline, and the family edition index omits it.
+            profile = country_profiles.get(unit, {})
+            by_level = (profile.get("source_years_by_admin_level") or {}
+                        if fid == "administrative" and profile.get("detail_temporal_release") else {})
+            if isinstance(by_level, dict) and by_level:
+                levels = {str(level): sorted({year for year in values if type(year) is int})
+                          for level, values in by_level.items() if isinstance(values, list)}
+                levels = {level: values for level, values in levels.items() if values}
+                if levels:
+                    years = sorted({value for values in levels.values() for value in values})
+                    selected_by_level = {level: max((value for value in values if value <= selection_year), default=None)
+                                         for level, values in levels.items()}
+                    selected = max((value for value in years if value <= selection_year), default=None)
+                    row["known_vintage_years"] = years
+                    row["known_vintage_years_basis"] = "selected_detail_temporal_profile_by_admin_level"
+                    row["source_years_by_admin_level"] = levels
+                    row["edition_years"] = years
+                    row["edition_index_status"] = "selected_detail_temporal_profile_by_admin_level"
+                    row["selected_shape_count_note"] = (
+                        "For the current selected Admin view, use admin_spine.hierarchy_node_count "
+                        "and admin_spine.hierarchy_levels, which include each level's source year. "
+                        "A single count across all historical editions is not reported."
+                    )
+                    row["year_selection"] = {
+                        "status": "no_previous_edition" if selected is None else
+                                  "exact" if selected == selection_year else "previous_available",
+                        "requested_year": selection_year,
+                        "year_defaulted": year is None,
+                        "selected_edition_year": selected,
+                        "selected_source_year_by_admin_level": selected_by_level,
+                        "mixed_source_years": len({value for value in selected_by_level.values() if value is not None}) > 1,
+                        "double_check": any(value is None or value != selection_year
+                                            for value in selected_by_level.values()),
+                        "editions": [],
+                        "selection_note": "Each Admin level selects its own latest available source edition at or before the requested year; edition_years is their union.",
+                    }
             pairs.append(row)
     result = {"ok": True, "catalog": "geometry", "family_id": family or None,
               "scope_id": scope or None, "requested_year": selection_year,
               "year_defaulted": year is None, "coverage": pairs}
     if scope:
-        coverage = country_coverage.get(scope)
-        if coverage:
-            result["admin_spine"] = {"active_admin_depth": coverage.get("active_admin_depth"),
-                                     "max_admin_level": coverage.get("max_admin_level"),
-                                     "hierarchy_levels": coverage.get("admin_hierarchy_levels")}
+        from .bridge_mcp import country_bridge_coverage
+        result["external_bridges"] = country_bridge_coverage(scope)
+        profile = domain_profiles.get(scope)
+        if profile:
+            result["admin_spine"] = _scope_spine_metadata(profile, {})
         else:
-            profile = next((item for item in _public_catalog_records(catalog, "domain_profiles")
-                            if str(item.get("release_unit_id") or "").upper() == scope), None)
-            if profile:
-                result["admin_spine"] = {"release_unit_kind": profile.get("release_unit_kind"),
-                                         "description": profile.get("description")}
+            coverage = country_coverage.get(scope)
+            if coverage:
+                profile = next((item for item in _public_catalog_records(catalog, "country_profiles")
+                                if str(item.get("country_code") or "").upper() == scope), {})
+                result["admin_spine"] = _scope_spine_metadata(profile, coverage)
     return _clean_json(result)
+
+
+def geometry_pack_detail(
+    pack_id: str, *, country_scope: str | None = None,
+    release_unit: str | None = None, detail: str = "lite",
+) -> dict[str, Any]:
+    """Describe one geometry family globally or within one selected country."""
+    catalog = load_geometry_catalog()
+    requested = str(pack_id or "").strip()
+    selected_country = str(country_scope or "").strip().upper()
+    selected_unit = str(release_unit or "").strip().upper()
+    family_index = _published_geometry_family_index(catalog)
+    references = _public_catalog_records(catalog, "reference_systems")
+
+    normalized = SYSTEM_ALIASES.get(requested.lower(), requested.lower())
+    family_id = normalized if normalized in family_index else ""
+    if not family_id:
+        family_id = next((
+            candidate for candidate, system in FAMILY_DEFAULT_SYSTEMS.items()
+            if normalized == system and candidate in family_index
+        ), "")
+    if not family_id:
+        for system in references:
+            identifiers = {
+                str(system.get("system") or "").strip().lower(),
+                str(system.get("reference_system_id") or "").strip().lower(),
+            }
+            if normalized in identifiers or requested.lower() in identifiers:
+                family_id = str(system.get("family_id") or "").strip()
+                break
+    family = family_index.get(family_id)
+    if not family:
+        return {
+            "ok": False,
+            "catalog": "geometry",
+            "pack_id": requested,
+            "error": {
+                "code": "geometry_family_not_found",
+                "message": f"Geometry family or reference system '{requested}' is not published.",
+            },
+        }
+
+    countries = family["countries"]
+    domain_units = list(family.get("domain_units") or [])
+    if selected_country:
+        countries = [item for item in countries if item["country_code"] == selected_country]
+        if not countries:
+            return {
+                "ok": False,
+                "catalog": "geometry",
+                "pack_id": family_id,
+                "country_scope": selected_country,
+                "error": {
+                    "code": "geometry_family_not_found_for_country",
+                    "message": f"Family '{family_id}' is not published for {selected_country}.",
+                },
+            }
+    if selected_unit and selected_unit not in {item["unit_id"] for item in domain_units}:
+        return {
+            "ok": False,
+            "catalog": "geometry",
+            "pack_id": family_id,
+            "release_unit": selected_unit,
+            "error": {
+                "code": "geometry_family_not_found_for_release_unit",
+                "message": f"Family '{family_id}' is not published in release unit {selected_unit}.",
+            },
+        }
+
+    base = {
+        "ok": True,
+        "catalog": "geometry",
+        "kind": "geometry_family",
+        "pack_id": family_id,
+        "requested_as": requested if requested != family_id else None,
+        "label": family.get("label"),
+        "short_label": family.get("short_label"),
+        "description": family.get("description"),
+        "country_scope": selected_country or None,
+        "release_unit": selected_unit or None,
+        "country_count": len(countries),
+        "countries": [item["country_code"] for item in countries],
+        "scopes": family.get("scopes") or [],
+        "release_units": [
+            {"unit_id": item["country_code"], "kind": "country", "label": item["label"]}
+            for item in countries
+        ] + domain_units,
+        "detail": detail,
+        "next_step": {
+            "tool": "convert_reference",
+            "arguments": {
+                "from_system": "<system listed by this family>",
+                "value": "<identifier>",
+                "to_system": "daedalmap.loc_id",
+            },
+        },
+    }
+    if not selected_country and not selected_unit and countries:
+        base["next_step"] = {
+            "tool": "get_pack",
+            "arguments": {
+                "catalog": "geometry",
+                "pack_id": family_id,
+                "country_scope": "<ISO3 from countries>",
+                "detail": "full",
+            },
+        }
+        base["usage"] = (
+            "This family-level view answers where the family exists. Call get_pack again with "
+            "country_scope for country-specific versions, vintages, levels, and artifacts."
+        )
+        base["country_detail_call"] = {
+            "tool": "get_pack",
+            "arguments": {
+                "catalog": "geometry",
+                "pack_id": family_id,
+                "country_scope": "<ISO3 from countries>",
+                "detail": "full",
+            },
+        }
+        base["release_unit_detail_calls"] = [
+            {
+                "tool": "get_pack",
+                "arguments": {
+                    "catalog": "geometry",
+                    "pack_id": family_id,
+                    "release_unit": item["unit_id"],
+                    "detail": "full",
+                },
+            }
+            for item in domain_units
+        ]
+        return _clean_json(base)
+
+    if not selected_country:
+        default_system = FAMILY_DEFAULT_SYSTEMS.get(family_id, family_id)
+        domains = []
+        for profile in _public_catalog_records(catalog, "domain_profiles"):
+            if selected_unit and str(profile.get("release_unit_id") or "").upper() != selected_unit:
+                continue
+            if family_id not in {str(value or "") for value in profile.get("family_ids") or []}:
+                continue
+            active = profile.get("active_release") if isinstance(profile.get("active_release"), dict) else {}
+            domain = {
+                "scope": profile.get("release_unit_id"),
+                "label": profile.get("label"),
+                "release_id": active.get("release_id") or profile.get("release_id"),
+                "release_version": active.get("release_version") or profile.get("release_version"),
+                "publication_status": active.get("publication_status") or profile.get("release_status"),
+            }
+            if detail == "full":
+                domain["family"] = next((
+                    dict(item) for item in profile.get("family_coverage") or []
+                    if isinstance(item, dict) and str(item.get("family_id") or "") == family_id
+                ), {})
+                domain["package_recipes"] = list(profile.get("package_recipes") or [])
+            domains.append(domain)
+        base["domains"] = domains
+        base["next_step"] = {
+            "tool": "convert_reference",
+            "arguments": {
+                "from_system": default_system,
+                "value": "<identifier>",
+                "to_system": "daedalmap.loc_id",
+            },
+        }
+        base["usage"] = (
+            "This is a published non-country geometry release unit; no ISO3 country drill-down is required."
+            if selected_unit else
+            "This family is published only in non-country geometry release units; select release_unit if more than one is listed."
+        )
+        return _clean_json(base)
+
+    coverage_record: dict[str, Any] = {}
+    for coverage in _public_catalog_records(catalog, "country_family_coverage"):
+        if str(coverage.get("country_code") or "").upper() != selected_country:
+            continue
+        coverage_record = next((
+            dict(item) for item in coverage.get("families") or []
+            if isinstance(item, dict)
+            and item.get("available") is True
+            and str(item.get("family_id") or "") == family_id
+        ), {})
+        break
+    family_systems = [
+        dict(item) for item in references
+        if item.get("callable") is True
+        and str(item.get("country_code") or "").upper() == selected_country
+        and str(item.get("family_id") or "") == family_id
+    ]
+    if family_systems:
+        base["next_step"]["arguments"]["from_system"] = family_systems[0].get("system") or family_id
+    profile = next((
+        dict(item) for item in _public_catalog_records(catalog, "country_profiles")
+        if str(item.get("country_code") or "").upper() == selected_country
+    ), {})
+    base["reference_systems"] = family_systems
+    base["country_details"] = countries
+    base["release"] = {
+        key: profile.get(key)
+        for key in ("release_id", "release_version", "graph_release_id", "release_status")
+        if profile.get(key) is not None
+    }
+    if detail == "full":
+        base["family"] = coverage_record
+        systems = {str(item.get("system") or "") for item in family_systems}
+        crosswalks = [
+            item for item in _public_catalog_records(catalog, "crosswalks")
+            if str(item.get("country_code") or "").upper() == selected_country
+            and (
+                str(item.get("source_family_id") or "") == family_id
+                or str(item.get("target_family_id") or "") == family_id
+                or str(item.get("source_system") or "") in systems
+                or str(item.get("target_system") or "") in systems
+            )
+        ]
+        base["crosswalk_count"] = len(crosswalks)
+        base["crosswalks"] = [
+            {key: item.get(key) for key in (
+                "crosswalk_id", "source_system", "target_system", "source_family_id",
+                "target_family_id", "relationship_type", "relationship_vintage",
+                "cardinality", "row_count", "publication_status", "callable",
+            ) if item.get(key) is not None}
+            for item in crosswalks
+        ]
+    else:
+        base["family"] = {
+            key: coverage_record.get(key)
+            for key in (
+                "family_id", "label", "publication_status", "coverage_status",
+                "coverage_complete", "max_admin_level", "native_tier_names",
+                "subtypes", "source_ids", "source_releases",
+            )
+            if coverage_record.get(key) is not None
+        }
+    return _clean_json(base)
+
+
+def read_geometry_catalog(
+    *, view: str = "capabilities", limit: int | None = 50, country_scope: str | None = None,
+    read_wip: bool = False,
+) -> dict[str, Any]:
+    """Return an agent-oriented published or explicitly authorized WIP view."""
+    catalog = load_geometry_catalog()
+    selected_country = str(country_scope or "").strip().upper()
+    country_catalog = load_country_geometry_catalog(selected_country) if selected_country else {}
+    has_country_catalog = bool(country_catalog.get("country_profile"))
+    selected_view = str(view or "capabilities").strip().lower().replace("-", "_")
+    row_limit = max(1, min(int(limit or 50), 500))
+    base = {
+        "ok": True,
+        "view": selected_view,
+        "catalog_surface": "wip" if read_wip else "published",
+        "schema_version": catalog.get("schema_version") or catalog.get("_schema_version"),
+        "generated_at": catalog.get("generated_at"),
+        "app_summary_endpoint": "https://app.daedalmap.com/api/v1/geometry/catalog",
+        "download_url": "https://app.daedalmap.com/api/v1/geometry/catalog/download",
+        "catalog_path": "geometry/geometry_catalog.json",
+        "counts": _geometry_catalog_counts(catalog, read_wip=read_wip),
+        "capabilities": geometry_capability_summary(catalog),
+        "country_catalog": ({
+            "path": f"geometry/countries/{selected_country}/reference/catalog.json",
+            "catalog_fingerprint": country_catalog.get("catalog_fingerprint"),
+            "summary": country_catalog.get("summary") or {},
+        } if has_country_catalog else None),
+        "usage": {
+            "start_here": "Use capabilities for the concise current coverage model. Use summary or a focused inventory view only when more catalog detail is needed.",
+            "loc_id_rule": "Shape and data tools are keyed to DaedalMap loc_id. If an input is not a loc_id, call resolve_reference first.",
+            "bulk_rule": "Prepared bulk point requests should provide country_scope and target_admin_level; geometry exports should preflight before create.",
+            "wip_rule": (
+                "This local-only view may contain staged, blocked, incomplete, or otherwise non-callable records. Use full to inspect complete lifecycle detail."
+                if read_wip else
+                "This is the published projection. Staged, blocked, and in-progress records are excluded."
+            ),
+        },
+    }
+    if selected_view == "capabilities" and selected_country:
+        from .geometry_inventory import country_capability_record
+
+        country = country_capability_record(catalog, selected_country)
+        if country is None:
+            return _clean_json({
+                **base,
+                "ok": False,
+                "country_scope": selected_country,
+                "error": {
+                    "code": "country_not_found",
+                    "message": f"Country {selected_country} is not present in the active geometry catalog.",
+                },
+            })
+        return _clean_json({**base, "country_scope": selected_country, "country": country})
+    if selected_view == "capabilities":
+        return _clean_json(base)
+    if selected_view == "summary":
+        if has_country_catalog:
+            return _clean_json({
+                **base,
+                "country_scope": selected_country,
+                "country_profile": country_catalog.get("country_profile"),
+                "family_coverage": country_catalog.get("family_coverage"),
+                "reference_system_count": len(country_catalog.get("reference_systems") or []),
+                "crosswalk_count": len(country_catalog.get("crosswalks") or []),
+            })
+        return _clean_json({
+            **base,
+            "collections": [
+                {key: item.get(key) for key in ("collection_id", "label", "family_count", "feature_count") if item.get(key) is not None}
+                for item in _geometry_catalog_records(catalog, "geometry_collections", read_wip=read_wip)
+            ],
+            "families": [
+                {key: item.get(key) for key in ("family", "family_id", "label", "feature_count", "resolver") if item.get(key) is not None}
+                for item in _geometry_catalog_records(catalog, "geometry_families", read_wip=read_wip)
+            ],
+            "admin_coverage": _geometry_catalog_admin_coverage(catalog, read_wip=read_wip),
+            "next_calls": {
+                "reference_systems": {"tool": "list_reference_systems", "arguments": {"include_crosswalks": False}},
+                "shape": {"tool": "get_geometry", "arguments": {"loc_id": "<selected loc_id>", "detail": "lite"}},
+            },
+        })
+    if selected_view == "admin_coverage":
+        return _clean_json({**base, "admin_coverage": _geometry_catalog_admin_coverage(catalog, read_wip=read_wip)})
+    if selected_view == "countries":
+        return _clean_json({**base, "countries": _geometry_catalog_countries(catalog, read_wip=read_wip)})
+    if selected_view == "crosswalk_artifacts":
+        return _clean_json({
+            **base,
+            "crosswalk_artifacts": _geometry_catalog_crosswalk_artifacts(catalog, read_wip=read_wip),
+        })
+    if selected_view == "crosswalks":
+        source = country_catalog if has_country_catalog else catalog
+        records = _geometry_catalog_records(source, "crosswalks", read_wip=read_wip)
+        if selected_country:
+            records = [
+                item for item in records
+                if str(item.get("country_code") or "").upper() == selected_country
+            ]
+        return _clean_json({
+            **base,
+            "country_scope": selected_country or None,
+            "crosswalks": records[:row_limit],
+            "returned": min(len(records), row_limit),
+            "total": len(records),
+            "truncated": len(records) > row_limit,
+        })
+    if selected_view == "products":
+        return _clean_json({**base, "products": _geometry_catalog_products(catalog, read_wip=read_wip)})
+    if selected_view == "domains":
+        return _clean_json({**base, "domains": _geometry_catalog_domains(catalog, read_wip=read_wip)})
+    if selected_view == "named_reference_objects":
+        return _clean_json({**base, "named_reference_objects": _geometry_catalog_named_reference_objects(catalog, limit=row_limit, read_wip=read_wip)})
+    if selected_view == "full":
+        if not read_wip:
+            return _clean_json({
+                **base,
+                "view": "full_redirect",
+                "guidance": "Download the full catalog directly. Use summary, capabilities, or a focused view for MCP discovery.",
+            })
+        if has_country_catalog:
+            return _clean_json({**base, "country_scope": selected_country, "catalog": country_catalog})
+        return _clean_json({**base, "catalog": catalog})
+    return _clean_json({
+        **base,
+        "ok": False,
+        "error": {
+            "code": "invalid_view",
+            "message": "view must be one of capabilities, summary, countries, domains, admin_coverage, crosswalk_artifacts, crosswalks, products, named_reference_objects, or full",
+        },
+    })
 
 
 def _direct_loc_id_result(value: str, *, request_system: str) -> dict[str, Any]:
@@ -1420,14 +2423,18 @@ def _admin_text_result(value: str, *, country_hint: str | None, admin_level_hint
 def _global_admin0_identity_result(
     value: str,
     identity: Any | None,
+    *,
+    system: str = "geoboundaries.code",
+    resolved_code: str | None = None,
 ) -> dict[str, Any]:
     """Return the tiny exact-code result used by single and batch resolution."""
     requested = str(value or "").strip().upper()
-    normalized = load_country_code_aliases().get(requested, requested)
+    normalized = resolved_code or (load_country_code_aliases().get(requested, requested)
+                                   if system == "geoboundaries.code" else requested)
     if identity is None:
         return {
             "ok": False,
-            "from_system": "geoboundaries.code",
+            "from_system": system,
             "input": value,
             "normalized_input": normalized,
             "error": {
@@ -1437,7 +2444,7 @@ def _global_admin0_identity_result(
         }
     return {
         "ok": True,
-        "from_system": "geoboundaries.code",
+        "from_system": system,
         "input": value,
         "normalized_input": normalized,
         "resolved_loc_id": normalized,
@@ -1516,6 +2523,8 @@ def resolve_reference(
             "resolved_family": classify_loc_id_family(loc_ids[0]),
             "match_type": "country_exact_alias_index"})
     if system == "us_census_geoid":
+        from .reference_identification import census_geoid_level, census_geoid_to_loc_id, invalid_census_geoid_message
+
         loc_id = census_geoid_to_loc_id(text)
         level = census_geoid_level(text)
         if not loc_id:
@@ -1525,7 +2534,7 @@ def resolve_reference(
                 "input": value,
                 "error": {
                     "code": "invalid_census_geoid",
-                    "message": "expected a maintained 2, 5, 11, 12, or 15 digit US Census GEOID",
+                    "message": invalid_census_geoid_message(text),
                 },
             }
         availability = get_geometry_availability([loc_id])
@@ -1543,6 +2552,16 @@ def resolve_reference(
             "geometry": item,
             "source_vintage": "census_2020",
         })
+    if system == "un.m49":
+        from .global_admin0_query import load_global_admin0_identities
+
+        key = str(int(text)) if re.fullmatch(r"[0-9]{1,3}", text) else ""
+        target = load_un_m49_to_iso3().get(key)
+        identities = load_global_admin0_identities([target]) if target else {}
+        return _clean_json(_global_admin0_identity_result(
+            text, identities.get(target) if identities else None,
+            system=system, resolved_code=target,
+        ))
     if system == "geoboundaries.code":
         # geoBoundaries Admin0 codes are already canonical ISO3 loc_ids.  A
         # compact identity-index membership test is the entire conversion;
@@ -1565,6 +2584,32 @@ def resolve_reference(
                 census_result["from_system"] = system
                 census_result["match_type"] = "fips_exact_identifier_crosswalk"
                 return _clean_json(census_result)
+        if as_of is not None and country:
+            from .detail_temporal_mcp import selected as selected_detail
+            from .detail_temporal_release import find_admin_name
+
+            detail = selected_detail(country)
+            if detail is not None:
+                levels = ((int(admin_level_hint),) if admin_level_hint is not None
+                          else (0, 1, 2, 3))
+                when = (f"{as_of}-01-01" if re.fullmatch(r"[0-9]{4}", as_of)
+                        else f"{as_of}-01" if re.fullmatch(r"[0-9]{4}-[0-9]{2}", as_of)
+                        else as_of)
+                matches = find_admin_name(detail[0], text, as_of=when, levels=levels)
+                if len(matches) == 1:
+                    match = matches[0]
+                    return _clean_json({"ok": True, "from_system": system, "input": value,
+                                        "as_of": as_of, "resolved_loc_id": match["loc_id"],
+                                        "resolved_family": f"admin_{match['admin_level']}",
+                                        "admin_level": f"admin_{match['admin_level']}",
+                                        "source_year": match["source_year"],
+                                        "match_type": "selected_source_edition_name"})
+                return _clean_json({"ok": False, "from_system": system, "input": value,
+                                    "as_of": as_of, "error": {
+                                        "code": "reference_ambiguous" if matches else "reference_not_found",
+                                        "message": "Administrative name is ambiguous in the selected source editions."
+                                                   if matches else "Administrative name is absent from the selected source editions."},
+                                    "candidate_loc_ids": sorted({row["loc_id"] for row in matches})})
         return _clean_json(_admin_text_result(text, country_hint=country_hint or iso3, admin_level_hint=admin_level_hint, request_system=system))
     if system == "historical_country":
         historical = resolve_historical_country_reference(text, as_of=as_of)
@@ -1723,6 +2768,7 @@ def resolve_references_batch(requests: list[dict[str, Any]]) -> list[dict[str, A
     groups: dict[tuple[Any, ...], list[tuple[int, dict[str, Any]]]] = {}
     census_candidates: list[tuple[int, dict[str, Any], str, str | None, str | None]] = []
     global_admin0_candidates: list[tuple[int, dict[str, Any], str]] = []
+    un_m49_candidates: list[tuple[int, dict[str, Any], str]] = []
     external_groups: dict[tuple[Any, ...], list[tuple[int, dict[str, Any], str]]] = {}
     native_admin_groups: dict[str, list[tuple[int, dict[str, Any], str]]] = {}
     unscoped_alias_groups: dict[str, list[tuple[int, dict[str, Any], str]]] = {}
@@ -1732,6 +2778,8 @@ def resolve_references_batch(requests: list[dict[str, Any]]) -> list[dict[str, A
             continue
         system = _normalize_system(request.get("from_system"))
         if system == "us_census_geoid":
+            from .reference_identification import census_geoid_level, census_geoid_to_loc_id, invalid_census_geoid_message
+
             value = str(request.get("value") or "").strip()
             loc_id = census_geoid_to_loc_id(value)
             census_candidates.append((index, request, value, loc_id, census_geoid_level(value)))
@@ -1739,6 +2787,10 @@ def resolve_references_batch(requests: list[dict[str, Any]]) -> list[dict[str, A
         if system == "geoboundaries.code":
             value = str(request.get("value") or "").strip()
             global_admin0_candidates.append((index, request, value))
+            continue
+        if system == "un.m49":
+            value = str(request.get("value") or "").strip()
+            un_m49_candidates.append((index, request, value))
             continue
         if system == "admin.native_id":
             country = str(request.get("iso3") or "").strip().upper()
@@ -1796,13 +2848,19 @@ def resolve_references_batch(requests: list[dict[str, Any]]) -> list[dict[str, A
         for (system, country, source_release, internal_release, limit), members in external_groups.items():
             adapter = get_external_adapter(system)
             requested = list(dict.fromkeys(text for _index, _request, text in members if text))
-            by_value = lookup_external_edges_batch(
-                system,
-                requested,
-                source_release=source_release or None,
-                internal_release=internal_release or None,
-                country_scope=country or None,
-            )
+            try:
+                by_value = lookup_external_edges_batch(
+                    system,
+                    requested,
+                    source_release=source_release or None,
+                    internal_release=internal_release or None,
+                    country_scope=country or None,
+                )
+            except ExternalReferenceUnavailable:
+                for index, request, _text in members:
+                    results[index] = {"ok": False, "from_system": system, "input": request.get("value"),
+                                      "error": _external_route_error(system)}
+                continue
             if adapter is None or by_value is None:
                 for index, request, _text in members:
                     results[index] = resolve_reference(**request)
@@ -1867,18 +2925,25 @@ def resolve_references_batch(requests: list[dict[str, Any]]) -> list[dict[str, A
                     "normalized_input": value,
                     "error": {
                         "code": "admin_spine_match_not_found" if loc_id else "invalid_census_geoid",
-                        "message": "identifier did not match the selected country admin spine" if loc_id else "expected a 2, 5, 11, 12, or 15 digit US Census GEOID",
+                        "message": "identifier did not match the selected country admin spine" if loc_id else invalid_census_geoid_message(value),
                     },
                 }
 
-    if global_admin0_candidates:
+    if global_admin0_candidates or un_m49_candidates:
         from .global_admin0_query import load_global_admin0_identities
 
+        m49_mapping = load_un_m49_to_iso3()
+        m49_targets = [m49_mapping.get(str(int(value))) for _, _, value in un_m49_candidates
+                       if re.fullmatch(r"[0-9]{1,3}", value)]
         values = list(dict.fromkeys(
-            load_country_code_aliases().get(value.upper(), value.upper()) for _, _, value in global_admin0_candidates if value
+            [load_country_code_aliases().get(value.upper(), value.upper())
+             for _, _, value in global_admin0_candidates if value]
+            + [target for target in m49_targets if target]
         ))
         identities = load_global_admin0_identities(values)
         if identities is None:
+            for index, request, value in un_m49_candidates:
+                results[index] = _clean_json(_global_admin0_identity_result(value, None, system="un.m49"))
             # MCP_UPGRADE_REMOVE: local layout without the compact identity
             # index retains the graph route. Delete when all supported local
             # and hosted layouts require the published compact identity index.
@@ -1892,6 +2957,13 @@ def resolve_references_batch(requests: list[dict[str, Any]]) -> list[dict[str, A
                 results[index] = _clean_json(
                     _global_admin0_identity_result(value, identities.get(normalized))
                 )
+            for index, request, value in un_m49_candidates:
+                key = str(int(value)) if re.fullmatch(r"[0-9]{1,3}", value) else ""
+                target = m49_mapping.get(key)
+                results[index] = _clean_json(_global_admin0_identity_result(
+                    value, identities.get(target) if target else None,
+                    system="un.m49", resolved_code=target,
+                ))
 
     if native_admin_groups:
         from .admin_spine_query import load_route_rows_by_loc_ids
@@ -2052,6 +3124,9 @@ def resolve_references_batch(requests: list[dict[str, Any]]) -> list[dict[str, A
 
 
 def _external_edge_reference(system: str, edge: Any) -> dict[str, Any]:
+    from bridge_tools_shared import bridge_edge
+
+    evidence = bridge_edge(edge_dict(edge), system=system)
     return {
         "system": system,
         "value": edge.external_id,
@@ -2070,6 +3145,9 @@ def _external_edge_reference(system: str, edge: Any) -> dict[str, Any]:
         "edge_content_hash": edge.edge_content_hash,
         "identity_confidence": edge.identity_confidence,
         "geometry_confidence": edge.geometry_confidence,
+        "loc_area_share": evidence["loc_area_share"],
+        "external_area_share": evidence["external_area_share"],
+        "area_overlap_status": evidence["area_overlap_status"],
     }
 
 
@@ -2104,6 +3182,8 @@ def loc_id_references(
     local_id = translate_geometry_id_to_local_id(canonical)
     if geometry_id and geometry_id != canonical:
         references.append({"system": "admin_geometry", "value": geometry_id, "role": "geometry_join_id"})
+    for legacy_geometry_id in legacy_geometry_ids_for_local_id(canonical):
+        references.append({"system": "legacy_admin_geometry", "value": legacy_geometry_id, "role": "accepted_storage_alias"})
     if local_id and local_id != canonical:
         references.append({"system": "admin_local", "value": local_id, "role": "preferred_local_id"})
 
@@ -2117,14 +3197,19 @@ def loc_id_references(
     for adapter in admitted_external_adapters():
         if requested and adapter.system not in requested:
             continue
-        for edge in lookup_loc_id_edges(
-            adapter.system,
-            canonical,
-            country_scope=country or None,
-            source_release=source_release,
-            internal_release=internal_release,
-            limit=limit_per_system,
-        ):
+        try:
+            edges = lookup_loc_id_edges(
+                adapter.system,
+                canonical,
+                country_scope=country or None,
+                source_release=source_release,
+                internal_release=internal_release,
+                limit=limit_per_system,
+            )
+        except ExternalReferenceUnavailable:
+            return {"ok": False, "loc_id": canonical, "references": references,
+                    "error": _external_route_error(adapter.system)}
+        for edge in edges:
             references.append(_external_edge_reference(adapter.system, edge))
     selected_crosswalk = False
     if family in {"admin_0", "admin_local", "admin_geometry"} or inferred_level is not None:
@@ -2158,6 +3243,11 @@ def loc_id_references(
                     "role": "crosswalk_overlap",
                     "relationship_vintage": overlap.get("relationship_vintage"),
                     "match_share": overlap.get("match_share"),
+                    "match_share_denominator": "intermediate_admin_area",
+                    "measured_against_loc_id": canonical,
+                    "source_area_share": overlap.get("source_area_share"),
+                    "target_area_share": overlap.get("target_area_share"),
+                    "intersection_area": overlap.get("intersection_area"),
                     "match_rank": overlap.get("match_rank"),
                     "is_primary": overlap.get("is_primary"),
                 })
@@ -2218,6 +3308,48 @@ def loc_id_references(
     ))
 
 
+def reference_source_admission_error(from_system: str, iso3: str) -> dict[str, str] | None:
+    """Share selected source admission between conversion and its discovery handoff."""
+    source = _normalize_system(from_system)
+    known_sources = {
+        LOC_ID_SYSTEM, "admin_local", "admin_geometry", "admin.native_id",
+        ADMIN_SYSTEM, "us_census_geoid", "geoboundaries.code", "un.m49",
+        "historical_country", "water_body", "marine_eez", "regional_base",
+    }
+    if source in known_sources or get_external_adapter(source):
+        return None
+    known_sources.update(
+        _normalize_system(item.get("system"))
+        for item in load_country_geometry_catalog(str(iso3 or "").upper()).get("reference_systems") or []
+        if isinstance(item, dict) and item.get("callable") is True
+    )
+    if source in known_sources:
+        return None
+    country = str(iso3 or "").strip().upper()
+    if country:
+        from .reference_graph import ReferenceRouteUnavailable, exact_alias_system_route_available
+
+        try:
+            if exact_alias_system_route_available(source, country):
+                return None
+        except ReferenceRouteUnavailable:
+            return {"code": "reference_route_unavailable",
+                    "message": f"The selected exact alias route is unavailable for {country}; retry after its graph index is restored."}
+    return {"code": "unsupported_source_system",
+            "message": f"{source} is not a published source system in {iso3}."}
+
+
+def _source_conversion_error(resolved: dict[str, Any]) -> dict[str, Any]:
+    """Preserve typed source failures and distinguish ambiguous names from misses."""
+    error = resolved.get("error")
+    if isinstance(error, dict):
+        return dict(error)
+    return {
+        "code": "reference_ambiguous" if resolved.get("candidates") else "reference_not_found",
+        "message": str(error or "source reference did not resolve to loc_id"),
+    }
+
+
 def convert_reference(
     *,
     from_system: str,
@@ -2265,7 +3397,7 @@ def convert_reference(
         )
         loc_id = resolved.get("resolved_loc_id")
         if not loc_id:
-            return _clean_json({"ok": False, "from": resolved, "to_system": target, "error": "source reference did not resolve to loc_id"})
+            return _clean_json({"ok": False, "from": resolved, "to_system": target, "error": _source_conversion_error(resolved)})
         return _clean_json({"ok": True, "from": resolved, "to_system": target, "results": [{"system": target, "value": loc_id}]})
     target_adapter = get_external_adapter(target)
     if source in {LOC_ID_SYSTEM, "admin_local", "admin_geometry"} and target_adapter:
@@ -2275,14 +3407,21 @@ def convert_reference(
         # turn a millisecond Parquet predicate into a hosted timeout.
         canonical = canonicalize_loc_id(value)
         loc_country = canonical.split("-", 1)[0] if "-" in canonical else ""
-        edges = lookup_loc_id_edges(
-            target_adapter.system,
-            canonical,
-            country_scope=loc_country or None,
-            source_release=source_release,
-            internal_release=internal_release,
-            limit=limit,
-        )
+        try:
+            if not adapter_available(target_adapter):
+                raise ExternalReferenceUnavailable("bridge unavailable")
+            edges = lookup_loc_id_edges(
+                target_adapter.system,
+                canonical,
+                country_scope=loc_country or None,
+                source_release=source_release,
+                internal_release=internal_release,
+                limit=limit,
+            )
+        except ExternalReferenceUnavailable:
+            return {"ok": False, "from_system": source, "input": value,
+                    "to_system": target_adapter.system, "loc_id": canonical, "results": [],
+                    "error": _external_route_error(target_adapter.system)}
         results = [_external_edge_reference(target_adapter.system, edge) for edge in edges]
         if results:
             return _clean_json({
@@ -2297,6 +3436,20 @@ def convert_reference(
                 "to_system": target_adapter.system,
                 "results": results,
                 "loc_id": canonical,
+            })
+        # Match batch semantics on a miss: distinguish an unknown loc_id from
+        # a maintained identity that simply has no admitted bridge row.
+        validation = resolve_reference(from_system="loc_id", value=canonical,
+                                       iso3=loc_country or iso3)
+        if not validation.get("resolved_loc_id"):
+            return _clean_json({
+                "ok": False, "from": validation, "from_system": source,
+                "input": value, "to_system": target_adapter.system,
+                "results": [], "loc_id": canonical,
+                "error": validation.get("error") or {
+                    "code": "loc_id_not_found",
+                    "message": "no maintained identity or geometry matches that loc_id",
+                },
             })
         return _clean_json({
             "ok": False,
@@ -2340,21 +3493,10 @@ def convert_reference(
                 "lineage": direct_record.get("source_material_identity"),
             },
         })
-    known_sources = {
-        LOC_ID_SYSTEM, "admin_local", "admin_geometry", "admin.native_id",
-        ADMIN_SYSTEM, "us_census_geoid", "geoboundaries.code",
-        "historical_country", "water_body", "marine_eez", "regional_base",
-    }
-    if source not in known_sources and not get_external_adapter(source):
-        known_sources.update(
-            _normalize_system(item.get("system"))
-            for item in load_country_geometry_catalog(str(iso3 or "").upper()).get("reference_systems") or []
-            if isinstance(item, dict) and item.get("callable") is True
-        )
-        if source not in known_sources:
-            return _clean_json({"ok": False, "from_system": source, "input": value,
-                "to_system": target, "results": [], "error": {"code": "unsupported_source_system",
-                "message": f"{source} is not a published source system in {iso3}."}})
+    source_error = reference_source_admission_error(source, iso3)
+    if source_error:
+        return _clean_json({"ok": False, "from_system": source, "input": value,
+                            "to_system": target, "results": [], "error": source_error})
     resolved = resolve_reference(
         from_system=from_system,
         value=value,
@@ -2371,7 +3513,7 @@ def convert_reference(
     )
     loc_id = resolved.get("resolved_loc_id")
     if not loc_id:
-        return _clean_json({"ok": False, "from": resolved, "to_system": target, "error": "source reference did not resolve to loc_id"})
+        return _clean_json({"ok": False, "from": resolved, "to_system": target, "error": _source_conversion_error(resolved)})
     if target in {LOC_ID_SYSTEM, "admin_local", "admin_geometry"}:
         return _clean_json({"ok": True, "from": resolved, "to_system": target, "results": [{"system": target, "value": loc_id}]})
     references = loc_id_references(
@@ -2384,6 +3526,9 @@ def convert_reference(
         source_release=source_release,
         internal_release=internal_release,
     )
+    if references.get("error"):
+        return {"ok": False, "from": resolved, "to_system": target, "loc_id": loc_id,
+                "results": [], "error": references["error"]}
     results = [ref for ref in references.get("references") or [] if ref.get("system") == target]
     if not results:
         return _clean_json({
@@ -2397,13 +3542,17 @@ def convert_reference(
                 "message": f"no references found from loc_id to {target}",
             },
         })
-    return _clean_json({
+    payload = {
         "ok": True,
         "from": resolved,
         "to_system": target,
         "results": results,
         "loc_id": loc_id,
-    })
+    }
+    path = _intermediate_conversion_path(resolved, loc_id, results)
+    if path:
+        payload["conversion_path"] = path
+    return _clean_json(payload)
 
 
 def convert_references_batch(requests: list[dict[str, Any]]) -> list[dict[str, Any]]:
@@ -2438,8 +3587,17 @@ def convert_references_batch(requests: list[dict[str, Any]]) -> list[dict[str, A
             key = (from_system, target, iso3, int(request.get("limit") or 10), selected_id)
             direct_groups.setdefault(key, []).append((index, request))
             continue
+        source_error = reference_source_admission_error(from_system, iso3)
+        if source_error:
+            results[index] = _clean_json({
+                "ok": False, "from_system": from_system, "input": request.get("value"),
+                "to_system": target, "results": [], "error": source_error,
+            })
+            continue
         source_indexes.append(index)
-        source_requests.append({key: value for key, value in request.items() if key != "to_system"})
+        # Conversion route selectors do not belong to source identity resolution.
+        source_requests.append({key: value for key, value in request.items()
+                                if key not in {"to_system", "crosswalk_id"}})
 
     for (from_system, target, iso3, limit, selected_id), members in direct_groups.items():
         direct = _direct_crosswalk_matches_batch(
@@ -2487,7 +3645,7 @@ def convert_references_batch(requests: list[dict[str, Any]]) -> list[dict[str, A
                 "ok": False,
                 "from": resolved,
                 "to_system": target,
-                "error": "source reference did not resolve to loc_id",
+                "error": _source_conversion_error(resolved),
             })
             continue
         if target in {LOC_ID_SYSTEM, "admin_local", "admin_geometry"}:
@@ -2542,14 +3700,20 @@ def convert_references_batch(requests: list[dict[str, Any]]) -> list[dict[str, A
         reverse_groups.setdefault(key, []).append((index, request, resolved, loc_id))
 
     for (target, country, source_release, internal_release, limit), members in external_reverse_groups.items():
-        by_loc_id = lookup_loc_id_edges_batch(
-            target,
-            [loc_id for _index, _request, _resolved, loc_id in members],
-            country_scope=country or None,
-            source_release=source_release or None,
-            internal_release=internal_release or None,
-            limit=limit,
-        )
+        try:
+            by_loc_id = lookup_loc_id_edges_batch(
+                target,
+                [loc_id for _index, _request, _resolved, loc_id in members],
+                country_scope=country or None,
+                source_release=source_release or None,
+                internal_release=internal_release or None,
+                limit=limit,
+            )
+        except ExternalReferenceUnavailable:
+            for index, _request, resolved, loc_id in members:
+                results[index] = {"ok": False, "from": resolved, "to_system": target,
+                                  "loc_id": loc_id, "results": [], "error": _external_route_error(target)}
+            continue
         if by_loc_id is None:
             for index, request, _resolved, _loc_id in members:
                 results[index] = convert_reference(**request)
@@ -2584,11 +3748,40 @@ def convert_references_batch(requests: list[dict[str, Any]]) -> list[dict[str, A
                     "role": "crosswalk_overlap",
                     "relationship_vintage": overlap.get("relationship_vintage"),
                     "match_share": overlap.get("match_share"),
+                    "match_share_denominator": "intermediate_admin_area",
+                    "measured_against_loc_id": loc_id,
+                    "source_area_share": overlap.get("source_area_share"),
+                    "target_area_share": overlap.get("target_area_share"),
+                    "intersection_area": overlap.get("intersection_area"),
                     "match_rank": overlap.get("match_rank"),
                     "is_primary": overlap.get("is_primary"),
                 })
             results[index] = _conversion_result_from_references(resolved, target, loc_id, references)
     return [result or {"ok": False, "error": "batch conversion produced no result"} for result in results]
+
+
+def _intermediate_conversion_path(
+    resolved: dict[str, Any], loc_id: str, references: list[dict[str, Any]],
+) -> dict[str, Any] | None:
+    """Describe a two-crosswalk route without asserting direct source overlap."""
+    if resolved.get("match_type") != "crosswalk_overlap":
+        return None
+    if not any(ref.get("role") == "crosswalk_overlap" for ref in references):
+        return None
+    primary = resolved.get("primary_match") or {}
+    source = primary.get("source") or {}
+    intermediate = primary.get("target") or {}
+    if not source.get("loc_id") or intermediate.get("loc_id") != loc_id:
+        return None
+    return {
+        "kind": "via_intermediate_admin",
+        "source_loc_id": source["loc_id"],
+        "intermediate_loc_id": loc_id,
+        "source_to_intermediate_share": primary.get("source_area_share"),
+        "source_to_intermediate_denominator": "source_area",
+        "intermediate_to_target_share_denominator": "intermediate_admin_area",
+        "direct_source_target_overlap_evaluated": False,
+    }
 
 
 def _conversion_result_from_references(
@@ -2602,17 +3795,22 @@ def _conversion_result_from_references(
             "results": [],
             "loc_id": loc_id,
             "error": {
-                "code": "unsupported_target_system",
-                "message": f"no references found from loc_id to {target}",
+                "code": "external_reference_not_found" if get_external_adapter(target) else "unsupported_target_system",
+                "message": (f"no {target} reference is published for that loc_id"
+                            if get_external_adapter(target) else f"no references found from loc_id to {target}"),
             },
         })
-    return _clean_json({
+    payload = {
         "ok": True,
         "from": resolved,
         "to_system": target,
         "results": references,
         "loc_id": loc_id,
-    })
+    }
+    path = _intermediate_conversion_path(resolved, loc_id, references)
+    if path:
+        payload["conversion_path"] = path
+    return _clean_json(payload)
 
 
 def _geometry_lineage(record: dict[str, Any]) -> dict[str, Any]:
@@ -2724,6 +3922,14 @@ def get_geometry_references(
     # is unchanged.  Inputs that miss the exact bank still go through the graph
     # resolver, which preserves preferred-public-loc_id aliases.
     requested_ids = [canonicalize_loc_id(str(loc_id)) for loc_id in loc_ids if str(loc_id).strip()]
+    retired_public_ids = {
+        value for value in requested_ids
+        if (
+            value.startswith("USA-Z-") and len(value) == 11 and value[6:].isdigit()
+        ) or (
+            value.startswith("USA-TRIBAL-") and len(value) == 15 and value[11:].isdigit()
+        )
+    }
     direct_features: list[dict[str, Any]] = []
     if include_polygon:
         direct_features = (get_selection_geometries(requested_ids) or {}).get("features") or []
@@ -2747,7 +3953,7 @@ def get_geometry_references(
             if (feature.get("properties") or {}).get("local_loc_id") or (feature.get("properties") or {}).get("loc_id")
         }
     else:
-        # An explicit family bank is just as authoritative for its own IDs
+        # An explicit sidechain bank is just as authoritative for its own IDs
         # as an admin layout. Do not query the graph once per ZCTA/zone/etc.
         direct_ids.update({
             canonicalize_loc_id(str(row.get("loc_id") or row.get("source_loc_id") or ""))
@@ -2755,7 +3961,7 @@ def get_geometry_references(
         })
     pending_resolution_ids = [
         requested for requested in requested_ids
-        if requested not in direct_ids
+        if requested not in direct_ids or requested in retired_public_ids
     ]
     pending_resolutions = iter(resolve_loc_id_inputs(pending_resolution_ids))
     resolutions = [
@@ -2766,7 +3972,7 @@ def get_geometry_references(
             "loc_id": requested,
             "resolved_from_public_alias": False,
         }
-        if requested in direct_ids else next(pending_resolutions)
+        if requested in direct_ids and requested not in retired_public_ids else next(pending_resolutions)
         for requested in requested_ids
     ]
     canonical_ids = [str(item.get("loc_id")) for item in resolutions if item.get("ok") and item.get("loc_id")]
@@ -2848,6 +4054,14 @@ def get_geometry_references(
 def get_geometry_availability(loc_ids: list[str]) -> dict[str, Any]:
     """Return a lightweight shape-availability preflight for one or more loc_ids."""
     requested_ids = [canonicalize_loc_id(str(loc_id)) for loc_id in loc_ids if str(loc_id).strip()]
+    retired_public_ids = {
+        value for value in requested_ids
+        if (
+            value.startswith("USA-Z-") and len(value) == 11 and value[6:].isdigit()
+        ) or (
+            value.startswith("USA-TRIBAL-") and len(value) == 15 and value[11:].isdigit()
+        )
+    }
     rows = get_selection_geometry_metadata(requested_ids)
     direct_ids = {
         canonicalize_loc_id(str(row.get("loc_id") or row.get("source_loc_id") or ""))
@@ -2855,7 +4069,7 @@ def get_geometry_availability(loc_ids: list[str]) -> dict[str, Any]:
     }
     pending_resolution_ids = [
         requested for requested in requested_ids
-        if requested not in direct_ids
+        if requested not in direct_ids or requested in retired_public_ids
     ]
     pending_resolutions = iter(resolve_loc_id_inputs(pending_resolution_ids))
     resolutions = [
@@ -2866,7 +4080,7 @@ def get_geometry_availability(loc_ids: list[str]) -> dict[str, Any]:
             "loc_id": requested,
             "resolved_from_public_alias": False,
         }
-        if requested in direct_ids else next(pending_resolutions)
+        if requested in direct_ids and requested not in retired_public_ids else next(pending_resolutions)
         for requested in requested_ids
     ]
     canonical_ids = [str(item.get("loc_id")) for item in resolutions if item.get("ok") and item.get("loc_id")]
@@ -2922,3 +4136,14 @@ def get_geometry_availability(loc_ids: list[str]) -> dict[str, Any]:
     )
 
 
+def get_geometry_reference(
+    loc_id: str, *, include_polygon: bool = False, include_info: bool = False,
+) -> dict[str, Any]:
+    """Return geometry metadata, and optionally polygon, for an exchange loc_id."""
+    payload = get_geometry_references(
+        [loc_id], include_polygon=include_polygon, include_info=include_info,
+    )
+    results = payload.get("results") or []
+    if not results:
+        return {"ok": False, "loc_id": canonicalize_loc_id(loc_id), "has_shape": False, "error": "no geometry found"}
+    return results[0]

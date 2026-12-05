@@ -9,12 +9,27 @@ from __future__ import annotations
 from copy import deepcopy
 from typing import Any
 
+from contracts.catalog_coverage import (
+    normalize_scope,
+    normalize_time_range,
+    resolve_pack_coverage_match,
+)
+
 
 APP_ORIGIN = "https://app.daedalmap.com"
 DATA_CATALOG_DOWNLOAD_URL = f"{APP_ORIGIN}/api/v1/catalog/download"
 GEOMETRY_CATALOG_DOWNLOAD_URL = (
     f"{APP_ORIGIN}/api/v1/geometry/catalog/download"
 )
+
+def _pack_download_links(payload: Any, pack_id: str, catalog: str = "data") -> tuple[str, str, str]:
+    """Use the published, build-keyed ZIP when one is available."""
+    metadata_url = f"{APP_ORIGIN}/api/v1/packs/{pack_id}/download"
+    download = payload.get("download") if isinstance(payload, dict) else None
+    artifact_url = download.get("artifact_url") if isinstance(download, dict) else None
+    if catalog == "data" and isinstance(artifact_url, str) and artifact_url:
+        return artifact_url, metadata_url, "application/zip"
+    return metadata_url, metadata_url, "application/json"
 
 CATALOG_DOWNLOADS = {
     "data": {
@@ -29,19 +44,28 @@ CATALOG_DOWNLOADS = {
 
 # One canonical autonomous-agent path shared by instructions and help.
 DATA_ACCESS_WORKFLOW = {
-    "goal": "Find a published pack, learn its exact contract, then retrieve only the requested rows.",
+    "goal": "Find a published pack, narrow to its source and exact metrics, then retrieve only the requested rows.",
     "steps": [
         {
             "stage": "discover",
             "tool": "get_catalog",
-            "arguments": {"catalog": "data", "detail": "lite"},
+            "arguments": {"catalog": "data"},
             "outcome": "Choose one pack_id from its topic, geography, and time coverage.",
         },
         {
             "stage": "inspect",
             "tool": "get_pack",
-            "arguments": {"catalog": "data", "pack_id": "<selected pack_id>", "detail": "lite"},
-            "outcome": "Choose exact metrics, dimensions, filters, geography, and time bounds.",
+            "arguments": {"pack_id": "<selected pack_id>"},
+            "outcome": "See which sources the pack contains, with each source's time and geographic coverage.",
+        },
+        {
+            "stage": "narrow",
+            "tool": "get_pack",
+            "arguments": {"pack_id": "<selected pack_id>", "source_id": "<selected source_id>"},
+            "outcome": (
+                "List that source's metrics with names, units, and years, plus its filterable and sortable fields. "
+                "Alternatives: search='<terms>' to match metrics across the pack, or metrics=[...] for full detail."
+            ),
         },
         {
             "stage": "retrieve",
@@ -64,6 +88,232 @@ def data_access_workflow() -> dict[str, Any]:
 
 def _copy_present(source: dict[str, Any], keys: tuple[str, ...]) -> dict[str, Any]:
     return {key: source[key] for key in keys if source.get(key) is not None}
+
+
+def _compact_pack_row(pack: dict[str, Any]) -> dict[str, Any]:
+    pack_id = str(pack.get("pack_id") or pack.get("id") or "").strip()
+    row = _copy_present(
+        pack,
+        (
+            "pack_id",
+            "pack_name",
+            "pack_version",
+            "build_id",
+            "provenance_fingerprint",
+            "title",
+            "short_description",
+            "category",
+            "data_types",
+            "scopes",
+            "geographic_levels",
+            "empty_geographic_levels_meaning",
+            "temporal_start",
+            "temporal_end",
+            "canonical_available_through",
+            "live_updates_enabled",
+            "processing_state",
+            "metric_count",
+            "source_count",
+            "free_detail",
+            "paid_data_calls",
+            "preferred_tool",
+            "live_fallback_tool",
+        ),
+    )
+    if pack_id:
+        row.setdefault("pack_id", pack_id)
+        row["next_call"] = {
+            "tool": "get_pack",
+            "arguments": {"pack_id": pack_id},
+        }
+        row["download_url"], row["download_metadata_url"], _ = _pack_download_links(pack, pack_id)
+    return row
+
+
+def compact_catalog_payload(payload: Any) -> Any:
+    """Return the small, stable cross-pack discovery view used by get_catalog."""
+    if not isinstance(payload, dict):
+        return payload
+    packs = [
+        _compact_pack_row(item)
+        for item in payload.get("packs") or []
+        if isinstance(item, dict)
+    ]
+    result = _copy_present(
+        payload,
+        ("catalog_version", "schema_version", "generated_at", "source_mode"),
+    )
+    result.update(
+        {
+            "view": "lite",
+            "pack_count": len(packs),
+            "packs": packs,
+            "usage": {
+                "next_step": "Call get_pack for one selected pack before querying it.",
+                "full_catalog": "Use the download URL for bulk catalog inspection instead of asking MCP to repeat the complete catalog.",
+            },
+            "next_step": data_access_workflow()["steps"][1],
+            "full_catalog": {
+                "download_url": DATA_CATALOG_DOWNLOAD_URL,
+                "agent_catalog_url": f"{APP_ORIGIN}/api/v1/agent/catalog",
+            },
+        }
+    )
+    uncertain = [
+        _compact_pack_row(item)
+        for item in payload.get("uncertain_packs") or []
+        if isinstance(item, dict)
+    ]
+    if uncertain or "uncertain_packs" in payload:
+        result["uncertain_packs"] = uncertain
+        result["uncertain_count"] = len(uncertain)
+    result.update(_copy_present(
+        payload,
+        ("excluded_count", "result_status", "resolved_query"),
+    ))
+    return result
+
+
+def filter_data_catalog_payload(
+    payload: Any,
+    *,
+    loc_id: str | None = None,
+    time_range: Any = None,
+    detail: str | None = None,
+) -> Any:
+    """Resolve a conservative place/time catalog intersection.
+
+    Confirmed matches stay in ``packs``. Packs whose authored coverage is not
+    precise enough to decide are returned separately instead of being silently
+    included as matches or discarded as misses.
+    """
+    if not isinstance(payload, dict):
+        return payload
+    requested_loc_id = str(loc_id or "").strip().upper() or None
+    country = requested_loc_id.split("-", 1)[0] if requested_loc_id else None
+    if country and normalize_scope(country) != country:
+        raise ValueError("loc_id must begin with an ISO3 country code")
+    requested_time = normalize_time_range(time_range)
+    if not requested_loc_id and requested_time is None:
+        result = dict(payload)
+        result["resolved_query"] = {
+            "catalog": "data", "loc_id": None, "country_scope": None,
+            "time_range": None, "filter_applied": False,
+        }
+        return result
+
+    matched: list[dict[str, Any]] = []
+    uncertain: list[dict[str, Any]] = []
+    excluded = 0
+    for raw in payload.get("packs") or []:
+        if not isinstance(raw, dict):
+            continue
+        row = dict(raw)
+        place_match, time_match = resolve_pack_coverage_match(row, country, requested_time)
+        row["catalog_match"] = {
+            "place": "match" if place_match is True else "unknown" if place_match is None else "no_match",
+            "time": "match" if time_match is True else "unknown" if time_match is None else "no_match",
+        }
+        if place_match is False or time_match is False:
+            excluded += 1
+        elif place_match is None or time_match is None:
+            uncertain.append(row)
+        else:
+            matched.append(row)
+
+    result = dict(payload)
+    selected_detail = str(detail or payload.get("view") or payload.get("detail") or "lite")
+    result.update({
+        "packs": matched,
+        "pack_count": len(matched),
+        "uncertain_packs": uncertain,
+        "uncertain_count": len(uncertain),
+        "excluded_count": excluded,
+        "result_status": "empty" if not matched else "partial" if uncertain else "complete",
+        "resolved_query": {
+            "catalog": "data",
+            "loc_id": requested_loc_id,
+            "country_scope": country,
+            "time_range": requested_time,
+            "filter_applied": True,
+            "unknown_coverage_policy": "returned_separately_not_counted_as_match",
+            "rerun": {
+                "tool": "get_catalog",
+                "arguments": {
+                    "catalog": "data", "detail": selected_detail,
+                    **({"loc_id": requested_loc_id} if requested_loc_id else {}),
+                    **({"time_range": requested_time} if requested_time else {}),
+                },
+            },
+        },
+    })
+    return result
+
+
+def full_catalog_payload(payload: Any) -> Any:
+    """Project metric IDs already indexed in the published catalog."""
+    if not isinstance(payload, dict):
+        return payload
+    def project(items: Any) -> list[dict[str, Any]]:
+        projected = []
+        for item in items or []:
+            if not isinstance(item, dict):
+                continue
+            row = _compact_pack_row(item)
+            row["metrics"] = list(item.get("metric_ids") or [])
+            row["query_dimensions"] = {
+                "data": "single_or_variable_within_pack",
+                "location": "single_or_variable",
+                "time": "single_or_variable",
+            }
+            row.update(_copy_present(item, ("supported_query_shapes",)))
+            projected.append(row)
+        return projected
+
+    packs = project(payload.get("packs"))
+    result = _copy_present(payload, ("catalog_version", "schema_version", "generated_at", "source_mode"))
+    result.update({
+        "catalog": "data",
+        "detail": "full",
+        "pack_count": len(packs),
+        "packs": packs,
+        "next_step": data_access_workflow()["steps"][1],
+        "download": catalog_download_payload("data"),
+    })
+    uncertain = project(payload.get("uncertain_packs"))
+    if uncertain or "uncertain_packs" in payload:
+        result["uncertain_packs"] = uncertain
+        result["uncertain_count"] = len(uncertain)
+    result.update(_copy_present(
+        payload,
+        ("excluded_count", "result_status", "resolved_query"),
+    ))
+    return result
+
+
+def catalog_download_payload(catalog: str) -> dict[str, Any]:
+    """Return a link-only handoff without loading either catalog into memory."""
+    selected = str(catalog or "data").strip().lower()
+    if selected not in CATALOG_DOWNLOADS:
+        raise ValueError("catalog must be 'data' or 'geometry'")
+    next_step = (
+        {
+            "stage": "inspect",
+            "tool": "get_geography",
+            "arguments": {"scope_id": "<ISO3, GLOBAL, or MARINE>"},
+        }
+        if selected == "geometry"
+        else data_access_workflow()["steps"][1]
+    )
+    return {
+        "ok": True,
+        "catalog": selected,
+        "detail": "download",
+        **CATALOG_DOWNLOADS[selected],
+        "media_type": "application/json",
+        "usage": "Download the complete public catalog directly; MCP does not inline the full catalog.",
+        "next_step": next_step,
+    }
 
 
 def _data_query_call(payload: dict[str, Any]) -> dict[str, Any]:
@@ -90,8 +340,27 @@ def _data_query_call(payload: dict[str, Any]) -> dict[str, Any]:
     if execution_tool == "get_data":
         arguments.pop("source_id", None)
         arguments.setdefault("pack_id", str(payload.get("pack_id") or "<selected pack_id>"))
-        arguments.setdefault("metrics", [])
+        if not isinstance(arguments.get("metrics"), list) or not arguments["metrics"]:
+            for source in payload.get("sources") or []:
+                if not isinstance(source, dict) or "mcp" not in (source.get("catalog_surfaces") or []):
+                    continue
+                metric_ids = _metric_ids_of(source)
+                if metric_ids:
+                    preferred = next((metric for metric in metric_ids if metric.endswith("_record_count")), metric_ids[0])
+                    arguments["metrics"] = [preferred]
+                    break
+            else:
+                return {"tool": "get_pack", "arguments": {"pack_id": arguments["pack_id"]}}
         arguments.setdefault("filters", {})
+        filters = arguments["filters"]
+        if isinstance(filters, dict):
+            direct = {key: filters.pop(key) for key in list(filters)
+                      if key not in {"time", "region_ids", "equals", "compare"}}
+            if direct:
+                equals = filters.get("equals")
+                if not isinstance(equals, dict):
+                    equals = {}
+                filters["equals"] = {**direct, **equals}
     return {"tool": execution_tool, "arguments": arguments}
 
 
@@ -130,6 +399,10 @@ def compact_pack_detail(payload: Any, *, catalog: str = "data") -> Any:
         (
             "pack_id",
             "pack_name",
+            "pack_version",
+            "build_id",
+            "previous_build_id",
+            "build_changes",
             "title",
             "description",
             "catalog_short_description",
@@ -153,6 +426,11 @@ def compact_pack_detail(payload: Any, *, catalog: str = "data") -> Any:
             "routing",
         ),
     )
+    if payload.get("paid_data_calls") is False:
+        result.pop("pricing", None)
+    download = payload.get("download")
+    if isinstance(download, dict) and download.get("published_at"):
+        result["build_published_at"] = download["published_at"]
     quick_start = _compact_quick_start(payload.get("quick_start"))
     if quick_start:
         result["quick_start"] = quick_start
@@ -167,11 +445,14 @@ def compact_pack_detail(payload: Any, *, catalog: str = "data") -> Any:
     next_step = _data_query_call(payload)
     if quick_start and next_step.get("tool") == "get_data":
         quick_start["first_query_template"] = deepcopy(next_step["arguments"])
+    elif quick_start:
+        quick_start.pop("first_query_template", None)
     result.update({
         "catalog": selected_catalog,
         "kind": "tool_family" if selected_catalog == "geometry" else "data_pack",
         "detail": "lite",
-        "download_url": f"{APP_ORIGIN}/api/v1/packs/{pack_id}/download" if pack_id else None,
+        "download_url": _pack_download_links(payload, pack_id, selected_catalog)[0] if pack_id else None,
+        "download_metadata_url": _pack_download_links(payload, pack_id, selected_catalog)[1] if pack_id else None,
         "full_call": {
             "tool": "get_pack",
             "arguments": {
@@ -193,51 +474,413 @@ def compact_pack_detail(payload: Any, *, catalog: str = "data") -> Any:
     return result
 
 
-def mcp_full_pack_detail(payload: Any, *, catalog: str) -> Any:
-    """Return bounded, executable pack metadata without expanding source records."""
+def annotate_full_pack_detail(payload: Any, *, catalog: str) -> Any:
+    """Give full data and geometry records the same small response envelope."""
     if not isinstance(payload, dict):
         return payload
-    result = compact_pack_detail(payload, catalog=catalog)
-    # The public get_pack schema has one exact pack_id selector. These older
-    # handoffs included removed catalog/detail arguments and invite retry loops.
-    result.pop("full_call", None)
-    result.pop("download_call", None)
-    result["detail"] = "query_metadata"
-    if result.get("preferred_tool") in {
-        "query_dataset", "get_earthquake_events", "get_volcanic_activity", "get_tsunami_events", "get_fx_rates",
-    }:
-        result["preferred_tool"] = "get_data"
-    source_summaries: list[dict[str, Any]] = []
-    all_metric_ids: set[str] = set()
+    selected_catalog = str(catalog or "data").strip().lower()
+    if selected_catalog not in {"data", "geometry"}:
+        raise ValueError("catalog must be 'data' or 'geometry'")
+    result = dict(payload)
+    pack_id = str(result.get("pack_id") or result.get("id") or "").strip()
+    result.update({
+        "catalog": selected_catalog,
+        "kind": "tool_family" if selected_catalog == "geometry" else "data_pack",
+        "detail": "full",
+        "download_url": _pack_download_links(payload, pack_id, selected_catalog)[0] if pack_id else None,
+        "download_metadata_url": _pack_download_links(payload, pack_id, selected_catalog)[1] if pack_id else None,
+        "next_step": _data_query_call(payload),
+    })
+    return result
+
+
+PACK_METRIC_DETAIL_LIMIT = 10
+PACK_METRIC_SEARCH_LIMIT = 25
+PACK_SOURCE_DESCRIPTION_CHARS = 280
+PACK_SEARCH_MIN_CHARS = 2
+PACK_SEARCH_MAX_CHARS = 100
+
+# Source-native indicator code fields, mapped to one public field name.
+_METRIC_SOURCE_CODE_FIELDS = ("wdi_code", "indicator_code", "source_code", "series_code")
+# Fields copied into every compact metric line; full detail adds the rest.
+_COMPACT_METRIC_FIELDS = ("name", "unit", "aggregation")
+_QUERY_CONTRACT_FIELDS = (
+    "time_field", "time_granularity", "location_field", "geographic_level",
+    "filterable_fields", "sortable_fields", "default_limit",
+)
+_LEGACY_DATA_TOOLS = {
+    "query_dataset", "get_earthquake_events", "get_volcanic_activity", "get_tsunami_events", "get_fx_rates",
+}
+
+SourceMetadataLoader = Any  # Callable[[str], dict | None]; Any keeps this module import-light.
+
+
+def _metric_ids_of(source: dict[str, Any]) -> list[str]:
+    metrics = source.get("metrics")
+    if isinstance(metrics, dict):
+        return sorted(str(key) for key in metrics if str(key))
+    if isinstance(metrics, list):
+        return sorted({
+            str(value if isinstance(value, str) else value.get("metric_id") or value.get("id") or "")
+            for value in metrics if isinstance(value, (str, dict))
+        } - {""})
+    if isinstance(source.get("metric_ids"), list):
+        return sorted({str(value) for value in source["metric_ids"] if str(value)})
+    return []
+
+
+def _source_metadata(source_id: str, loader: SourceMetadataLoader) -> dict[str, Any]:
+    if loader is None or not source_id:
+        return {}
+    try:
+        metadata = loader(source_id)
+    except Exception:
+        return {}
+    return metadata if isinstance(metadata, dict) else {}
+
+
+def _source_metric_records(source: dict[str, Any], metadata: dict[str, Any]) -> dict[str, dict[str, Any]]:
+    """Merge catalog metric facts with the richer source metadata record."""
+    records: dict[str, dict[str, Any]] = {}
+    catalog_metrics = source.get("metrics") if isinstance(source.get("metrics"), dict) else {}
+    metadata_metrics = metadata.get("metrics") if isinstance(metadata.get("metrics"), dict) else {}
+    for metric_id in sorted(set(catalog_metrics) | set(metadata_metrics) | set(_metric_ids_of(source))):
+        merged: dict[str, Any] = {}
+        for layer in (catalog_metrics.get(metric_id), metadata_metrics.get(metric_id)):
+            if isinstance(layer, dict):
+                merged.update(layer)
+            elif isinstance(layer, str) and layer.strip():
+                merged.setdefault("description", layer)
+        records[str(metric_id)] = merged
+    return records
+
+
+def _years_range(value: Any) -> list[Any] | None:
+    if isinstance(value, (list, tuple)) and len(value) == 2:
+        return [value[0], value[1]]
+    return None
+
+
+def _source_code(record: dict[str, Any]) -> dict[str, Any]:
+    for field in _METRIC_SOURCE_CODE_FIELDS:
+        value = record.get(field)
+        if value not in (None, ""):
+            return {"source_code": value, "source_code_system": field}
+    return {}
+
+
+def _compact_metric_line(metric_id: str, record: dict[str, Any], source_id: str,
+                         also_in: list[str]) -> dict[str, Any]:
+    line: dict[str, Any] = {"metric_id": metric_id, "source_id": source_id}
+    line.update(_copy_present(record, _COMPACT_METRIC_FIELDS))
+    years = _years_range(record.get("years"))
+    if years:
+        line["years"] = years
+    if record.get("countries") is not None:
+        line["country_count"] = record["countries"]
+    line.update(_source_code(record))
+    if also_in:
+        line["also_in_sources"] = also_in
+    return line
+
+
+def _pack_metric_index(payload: dict[str, Any], loader: SourceMetadataLoader) -> list[dict[str, Any]]:
+    """One entry per source with merged metric records, in catalog source order."""
+    index = []
     for source in payload.get("sources") or []:
         if not isinstance(source, dict):
             continue
-        metrics = source.get("metrics")
-        if isinstance(metrics, dict):
-            metric_ids = sorted(str(key) for key in metrics if str(key))
-        elif isinstance(metrics, list):
-            metric_ids = sorted({
-                str(value if isinstance(value, str) else value.get("metric_id") or value.get("id") or "")
-                for value in metrics if isinstance(value, (str, dict))
-            } - {""})
-        elif isinstance(source.get("metric_ids"), list):
-            metric_ids = sorted({str(value) for value in source["metric_ids"] if str(value)})
-        else:
-            metric_ids = []
-        all_metric_ids.update(metric_ids)
-        source_summaries.append({
-            **_copy_present(source, ("source_id", "source_name", "time_granularity", "geographic_level")),
-            "metric_count": len(metric_ids),
-            "metric_ids": metric_ids,
+        source_id = str(source.get("source_id") or "").strip()
+        if not source_id:
+            continue
+        metadata = _source_metadata(source_id, loader)
+        index.append({
+            "source": source,
+            "metadata": metadata,
+            "source_id": source_id,
+            "metrics": _source_metric_records(source, metadata),
         })
-    if source_summaries:
-        result["sources"] = source_summaries
-        result["source_count"] = len(source_summaries)
-    if all_metric_ids:
-        result["metric_count"] = len(all_metric_ids)
+    return index
+
+
+def _metric_locations(index: list[dict[str, Any]]) -> dict[str, list[str]]:
+    locations: dict[str, list[str]] = {}
+    for entry in index:
+        for metric_id in entry["metrics"]:
+            locations.setdefault(metric_id, []).append(entry["source_id"])
+    return locations
+
+
+def _temporal_bounds(value: Any) -> dict[str, Any] | None:
+    if not isinstance(value, dict):
+        return None
+    bounds = _copy_present(value, ("start", "end", "granularity"))
+    if bounds.get("granularity") == "yearly":
+        for key in ("start", "end"):
+            raw = str(bounds.get(key) or "")
+            if len(raw) >= 4 and raw[:4].isdigit():
+                bounds[key] = raw[:4]
+    return bounds or None
+
+
+def _source_summary(entry: dict[str, Any], pack_id: str) -> dict[str, Any]:
+    source, metadata = entry["source"], entry["metadata"]
+    summary = _copy_present(source, ("source_id", "source_name", "data_type", "time_granularity", "geographic_level"))
+    description = str(metadata.get("description") or source.get("llm_summary") or "").strip()
+    if description:
+        if len(description) > PACK_SOURCE_DESCRIPTION_CHARS:
+            description = description[:PACK_SOURCE_DESCRIPTION_CHARS].rsplit(" ", 1)[0] + "..."
+        summary["description"] = description
+    temporal = _temporal_bounds(metadata.get("temporal_coverage") or source.get("temporal_coverage"))
+    if temporal:
+        summary["temporal_coverage"] = temporal
+    summary["metric_count"] = len(entry["metrics"])
+    metric_ids = list(entry["metrics"])
+    summary["metric_ids"] = metric_ids[:20]
+    if len(metric_ids) > 20:
+        summary["metric_ids_truncated"] = True
+    filterable = metadata.get("filterable_fields") or source.get("filterable_fields") or []
+    if not filterable:
+        filterable = [source.get("location_field") or metadata.get("location_field") or "loc_id"]
+        time_field = metadata.get("time_field") or source.get("time_field") or (metadata.get("temporal_coverage") or {}).get("field")
+        if time_field:
+            filterable.append(time_field)
+    if isinstance(filterable, list):
+        physical = {str(field) for field in filterable if str(field).strip()}
+        public_aliases = {metric_id for metric_id, record in entry["metrics"].items()
+                          if isinstance(record, dict) and record.get("column") in physical}
+        summary["filterable_fields"] = sorted(physical | public_aliases)
+    sortable = metadata.get("sortable_fields") or source.get("sortable_fields") or []
+    if not sortable:
+        sortable = list(summary.get("filterable_fields") or []) + list(entry["metrics"])
+    # API source specs also accept every metric ID/column and the single-metric
+    # "value" alias, even when older source metadata lists only spine fields.
+    sortable_fields = {str(field) for field in sortable if str(field).strip()}
+    sortable_fields.update(entry["metrics"])
+    sortable_fields.update(
+        str(record["column"]) for record in entry["metrics"].values()
+        if isinstance(record, dict) and record.get("column")
+    )
+    if entry["metrics"]:
+        sortable_fields.add("value")
+    summary["sortable_fields"] = sorted(sortable_fields)
+    return summary
+
+
+def _query_contract(entry: dict[str, Any]) -> dict[str, Any]:
+    contract: dict[str, Any] = {}
+    for field in _QUERY_CONTRACT_FIELDS:
+        value = entry["metadata"].get(field)
+        if value is None:
+            value = entry["source"].get(field)
+        if value is not None:
+            contract[field] = deepcopy(value)
+    temporal = _temporal_bounds(entry["metadata"].get("temporal_coverage") or entry["source"].get("temporal_coverage"))
+    if temporal:
+        contract["temporal_coverage"] = temporal
+    summary = _source_summary(entry, "")
+    contract["filterable_fields"] = summary.get("filterable_fields", [])
+    contract["sortable_fields"] = summary.get("sortable_fields", [])
+    return contract
+
+
+def _pack_base(payload: dict[str, Any], catalog: str) -> dict[str, Any]:
+    result = compact_pack_detail(payload, catalog=catalog)
+    sources = [source for source in payload.get("sources") or [] if isinstance(source, dict)]
+    timed_sources = [
+        source for source in sources
+        if (source.get("temporal_coverage") or source.get("time_granularity"))
+        and (source.get("temporal_coverage") or {}).get("kind") != "static"
+        and (source.get("temporal_coverage") or {}).get("frequency") != "static"
+        and source.get("time_granularity") != "static"
+    ]
+    if timed_sources and all(
+        (source.get("temporal_coverage") or {}).get("granularity") == "yearly"
+        or source.get("time_granularity") == "yearly"
+        for source in timed_sources
+    ):
+        temporal = result.get("temporal_coverage")
+        if isinstance(temporal, dict):
+            result["temporal_coverage"] = _temporal_bounds({**temporal, "granularity": "yearly"})
+    # The public get_pack schema takes pack_id plus one optional narrowing
+    # selector. These older handoffs used removed catalog/detail arguments.
+    result.pop("full_call", None)
+    result.pop("download_call", None)
+    if result.get("preferred_tool") in _LEGACY_DATA_TOOLS:
+        result["preferred_tool"] = "get_data"
+    return result
+
+
+def _pack_error(pack_id: str, code: str, message: str, **details: Any) -> dict[str, Any]:
+    return {"pack_id": pack_id, "error": {"code": code, "message": message, "details": details}}
+
+
+def mcp_full_pack_detail(payload: Any, *, catalog: str, source_metadata: SourceMetadataLoader = None) -> Any:
+    """Shallow get_pack: what sources are in this pack and how to inspect each."""
+    if not isinstance(payload, dict):
+        return payload
+    result = _pack_base(payload, catalog)
+    pack_id = str(result.get("pack_id") or "").strip()
+    result["detail"] = "sources"
+    index = _pack_metric_index(payload, source_metadata)
+    if index:
+        result["sources"] = [_source_summary(entry, pack_id) for entry in index]
+        result["source_count"] = len(index)
+        result["metric_count"] = len(_metric_locations(index))
+        if result.get("next_step", {}).get("tool") != "get_data":
+            for entry in index:
+                if "mcp" not in (entry["source"].get("catalog_surfaces") or []):
+                    continue
+                metric_id = next((metric for metric in entry["metrics"] if metric.endswith("_record_count")), None)
+                metric_id = metric_id or next(iter(entry["metrics"]), None)
+                if not metric_id:
+                    continue
+                arguments = {"pack_id": pack_id, "metrics": [metric_id], "filters": {}, "limit": 100}
+                result["next_step"] = {"tool": "get_data", "arguments": arguments}
+                if isinstance(result.get("quick_start"), dict):
+                    result["quick_start"]["first_query_template"] = deepcopy(arguments)
+                break
+        result["narrowing"] = (
+            "Use a source's listed metric_ids with get_data to select its rows. "
+            "Query different sources in separate get_data calls."
+        )
     elif isinstance(payload.get("metrics"), dict):
         result["metric_ids"] = sorted(str(key) for key in payload["metrics"] if str(key))
         result["metric_count"] = len(result["metric_ids"])
     return result
 
 
+def mcp_pack_source_detail(payload: Any, *, source_id: str, source_metadata: SourceMetadataLoader = None) -> Any:
+    """get_pack(source_id): every metric in one source plus its query contract."""
+    if not isinstance(payload, dict):
+        return payload
+    result = _pack_base(payload, "data")
+    pack_id = str(result.get("pack_id") or "").strip()
+    index = _pack_metric_index(payload, source_metadata)
+    entry = next((item for item in index if item["source_id"] == source_id), None)
+    if entry is None:
+        return _pack_error(
+            pack_id, "source_not_in_pack", f"Source '{source_id}' is not in pack '{pack_id}'.",
+            available_source_ids=[item["source_id"] for item in index],
+        )
+    locations = _metric_locations(index)
+    result["detail"] = "source_metrics"
+    result["source"] = _source_summary(entry, pack_id)
+    result["source"].pop("metrics_call", None)
+    result["query_contract"] = _query_contract(entry)
+    result["metrics"] = [
+        _compact_metric_line(metric_id, record, source_id, [s for s in locations[metric_id] if s != source_id])
+        for metric_id, record in entry["metrics"].items()
+    ]
+    result["selected_metric_count"] = len(result["metrics"])
+    result["metric_count"] = len(_metric_locations(index))
+    exclusive = [metric["metric_id"] for metric in result["metrics"]
+                 if len(locations[metric["metric_id"]]) == 1]
+    exclusive_metric = next((metric for metric in exclusive if metric.endswith("_record_count")), None)
+    exclusive_metric = exclusive_metric or next(iter(exclusive), None)
+    if exclusive_metric and "mcp" in (entry["source"].get("catalog_surfaces") or []):
+        result["next_step"] = {"tool": "get_data", "arguments": {
+            "pack_id": pack_id, "metrics": [exclusive_metric], "filters": {}, "limit": 100,
+        }}
+    else:
+        arguments = {"pack_id": pack_id}
+        if result["metrics"]:
+            arguments["metrics"] = [result["metrics"][0]["metric_id"]]
+        result["next_step"] = {"tool": "get_pack", "arguments": arguments}
+    return result
+
+
+def mcp_pack_metric_detail(payload: Any, *, metric_ids: list[str], source_metadata: SourceMetadataLoader = None) -> Any:
+    """get_pack(metrics): full stored detail for a few exact metric ids."""
+    if not isinstance(payload, dict):
+        return payload
+    result = _pack_base(payload, "data")
+    pack_id = str(result.get("pack_id") or "").strip()
+    index = _pack_metric_index(payload, source_metadata)
+    details: list[dict[str, Any]] = []
+    unknown: list[str] = []
+    for metric_id in metric_ids:
+        occurrences = []
+        for entry in index:
+            record = entry["metrics"].get(metric_id)
+            if record is None:
+                continue
+            occurrence = {"source_id": entry["source_id"]}
+            occurrence.update(_copy_present(entry["source"], ("source_name", "time_granularity", "geographic_level")))
+            occurrence.update(deepcopy(record))
+            for field in _METRIC_SOURCE_CODE_FIELDS:
+                occurrence.pop(field, None)
+            occurrence.update(_source_code(record))
+            if "countries" in occurrence:
+                occurrence["country_count"] = occurrence.pop("countries")
+            occurrences.append(occurrence)
+        if occurrences:
+            details.append({"metric_id": metric_id, "occurrences": occurrences})
+        else:
+            unknown.append(metric_id)
+    if not details:
+        return _pack_error(
+            pack_id, "metric_not_in_pack", f"None of the requested metrics are in pack '{pack_id}'.",
+            unknown_metrics=unknown, retry_hint="Call get_pack with pack_id to find exact metric_ids.",
+        )
+    result["detail"] = "metric_detail"
+    result["metrics"] = details
+    if unknown:
+        result["unknown_metrics"] = unknown
+    return result
+
+
+def _search_tokens(text: str) -> list[str]:
+    return [token for token in "".join(ch.lower() if ch.isalnum() else " " for ch in text).split() if token]
+
+
+def mcp_pack_metric_search(payload: Any, *, query: str, source_metadata: SourceMetadataLoader = None) -> Any:
+    """get_pack(search): compact metric lines whose id, name, description, or keywords match every term."""
+    if not isinstance(payload, dict):
+        return payload
+    result = _pack_base(payload, "data")
+    tokens = _search_tokens(query)
+    index = _pack_metric_index(payload, source_metadata)
+    locations = _metric_locations(index)
+    ranked: list[tuple[int, int, dict[str, Any]]] = []
+    order = 0
+    for entry in index:
+        for metric_id, record in entry["metrics"].items():
+            title = f"{metric_id} {record.get('name') or ''}".lower()
+            keywords = record.get("keywords") if isinstance(record.get("keywords"), list) else []
+            body = f"{title} {record.get('description') or ''} {' '.join(str(k) for k in keywords)}".lower()
+            if not tokens or not all(token in body for token in tokens):
+                continue
+            rank = 0 if all(token in title for token in tokens) else 1
+            others = [s for s in locations[metric_id] if s != entry["source_id"]]
+            ranked.append((rank, order, _compact_metric_line(metric_id, record, entry["source_id"], others)))
+            order += 1
+    ranked.sort(key=lambda item: (item[0], item[1]))
+    matches = [line for _, _, line in ranked]
+    result["detail"] = "metric_search"
+    result["search"] = query
+    result["match_count"] = len(matches)
+    result["truncated"] = len(matches) > PACK_METRIC_SEARCH_LIMIT
+    result["metrics"] = matches[:PACK_METRIC_SEARCH_LIMIT]
+    if not matches:
+        result["retry_hint"] = "No metric matched every term. Try fewer or broader terms, or list a source with source_id."
+    return result
+
+
+def pack_download_payload(pack_id: str, *, catalog: str, payload: Any) -> dict[str, Any]:
+    """Return a link-only raw-metadata handoff and the executable next call."""
+    selected_catalog = str(catalog or "data").strip().lower()
+    if selected_catalog not in {"data", "geometry"}:
+        raise ValueError("catalog must be 'data' or 'geometry'")
+    normalized = str(pack_id or "").strip()
+    return {
+        "ok": True,
+        "catalog": selected_catalog,
+        "kind": "tool_family" if selected_catalog == "geometry" else "data_pack",
+        "pack_id": normalized,
+        "detail": "download",
+        "download_url": _pack_download_links(payload, normalized, selected_catalog)[0],
+        "download_metadata_url": _pack_download_links(payload, normalized, selected_catalog)[1],
+        "media_type": _pack_download_links(payload, normalized, selected_catalog)[2],
+        "next_step": _data_query_call(payload if isinstance(payload, dict) else {"pack_id": normalized}),
+    }

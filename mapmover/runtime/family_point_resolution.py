@@ -19,8 +19,7 @@ from ..paths import DATA_ROOT
 from .geometry_catalog import load_geometry_catalog
 from .admin_spine_query import layout_available, load_route_rows_by_loc_ids
 from .geometry_inventory import country_capability_record
-from .family_artifacts import family_artifacts
-from ..queries.points import read_bbox_candidates_for_points
+from .geometry_predicate_query import read_bbox_candidates_for_points
 from .reference_geometry_bank import load_reference_graph_geometry, load_routed_family_geometry
 
 
@@ -32,6 +31,10 @@ POINT_INDEX_COLUMNS = (
 )
 
 # Published bank labels can predate canonical public family ids.
+MANIFEST_FAMILY_ALIASES = {
+    "map_grid": "reference_grid",
+    "named_geographical_feature": "named_feature",
+}
 
 
 def normalize_requested_family(value: Any) -> tuple[str, dict[str, str] | None]:
@@ -55,7 +58,7 @@ def shallow_scope(shallow_loc_id: str) -> tuple[str, str | None, dict[str, str] 
     if "-" not in requested or len(country) != 3 or not country.isalpha():
         return "", None, {
             "code": "invalid_shallow_loc_id",
-            "message": "shallow_loc_id must be a country administrative ID. Repeat resolve_point or resolve_bbox with scope_id set to a published ISO3 country and pass its deep_scope_loc_id. Global baseline IDs are not country deep-scope IDs.",
+            "message": "shallow_loc_id must be a country administrative ID. Repeat resolve_point or resolve_bbox with scope_id set to the published ISO3 country (and family=administrative for points), then pass its deep_scope_loc_id. Global baseline IDs are not country deep-scope IDs.",
         }
     if not layout_available(country):
         return "", None, {
@@ -66,7 +69,7 @@ def shallow_scope(shallow_loc_id: str) -> tuple[str, str | None, dict[str, str] 
     if len(rows) != 1:
         return "", None, {
             "code": "invalid_shallow_loc_id",
-            "message": "shallow_loc_id must be a country administrative ID. Repeat resolve_point or resolve_bbox with scope_id set to a published ISO3 country and pass its deep_scope_loc_id. Global baseline IDs are not country deep-scope IDs.",
+            "message": "shallow_loc_id must be a country administrative ID. Repeat resolve_point or resolve_bbox with scope_id set to the published ISO3 country (and family=administrative for points), then pass its deep_scope_loc_id. Global baseline IDs are not country deep-scope IDs.",
         }
     try:
         level = int(rows.iloc[0]["admin_level"])
@@ -86,6 +89,49 @@ def shallow_scope(shallow_loc_id: str) -> tuple[str, str | None, dict[str, str] 
     return country, owner, None
 
 
+def family_artifacts(country: str) -> dict[str, dict[str, Any]]:
+    """Return published bank paths grouped by canonical family."""
+    grouped: dict[str, dict[str, Any]] = {}
+    catalog = load_geometry_catalog()
+    for bank in catalog.get("geometry_banks") or []:
+        if not isinstance(bank, dict):
+            continue
+        if str(bank.get("scope") or "").strip().upper() != country:
+            continue
+        hosted_access = ((bank.get("material_policy") or {}).get("hosted_access") or {})
+        if (
+            str(bank.get("bank_role") or "") != "graph_ready_sidechain"
+            or hosted_access.get("publication_ready") is not True
+            or hosted_access.get("paid_allowed") is not True
+        ):
+            continue
+        physical_family = str(bank.get("family") or "").strip()
+        family = MANIFEST_FAMILY_ALIASES.get(physical_family, physical_family)
+        path = str(bank.get("geometry_path") or "").strip().replace("\\", "/")
+        if not family or family.startswith("admin_") or not path.lower().endswith(".parquet"):
+            continue
+        card = grouped.setdefault(family, {"predicate_paths": [], "exact_paths": [], "shape_count": 0})
+        if path not in card["predicate_paths"]:
+            card["predicate_paths"].append(path)
+        if path not in card["exact_paths"]:
+            card["exact_paths"].append(path)
+        count = bank.get("row_count")
+        if count is None:
+            # An omitted catalog count is unknown, not an empty Parquet.
+            card["shape_count"] = None
+        elif card["shape_count"] is not None:
+            try:
+                card["shape_count"] += int(count)
+            except (TypeError, ValueError):
+                card["shape_count"] = None
+    return grouped
+
+
+def shape_backed_family_ids(country: str) -> set[str]:
+    return {
+        family for family, card in family_artifacts(country).items()
+        if card.get("predicate_paths") and card.get("exact_paths")
+    }
 
 
 def _public_match(row: dict[str, Any]) -> dict[str, Any]:
@@ -120,7 +166,7 @@ def resolve_family_points(
     catalog = load_geometry_catalog()
     capability = country_capability_record(catalog, country) or {}
     available = set(capability.get("available_family_ids") or [])
-    artifacts = family_artifacts(country, catalog=catalog)
+    artifacts = family_artifacts(country)
     point_layouts = ((catalog.get("runtime_query_layouts") or {}).get("family_points") or {})
     country_layouts = point_layouts.get(country) or {}
     active_release = next((
