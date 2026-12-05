@@ -1567,18 +1567,10 @@ def resolve_points_to_locations(
             stage_timing_ms=timing_ms,
             country_already_resolved=True,
         )
-        if strict_scope and (query_matches is None or any(match is None for match in query_matches)):
+        if strict_scope and query_matches is None:
             return _deduplicated_error_results(
-                f"Selected country shallow point bank is unavailable or has no match for {iso3}; no other scope was searched",
+                f"Selected country shallow point bank is unavailable for {iso3}; no other scope was searched",
                 code="selected_scope_unavailable",
-            )
-        if strict_scope and any(
-            not any(int(row.get("admin_level") or 0) >= 1 for row in (match.get("stack") or []))
-            for match in query_matches
-        ):
-            return _deduplicated_error_results(
-                f"No {iso3} shallow polygon covers the selected point; no other scope was searched",
-                code="no_point_overlap",
             )
         if query_matches is None:
             query_matches = [None] * len(country_items)
@@ -1596,6 +1588,14 @@ def resolve_points_to_locations(
         mark_mcp_stage("point_result_assembly")
         for item, query_match in zip(country_items, query_matches):
             if query_match is None:
+                if strict_scope:
+                    results[item["index"]] = {
+                        "point": {"lon": float(item["lon"]), "lat": float(item["lat"])},
+                        "country": {"loc_id": iso3, "name": item["country_match"].get("name") or iso3},
+                        "admin_1_scope": admin_1_scope,
+                        "error": {"code": "no_point_overlap", "message": f"No {iso3} shallow polygon covers this point"},
+                    }
+                    continue
                 unresolved_items.append(item)
                 continue
             if query_match.get("error"):
@@ -1608,6 +1608,17 @@ def resolve_points_to_locations(
                     },
                     "admin_1_scope": admin_1_scope,
                     "error": query_match["error"],
+                }
+                continue
+            if strict_scope and not any(
+                int(row.get("admin_level") or 0) >= 1
+                for row in (query_match.get("stack") or [])
+            ):
+                results[item["index"]] = {
+                    "point": {"lon": float(item["lon"]), "lat": float(item["lat"])},
+                    "country": {"loc_id": iso3, "name": item["country_match"].get("name") or iso3},
+                    "admin_1_scope": admin_1_scope,
+                    "error": {"code": "no_point_overlap", "message": f"No {iso3} shallow polygon covers this point"},
                 }
                 continue
             full_stack = list(query_match.get("stack") or [])

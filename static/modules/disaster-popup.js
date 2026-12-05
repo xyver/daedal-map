@@ -18,6 +18,19 @@ const DisasterPopup = {
   state: 'CLOSED', // CLOSED, BASIC, DETAIL, SEQUENCE_CONFIRM, RELATED_CONFIRM, RELATED
   currentEvent: null,
   currentType: null,
+  selectionVersion: 0,
+  claimedMapClicks: new WeakSet(),
+  exactEventRequests: new Map(),
+  exactEventCache: new Map(),
+  basicCountRequests: new Map(),
+
+  claimMapClick(mapEvent) {
+    const pointerEvent = mapEvent?.originalEvent;
+    if (!pointerEvent || typeof pointerEvent !== 'object') return true;
+    if (this.claimedMapClicks.has(pointerEvent)) return false;
+    this.claimedMapClicks.add(pointerEvent);
+    return true;
+  },
   cachedData: {}, // Cache for sequence/related data
   basicCountCache: {},
 
@@ -644,7 +657,7 @@ const DisasterPopup = {
         return 'Impact';
 
       case 'wildfire':
-        return 'Progression';
+        return this.hasDatedFireProgression(props) ? 'Progression' : 'Impact view';
 
       case 'flood':
         return 'Extent';
@@ -658,6 +671,10 @@ const DisasterPopup = {
       default:
         return 'Sequence';
     }
+  },
+
+  hasDatedFireProgression(props) {
+    return props?.has_progression === true || String(props?.has_progression).toLowerCase() === 'true';
   },
 
   getRelatedCount(props, eventType) {
@@ -770,9 +787,9 @@ const DisasterPopup = {
           : 'This loads a focused tornado path or point animation.';
         break;
       case 'wildfire':
-        count = props.has_progression ? null : 1;
-        noun = props.has_progression ? 'progression animation' : 'impact view';
-        description = props.has_progression
+        count = this.hasDatedFireProgression(props) ? null : 1;
+        noun = this.hasDatedFireProgression(props) ? 'progression animation' : 'impact view';
+        description = this.hasDatedFireProgression(props)
           ? 'This loads the wildfire progression animation when daily spread data is available.'
           : 'This loads a focused wildfire impact view.';
         break;
@@ -2053,7 +2070,20 @@ const DisasterPopup = {
     }
 
     try {
-      const data = await fetchMsgpack(`/api/earthquakes/aftershocks/${encodeURIComponent(countSourceEventId)}`);
+      let pending = this.basicCountRequests.get(cacheKey);
+      if (!pending) {
+        pending = fetchMsgpack(
+          `/api/earthquakes/aftershocks/${encodeURIComponent(countSourceEventId)}`,
+          { silent: true }
+        );
+        this.basicCountRequests.set(cacheKey, pending);
+        pending.finally(() => {
+          if (this.basicCountRequests.get(cacheKey) === pending) {
+            this.basicCountRequests.delete(cacheKey);
+          }
+        }).catch(() => {});
+      }
+      const data = await pending;
       const aftershockCount = Number(data?.metadata?.aftershock_count);
       if (!Number.isFinite(aftershockCount) || aftershockCount <= 0) {
         return;
@@ -2085,7 +2115,8 @@ const DisasterPopup = {
   /**
    * Show basic popup
    */
-  show(lngLat, props, eventType) {
+  show(lngLat, props, eventType, packId = null) {
+    const selectionVersion = ++this.selectionVersion;
     this.currentEvent = props;
     this.currentType = eventType;
     this.state = 'BASIC';
@@ -2106,6 +2137,55 @@ const DisasterPopup = {
     // Setup button handlers after popup is in DOM
     setTimeout(() => this.setupButtonHandlers(), 50);
     void this.hydrateBasicPopupCounts(this.currentEvent, this.currentType);
+    void this.hydrateExactEvent(props, eventType, packId, selectionVersion);
+  },
+
+  async hydrateExactEvent(props, eventType, packId, selectionVersion) {
+    const eventId = String(props?.event_id || '').trim();
+    const resolvedPackId = String(packId || props?.pack_id || '').trim();
+    if (!eventId || !resolvedPackId || resolvedPackId === 'hurricanes_live') return;
+
+    const params = new URLSearchParams({ pack_id: resolvedPackId });
+    if (props?.source_id) params.set('source_id', String(props.source_id));
+    try {
+      const requestKey = `${resolvedPackId}\u0000${String(props?.source_id || '')}\u0000${eventId}`;
+      let pending = this.exactEventRequests.get(requestKey);
+      if (!pending && !this.exactEventCache.has(requestKey)) {
+        pending = fetchMsgpack(
+          `/api/mapping/events/${encodeURIComponent(eventId)}?${params}`,
+          { silent: true }
+        );
+        this.exactEventRequests.set(requestKey, pending);
+        pending.finally(() => {
+          if (this.exactEventRequests.get(requestKey) === pending) {
+            this.exactEventRequests.delete(requestKey);
+          }
+        }).catch(() => {});
+      }
+      const payload = this.exactEventCache.get(requestKey) || await pending;
+      if (payload?.event && !this.exactEventCache.has(requestKey)) {
+        if (this.exactEventCache.size >= 100) {
+          this.exactEventCache.delete(this.exactEventCache.keys().next().value);
+        }
+        this.exactEventCache.set(requestKey, payload);
+      }
+      if (this.selectionVersion !== selectionVersion || !this.currentEvent || !payload?.event) return;
+      Object.assign(this.currentEvent, payload.event, {
+        pack_id: payload.pack_id,
+        source_id: payload.source_id
+      });
+      if (this.state === 'BASIC') {
+        this.updatePopupContent(this.buildBasicPopup(this.currentEvent, eventType));
+      } else if (this.state === 'DETAIL') {
+        this.updatePopupContent(this.buildDetailPopup(this.currentEvent, eventType, {}));
+      }
+      MapAdapter?.setSelectedPopupContext?.({
+        kind: 'event', eventType, properties: this.currentEvent
+      });
+    } catch (error) {
+      // The summary popup remains usable when an exact event is unavailable.
+      console.warn('Could not load exact event details:', error);
+    }
   },
 
   /**
@@ -2333,8 +2413,37 @@ const DisasterPopup = {
       this.triggerSequenceHandler();
       return;
     }
+    const eventId = String(this.currentEvent?.event_id || '').trim();
+    const eventType = this.currentType;
+    const selectionVersion = this.selectionVersion;
+    const button = document.querySelector('.disaster-popup [data-action="load-sequence"]');
+    const originalLabel = button?.textContent || 'Show on map';
+    if (button) {
+      button.disabled = true;
+      button.textContent = 'Loading view...';
+    }
+    const timeout = setTimeout(() => {
+      document.removeEventListener('disaster-sequence-load-settled', onSettled);
+      if (this.selectionVersion !== selectionVersion) return;
+      const currentButton = document.querySelector('.disaster-popup [data-action="load-sequence"]');
+      if (currentButton) {
+        currentButton.disabled = false;
+        currentButton.textContent = 'Try again';
+      }
+    }, 30000);
+    const onSettled = (event) => {
+      if (String(event.detail?.eventId || '').trim() !== eventId || event.detail?.eventType !== eventType) return;
+      clearTimeout(timeout);
+      document.removeEventListener('disaster-sequence-load-settled', onSettled);
+      if (this.selectionVersion !== selectionVersion) return;
+      const currentButton = document.querySelector('.disaster-popup [data-action="load-sequence"]');
+      if (currentButton) {
+        currentButton.disabled = false;
+        currentButton.textContent = originalLabel;
+      }
+    };
+    document.addEventListener('disaster-sequence-load-settled', onSettled);
     this.triggerSequenceHandler();
-    this.hide();
   },
 
   loadHistory() {
@@ -2537,6 +2646,7 @@ const DisasterPopup = {
    * Hide popup
    */
   hide() {
+    this.selectionVersion += 1;
     this.state = 'CLOSED';
     this.currentEvent = null;
     this.currentType = null;

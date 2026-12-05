@@ -38,9 +38,28 @@ function toFeatureMap(geojson) {
   for (const feature of features) {
     const locId = String(feature?.properties?.loc_id || feature?.id || '').trim();
     if (!locId) continue;
-    map.set(locId, feature?.properties ? { ...feature.properties } : {});
+    map.set(locId, feature?.properties || {});
   }
   return map;
+}
+
+const IDENTITY_FIELDS = [
+  'loc_id', 'parent_id', 'name', 'country_name', 'admin_level_num',
+  'data_year', 'year', 'data_time', 'time'
+];
+
+function compactMetricGeojson(geojson, metrics) {
+  const fields = [...new Set([...IDENTITY_FIELDS, ...metrics])];
+  return {
+    type: 'FeatureCollection',
+    features: geojson.features.map((feature) => {
+      const properties = {};
+      for (const field of fields) {
+        if (Object.hasOwn(feature.properties || {}, field)) properties[field] = feature.properties[field];
+      }
+      return { ...feature, properties };
+    })
+  };
 }
 
 function collectMetricFields(payload) {
@@ -91,18 +110,20 @@ export const MetricDisplayRegistry = {
 
     const normalizedLane = normalizeLane(lane);
     const displayId = toDisplayId(payload);
-    const featureMap = toFeatureMap(payload.geojson);
+    const metrics = payload.metric_key ? [String(payload.metric_key).trim()] : collectMetricFields(payload);
+    const compactGeojson = compactMetricGeojson(payload.geojson, metrics);
+    const featureMap = toFeatureMap(compactGeojson);
     const laneDisplaysForLookup = this.displaysByLane[normalizedLane] || [];
     const existingDisplay = laneDisplaysForLookup.find((display) => display.display_id === displayId) || null;
     const nextDisplay = {
       display_id: displayId,
       lane_scope: normalizedLane,
       source_id: payload.source_id || null,
-      source_name: payload.source_name || payload.dataset_name || payload.source_id || 'Metric layer',
+      source_name: payload.source_name || payload.dataset_name || payload.sources?.[0]?.name || payload.source_id || 'Metric layer',
       metric_key: payload.metric_key || collectMetricFields(payload)[0] || null,
-      available_metrics: payload.metric_key ? [String(payload.metric_key).trim()] : collectMetricFields(payload),
+      available_metrics: metrics,
       geographic_level: payload.geographic_level || null,
-      geojson: payload.geojson,
+      geojson: compactGeojson,
       feature_map: featureMap,
       color: options.color || defaultDisplayColor(payload),
       opacity: typeof options.opacity === 'number' ? options.opacity : 0.56,

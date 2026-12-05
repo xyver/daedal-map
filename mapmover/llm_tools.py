@@ -1,33 +1,65 @@
-"""
-LLM Tool Abstraction Layer
-
-Provides a unified interface for LLM tool use across different providers.
-Tools allow the LLM to request additional data mid-conversation.
-
-Supported providers:
-- Anthropic (Claude): Native tool_use
-- OpenAI: Native function_calling
-- Prompt-based: For models without native tool support
-
-Usage:
-    from mapmover.llm_tools import TOOLS, execute_tool, format_tools_for_provider
-
-    # Get tools in provider format
-    tools = format_tools_for_provider("anthropic")
-
-    # Execute a tool call
-    result = execute_tool("get_source_details", {"source_id": "un_sdg_01"})
-"""
+"""Active Mapping discovery tools and compact results for the Explore AI adapter."""
 
 import json
 
 from .data_loading import (
     load_source_metadata,
     load_catalog,
+    load_api_catalog,
+    load_api_pack_detail,
     get_source_path,
     get_catalog_packs,
     get_pack_metadata,
 )
+
+
+MAX_TOOL_CONTEXT_CHARS = 3000
+MAX_METRIC_CONTEXT_CHARS = 5000
+
+
+def _active_source(source_id: str) -> dict:
+    """Keep chat discovery inside the caller's selected Explore/local catalog."""
+    for source in (load_catalog() or {}).get("sources") or []:
+        if isinstance(source, dict) and source.get("source_id") == source_id:
+            return source
+    raise ValueError(f"Source not available in the active catalog: {source_id}")
+
+
+def _app_pack_catalog(active_catalog: dict) -> list[dict]:
+    """Project MCP discovery prose onto the app's own admitted pack list."""
+    generated = {
+        item.get("pack_id"): item
+        for item in (load_api_catalog() or {}).get("packs") or []
+        if isinstance(item, dict) and item.get("pack_id")
+    }
+    return [
+        {**generated.get(pack.get("pack_id"), {}), **pack}
+        for pack in get_catalog_packs(active_catalog)
+        if isinstance(pack, dict)
+    ]
+
+
+def _app_pack_detail(pack_id: str, active_catalog: dict) -> dict | None:
+    """Keep active app membership while borrowing available MCP pack prose."""
+    live_pack = get_pack_metadata(pack_id, active_catalog)
+    if live_pack is None:
+        return None
+    generated = None
+    if any(item.get("pack_id") == pack_id for item in (load_api_catalog() or {}).get("packs") or []):
+        generated = load_api_pack_detail(pack_id, hydrate_source_metadata=False)
+    merged = {**(generated or {}), **live_pack}
+    active_source_ids = set(live_pack.get("source_ids") or [])
+    generated_sources = {
+        item.get("source_id"): item
+        for item in (generated or {}).get("sources") or []
+        if isinstance(item, dict) and item.get("source_id")
+    }
+    merged["sources"] = [
+        {**generated_sources.get(item.get("source_id"), {}), **item}
+        for item in (active_catalog.get("sources") or [])
+        if isinstance(item, dict) and item.get("source_id") in active_source_ids
+    ]
+    return merged
 
 
 # =============================================================================
@@ -139,7 +171,9 @@ def _exec_get_source_details(params: dict) -> dict:
     if not source_id:
         raise ValueError("source_id is required")
 
-    metadata = load_source_metadata(source_id)
+    active_source = _active_source(source_id)
+
+    metadata = {**(load_source_metadata(source_id) or {}), **active_source}
     if not metadata:
         raise ValueError(f"Source not found: {source_id}")
 
@@ -176,6 +210,8 @@ def _exec_get_source_reference(params: dict) -> dict:
     source_id = params.get("source_id")
     if not source_id:
         raise ValueError("source_id is required")
+
+    _active_source(source_id)
 
     source_path = get_source_path(source_id)
     if not source_path:
@@ -236,7 +272,7 @@ def _exec_list_source_metrics(params: dict) -> dict:
     if not source_id:
         raise ValueError("source_id is required")
 
-    metadata = load_source_metadata(source_id)
+    metadata = {**(load_source_metadata(source_id) or {}), **_active_source(source_id)}
     if not metadata:
         raise ValueError(f"Source not found: {source_id}")
 
@@ -276,7 +312,7 @@ def _exec_list_multiple_sources_metrics(params: dict) -> dict:
 
     for source_id in source_ids:
         try:
-            metadata = load_source_metadata(source_id)
+            metadata = {**(load_source_metadata(source_id) or {}), **_active_source(source_id)}
             if not metadata:
                 errors.append(f"{source_id}: not found")
                 continue
@@ -310,7 +346,7 @@ def _exec_list_multiple_sources_metrics(params: dict) -> dict:
 def _exec_list_packs(params: dict) -> dict:
     """List visible pack summaries."""
     catalog = load_catalog() or {}
-    packs = get_catalog_packs(catalog)
+    packs = _app_pack_catalog(catalog)
     results = []
     for pack in packs:
         load_policy = pack.get("load_policy") or {}
@@ -336,24 +372,24 @@ def _exec_get_pack_details(params: dict) -> dict:
         raise ValueError("pack_id is required")
 
     catalog = load_catalog() or {}
-    pack = get_pack_metadata(pack_id, catalog)
+    pack = _app_pack_detail(pack_id, catalog)
     if not pack:
         raise ValueError(f"Pack not found: {pack_id}")
 
-    source_lookup = {
-        src.get("source_id"): src
-        for src in (catalog.get("sources") or [])
-        if src.get("source_id")
-    }
+    source_lookup = {src.get("source_id"): src for src in pack.get("sources") or [] if src.get("source_id")}
     sources = []
     for source_id in pack.get("source_ids", []):
         source = source_lookup.get(source_id) or {}
         sources.append({
             "source_id": source_id,
             "source_name": source.get("source_name", source_id),
+            "description": source.get("llm_summary") or source.get("description") or "",
+            "default_question": source.get("default_question") or "",
             "scope": source.get("scope"),
             "data_type": source.get("data_type"),
             "geographic_level": source.get("geographic_level"),
+            "temporal_coverage": source.get("temporal_coverage") or {},
+            "metric_count": len(source.get("metrics") or source.get("metric_ids") or []),
             "row_count": source.get("row_count"),
             "file_size_mb": source.get("file_size_mb"),
         })
@@ -506,7 +542,7 @@ def _format_prompt(tools: list) -> str:
 # RESPONSE HANDLERS
 # =============================================================================
 
-def format_tool_result_for_llm(result: dict) -> str:
+def _format_tool_result_for_llm(result: dict) -> str:
     """
     Format a tool execution result for injection into LLM context.
 
@@ -541,6 +577,15 @@ def format_tool_result_for_llm(result: dict) -> str:
 
     if "sources" in data and data.get("pack_id"):
         lines = [f"[Pack: {data.get('pack_name', data.get('pack_id'))}]"]
+        if data.get("description"):
+            lines.append(f"Description: {str(data['description'])[:400]}")
+        coverage = data.get("temporal_coverage") or {}
+        if isinstance(coverage, dict) and (coverage.get("start") or coverage.get("end")):
+            lines.append(f"Time coverage: {str(coverage.get('start') or '?')[:10]} to {str(coverage.get('end') or '?')[:10]}")
+        lines.append(
+            f"Geography: {', '.join(str(value) for value in data.get('scopes') or []) or 'unspecified'}; "
+            f"levels: {', '.join(str(value) for value in data.get('geographic_levels') or []) or 'unspecified'}"
+        )
         load_policy = data.get("load_policy") or {}
         lines.append(
             f"Full-pack load: {'allowed' if load_policy.get('can_load_all_sources') else 'not allowed'} "
@@ -555,7 +600,12 @@ def format_tool_result_for_llm(result: dict) -> str:
             lines.append(
                 f"- {source.get('source_name', source.get('source_id'))} "
                 f"[{source.get('source_id')} | {source.get('scope') or 'unknown scope'}]"
+                f"; {source.get('metric_count', 0)} metrics"
             )
+            if source.get("description"):
+                lines.append(f"  About: {str(source['description'])[:180]}")
+            if source.get("default_question"):
+                lines.append(f"  Example question: {str(source['default_question'])[:140]}")
         if len(data["sources"]) > 20:
             lines.append(f"  ... and {len(data['sources']) - 20} more")
         return "\n".join(lines)
@@ -580,15 +630,12 @@ def format_tool_result_for_llm(result: dict) -> str:
         lines = [f"[Source: {data.get('source_name', data.get('source_id'))}]"]
         lines.append(f"Metrics ({data.get('metric_count', len(data['metrics']))} available):")
 
-        for m in data["metrics"][:20]:  # Limit to 20
+        for m in data["metrics"]:
             if isinstance(m, dict):
                 name = m.get("name", m.get("id", "Unknown"))
-                lines.append(f"  - {name}")
+                lines.append(f"  - {m.get('id')}: {name}")
             else:
                 lines.append(f"  - {m}")
-
-        if len(data["metrics"]) > 20:
-            lines.append(f"  ... and {len(data['metrics']) - 20} more")
 
         return "\n".join(lines)
 
@@ -608,3 +655,13 @@ def format_tool_result_for_llm(result: dict) -> str:
     else:
         # Generic format
         return json.dumps(data, indent=2, default=str)
+
+
+def format_tool_result_for_llm(result: dict) -> str:
+    """Bound each discovery result before it enters the provider conversation."""
+    formatted = _format_tool_result_for_llm(result)
+    data = result.get("data") if isinstance(result, dict) else None
+    limit = MAX_METRIC_CONTEXT_CHARS if isinstance(data, dict) and "metrics" in data else MAX_TOOL_CONTEXT_CHARS
+    if len(formatted) <= limit:
+        return formatted
+    return formatted[:limit].rsplit("\n", 1)[0] + "\n[Result shortened; ask for a narrower source or field.]"

@@ -1631,6 +1631,7 @@ export const App = {
       boundMinTime: TimeSlider.boundMinTime,
       boundMaxTime: TimeSlider.boundMaxTime,
       speedSliderValue: TimeSlider.speedSliderValue,
+      speedMode: TimeSlider._speedMode,
       activeScaleId: TimeSlider.activeScaleId || null,
       isLiveMode: Boolean(TimeSlider.isLiveMode),
       isLiveLocked: Boolean(TimeSlider.isLiveLocked)
@@ -1641,6 +1642,8 @@ export const App = {
     if (!timeSliderState || !TimeSlider) return;
     if (typeof timeSliderState.speedSliderValue === 'number' && TimeSlider.setSpeedFromSlider) {
       TimeSlider.setSpeedFromSlider(timeSliderState.speedSliderValue);
+      TimeSlider._speedMode = ['auto', 'source'].includes(timeSliderState.speedMode)
+        ? timeSliderState.speedMode : 'manual';
       if (TimeSlider.speedSlider) {
         TimeSlider.speedSlider.value = String(timeSliderState.speedSliderValue);
       }

@@ -18,6 +18,7 @@ if str(WRAPPER_ROOT) not in sys.path:
     sys.path.insert(0, str(WRAPPER_ROOT))
 
 import launcher
+from tools.ai.build_candidate import build_candidate as build_ai_candidate
 import launch_gui
 import runtime_manager
 from map_launch_page import MapLaunchPage
@@ -62,6 +63,25 @@ def _mock_release_reads(monkeypatch, available, paths):
             return paths["manifest"].read_bytes()
         raise AssertionError(url)
     monkeypatch.setattr(launcher, "read_url_bytes", read)
+
+
+
+def test_ai_candidate_installs_through_shared_program_installer(tmp_path, monkeypatch) -> None:
+    source = WRAPPER_ROOT.parent / "ai"
+    candidate = build_ai_candidate(tmp_path / "candidate", "0.1.0-test", source_dir=source)
+    artifact = Path(candidate["artifact"])
+    program_root = tmp_path / "library" / "programs"
+    state = {"installed_programs": []}
+    monkeypatch.setattr(launcher, "PROGRAMS_ROOT", program_root)
+    monkeypatch.setattr(launcher, "load_program_state", lambda: state)
+    monkeypatch.setattr(launcher, "save_program_state", lambda value: None)
+    program = launcher.AvailableProgram("daedalmap-ai", "AI", "0.1.0-test", "", "",
+                                        candidate["sha256"], candidate["size_bytes"])
+    installed = launcher.install_program_zip(artifact, program)
+    assert (installed / "ai" / "extension.json").is_file()
+    assert (installed / "requirements.txt").is_file()
+    assert launcher.local_ai_extension_root() == installed
+
 
 
 def test_mapping_install_uses_verified_program_release(tmp_path, monkeypatch) -> None:

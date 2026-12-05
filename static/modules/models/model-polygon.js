@@ -439,7 +439,7 @@ export const PolygonModel = {
           if (eventType === 'geometry_inventory') {
             GeometryPopup.show(coords, props);
           } else {
-            DisasterPopup.show(coords, props, eventType);
+            DisasterPopup.show(coords, props, eventType, options.eventPackId);
           }
         }
 

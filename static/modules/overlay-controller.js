@@ -2988,6 +2988,7 @@ export const OverlayController = {
       // the user's actual controls, not just the selected point in time.
       timeSlider: TimeSlider ? {
         speedSliderValue: Number(TimeSlider.speedSliderValue),
+        speedMode: TimeSlider._speedMode,
         loopEnabled: Boolean(TimeSlider.loopEnabled),
         boundMinTime: TimeSlider.boundMinTime,
         boundMaxTime: TimeSlider.boundMaxTime
@@ -3054,6 +3055,8 @@ export const OverlayController = {
         const savedSlider = viewState?.timeSlider;
         if (Number.isFinite(savedSlider?.speedSliderValue) && TimeSlider.setSpeedFromSlider) {
           TimeSlider.setSpeedFromSlider(savedSlider.speedSliderValue);
+          TimeSlider._speedMode = ['auto', 'source'].includes(savedSlider.speedMode)
+            ? savedSlider.speedMode : 'manual';
           if (TimeSlider.speedSlider) TimeSlider.speedSlider.value = savedSlider.speedSliderValue;
         }
         if (typeof savedSlider?.loopEnabled === 'boolean') {

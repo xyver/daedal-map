@@ -82,6 +82,7 @@ from styled_dialog import messagebox
 
 DEFAULT_PRODUCT = "daedalmap-mapping"
 NETWORK_PRODUCT = "daedalmap-network"
+AI_PRODUCT = "daedalmap-ai"
 
 
 @dataclass(frozen=True)
@@ -1282,6 +1283,31 @@ def installed_network_root() -> Path | None:
     return None
 
 
+def local_ai_extension_root() -> Path | None:
+    """Resolve only a compatible installed AI program or explicit dev source."""
+    if local_source_mode():
+        configured = os.environ.get("DAEDALMAP_AI_SOURCE_ROOT", "").strip()
+        source = Path(configured).expanduser().resolve() if configured else linked_program_source_root(AI_PRODUCT)
+        if source is not None:
+            if (source / "ai" / "extension.json").is_file() and (source / "ai" / "provider.py").is_file():
+                return source
+            raise LauncherError(f"Local AI source is missing its extension: {source}")
+    entries = load_program_state()["installed_programs"]
+    entry = next((item for item in reversed(entries) if item.get("product") == AI_PRODUCT), None)
+    if not entry or not entry.get("install_dir"):
+        return None
+    root = Path(str(entry["install_dir"])).resolve()
+    try:
+        metadata = json.loads((root / "ai" / "extension.json").read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None
+    if (root.is_relative_to(PROGRAMS_ROOT.resolve()) and
+            metadata.get("product") == AI_PRODUCT and metadata.get("mapping_interface") == 1 and
+            (root / "ai" / "provider.py").is_file()):
+        return root
+    return None
+
+
 def _copy_local_custom_tree(source: Path, destination: Path) -> None:
     """Create an editable copy once; later switches preserve user changes."""
     base = LOCAL_CUSTOM_ROOT.resolve()
@@ -1638,6 +1664,7 @@ def stable_pack_current_url(
 
 def build_runtime_env() -> dict[str, str]:
     env = os.environ.copy()
+    env.pop("DAEDALMAP_AI_EXTENSION_ROOT", None)
     if local_mapping_source_root() is None:
         env.pop("DAEDALMAP_NETWORK_ROOT", None)
     env["INSTALL_MODE"] = "local"
@@ -1681,6 +1708,9 @@ def build_runtime_env() -> dict[str, str]:
     if network_root:
         env["DAEDALMAP_NETWORK_ROOT"] = str(network_root)
         env["DAEDALMAP_NETWORK_AUTO_START"] = "1" if network_start_with_mapping() else "0"
+    ai_root = local_ai_extension_root()
+    if ai_root:
+        env["DAEDALMAP_AI_EXTENSION_ROOT"] = str(ai_root)
     return env
 
 

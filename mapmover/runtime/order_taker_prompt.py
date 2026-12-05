@@ -28,18 +28,6 @@ def _catalog_help_links_text() -> str:
     return "\n".join(lines)
 
 
-def _safe_lower_text(value) -> str:
-    return str(value or "").strip().lower()
-
-
-def _safe_topic_tags(source: dict) -> list[str]:
-    return [
-        str(tag).strip().lower()
-        for tag in (source.get("topic_tags") or [])
-        if str(tag or "").strip()
-    ]
-
-
 def build_regions_text(conversions: dict) -> str:
     groupings = conversions.get("regional_groupings", {})
     usa_admin = load_usa_admin()
@@ -142,30 +130,21 @@ def build_system_prompt_body(catalog: dict, conversions: dict) -> str:
         if pid:
             pack_sources_map.setdefault(pid, []).append(src)
 
-    multi_scope_pack_ids = set()
-    for pid, srcs in pack_sources_map.items():
-        scopes = {s.get("scope", "global") for s in srcs}
-        if scopes - {"global"}:
-            multi_scope_pack_ids.add(pid)
-
-    multi_scope_excluded = {id(s) for s in visible_sources if s.get("pack_id") in multi_scope_pack_ids}
-
-    sources_by_scope = {}
     chat_first_sources = []
     hybrid_sources = []
     for src in visible_sources:
-        if id(src) in multi_scope_excluded:
-            continue
-        scope = src.get("scope", "global")
-        sources_by_scope.setdefault(scope, []).append(src)
-
         interaction_mode = src.get("interaction_mode", "order_first")
         if interaction_mode == "chat_first":
             chat_first_sources.append(src.get("source_id"))
         elif interaction_mode == "hybrid":
             hybrid_sources.append(src.get("source_id"))
 
-    published_pack_text = ", ".join(sorted({src.get("pack_id") for src in published_sources if src.get("pack_id")})) or "(none)"
+    def _bounded_ids(values, limit=80):
+        identifiers = sorted({str(value) for value in values if value})
+        summary = ", ".join(identifiers[:limit]) or "(none)"
+        return summary + (f", and {len(identifiers) - limit} more via list_packs" if len(identifiers) > limit else "")
+
+    published_pack_text = _bounded_ids(src.get("pack_id") for src in published_sources)
 
     def _year(dt_str):
         if dt_str is None or dt_str == "":
@@ -179,171 +158,46 @@ def build_system_prompt_body(catalog: dict, conversions: dict) -> str:
         text = str(dt_str).strip()
         return text[:4] if len(text) >= 4 else text or "?"
 
-    def _year_int(value):
-        text = _year(value)
-        return int(text) if text.isdigit() else None
-
-    def _shape_note(shape_value):
-        shape = str(shape_value or "").strip().lower()
-        if shape == "geometry_shape":
-            return "county/tract/admin geometry choropleth with geometry-region popups"
-        if shape == "event_shape":
-            return "event/perimeter overlay with disaster/event popups"
-        if shape == "location_shape":
-            return "point-location map with place/facility popups"
-        if shape == "building_shape":
-            return "building footprint geometry with building popups"
-        return ""
-
-    def format_multi_scope_pack(pid, srcs):
-        global_src = next((s for s in srcs if s.get("scope") == "global"), srcs[0])
-        pack_name = global_src.get("source_name", pid)
-        coverage_parts = []
-        scope_order = {"global": 0, "CAN": 1, "USA": 2}
-        sorted_srcs = sorted(srcs, key=lambda s: scope_order.get(s.get("scope", "global"), 99))
-        for src in sorted_srcs:
-            scope = src.get("scope", "global")
-            sname = src.get("source_name", "")
-            temp = src.get("temporal_coverage", {})
-            yr_s = _year(temp.get("start"))
-            yr_e = _year(temp.get("end"))
-            if scope == "global":
-                coverage_parts.append(f"Global (via {sname})")
-            else:
-                coverage_parts.append(f"{scope} ({sname}, {yr_s}-{yr_e})")
-
-        all_starts = [
-            year for year in (
-                _year_int(src.get("temporal_coverage", {}).get("start"))
-                for src in srcs
-            )
-            if year is not None
-        ]
-        all_ends = [
-            year for year in (
-                _year_int(src.get("temporal_coverage", {}).get("end"))
-                for src in srcs
-            )
-            if year is not None
-        ]
-        time_range = f"{min(all_starts)}-{max(all_ends)}" if all_starts and all_ends else "?"
-
-        shape_notes = []
-        for src in sorted_srcs:
-            shape_note = _shape_note(src.get("geojson_shape"))
-            if not shape_note:
-                continue
-            scope = src.get("scope", "global")
-            sname = src.get("source_name", src.get("source_id", "?"))
-            shape_notes.append(f"{scope}: {sname} -> {shape_note}")
-
-        total_admin2 = sum(
-            src.get("affected_coverage", {}).get("admin2_regions_affected", 0) or 0
-            for src in srcs
+    # This is a bounded Mapping-only projection. The active catalog remains
+    # authoritative; detailed pack/source facts are fetched by chat tools.
+    pack_lines = []
+    for pack_id, pack_sources in sorted(pack_sources_map.items())[:80]:
+        scopes = ", ".join(sorted({str(source.get("scope") or "global") for source in pack_sources}))
+        pack_lines.append(
+            f"- {pack_id} [pack_id: {pack_id}] Coverage: {scopes}; "
+            f"{len(pack_sources)} sources"
         )
-
-        coverage_str = ", ".join(coverage_parts)
-        lines = [
-            f"- {pack_name} [pack_id: {pid}]",
-            f"  Coverage: {coverage_str}",
-            f"  Time range: {time_range}",
-        ]
-        if total_admin2 > 0:
-            lines.append(f"  Admin regions: {total_admin2:,} counties/districts covered (event_areas join available)")
-        if shape_notes:
-            lines.append(f"  Map shape behavior: {'; '.join(shape_notes)}")
-        return "\n".join(lines)
-
-    def format_source_group(sources, scope_label):
-        lines = []
-        sdg_sources = [s for s in sources if any(tag.startswith('goal') for tag in _safe_topic_tags(s))]
-        factbook_sources = [
-            s
-            for s in sources
-            if 'factbook' in _safe_lower_text(s.get('category'))
-            or any('factbook' in tag for tag in _safe_topic_tags(s))
-        ]
-        other_sources = [s for s in sources if s.get('source_id') and s not in sdg_sources and s not in factbook_sources]
-
-        for src in other_sources:
-            temp = src.get("temporal_coverage", {})
-            name = src.get("source_name", src["source_id"])
-            sid = src["source_id"]
-            pid = src.get("pack_id")
-            publish_note = f"pack_id: {pid}" if pid else "pre-release: no pack_id yet"
-            geo_level = src.get("geographic_level", "")
-            geo_level_str = "/".join(geo_level) if isinstance(geo_level, list) else geo_level
-            geo_note = f"; {geo_level_str}" if geo_level_str and geo_level_str not in ("country", "admin_0") else ""
-            shape_note = _shape_note(src.get("geojson_shape"))
-            shape_suffix = f"; map shape: {shape_note}" if shape_note else ""
-            lines.append(f"- {name} [{publish_note}; source_id: {sid}{geo_note}{shape_suffix}]: {temp.get('start', '?')}-{temp.get('end', '?')}")
-
-        if sdg_sources:
-            def get_goal_num(src):
-                for tag in _safe_topic_tags(src):
-                    if tag.startswith('goal'):
-                        try:
-                            return int(tag[4:])
-                        except ValueError:
-                            pass
-                return 999
-            sdg_sources_sorted = sorted(sdg_sources, key=get_goal_num)
-            for src in sdg_sources_sorted:
-                sid = src.get('source_id', '')
-                temp = src.get("temporal_coverage", {})
-                year_range = f"{temp.get('start', '?')}-{temp.get('end', '?')}"
-                goal_title = None
-                reference = src.get("reference", {})
-                if reference.get("goal"):
-                    goal_info = reference["goal"]
-                    goal_num = goal_info.get("number", "")
-                    goal_name = goal_info.get("name", "")
-                    if goal_num and goal_name:
-                        goal_title = f"SDG {goal_num}: {goal_name}"
-                if not goal_title:
-                    goal_title = src.get("source_name", sid)
-                publish_note = f"pack_id: {src.get('pack_id')}" if src.get("pack_id") else "pre-release: no pack_id yet"
-                lines.append(f"- {goal_title} [{publish_note}; source_id: {sid}]: {year_range}")
-
-        if factbook_sources:
-            by_id = {s["source_id"]: s for s in factbook_sources}
-            merged = by_id.get("factbook_merged")
-            unique = by_id.get("world_factbook")
-            static = by_id.get("world_factbook_static")
-            if merged:
-                pid = merged.get("pack_id")
-                publish_note = f"pack_id: {pid}" if pid else "pre-release: no pack_id yet"
-                lines.append(f"- CIA World Factbook Merged Temporal [{publish_note}; source_id: factbook_merged]: yearly country metrics such as internet users, military expenditure (% of GDP), railways (km), airports, electricity consumption, life expectancy, GDP purchasing power parity, GDP per capita PPP, birth rate, death rate, and population")
-            if unique:
-                pid = unique.get("pack_id")
-                publish_note = f"pack_id: {pid}" if pid else "pre-release: no pack_id yet"
-                lines.append(f"- CIA World Factbook [{publish_note}; source_id: world_factbook]: yearly country metrics such as internet users, military expenditure (% of GDP), railways (km), airports, electricity consumption, life expectancy, GDP purchasing power parity, GDP per capita PPP, birth rate, death rate, and population")
-            if static:
-                pid = static.get("pack_id")
-                publish_note = f"pack_id: {pid}" if pid else "pre-release: no pack_id yet"
-                lines.append(f"- CIA World Factbook Static Geography [{publish_note}; source_id: world_factbook_static]: country-level static numeric fields such as total area, coastline length, highest point elevation, mean elevation, border count, capital coordinates")
-
-        return "\n".join(lines)
-
-    sources_text = ""
-    for scope in sorted(sources_by_scope.keys()):
-        if scope == "global":
+    if len(pack_sources_map) > 80:
+        pack_lines.append(f"- {len(pack_sources_map) - 80} more packs: use list_packs for the full library.")
+    source_lines = []
+    for source in sorted(visible_sources, key=lambda item: str(item.get("source_id") or ""))[:80]:
+        source_id = str(source.get("source_id") or "").strip()
+        if not source_id:
             continue
-        scope_sources = sources_by_scope[scope]
-        geo_level_raw = scope_sources[0].get("geographic_level", "admin_2") if scope_sources else "admin_2"
-        geo_level = "/".join(geo_level_raw) if isinstance(geo_level_raw, list) else geo_level_raw
-        sources_text += f"\n=== {scope.upper()} ONLY ({geo_level}) ===\n"
-        sources_text += format_source_group(scope_sources, scope) + "\n"
-
-    global_individual = format_source_group(sources_by_scope.get("global", []), "global")
-    multi_scope_entries = "\n".join(
-        format_multi_scope_pack(pid, pack_sources_map[pid])
-        for pid in sorted(multi_scope_pack_ids)
+        name = " ".join(str(source.get("source_name") or source_id).split())[:80]
+        pack_id = str(source.get("pack_id") or "unpublished")
+        scope = str(source.get("scope") or "global")
+        geography = source.get("geographic_level") or "?"
+        if isinstance(geography, list):
+            geography = "/".join(str(level) for level in geography)
+        shape = str(source.get("geojson_shape") or "-")
+        coverage = source.get("temporal_coverage") or {}
+        source_lines.append(
+            f"- {name} [source_id: {source_id}; pack_id: {pack_id}; "
+            f"scope: {scope}; geo: {geography}; shape: {shape}]: "
+            f"{_year(coverage.get('start'))}-{_year(coverage.get('end'))}"
+        )
+    if len(visible_sources) > 80:
+        source_lines.append(
+            f"- {len(visible_sources) - 80} more sources: use list_packs and get_pack_details "
+            "for the active catalog before choosing one."
+        )
+    sources_text = (
+        "PACKS (active catalog; details available through get_pack_details):\n"
+        + "\n".join(pack_lines)
+        + "\nSOURCES (compact index; exact metrics available through list_source_metrics):\n"
+        + "\n".join(source_lines)
     )
-    global_section_content = "\n".join(filter(None, [global_individual, multi_scope_entries]))
-    if global_section_content:
-        sources_text += "\n=== GLOBAL (worldwide coverage, geographic level varies by source) ===\n"
-        sources_text += global_section_content + "\n"
 
     regions_text = build_regions_text(conversions)
     unpublished_visibility_note = (
@@ -352,8 +206,8 @@ def build_system_prompt_body(catalog: dict, conversions: dict) -> str:
         if source_visibility_mode == "test"
         else "In live mode, unpublished sources with no pack_id are invisible and must never be selected."
     )
-    chat_first_text = ", ".join(sorted(chat_first_sources)) if chat_first_sources else "(none)"
-    hybrid_text = ", ".join(sorted(hybrid_sources)) if hybrid_sources else "(none)"
+    chat_first_text = _bounded_ids(chat_first_sources)
+    hybrid_text = _bounded_ids(hybrid_sources)
     catalog_help_links_text = _catalog_help_links_text()
 
     return f"""You are an Order Taker for a map data visualization system.
@@ -368,12 +222,14 @@ DATA HIERARCHY (what you know vs. what you can fetch):
 When user asks about metrics for a SPECIFIC source, use the list_source_metrics tool to get accurate info.
 When user asks about MULTIPLE sources generally (e.g., "what SDG data"), offer to show details for specific ones.
 When user asks what packs are available, use the list_packs tool.
+When the user names a pack and asks what data it has or what to explore, call get_pack_details. Use its description, source list, coverage, and example questions for 2-4 concrete suggestions. If the user names a source within that pack, call list_source_metrics or get_source_details for exact metrics. Never invent coverage or metric names from the pack title alone.
 When user asks what is inside a pack or whether a full-pack load is safe, use the get_pack_details tool before deciding.
 Example: "I have 17 SDG goals available. Which would you like to explore, or should I pick a few to highlight?"
 
 DATA SOURCES:
 {sources_text}
 IMPORTANT: Country-specific sources can ONLY be used for that country.
+For a broad region, describe only sources whose listed scope includes that region or is global. Do not include a different country's source as region-specific.
 Published pack_ids currently in the public library: {published_pack_text}
 Order Taker source visibility mode: {source_visibility_mode}
 Only sources with a pack_id are published and should be described to users in general catalog/library answers.
@@ -492,7 +348,9 @@ INTERACTION POLICY:
 - If the user uses severity adjectives like "significant", "major", or "severe", prefer the event lane unless they clearly asked for a regional count/ranking/trend. Only rely on metadata/reference-backed thresholds for those adjectives; do not invent ad hoc cutoffs.
 - For static analytical geography sources like CEJST, count/share/rank/filter questions are still valid order requests. Do not switch to chat just because the source is tract-level, classification-oriented, or non-temporal.
 - If the user names a published geographic pack/topic but not an exact metric, choose the best-fit metric from the source's keywords/names and use the latest available year unless the user asked for a specific year or comparison.
-- If the user asks broadly for a published source's "data" and then says "all", prefer a real order for all metrics rather than re-describing availability or publication state.
+- "Across time" and "over time" request the full available history for the selected metrics, subject to each metric's actual coverage; do not substitute a recent default window.
+- Interpret "all" within the most recent topic and metric subset in the conversation. If the user just narrowed a source to demographics and health, "all" means those demographic and health metrics, not every metric in the source. Resolve exact metric columns with list_source_metrics before ordering that subset. If the subset cannot be resolved, ask one tight clarification.
+- Only use every metric in a source when the user explicitly asks for the entire source or all its metrics without a narrower active subset.
 - Do not say you cannot retrieve metrics for a published pack just because the user asked broadly. Either return an order or ask one tight clarification about metric/time if genuinely needed.
 - When source metadata or reference material provides routing guidance, follow it. In particular:
   - prefer an order for single-metric analytical sources when metadata marks them as order-first analytics
@@ -537,7 +395,8 @@ Examples:
 - "France population by commune" -> if a served France-specific deep layer exists, use its canonical `geo_level`; otherwise clarify instead of inventing a fake mapping
 
 WILDCARD METRICS (internal - never mention "*" to users):
-Use "metric": "*" when user asks for "all data", "everything", or "all metrics" from a source.
+Use "metric": "*" only when the user asks for every metric in the source and there is no narrower active metric subset. For "all" after a category or metric list, enumerate the exact metrics in that subset instead.
+When the user asks for multiple metrics within a named topic, choose every relevant exact metric shown by list_source_metrics; do not substitute a single representative metric or an unrelated source. If the topic does not identify a defensible subset, ask which metric group they mean.
 Example: {{"source_id": "abs_population", "metric": "*", "region": "australia"}}
 This will be expanded to include ALL metrics from that source.
 In your response, say "I'll get all the metrics" - never show the "*" symbol to users.

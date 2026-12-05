@@ -292,11 +292,13 @@ async def chat_stream_endpoint(req: Request):
 
     async def generate_events():
         try:
+            yield encode_stream_frame(stage_payload("starting", message="Starting chat request..."))
             route_context, route_error = await prepare_explore_chat_route_context(
                 req,
                 body,
                 request_started_at=time.perf_counter(),
             )
+            logger.info("[TIMING] Chat route context: %.0fms", (time.time() - t_parse) * 1000)
             if route_error:
                 yield encode_stream_frame(stage_payload("complete", result={"type": "error", "message": "WIP catalog access is limited to admin accounts."}))
                 return
@@ -326,6 +328,12 @@ async def chat_stream_endpoint(req: Request):
                     yield encode_stream_frame(stage_payload("complete", result={"type": "error", "message": "Order execution failed. Please try again."}))
                 return
 
+            t_preprocess_start = time.time()
+            yield encode_stream_frame(stage_payload(
+                "analyzing",
+                message="Checking available map data...",
+                extra={"trace_id": route_context.trace_id},
+            ))
             prepared_request = prepare_explore_request(
                 body=body,
                 route_context=route_context,
@@ -447,7 +455,7 @@ async def chat_stream_endpoint(req: Request):
                 hints=hints,
                 auth_user=route_context.auth_user,
                 catalog_surface=route_context.catalog_surface,
-                force_metrics=False,
+                force_metrics=bool(body.get("force_metrics")),
                 explore_orchestrator=explore_orchestrator,
                 build_clarify_response_func=build_clarify_response,
                 build_metric_warning_response_func=build_metric_warning_result,
@@ -475,10 +483,9 @@ async def chat_stream_endpoint(req: Request):
         except Exception as e:
             logger.exception("Chat stream error")
             log_app_error(type(e).__name__, str(e), surface="human_app", path="/chat/stream")
-            error_result = {
+            error_result = build_provider_error_payload(e, lane="explore") or {
                 "type": "error",
-                "message": "Sorry, I encountered an error. Please try again.",
-                "geojson": {"type": "FeatureCollection", "features": []},
+                "message": "Explore mode hit an internal error. Please try again.",
             }
             yield encode_stream_frame(stage_payload("complete", result=error_result))
 

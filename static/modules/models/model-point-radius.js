@@ -569,13 +569,14 @@ export const PointRadiusModel = {
     // Setup click handler - shows unified popup on click
     const clickHandler = (e) => {
       if (e.features.length > 0) {
+        if (!DisasterPopup.claimMapClick(e)) return;
         // Keep the selected event in view while its popup or focused action opens.
         if (TimeSlider.isPlaying) TimeSlider.pause();
         const pickedFeature = this._pickBestFeatureCandidate(e.features, eventType) || e.features[0];
         const props = pickedFeature.properties;
 
         // Use unified DisasterPopup system
-        DisasterPopup.show([e.lngLat.lng, e.lngLat.lat], props, eventType);
+        DisasterPopup.show([e.lngLat.lng, e.lngLat.lat], props, eventType, options.eventPackId);
 
         // Select this event - fills in the radius circles
         this._selectEvent(props.event_id);
@@ -1011,6 +1012,8 @@ export const PointRadiusModel = {
     // Click elsewhere to unlock popup and deselect (only setup once)
     if (!this._mapClickHandler) {
       this._mapClickHandler = (e) => {
+        if (MapAdapter.hasRenderedEventAt?.(e.point)) return;
+        if (!this.activeTypes.has(DisasterPopup.currentType)) return;
         // Check if click was on any active event layer
         const layersToCheck = [];
         for (const type of this.activeTypes) {
@@ -1028,7 +1031,10 @@ export const PointRadiusModel = {
           const features = MapAdapter.map.queryRenderedFeatures(e.point, {
             layers: layersToCheck
           });
-          if (features.length === 0 && MapAdapter.popupLocked) {
+          // A polygon or track handler may have opened a popup on this same
+          // click. The point renderer must not immediately close it.
+          const featurePopupJustOpened = Date.now() - MapAdapter.featurePopupClickAt < 150;
+          if (features.length === 0 && MapAdapter.popupLocked && !featurePopupJustOpened) {
             MapAdapter.popupLocked = false;
             MapAdapter.hidePopup();
             this._selectEvent(null);  // Clear selection
@@ -2428,7 +2434,7 @@ export const PointRadiusModel = {
           const year = props.year || (props.timestamp ? new Date(props.timestamp).getFullYear() : null);
 
           // Option 1: Try progression data (daily snapshots)
-          if (props.has_progression) {
+          if (props.has_progression === true || String(props.has_progression).toLowerCase() === 'true') {
             try {
               const url = year
                 ? `/api/wildfires/${props.event_id}/progression?year=${year}`
@@ -2449,7 +2455,7 @@ export const PointRadiusModel = {
                 totalDays = data.total_days;
               }
 
-              if (snapshots && snapshots.length > 0) {
+              if (snapshots && new Set(snapshots.map(snapshot => snapshot.date)).size > 1) {
                 const normalizedData = { snapshots, total_days: totalDays };
                 model._notifyFireProgression(normalizedData, props.event_id, props.timestamp, props.latitude, props.longitude);
                 break;

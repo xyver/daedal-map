@@ -21,7 +21,13 @@ export async function sendChatRequest(payload, path = '/chat') {
 export async function sendStreamingRequest(payload, onProgress, path = '/chat/stream') {
   let result = null;
   let deltaText = '';
+  let lastStage = 'initial';
+  let eventCount = 0;
+  let traceId = null;
   await postMsgpackStream(path, payload, (data) => {
+    eventCount += 1;
+    lastStage = data.stage || lastStage;
+    traceId = data.extra?.trace_id || traceId;
     if (data.stage === 'complete') {
       result = data.result;
       if (deltaText && result && result.type === 'chat') {
@@ -38,6 +44,15 @@ export async function sendStreamingRequest(payload, onProgress, path = '/chat/st
       onProgress?.(data.stage, data.message, deltaText, data);
     }
   });
+  if (result == null) {
+    const error = new Error(`Chat stream ended before a result (last stage: ${lastStage}).`);
+    error.code = 'CHAT_STREAM_INCOMPLETE';
+    error.lastStage = lastStage;
+    error.eventCount = eventCount;
+    error.status = 200;
+    error.traceId = traceId;
+    throw error;
+  }
   return result;
 }
 

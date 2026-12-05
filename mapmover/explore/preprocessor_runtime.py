@@ -9,6 +9,7 @@ public import surface.
 from __future__ import annotations
 
 import logging
+import re
 from typing import Optional
 
 from ..data_loading import get_source_path, load_catalog, load_source_metadata
@@ -126,6 +127,8 @@ def lookup_location_in_viewport(query: str, viewport: dict = None) -> dict:
 
 
 def extract_country_from_query(query: str, viewport: dict = None) -> dict:
+    if any(int(region.get("count") or 0) > 1 for region in resolve_regions_impl(query, get_region_aliases_func=get_region_aliases_impl)):
+        return {"match": None, "ambiguous": False, "matches": [], "source": None}
     return extract_country_from_query_impl(
         query,
         normalize_query_for_location_matching=normalize_query_for_location_matching,
@@ -147,8 +150,19 @@ def detect_time_patterns(query: str) -> dict:
 
 
 def extract_query_constraints(query: str) -> dict:
+    # Broad regions already have a catalog grouping. Sending them through the
+    # admin-name resolver can cold-load full country geometry for no result.
+    location_query = re.sub(r"\b(?:in|within|across|throughout|for)\s+all\s+time\b", "", query, flags=re.I)
+    for region in resolve_regions_impl(query, get_region_aliases_func=get_region_aliases_impl):
+        if int(region.get("count") or 0) > 1 and region.get("match"):
+            location_query = re.sub(
+                rf"\b(?:in|within|across|throughout|for)\s+{re.escape(region['match'])}\b",
+                "",
+                location_query,
+                flags=re.I,
+            )
     return extract_query_constraints_impl(
-        query,
+        location_query,
         resolve_admin_text_to_loc_id_func=resolve_admin_text_to_loc_id,
         load_reference_file_func=load_reference_file,
         reference_dir=REFERENCE_DIR,
@@ -206,6 +220,8 @@ def detect_source_candidates(query: str) -> dict:
 
 
 def detect_location_candidates(query: str, viewport: dict = None) -> dict:
+    if any(int(region.get("count") or 0) > 1 for region in resolve_regions_impl(query, get_region_aliases_func=get_region_aliases_impl)):
+        return {"candidates": [], "best": None, "ignored_locations": []}
     return detect_location_candidates_impl(
         query,
         normalize_query_for_location_matching=normalize_query_for_location_matching,

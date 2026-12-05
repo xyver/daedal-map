@@ -23,7 +23,12 @@ def test_chat_stream_uses_msgpack_for_request_and_completion(path):
     assert response.status_code == 200
     assert response.headers["content-type"].startswith("application/msgpack")
     body = response.content
-    size = int.from_bytes(body[:4], "big")
-    assert size == len(body) - 4
-    event = msgpack.unpackb(body[4:], raw=False)
-    assert event == {"stage": "complete", "result": {"type": "error", "message": "No query provided"}}
+    events = []
+    while body:
+        size = int.from_bytes(body[:4], "big")
+        assert size <= len(body) - 4
+        events.append(msgpack.unpackb(body[4:4 + size], raw=False))
+        body = body[4 + size:]
+    assert events[-1] == {"stage": "complete",
+        "result": {"type": "error", "message": "No query provided"},
+    }

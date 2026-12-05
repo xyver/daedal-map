@@ -182,6 +182,7 @@ export const MapAdapter = {
         y: event.clientY - rect.top
       };
       if (!Number.isFinite(point.x) || !Number.isFinite(point.y)) return;
+      if (this.hasRenderedEventAt(point)) return;
 
       const protectedLayers = [
         CONFIG.layers.selectionFill,
@@ -207,6 +208,15 @@ export const MapAdapter = {
   registerFeaturePopupClick() {
     this.featurePopupClickVersion += 1;
     this.featurePopupClickAt = Date.now();
+  },
+
+  hasRenderedEventAt(point) {
+    if (!this.map || !point) return false;
+    // Event renderers use several layer IDs (circle, glow, hit area, track,
+    // polygon). Their shared stable identity is on the rendered feature.
+    return this.map.queryRenderedFeatures(point).some((feature) =>
+      Boolean(feature.properties?.event_id || feature.properties?.storm_id)
+    );
   },
 
   requestPointInspectorAfterClick(lngLat) {
@@ -1204,6 +1214,7 @@ export const MapAdapter = {
 
     const click = async (e) => {
       if (!e.features?.length) return;
+      if (this.hasRenderedEventAt(e.point)) return;
       // The shared empty-map inspector is also bound at canvas level. Mark
       // this as a feature click before it settles so a metric display popup
       // cannot be replaced by a point lookup.
@@ -1243,6 +1254,7 @@ export const MapAdapter = {
 
     if (!this.baseLayerHandlerRefs.click) {
       this.baseLayerHandlerRefs.click = async (e) => {
+        if (this.hasRenderedEventAt(e.point)) return;
         // Check if click was on an event/overlay layer - if so, skip base layer handling
         // Event layers should take priority over base geometry
         const eventLayerIds = [CONFIG.layers.eventCircle, ...this.priorityClickLayerIds].filter(
@@ -1362,6 +1374,7 @@ export const MapAdapter = {
     // Click on empty map - either invoke the shared empty-map tool or clear popup state
     if (!this.mapClickHandlerBound) {
       this.map.on('click', (e) => {
+        if (this.hasRenderedEventAt(e.point)) return;
         // Check if click was on any higher-priority interactive feature.
         // Base geometry clicks in Explore are handled by the point inspector above.
         const selectionFeatures = this.map.getLayer(CONFIG.layers.selectionFill)

@@ -585,10 +585,8 @@ def validate_item(
         metric_info = metrics.get(metric, {})
         name = metric_info.get("name", metric)
         unit = metric_info.get("unit", "")
-        if unit and unit != "unknown":
-            item["metric_label"] = f"{name} ({unit})"
-        else:
-            item["metric_label"] = name
+        suffix = f"({unit})" if unit and unit != "unknown" else ""
+        item["metric_label"] = name if not suffix or str(name).strip().casefold().endswith(suffix.casefold()) else f"{name} {suffix}"
 
         clamp_item_years_to_metric_func(item, metadata, metric)
         _apply_nri_highest_risk_filter(item, metadata, query, metric)

@@ -221,31 +221,20 @@ export const PopupBuilder = {
     const lane = combinedMetricData?.lane || 'explore';
     const selectedDisplayId = combinedMetricData?.selected_display_id || null;
 
+    const sourceNames = [...new Set(sections.map((section) => this.getMetricSourceLabel(section)))];
+    const sharedSource = sourceNames.length === 1 ? sourceNames[0] : null;
     const blocks = sections.map((section) => {
       const metrics = Array.isArray(section.available_metrics) && section.available_metrics.length
         ? section.available_metrics
         : [section.metric_key].filter(Boolean);
-      const colorSwatch = section.color
-        ? `<span style="display:inline-block;width:9px;height:9px;border-radius:50%;background:${section.color};margin-right:6px;vertical-align:middle;"></span>`
-        : '';
       const isSelected = Boolean(section.display_id) && section.display_id === selectedDisplayId;
-      const sectionStyle = isSelected
-        ? 'cursor:pointer;background:rgba(255,255,255,0.07);border-radius:5px;padding:5px 6px;margin:4px -2px;'
-        : 'cursor:pointer;padding:5px 6px;margin:4px -2px;';
-      const sourceLabel = this.getMetricSourceLabel(section);
+      const sourceLabel = sharedSource ? '' : this.getMetricSourceLabel(section);
       const levelLabel = this.getMetricGeographyLabel(section);
       const year = section.properties?.data_year || section.properties?.year || '';
       // Exact rows describe the polygon the user selected, making a repeated
       // "County level" label redundant.  Retain it only for an ancestor
       // fallback, where it explains why the displayed value is broader.
-      const subtitleParts = [];
-      if (section.match_kind === 'ancestor') subtitleParts.push(levelLabel);
-      if (year) subtitleParts.push(year);
-      let html = `<div class="popup-metric-section" style="${sectionStyle}" data-action="select-metric-display" data-display-id="${section.display_id || ''}" data-lane="${lane}" title="Select this map metric">`;
-      html += `<div style="font-size:11px;font-weight:700;color:rgba(230,243,255,0.94);">${colorSwatch}${sourceLabel}</div>`;
-      if (subtitleParts.length) {
-        html += `<div style="font-size:10px;color:rgba(230,243,255,0.62);margin:1px 0 3px;">${subtitleParts.join(' · ')}</div>`;
-      }
+      let html = `<div class="popup-metric-section${isSelected ? ' is-selected' : ''}" data-action="select-metric-display" data-display-id="${this.escapeHtml(section.display_id || '')}" data-lane="${this.escapeHtml(lane)}" title="Select this map metric">`;
       for (const metric of metrics.slice(0, 6)) {
         const value = section.properties?.[metric];
         const fieldName = this.getMetricLabel(metric);
@@ -262,7 +251,8 @@ export const PopupBuilder = {
       return html;
     });
 
-    return blocks.join('');
+    const heading = sharedSource ? `<div class="popup-metric-source">${this.escapeHtml(sharedSource)}</div>` : '';
+    return `<div class="popup-metric-list">${heading}${blocks.join('')}</div>`;
   },
 
   // Shared contract for every choropleth-style popup: source, geography,
@@ -693,10 +683,21 @@ export const PopupBuilder = {
     const numValue = parseFloat(value);
 
     if (!isNaN(numValue)) {
-      if (keyLower.includes('gdp') && !keyLower.includes('per')) {
+      const precise = (number) => {
+        const magnitude = Math.abs(number);
+        const digits = magnitude > 0 && magnitude < 0.01 ? 6 : 2;
+        return number.toLocaleString(undefined, { maximumFractionDigits: digits });
+      };
+      // A metric can mention GDP as its denominator. Its unit takes precedence
+      // over the word GDP, which otherwise incorrectly renders 0.01% as $0.01.
+      if (/%|percent|percentage/.test(keyLower)) {
+        return `${precise(numValue)}%`;
+      }
+      if ((/\$|\busd\b|\bdollars?\b|\bgdp\b/.test(keyLower)) &&
+          !/\b(share|proportion|ratio|fraction)\b/.test(keyLower)) {
         if (numValue > 1e9) return `$${(numValue / 1e9).toFixed(2)} billion`;
         if (numValue > 1e6) return `$${(numValue / 1e6).toFixed(2)} million`;
-        return `$${numValue.toLocaleString()}`;
+        return `$${precise(numValue)}`;
       }
       if (keyLower.includes('co2')) {
         if (keyLower.includes('per_capita') || keyLower.includes('percapita')) {
@@ -707,11 +708,8 @@ export const PopupBuilder = {
       if (keyLower.includes('population') || keyLower.includes('pop')) {
         return numValue.toLocaleString();
       }
-      if (keyLower.includes('percent') || keyLower.includes('rate')) {
-        return `${numValue.toFixed(1)}%`;
-      }
       if (numValue > 1000) return numValue.toLocaleString();
-      return numValue.toFixed(2);
+      return precise(numValue);
     }
     return value;
   }

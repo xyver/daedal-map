@@ -562,7 +562,7 @@ export const TrackModel = {
           // A clicked forecast should retain the same uncertainty context as
           // its hover state for the lifetime of the locked popup.
           this._showForecastHover?.(String(props.storm_id || ''));
-          DisasterPopup.show(coords, props, 'hurricane');
+          DisasterPopup.show(coords, props, 'hurricane', options.eventPackId);
         }
       }
     };
@@ -762,7 +762,7 @@ export const TrackModel = {
           (e.lngLat ? [e.lngLat.lng, e.lngLat.lat] : null);
         // Show unified disaster popup
         if (coords) {
-          DisasterPopup.show(coords, props, 'hurricane');
+          DisasterPopup.show(coords, props, 'hurricane', options.eventPackId);
         }
       }
     };

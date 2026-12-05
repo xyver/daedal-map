@@ -754,7 +754,7 @@ let orderTracker = null;
 export const ChatManager = {
   history: [],
   mode: 'explore',
-  exploreOrderTakerEnabled: false,
+  exploreOrderTakerEnabled: true,
   catalogSurface: 'published',
   canUseWipCatalog: false,
   modeHistories: { explore: [], ops: [] },
@@ -2545,15 +2545,7 @@ export const ChatManager = {
       input.value = '';
       input.style.height = 'auto';
       this.history.push({ role: 'user', content: query });
-      this.addMessage('Added all available metrics to your order. Click "Display on Map" when ready.', 'assistant');
-      this.history.push({ role: 'assistant', content: 'Added all available metrics to your order.' });
-      orderPanel.setOrder(
-        this.pendingMetricOrder.order,
-        this.pendingMetricOrder.summary,
-        this.pendingMetricOrder.full_order
-      );
-      this.pendingMetricOrder = null;
-      this.saveState();
+      this.acceptPendingMetricOrder();
       return;
     }
 
@@ -2750,7 +2742,18 @@ export const ChatManager = {
 
     } catch (error) {
       console.error('Chat error:', error);
-      if (error?.data?.type === 'error') {
+      if (error?.code === 'CHAT_STREAM_INCOMPLETE') {
+        const stageLabels = {
+          initial: 'waiting for the server',
+          starting: 'starting the request',
+          analyzing: 'checking available map data',
+          thinking: 'interpreting your question',
+          tool: 'checking source details',
+          preparing: 'preparing the map result'
+        };
+        const step = stageLabels[error.lastStage] || 'processing your question';
+        this.addMessage(`Chat stopped while ${step}. Please try again.`, 'assistant', { mode: requestMode });
+      } else if (error?.data?.type === 'error') {
         this.handleResponse({ ...error.data, _requestMode: requestMode });
       } else {
         this.addMessage('Sorry, something went wrong. Please try again.', 'assistant', { mode: requestMode });
@@ -2912,6 +2915,18 @@ export const ChatManager = {
       'yep',
       'sure'
     ].includes(normalized);
+  },
+
+  acceptPendingMetricOrder() {
+    const pending = this.pendingMetricOrder;
+    if (!pending) return false;
+    orderPanel?.setOrder(pending.order, pending.summary, pending.full_order);
+    this.pendingMetricOrder = null;
+    const reply = 'Added the selected metrics to Order. Review them, then click "Display on Map".';
+    this.addMessage(reply, 'assistant', { mode: 'explore' });
+    this.modeHistories.explore.push({ role: 'assistant', content: reply });
+    this.saveState();
+    return true;
   },
 
   async showAddressPrompt(response) {

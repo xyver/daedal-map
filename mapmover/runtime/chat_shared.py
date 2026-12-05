@@ -235,6 +235,27 @@ def build_provider_error_payload(
     request_id: str | None = None,
     stage: str = "llm_call",
 ) -> dict | None:
+    from mapmover.runtime.local_ai_extension import LocalAIUnavailable
+
+    if isinstance(exc, LocalAIUnavailable):
+        return build_chat_error_payload(
+            lane=lane,
+            message=str(exc),
+            error_code="local_ai_unavailable",
+            request_id=request_id,
+            stage=stage,
+            retry_hint="Install a compatible AI program and configure its provider key, then retry.",
+        )
+    provider_code = getattr(exc, "provider_error_code", None)
+    if provider_code:
+        return build_chat_error_payload(
+            lane=lane,
+            message=getattr(exc, "provider_message", str(exc)),
+            error_code=provider_code,
+            request_id=request_id,
+            stage=stage,
+            retry_hint=getattr(exc, "retry_hint", None),
+        )
     if isinstance(exc, APIConnectionError):
         return build_chat_error_payload(
             lane=lane,
