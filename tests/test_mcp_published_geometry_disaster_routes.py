@@ -1,0 +1,97 @@
+"""Focused regressions for published Geometry MCP disaster loc_id consumers."""
+from __future__ import annotations
+
+import asyncio
+import unittest
+from pathlib import Path
+from unittest.mock import AsyncMock, patch
+
+import pandas as pd
+from shapely.geometry import Polygon
+
+from mapmover.runtime import marine_geometry, reference_graph
+
+
+class PublishedDisasterGeometryRoutes(unittest.TestCase):
+    def test_global_baseline_id_owns_route_even_with_selected_country(self) -> None:
+        global_id = "USA-G166186276B99594608635082"
+        global_root = Path("global")
+        with (
+            patch.object(reference_graph, "is_cloud_mode", return_value=True),
+            patch.object(reference_graph, "global_reference_graph_root", return_value=global_root),
+            patch.object(reference_graph, "load_geometry_catalog") as catalog,
+        ):
+            self.assertEqual(reference_graph.graph_roots_for_loc_id(global_id), [global_root])
+            catalog.assert_not_called()
+
+    def test_mixed_batch_queries_each_id_only_in_its_own_graph(self) -> None:
+        country, global_root = Path("country"), Path("global")
+        country_id = "USA-ADM3-1"
+        global_id = "USA-G166186276B99594608635082"
+        routed = []
+
+        def route(root, values, **kwargs):
+            routed.append((root, values))
+            return []
+
+        with (
+            patch.object(reference_graph, "graph_roots_for_loc_id",
+                         side_effect=lambda value: [global_root] if value == global_id else [country]),
+            patch.object(reference_graph, "_identity_route_paths", side_effect=route),
+            patch.object(reference_graph, "_table_source_for_roots", return_value=None),
+        ):
+            self.assertEqual(reference_graph.identities([country_id, global_id], require_route=True), [])
+        self.assertEqual(routed, [(country, [country_id]), (global_root, [global_id])])
+
+    def test_marine_1_1_point_contract_omits_legacy_water_kind(self) -> None:
+        from mapmover.routes import mcp
+
+        selected = {"domain_profiles": [{
+            "release_unit_id": "MARINE",
+            "active_release": {
+                "release_version": "1.1.0",
+                "publication_status": "published",
+                "runtime_artifacts": {"family_shape_banks": {"water_body": {}}},
+            },
+        }]}
+        dispatched = object()
+        with (
+            patch.object(mcp, "load_geometry_catalog", return_value=selected),
+            patch.object(mcp, "_execute_point_lookup_tool",
+                         new=AsyncMock(return_value=dispatched)) as lookup,
+        ):
+            result = asyncio.run(mcp._execute_resolve_point_tool.__wrapped__(
+                None, {"scope_id": "MARINE", "family": "water_body",
+                       "points": [{"lon": 23.3, "lat": 39.7}]}, "gate4",
+            ))
+        self.assertIs(result, dispatched)
+        self.assertNotIn("water_kind", lookup.call_args.args[1])
+        self.assertEqual(lookup.call_args.args[1]["point_scope_id"], "MARINE")
+
+    def test_marine_1_1_water_body_returns_spine_identity(self) -> None:
+        shape = Polygon([(-1, -1), (1, -1), (1, 1), (-1, 1)])
+        bbox = pd.DataFrame([{"point_position": 0, "loc_id": "XOP",
+                              "family": "water_body", "name": "PACIFIC OCEAN",
+                              "query_lon_shift": 0}])
+        exact = pd.DataFrame([{"loc_id": "XOP", "name": "PACIFIC OCEAN",
+                               "geometry": shape.wkb}])
+        with (
+            patch.object(marine_geometry, "parquet_available", return_value=True),
+            patch.object(marine_geometry, "read_bbox_candidates_for_points", return_value=bbox),
+            patch.object(marine_geometry, "read_rows_by_ids", return_value=exact),
+            patch.object(reference_graph, "identities",
+                         return_value=[{"loc_id": "XOP", "family": "water_body",
+                                        "admin_level": 0, "parent_loc_id": "MARINE"}]),
+        ):
+            result = marine_geometry._resolve_marine_1_1_points(
+                [{"lon": 0, "lat": 0}], "water_body", None,
+                {"bbox": Path("bbox.parquet"),
+                 "banks": {"water_body": Path("water.parquet")}},
+            )
+        self.assertEqual(result[0]["matches"][0]["loc_id"], "XOP")
+        self.assertEqual(result[0]["matches"][0]["admin_level"], 0)
+        self.assertEqual(result[0]["matches"][0]["parent_id"], "MARINE")
+
+
+if __name__ == "__main__":
+    unittest.main()

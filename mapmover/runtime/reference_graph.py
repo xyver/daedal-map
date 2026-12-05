@@ -483,12 +483,23 @@ def graph_root_for_loc_id(loc_id: str | None) -> Path | None:
     return roots[0] if roots else None
 
 
+def _is_global_admin_loc_id(loc_id: str) -> bool:
+    """Recognize GeoBoundaries baseline IDs even inside a selected country."""
+    return bool(re.fullmatch(
+        r"[A-Z]{3}(?:-G[12][A-Za-z0-9]+|-NULL[12]){1,3}",
+        str(loc_id or "").strip().upper(),
+    ))
+
+
 def graph_roots_for_loc_id(loc_id: str | None) -> list[Path]:
     """Select the owning country graph, or the global graph for unknown IDs."""
     prefix = str(loc_id or "").split("-", 1)[0].strip().upper()
     if prefix == "MARINE":
         marine_root = marine_reference_graph_root()
         return [marine_root] if marine_root is not None else []
+    if _is_global_admin_loc_id(str(loc_id or "")):
+        global_root = global_reference_graph_root()
+        return [global_root] if global_root is not None else []
     if is_cloud_mode() and len(prefix) == 3 and prefix.isalpha():
         # Published catalog selection is already the country authority. An
         # exact country ID must not scan or depend on discovery of every other
@@ -1186,23 +1197,22 @@ def identities(loc_ids: list[str], *, require_route: bool = False) -> list[dict[
         return []
     # Query roots in authority order, opening DuckDB only after an exact route
     # selects a physical partition. Do not hydrate every partition up front.
-    remaining = requested[:]
     found: dict[str, dict[str, Any]] = {}
     connection = None
     try:
-        roots: list[Path] = []
+        routed_ids: dict[Path, list[str]] = {}
         for loc_id in requested:
             for root in graph_roots_for_loc_id(loc_id):
-                if root not in roots:
-                    roots.append(root)
-        if not roots:
+                routed_ids.setdefault(root, []).append(loc_id)
+        if not routed_ids:
             if require_route:
                 raise ReferenceRouteUnavailable("selected reference graph unavailable")
             return []
         selected_columns = ", ".join(f'"{column}"' for column in IDENTITY_COLUMNS)
-        for root in roots:
+        for root, selected_ids in routed_ids.items():
+            remaining = [loc_id for loc_id in selected_ids if loc_id not in found]
             if not remaining:
-                break
+                continue
             routed = _identity_route_paths(
                 root, remaining, strict=require_route, include_compact_when_exact=True,
             )
@@ -1231,7 +1241,6 @@ def identities(loc_ids: list[str], *, require_route: bool = False) -> list[dict[
             for row in cursor.fetchall():
                 item = dict(zip(columns, row))
                 found[str(item["loc_id"])] = item
-            remaining = [loc_id for loc_id in remaining if loc_id not in found]
         return [found[loc_id] for loc_id in requested if loc_id in found]
     finally:
         if connection is not None:
@@ -1547,6 +1556,15 @@ def indexed_public_alias_candidates(loc_ids: list[str]) -> dict[str, list[dict[s
     for value in requested:
         by_country.setdefault(value.split("-", 1)[0], []).append(value)
     global_values = by_country.pop("GLOBAL", [])
+    for country, values in list(by_country.items()):
+        explicit_global = [value for value in values if _is_global_admin_loc_id(value)]
+        if explicit_global:
+            global_values.extend(explicit_global)
+            remaining = [value for value in values if value not in explicit_global]
+            if remaining:
+                by_country[country] = remaining
+            else:
+                by_country.pop(country)
     marine_values = by_country.pop("MARINE", [])
     marine_root = marine_reference_graph_root()
     if marine_values and marine_root is None:
@@ -1632,7 +1650,7 @@ def indexed_public_alias_candidates(loc_ids: list[str]) -> dict[str, list[dict[s
         # Country-owned IDs use their selected country index. An unrelated
         # Marine release must not make those lookups fail.
         marine_lookup_values = [
-            value for value in requested if value.split("-", 1)[0] not in by_country
+            value for value in requested if value.split("-", 1)[0] not in by_country and value not in global_values
         ]
         if marine_root is not None and marine_lookup_values:
             source = _table_source_for_roots("aliases", [marine_root])

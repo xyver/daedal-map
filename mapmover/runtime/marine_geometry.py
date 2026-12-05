@@ -13,7 +13,7 @@ from typing import Any, Iterable, Optional
 
 import pandas as pd
 
-from ..duckdb_helpers import parquet_available
+from ..duckdb_helpers import is_cloud_mode, parquet_available
 from ..queries.tables import select_columns_from_parquet
 from ..paths import DATA_ROOT, GEOMETRY_DIR
 from contracts.mcp_surface import MARINE_JURISDICTION_FAMILIES
@@ -303,6 +303,109 @@ def load_marine_geometry_for_points(
     }
 
 
+def _marine_1_1_point_paths() -> Optional[dict[str, Any]]:
+    """Read the catalog-selected 1.1 point layout, including local Gate 5."""
+    catalog = load_geometry_catalog()
+    profile = next((row for row in catalog.get("domain_profiles") or []
+                    if isinstance(row, dict) and row.get("release_unit_id") == "MARINE"), None)
+    active = (profile or {}).get("active_release") or {}
+    if str(active.get("release_version") or "") != "1.1.0":
+        return None
+    if active.get("publication_status") not in {
+        "unpublished_local_candidate", "approved_for_publication", "published",
+    }:
+        return None
+    if is_cloud_mode() and active.get("publication_status") == "unpublished_local_candidate":
+        return None
+    from .reference_graph import marine_reference_graph_root
+    root = marine_reference_graph_root()
+    if root is None:
+        return None
+    manifest = root / "manifest.json"
+    graph_sha = ((active.get("runtime_artifacts") or {}).get("reference_graph") or {}).get("sha256")
+    if not is_cloud_mode() and graph_sha:
+        import hashlib
+        with manifest.open("rb") as stream:
+            if hashlib.file_digest(stream, "sha256").hexdigest() != graph_sha:
+                raise ValueError("Marine 1.1 graph selection hash differs")
+    artifacts = active.get("runtime_artifacts") or {}
+    bbox = catalog_artifact_path(DATA_ROOT, artifacts.get("bbox_index"))
+    banks = {family: catalog_artifact_path(DATA_ROOT, record)
+             for family, record in (artifacts.get("family_shape_banks") or {}).items()}
+    if bbox is None or not banks or any(path is None for path in banks.values()):
+        return None
+    return {"bbox": bbox, "banks": banks}
+
+
+def _resolve_marine_1_1_points(
+    point_items: list[dict[str, Any]], family: str, water_kind: str | None,
+    layout: dict[str, Any],
+) -> list[dict[str, Any]]:
+    """Use compact bbox rows, then exact selected WKB; preserve dateline wraps."""
+    from shapely import Point, wkb
+    from ..mcp_execution import mark_mcp_stage, record_mcp_artifact_io, record_mcp_file
+    if family not in layout["banks"]:
+        raise ValueError(f"Marine 1.1 has no point route for family {family}")
+    if family == "water_body" and water_kind is not None:
+        raise ValueError("Marine 1.1 water_body is one spine; omit water_kind")
+    if not point_items:
+        return []
+    bbox, bank = layout["bbox"], layout["banks"][family]
+    if not parquet_available(bbox) or not parquet_available(bank):
+        raise ValueError(f"Selected Marine 1.1 {family} point layout is unavailable")
+    record_mcp_file(bbox)
+    mark_mcp_stage("marine_1_1_bbox_index_read")
+    candidates = read_bbox_candidates_for_points(
+        bbox, point_items, columns=["loc_id", "family", "name", "query_lon_shift"],
+    )
+    candidates = candidates[candidates["family"] == family]
+    ids = set(candidates["loc_id"].astype(str)) if not candidates.empty else set()
+    if len(ids) > 1000:
+        raise ValueError("family_point_shape_budget_exceeded")
+    record_mcp_artifact_io("marine_1_1_bbox_candidate_ids", len(ids))
+    if ids:
+        record_mcp_file(bank)
+        mark_mcp_stage("marine_1_1_exact_row_read")
+        rows = read_rows_by_ids(bank, ids, id_column="loc_id", columns=["name", "geometry"], raw_geoparquet=True)
+        if len(rows) != len(ids):
+            raise ValueError("family_point_exact_shapes_missing")
+        shapes = {str(row["loc_id"]): wkb.loads(bytes(row["geometry"])) for row in rows.to_dict("records")}
+        names = {str(row["loc_id"]): str(row["name"]) for row in rows.to_dict("records")}
+    else:
+        shapes, names = {}, {}
+    from .marine_name_presentation import present_marine_name
+    found: list[dict[str, dict[str, Any]]] = [dict() for _ in point_items]
+    mark_mcp_stage("marine_1_1_shape_test")
+    for row in candidates.to_dict("records"):
+        position = int(row["point_position"])
+        loc_id = str(row["loc_id"])
+        point = point_items[position]
+        shifted = Point(float(point["lon"]) + float(row["query_lon_shift"]), float(point["lat"]))
+        if loc_id in shapes and shapes[loc_id].covers(shifted):
+            name, source_name = present_marine_name(names[loc_id], family)
+            found[position][loc_id] = {
+                "loc_id": loc_id, "name": name, "family": family,
+                **({"source_name": source_name} if source_name is not None else {}),
+            }
+    if family == "water_body":
+        from .reference_graph import identities
+
+        matched_ids = sorted({loc_id for matches in found for loc_id in matches})
+        spine = {str(row["loc_id"]): row for row in identities(matched_ids, require_route=True)}
+        if set(matched_ids) != set(spine):
+            raise ValueError("Selected Marine shape lacks a water-body spine identity")
+        for matches in found:
+            for loc_id, match in matches.items():
+                row = spine[loc_id]
+                if row.get("family") != "water_body" or not isinstance(row.get("admin_level"), int):
+                    raise ValueError("Selected Marine water-body identity lacks a spine level")
+                match["admin_level"] = row["admin_level"]
+                match["parent_id"] = row.get("parent_loc_id")
+    return [{"family": family, "status": "matched" if matches else "no_point_overlap",
+             "matches": [matches[key] for key in sorted(matches)]}
+            for matches in found]
+
+
 def resolve_marine_family_points(
     points: Iterable[dict[str, Any]], family: str, water_kind: str | None = None,
 ) -> list[dict[str, Any]]:
@@ -311,6 +414,9 @@ def resolve_marine_family_points(
 
     mark_mcp_stage("marine_catalog_route")
     point_items = list(points)
+    candidate_layout = _marine_1_1_point_paths()
+    if candidate_layout is not None:
+        return _resolve_marine_1_1_points(point_items, family, water_kind, candidate_layout)
     domain = _active_domain_paths()
     if domain is None:
         raise ValueError("The selected Marine query layout is unavailable")
