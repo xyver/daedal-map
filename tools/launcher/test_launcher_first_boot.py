@@ -82,7 +82,7 @@ def test_mapping_software_pointer_uses_shared_program_installer(tmp_path, monkey
     manifest_url = "https://downloads.example/downloadable/software/daedalmap-mapping/stable/1.2.3/manifest.json"
     manifest_sha = "a" * 64
     zip_sha = "b" * 64
-    current = {"product": "daedalmap-mapping", "current_version": "1.2.3",
+    current = {"product": "daedalmap-mapping", "channel": "stable", "current_version": "1.2.3",
                "release_manifest": "1.2.3/manifest.json", "release_manifest_sha256": manifest_sha}
     release = {"product": "daedalmap-mapping", "version": "1.2.3", "source_commit": "abc",
                "artifact": {"download_url": manifest_url.replace("manifest.json", "mapping.zip"),
@@ -1093,6 +1093,21 @@ def test_program_tabs_separate_cloud_releases_from_installed_and_local_source(tm
     assert [(item.product, item.version) for item, _, _ in local] == [
         (current.product, "1.0"), ("daedalmap-network", "local source")]
     assert all(not update for _, _, update in local)
+
+
+def test_mapping_storefront_entry_uses_only_dedicated_mapping_card() -> None:
+    mapping = launcher.AvailableProgram("daedalmap-mapping", "Explore Map", "0.1.1",
+                                        "https://example.test/engine/release.json",
+                                        "https://example.test/engine.zip", "a" * 64, 100)
+    research = launcher.AvailableProgram("daedalmap-research-mcp", "Research MCP", "1.0.4",
+                                         "https://example.test/research/manifest.json",
+                                         "https://example.test/research.zip", "b" * 64, 100)
+    installed = [{"product": "daedalmap-mapping", "version": "0.1.1"},
+                 {"product": "daedalmap-research-mcp", "version": "1.0.4"}]
+    assert [item.product for item, _, _ in launcher.program_cards_for_filter(
+        [mapping, research], installed, "cloud")] == [research.product]
+    assert [item.product for item, _, _ in launcher.program_cards_for_filter(
+        [mapping, research], installed, "installed")] == [research.product]
 
 
 def test_program_update_rechecks_manifest_and_restores_prior_version(tmp_path, monkeypatch) -> None:

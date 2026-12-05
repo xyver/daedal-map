@@ -1423,6 +1423,11 @@ def program_cards_for_view(programs: list[AvailableProgram], installed_entries: 
 
 def program_cards_for_filter(programs: list[AvailableProgram], installed_entries: list[dict],
                              view: str, local_network: Path | None = None) -> list[tuple[AvailableProgram, dict | None, bool]]:
+    # Mapping has a dedicated card and engine installer. Its Software-index
+    # record supplies the shared storefront, not a second generic install path.
+    programs = [item for item in programs if item.product != "daedalmap-mapping"]
+    installed_entries = [entry for entry in installed_entries
+                         if entry.get("product") != "daedalmap-mapping"]
     if view == "cloud":
         return [row for row in program_cards_for_view(programs, installed_entries)
                 if row[0].product != DEFAULT_PRODUCT and row[0].artifact_url and row[0].size_bytes > 0]
@@ -1698,7 +1703,7 @@ def fetch_release_info(log) -> tuple[dict, dict]:
     version = str(current.get("current_version") or "").strip()
     relative = str(current.get("release_manifest") or "").strip()
     manifest_sha = str(current.get("release_manifest_sha256") or "").lower()
-    if (current.get("product") != DEFAULT_PRODUCT or
+    if (current.get("product") != DEFAULT_PRODUCT or current.get("channel") != "stable" or
             not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]*", version) or
             relative != f"{version}/manifest.json" or
             not re.fullmatch(r"[0-9a-f]{64}", manifest_sha)):
