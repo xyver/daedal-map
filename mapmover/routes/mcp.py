@@ -2307,28 +2307,102 @@ def _shape_resolve_point_payload(raw: Any, request_id: str) -> dict[str, Any]:
             "available_deeper_admin_levels": raw.get("available_deeper_admin_levels") or [],
             "error": error,
         }
+    country = raw.get("country")
+    iso3 = str(country.get("loc_id") if isinstance(country, dict) else country or "").upper()
+    profile = {}
+    if iso3 and iso3 != "GLOBAL":
+        from mapmover.runtime.geometry_catalog import load_geometry_catalog
+        profile = next((row for row in load_geometry_catalog().get("country_profiles") or []
+                        if str(row.get("country_code") or "").upper() == iso3), {})
+    country_name = str(profile.get("label") or (country.get("name") if isinstance(country, dict) else "") or iso3)
+    if isinstance(country, dict) and country_name:
+        country = {**country, "name": country_name}
+    elif iso3 and country_name:
+        country = {"loc_id": iso3, "name": country_name}
+    level_names = {int(row["level"]): row.get("label") for row in profile.get("admin_levels") or []
+                   if isinstance(row, dict) and str(row.get("level", "")).isdigit()}
+    if iso3 == "CAN":
+        level_names.update({0: "Country", 1: "Province or territory", 2: "Census division",
+                            3: "Census subdivision", 4: "Dissemination area", 5: "Dissemination block"})
+    source_years = raw.get("selected_source_years") or {}
+    stack = []
+    for source_row in raw.get("stack") or []:
+        if not isinstance(source_row, dict):
+            continue
+        row = dict(source_row)
+        try:
+            level = int(str(row.get("admin_level")).removeprefix("admin_"))
+        except (TypeError, ValueError):
+            level = None
+        if level is not None:
+            row["level_label"] = level_names.get(level) or f"Admin {level}"
+            if row.get("source_year") is None and raw.get("as_of") is None:
+                selected_year = source_years.get(str(level))
+                if selected_year is not None:
+                    row["source_year"] = int(selected_year)
+        if level == 0 and str(row.get("name") or "").upper() == iso3:
+            row["name"] = country_name
+        stack.append(row)
+    selected_years = {str(row["admin_level"]): row["source_year"] for row in stack
+                      if row.get("admin_level") is not None and row.get("source_year") is not None}
+    mixed_years = len(set(selected_years.values())) > 1
+    matched = dict(raw.get("matched") or {})
+    if stack and matched.get("loc_id") == stack[-1].get("loc_id"):
+        matched.update({key: stack[-1][key] for key in ("name", "level_label", "source_year") if key in stack[-1]})
+    if country_name:
+        matched["country_name"] = country_name
+    deep_scope_loc_id = str(raw.get("deep_scope_loc_id") or "")
+    if not deep_scope_loc_id:
+        for row in raw.get("stack") or []:
+            if isinstance(row, dict) and str(row.get("admin_level")) in {"1", "admin_1"}:
+                deep_scope_loc_id = str(row.get("loc_id") or "")
+                break
+    country_levels = [row.get("level") for row in profile.get("admin_levels") or []
+                      if isinstance(row, dict) and type(row.get("level")) is int]
+    matched_level = (raw.get("matched") or {}).get("admin_level")
+    try:
+        matched_level = int(str(matched_level).removeprefix("admin_"))
+    except (TypeError, ValueError):
+        matched_level = None
+    deeper_country_scope = (
+        {"scope_id": iso3, "max_admin_level": max(country_levels),
+         "next_call": {"tool": "resolve_point", "arguments": {"scope_id": iso3,
+                                                               "family": "administrative",
+                                                               "lat": (raw.get("point") or {}).get("lat"),
+                                                               "lon": (raw.get("point") or {}).get("lon")}}}
+        if raw.get("query_layout") == "global_admin0_2_baseline"
+        and profile.get("release_status") in {"published", "approved_for_publication"}
+        and country_levels and matched_level is not None
+        and max(country_levels) > matched_level else None
+    )
     return {
         "request_id": request_id,
         "resolution_schema_version": raw.get("resolution_schema_version") or "1.0.0",
         "point": raw.get("point"),
-        "country": raw.get("country"),
-        "matched": raw.get("matched"),
+        "country": country,
+        "matched": matched,
         "deepest_resolved_loc_id": raw.get("deepest_resolved_loc_id") or (raw.get("matched") or {}).get("loc_id"),
         "deepest_resolved_admin_level": raw.get("deepest_resolved_admin_level") or (raw.get("matched") or {}).get("admin_level"),
         "deepest_resolved_family": raw.get("deepest_resolved_family") or (raw.get("matched") or {}).get("family"),
-        "stack": raw.get("stack") or [],
+        "stack": stack,
+        **({"selected_source_years": selected_years, "mixed_source_years": mixed_years,
+            **({"source_year_note": "Administrative levels use different source years; see each stack level."}
+               if mixed_years else {})} if selected_years else {}),
+        **({"deep_scope_loc_id": deep_scope_loc_id} if deep_scope_loc_id else {}),
         "overlap_families": raw.get("overlap_families") or [],
         **({"geometry_review": raw["geometry_review"]} if raw.get("geometry_review") else {}),
         "join_keys": raw.get("join_keys") or {},
         "join_grain": raw.get("join_grain") or raw.get("deepest_resolved_admin_level"),
         "resolution_mode": raw.get("resolution_mode") or "latest_available_per_depth",
+        **({"as_of": raw["as_of"]} if raw.get("as_of") else {}),
         "query_layout": raw.get("query_layout"),
+        **({"admin2_systems": raw["admin2_systems"]} if raw.get("admin2_systems") else {}),
         "resolution_family": raw.get("resolution_family"),
         "target_admin_level": raw.get("target_admin_level"),
         "deeper_available": bool(raw.get("deeper_available")),
         "available_deeper_admin_levels": raw.get("available_deeper_admin_levels") or [],
+        **({"deeper_country_scope": deeper_country_scope} if deeper_country_scope else {}),
     }
-
 
 
 async def _execute_point_lookup_batch(
