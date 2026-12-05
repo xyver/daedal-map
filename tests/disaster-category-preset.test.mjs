@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 
 globalThis.window = { MessagePack: {} };
-globalThis.document = { body: { classList: { contains: () => false } } };
+globalThis.document = { body: { classList: { contains: () => false }, dataset: {} } };
 const { applyOverlayCatalogResponse, OverlaySelector } = await import('../static/modules/overlay-selector.js');
 
 test('Explore disaster category uses the same bounded preset as the welcome button', () => {

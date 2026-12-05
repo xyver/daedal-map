@@ -42,3 +42,19 @@ test('click adds available country facts and counts', () => {
   assert.match(html, /12 datasets/);
   assert.match(html, /G7, G20/);
 });
+
+test('metric popup keeps rows compact and respects percent-of-GDP units', () => {
+  const html = PopupBuilder.buildCombinedMetricContent({
+    lane: 'explore', selected_display_id: 'a', sections: [
+      { display_id: 'a', source_id: 'wb', source_name: 'World Bank', metric_key: 'Debt service (% of GDP)',
+        properties: { 'Debt service (% of GDP)': 0.01, year: 2024 } },
+      { display_id: 'b', source_id: 'wb', source_name: 'World Bank', metric_key: 'GDP (current US$)',
+        properties: { 'GDP (current US$)': 1234567, year: 2024 } },
+    ]
+  });
+  assert.match(html, /0\.01%/);
+  assert.match(html, /\$1\.23 million/);
+  assert.doesNotMatch(html, /\$0\.01|popup-metric-swatch/);
+  assert.equal((html.match(/popup-metric-row/g) || []).length, 2);
+  assert.equal((html.match(/popup-metric-source/g) || []).length, 1);
+});

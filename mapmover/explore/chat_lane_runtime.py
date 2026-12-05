@@ -3,8 +3,12 @@
 from __future__ import annotations
 
 from datetime import datetime, timezone
+import os
 import re
+from urllib.parse import quote
 
+from mapmover.llm_tools import execute_tool
+from mapmover.paths import SITE_URL
 from mapmover.routes.disasters.related import search_named_event_candidates
 from mapmover.runtime.explainer_response import (
     build_explainer_response,
@@ -14,6 +18,61 @@ from mapmover.runtime.explainer_response import (
 
 
 _EXACT_EVENT_MISS_RE = re.compile(r"\bcould not find exact event\b", re.IGNORECASE)
+
+
+def maybe_build_pack_discovery_payload(query: str, build_chat_response_func, auth_user=None) -> dict | None:
+    """Answer an unambiguous named-pack discovery question from active metadata."""
+    normalized = re.sub(r"[^a-z0-9]+", " ", str(query or "").lower()).strip()
+    if not normalized or not re.search(
+        r"\b(what|which|explore|available|inside|contains|overview|about|sources)\b", normalized
+    ):
+        return None
+    if re.search(r"\b(show|map|load|display|compare|rank|plot)\b", normalized):
+        return None
+    listed = execute_tool("list_packs", {})
+    if not listed.get("success"):
+        return None
+    matches = []
+    for pack in (listed.get("data") or {}).get("packs") or []:
+        pack_id = str(pack.get("pack_id") or "").strip()
+        pack_name = str(pack.get("pack_name") or "").strip()
+        aliases = {re.sub(r"[^a-z0-9]+", " ", value.lower()).strip() for value in (pack_id, pack_name)}
+        if any(alias and re.search(rf"\b{re.escape(alias)}\b", normalized) for alias in aliases):
+            matches.append(pack_id)
+    if len(matches) != 1:
+        return None
+    detail_result = execute_tool("get_pack_details", {"pack_id": matches[0]})
+    if not detail_result.get("success"):
+        return None
+    detail = detail_result.get("data") or {}
+    sources = detail.get("sources") or []
+    lines = [f"{detail.get('pack_name') or matches[0]} ({matches[0]})"]
+    description = str(detail.get("description") or "").strip()
+    if description:
+        lines.append(description)
+    coverage = detail.get("temporal_coverage") or {}
+    if isinstance(coverage, dict) and (coverage.get("start") or coverage.get("end")):
+        lines.append(f"Time coverage: {str(coverage.get('start') or '?')[:10]} to {str(coverage.get('end') or '?')[:10]}")
+    lines.append(f"Sources ({len(sources)}):")
+    for source in sources[:6]:
+        name = str(source.get("source_name") or source.get("source_id") or "Source").strip()
+        lines.append(f"- {name}: {source.get('metric_count', 0)} metrics")
+    if len(sources) > 6:
+        lines.append(f"- {len(sources) - 6} more sources on the pack page")
+    examples = [str(source.get("default_question") or "").strip() for source in sources]
+    examples = list(dict.fromkeys(example for example in examples if example))[:3]
+    if examples:
+        lines.append("You could ask:")
+        lines.extend(f"- {example}" for example in examples)
+    pack_path_id = quote(matches[0], safe="")
+    if os.getenv("DAEDALMAP_ACCESS_MODE", "").strip().lower() == "local_wrapper":
+        detail_url = f"/api/v1/packs/{pack_path_id}"
+        lines.append(f"[View full local pack metadata]({detail_url})")
+    else:
+        detail_url = f"{str(SITE_URL).rstrip('/')}/packs/{pack_path_id}"
+        lines.append(f"[View the full pack page]({detail_url})")
+    lines.append("Name a source or topic and I can check its exact metrics before mapping it.")
+    return build_chat_response_func("\n\n".join((lines[0], "\n".join(lines[1:]))), auth_user=auth_user, pack_id=matches[0])
 
 
 def _event_search_pack_hint(query: str, hints: dict) -> str | None:

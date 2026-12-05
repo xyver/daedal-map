@@ -2,14 +2,45 @@ import unittest
 from unittest.mock import patch
 
 from mapmover.runtime.order_taker_response import (
+    validate_order_item,
     _build_metadata_guided_order,
     _build_metadata_guided_pack_aggregate_order,
+    _apply_metadata_guided_order_normalization,
     _query_requests_over_time_analysis,
     _source_supports_requested_geo_level,
 )
 
 
 class OrderTakerResponseRuntimeTests(unittest.TestCase):
+    def test_metric_label_does_not_repeat_unit_already_in_name(self):
+        metadata = {"pack_id": "world_bank_wdi", "metrics": {
+            "adult_literacy": {"name": "Adult literacy (% of people ages 15 and above)",
+                               "unit": "% of people ages 15 and above"},
+        }}
+        with patch("mapmover.runtime.order_taker_response.load_source_metadata", return_value=metadata):
+            item = validate_order_item({"source_id": "wb_education", "metric": "adult_literacy"})
+        self.assertTrue(item["_valid"])
+        self.assertEqual(item["metric_label"], "Adult literacy (% of people ages 15 and above)")
+
+    def test_guided_metric_does_not_collapse_valid_metric_subset(self):
+        metrics = {name: {"name": name} for name in ("adult_literacy", "primary_attainment")}
+        result = {"type": "order", "order": {"items": [
+            {"source_id": "education", "metric": "adult_literacy"},
+            {"source_id": "education", "metric": "primary_attainment"},
+        ]}}
+        guided = {"type": "order", "order": {"items": [
+            {"source_id": "education", "metric": "adult_literacy"},
+        ]}}
+        with (
+            patch("mapmover.runtime.order_taker_response._select_metadata_guided_source", return_value=("education", {"metrics": metrics})),
+            patch("mapmover.runtime.order_taker_response._build_metadata_guided_order", return_value=guided),
+            patch("mapmover.runtime.order_taker_response._select_metadata_guided_metric", return_value="adult_literacy"),
+            patch("mapmover.runtime.order_taker_response.infer_requested_geo_level_from_query", return_value=None),
+            patch("mapmover.runtime.order_taker_response.get_metric_alias_matches", return_value=[]),
+        ):
+            normalized = _apply_metadata_guided_order_normalization(result, user_query="show both adult metrics", hints={"detected_source": {"source_id": "education"}})
+        self.assertEqual([item["metric"] for item in normalized["order"]["items"]], ["adult_literacy", "primary_attainment"])
+
     def test_source_supports_requested_geo_level_blocks_shallower_admin_source(self):
         self.assertFalse(
             _source_supports_requested_geo_level(

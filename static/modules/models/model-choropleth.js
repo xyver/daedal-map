@@ -30,7 +30,10 @@ export function setDependencies(deps) {
 export const ChoroplethModel = {
   // Data state
   timeData: null,       // {time: {loc_id: {metric: value}}} - original data (time = year or timestamp)
-  timeDataFilled: null, // {time: {loc_id: {metric, data_time}}} - with gaps filled
+  timeDataFilled: null, // Sparse frame state; retained for the slider's data lifecycle.
+  _timeKeys: [],
+  _resolvedFrameIndex: -1,
+  _resolvedByLoc: null,
   baseGeojson: null,    // Geometry without time-specific values
   metricKey: null,      // Which property to color by
   explicitMetrics: null,   // Explicit metric list from order payload, if provided
@@ -54,6 +57,9 @@ export const ChoroplethModel = {
   reset() {
     this.timeData = null;
     this.timeDataFilled = null;
+    this._timeKeys = [];
+    this._resolvedFrameIndex = -1;
+    this._resolvedByLoc = null;
     this.baseGeojson = null;
     this.metricKey = null;
     this.explicitMetrics = null;
@@ -104,70 +110,44 @@ export const ChoroplethModel = {
     return Array.from(metrics);
   },
 
-  /**
-   * Pre-compute gap-filled time data (called once at init/updateData/scale
-   * switch). Carry each location's last known value through later frames.
-   * Timestamp mode only creates frames at authored times; playback holds the
-   * latest frame between those times via slider.getDataLookupKey.
-   * @param {Object} slider - Owning TimeSlider (for minTime/maxTime/sortedTimes/useTimestamps + snap)
+  /** Index authored frames without copying every location into every year. */
+  buildFilledTimeData() {
+    this._timeKeys = Object.keys(this.timeData || {})
+      .map(Number).filter(Number.isFinite).sort((a, b) => a - b);
+    this._resolvedFrameIndex = -1;
+    this._resolvedByLoc = Object.create(null);
+    return this._resolvedByLoc;
+  },
+
+  /** Materialize only the displayed frame. Forward playback applies deltas;
+   * reverse scrubbing rebuilds from authored rows, keeping memory proportional
+   * to loaded observations rather than years multiplied by all locations.
    */
-  buildFilledTimeData(slider) {
-    const filled = {};
-    const lastKnown = {};  // {loc_id: {data, data_time}}
-
-    const allLocIds = this.baseGeojson.features.map(f => f.properties.loc_id);
-
-    if (slider.useTimestamps) {
-      // Only create authored frames, while retaining each location's latest
-      // value when another location receives a newer snapshot.
-      for (const time of slider.sortedTimes) {
-        const dataKey = slider.getDataLookupKey(time);
-        filled[dataKey] = {};
-        const timeValues = this.timeData[dataKey] || {};
-
-        for (const locId of allLocIds) {
-          if (timeValues[locId] && Object.keys(timeValues[locId]).length > 0) {
-            lastKnown[locId] = {
-              data: timeValues[locId],
-              data_time: time
-            };
-          }
-          if (lastKnown[locId]) {
-            filled[dataKey][locId] = {
-              ...lastKnown[locId].data,
-              data_time: lastKnown[locId].data_time
-            };
-          }
-        }
-      }
-    } else {
-      // For yearly mode, process all years and carry forward values
-      const minYear = slider.timestampToYear(slider.minTime);
-      const maxYear = slider.timestampToYear(slider.maxTime);
-
-      for (let year = minYear; year <= maxYear; year++) {
-        filled[year] = {};
-        const yearValues = this.timeData[year] || {};
-
-        for (const locId of allLocIds) {
-          if (yearValues[locId] && Object.keys(yearValues[locId]).length > 0) {
-            lastKnown[locId] = {
-              data: yearValues[locId],
-              data_time: year
-            };
-          }
-
-          if (lastKnown[locId]) {
-            filled[year][locId] = {
-              ...lastKnown[locId].data,
-              data_time: lastKnown[locId].data_time
-            };
-          }
-        }
+  resolveFrameValues(dataKey) {
+    const numericKey = Number(dataKey);
+    let low = 0;
+    let high = this._timeKeys.length;
+    while (low < high) {
+      const mid = (low + high) >> 1;
+      if (this._timeKeys[mid] <= numericKey) low = mid + 1;
+      else high = mid;
+    }
+    const targetIndex = dataKey == null || !Number.isFinite(numericKey) ? -1 : low - 1;
+    if (targetIndex < this._resolvedFrameIndex) {
+      this._resolvedFrameIndex = -1;
+      this._resolvedByLoc = Object.create(null);
+      this.timeDataFilled = this._resolvedByLoc;
+    }
+    for (let i = this._resolvedFrameIndex + 1; i <= targetIndex; i++) {
+      const timeKey = this._timeKeys[i];
+      for (const [locId, values] of Object.entries(this.timeData[timeKey] || {})) {
+        if (!values || !Object.keys(values).length) continue;
+        const prior = this._resolvedByLoc[locId] || (this._resolvedByLoc[locId] = {});
+        Object.assign(prior, values, { data_time: timeKey });
       }
     }
-
-    return filled;
+    this._resolvedFrameIndex = targetIndex;
+    return this._resolvedByLoc;
   },
 
   /**
@@ -198,7 +178,7 @@ export const ChoroplethModel = {
    */
   buildTimeGeojson(slider, time) {
     const dataKey = slider.getDataLookupKey(time);
-    const timeValues = this.timeDataFilled[dataKey] || {};
+    const timeValues = this.resolveFrameValues(dataKey);
 
     let features = this.baseGeojson.features;
     if (this.currentAdminLevel != null) {

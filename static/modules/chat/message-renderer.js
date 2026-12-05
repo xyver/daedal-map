@@ -22,10 +22,18 @@ export function escapeHtml(text) {
  * @returns {string} Formatted HTML string
  */
 function formatInline(text) {
-  let formatted = escapeHtml(text);
-  formatted = formatted.replace(/\*\*(.+?)\*\*/g, '<strong>$1</strong>');
-  formatted = formatted.replace(/__(.+?)__/g, '<strong>$1</strong>');
-  return formatted;
+  const plain = (value) => escapeHtml(value)
+    .replace(/\*\*(.+?)\*\*/g, '<strong>$1</strong>')
+    .replace(/__(.+?)__/g, '<strong>$1</strong>');
+  const linkPattern = /\[([^\]\n]+)\]\((https?:\/\/[^\s)]+|\/[A-Za-z0-9/_%.-]+)\)/g;
+  let formatted = '';
+  let cursor = 0;
+  for (const match of String(text || '').matchAll(linkPattern)) {
+    formatted += plain(text.slice(cursor, match.index));
+    formatted += `<a href="${escapeHtml(match[2])}" target="_blank" rel="noopener noreferrer">${plain(match[1])}</a>`;
+    cursor = match.index + match[0].length;
+  }
+  return formatted + plain(text.slice(cursor));
 }
 
 function isTableSeparatorLine(line) {

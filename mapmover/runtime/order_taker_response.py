@@ -174,7 +174,8 @@ def validate_order_item(item: dict) -> dict:
     if metric and not item.get("metric_label"):
         name = metric_info.get("name", metric)
         unit = metric_info.get("unit", "")
-        item["metric_label"] = f"{name} ({unit})" if unit and unit != "unknown" else name
+        suffix = f"({unit})" if unit and unit != "unknown" else ""
+        item["metric_label"] = name if not suffix or str(name).strip().casefold().endswith(suffix.casefold()) else f"{name} {suffix}"
 
     item.pop("_error", None)
     item["_valid"] = True
@@ -1144,7 +1145,9 @@ def _apply_metadata_guided_order_normalization(result: dict, *, user_query: str,
             should_prefer_guided = True
         elif guided_sources and guided_sources != source_ids:
             should_prefer_guided = True
-        elif guided_metrics and guided_metrics != current_metrics:
+        elif guided_metrics and guided_metrics != current_metrics and not (
+            len(items) > 1 and set(guided_metrics).issubset(set(current_metrics))
+        ):
             should_prefer_guided = True
         elif inferred_levels_present and guided_geo_levels:
             current_geo_levels = [str(item.get("geo_level") or "").strip() for item in items if isinstance(item, dict)]

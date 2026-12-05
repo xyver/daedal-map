@@ -1,6 +1,6 @@
 {
   "name": "daedalmap-free",
-  "version": "0.1.2",
+  "version": "0.1.3",
   "description": "Use DaedalMap's geographic reference and published data tools through its remote MCP server.",
   "author": {
     "name": "DaedalMap",

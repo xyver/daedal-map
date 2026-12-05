@@ -77,7 +77,6 @@ class ExploreOrchestrator(BaseOrchestrator):
             hints=hints,
             usage_recorder=usage_recorder,
             system_prompt_builder=self.build_system_prompt,
-            system_prompt_block_builder=self.build_system_prompt_blocks,
             llm_selection=self.llm_selection(),
         )
 
@@ -99,7 +98,6 @@ class ExploreOrchestrator(BaseOrchestrator):
             hints=hints,
             usage_recorder=usage_recorder,
             system_prompt_builder=self.build_system_prompt,
-            system_prompt_block_builder=self.build_system_prompt_blocks,
             llm_selection=self.llm_selection(),
         )
 

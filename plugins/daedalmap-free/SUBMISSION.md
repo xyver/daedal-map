@@ -2,7 +2,7 @@
 
 Status: OpenAI portal draft uploaded on 2026-11-11. The user reports tool scanning and domain verification completed. Review submission and approval are not recorded here. Claude connector submission is being prepared separately.
 
-The production MCP endpoint is `https://app.daedalmap.com/mcp/free`. It is intended to provide bounded, anonymous geographic reference and published free-data workflows. The OpenAI package source is `.codex-plugin/plugin.json`, `.mcp.json`, and `assets/icon.svg` in this directory. The Claude connector uses the same endpoint directly.
+The free production MCP endpoint is /mcp/free. The OpenAI package source uses https://app.daedalmap.com/mcp/free?registry=openai in .mcp.json; the Claude connector submission uses https://app.daedalmap.com/mcp/free?registry=claude. These optional URL tags distinguish the listing endpoint when a client preserves the query string. They do not identify a person or prove that a tool call came from a directory suggestion. Updating these source files does not update either live listing; submit each URL through its store controls. The package source is .codex-plugin/plugin.json, .mcp.json, and assets/icon.svg in this directory.
 
 Claude's portal fields, all-13-tool test checklist, and fresh-chat prompts are in [CLAUDE_SUBMISSION.md](CLAUDE_SUBMISSION.md).
 

@@ -3,6 +3,49 @@ import test from 'node:test';
 
 globalThis.window = { MessagePack: {}, location: { hostname: 'localhost' } };
 const { MapAdapter } = await import('../static/modules/map-adapter.js');
+const { DisasterPopup } = await import('../static/modules/disaster-popup.js');
+
+test('fire popup names a dated progression only when daily frames are available', () => {
+  assert.equal(DisasterPopup.getSequenceText({ has_progression: true }, 'wildfire'), 'Progression');
+  assert.equal(DisasterPopup.getSequenceText({ has_progression: 'true' }, 'wildfire'), 'Progression');
+  assert.equal(DisasterPopup.getSequenceText({ has_progression: false }, 'wildfire'), 'Impact view');
+});
+
+test('focused view keeps its popup until the renderer starts the view', () => {
+  const originalDocument = globalThis.document;
+  const original = {
+    currentEvent: DisasterPopup.currentEvent,
+    currentType: DisasterPopup.currentType,
+    selectionVersion: DisasterPopup.selectionVersion,
+    triggerSequenceHandler: DisasterPopup.triggerSequenceHandler,
+    hide: DisasterPopup.hide
+  };
+  const listeners = new Map();
+  const button = { disabled: false, textContent: 'Show on map' };
+  let hidden = false;
+  globalThis.document = {
+    querySelector: () => button,
+    addEventListener: (name, callback) => listeners.set(name, callback),
+    removeEventListener: (name) => listeners.delete(name)
+  };
+  DisasterPopup.currentEvent = { event_id: 'fire-1' };
+  DisasterPopup.currentType = 'wildfire';
+  DisasterPopup.selectionVersion = 1;
+  DisasterPopup.triggerSequenceHandler = () => {};
+  DisasterPopup.hide = () => { hidden = true; };
+  try {
+    DisasterPopup.loadSequence();
+    assert.equal(hidden, false);
+    assert.equal(button.disabled, true);
+    assert.equal(button.textContent, 'Loading view...');
+    listeners.get('disaster-sequence-load-settled')({ detail: { eventId: 'fire-1', eventType: 'wildfire' } });
+    assert.equal(button.disabled, false);
+    assert.equal(button.textContent, 'Show on map');
+  } finally {
+    Object.assign(DisasterPopup, original);
+    globalThis.document = originalDocument;
+  }
+});
 
 test('focal colors refresh after rendered source changes and viewport moves', () => {
   const previous = {
@@ -85,6 +128,46 @@ test('cached administrative redraw keeps stable hover IDs and a visible hover co
   } finally {
     Object.assign(MapAdapter, previous);
     globalThis.document = originalDocument;
+  }
+});
+
+test('admin hover skips missing IDs and clears valid hover state, including ID zero', () => {
+  const previous = {
+    map: MapAdapter.map, hoveredFeatureId: MapAdapter.hoveredFeatureId,
+    popupLocked: MapAdapter.popupLocked, baseLayerHandlerRefs: MapAdapter.baseLayerHandlerRefs,
+    mapClickHandlerBound: MapAdapter.mapClickHandlerBound
+  };
+  const states = [];
+  const canvas = { style: {} };
+  MapAdapter.map = {
+    on() {}, off() {}, getSource: () => ({}), getCanvas: () => canvas,
+    setFeatureState: ({ id }, state) => {
+      assert.notEqual(id, undefined, 'MapLibre requires a feature ID');
+      assert.notEqual(id, null, 'MapLibre requires a feature ID');
+      states.push([id, state.hover]);
+    }
+  };
+  MapAdapter.baseLayerHandlerRefs = {};
+  MapAdapter.hoveredFeatureId = null;
+  MapAdapter.popupLocked = true;
+  try {
+    MapAdapter.setupEventHandlers();
+    const { mousemove, mouseleave } = MapAdapter.baseLayerHandlerRefs;
+    mousemove({ features: [{}] });
+    mouseleave();
+    assert.deepEqual(states, []);
+    mousemove({ features: [{ id: 0 }] });
+    mousemove({ features: [{ id: 0 }] });
+    mousemove({ features: [{ id: null }] });
+    mouseleave();
+    assert.deepEqual(states, [[0, true], [0, false]]);
+    mousemove({ features: [{ id: 'USA-CA-075' }] });
+    mouseleave();
+    assert.deepEqual(states.slice(-2), [['USA-CA-075', true], ['USA-CA-075', false]]);
+    assert.equal(MapAdapter.hoveredFeatureId, null);
+    assert.equal(canvas.style.cursor, '');
+  } finally {
+    Object.assign(MapAdapter, previous);
   }
 });
 

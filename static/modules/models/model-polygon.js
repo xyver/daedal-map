@@ -436,6 +436,7 @@ export const PolygonModel = {
     // Setup click handler - shows unified popup on click
     const clickHandler = (e) => {
       if (e.features.length > 0) {
+        if (eventType !== 'geometry_inventory' && !DisasterPopup.claimMapClick(e)) return;
         if (TimeSlider?.isPlaying) TimeSlider.pause();
         const props = e.features[0].properties;
         // Use click location for popup
@@ -447,7 +448,7 @@ export const PolygonModel = {
           if (eventType === 'geometry_inventory') {
             GeometryPopup.show(coords, props);
           } else {
-            DisasterPopup.show(coords, props, eventType);
+            DisasterPopup.show(coords, props, eventType, options.eventPackId);
           }
         }
 

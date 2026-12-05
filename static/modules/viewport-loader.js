@@ -139,20 +139,19 @@ export const ViewportLoader = {
 
   async holdPreviousAdminLevel(adminLevel, targetLevel, bboxObject) {
     if (adminLevel <= this.lastRenderedLevel) return false;
-    const previousLevel = Math.min(adminLevel - 1, this.lastRenderedLevel);
+    const previousLevel = adminLevel - 1;
     if (previousLevel < 0) return false;
     if (GeometryCache.getForViewport(previousLevel, bboxObject).length > 0) {
       this.renderViewportFromCache(previousLevel, bboxObject);
       NavigationManager?.updateLevelDisplay(previousLevel);
       return true;
     }
-    // The previous shapes may not cover a new pan at the same zoom. Request
-    // the next shallower level, stopping at the last level that was rendered.
-    if (!GeometryCache.isCovered(previousLevel, bboxObject)) {
-      await this.doLoad(adminLevel - 1, targetLevel);
-      return true;
-    }
-    return false;
+    // A fast zoom or deep link can skip supported levels entirely. Walk
+    // each intervening level instead of treating the last rendered country
+    // as the deepest available geometry. doLoad reuses covered empty levels
+    // and continues down, so revisits also reach the available depth.
+    await this.doLoad(previousLevel, targetLevel);
+    return true;
   },
 
   // Viewport area thresholds (in square degrees) for admin level selection

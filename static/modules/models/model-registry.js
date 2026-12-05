@@ -46,6 +46,8 @@ const RENDERING_MODEL_TO_MODEL = {
   polygon_event: 'polygon'
 };
 
+const pendingSequenceRequests = new Set();
+
 function renderingModelForContract(displayContract) {
   if (!displayContract || typeof displayContract !== 'object') return '';
   if (displayContract.family !== 'event_overlay') return '';
@@ -100,18 +102,25 @@ export const ModelRegistry = {
     // Create new listener
     _sequenceListener = async (e) => {
       const { eventId, eventType, props } = e.detail;
+      const requestKey = `${eventType}\u0000${eventId}`;
+      if (pendingSequenceRequests.has(requestKey)) return;
+      pendingSequenceRequests.add(requestKey);
 
       // Get the appropriate model for this event type
       const model = this.getModelForType(eventType);
-
-      if (model && typeof model.handleSequence === 'function') {
-        try {
+      try {
+        if (model && typeof model.handleSequence === 'function') {
           await model.handleSequence(eventId, eventType, props);
-        } catch (err) {
-          console.error(`ModelRegistry: Error in handleSequence for ${eventType}:`, err);
+        } else {
+          console.warn(`ModelRegistry: No handleSequence() for event type: ${eventType}`);
         }
-      } else {
-        console.warn(`ModelRegistry: No handleSequence() for event type: ${eventType}`);
+      } catch (err) {
+        console.error(`ModelRegistry: Error in handleSequence for ${eventType}:`, err);
+      } finally {
+        pendingSequenceRequests.delete(requestKey);
+        document.dispatchEvent(new CustomEvent('disaster-sequence-load-settled', {
+          detail: { eventId, eventType }
+        }));
       }
     };
 

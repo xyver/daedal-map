@@ -67,6 +67,13 @@ class ModernProtocolTests(unittest.TestCase):
             body["id"] = rpc_id
         return self.client.post(path, headers=headers or _modern_headers(method, name), json=body)
 
+    def test_free_directory_urls_keep_distinct_source_tags(self) -> None:
+        for source in ("openai", "claude"):
+            with self.subTest(source=source):
+                response = self._modern("server/discover", path=f"/mcp/free?registry={source}")
+                self.assertEqual(response.status_code, 200)
+                self.assertEqual(self.captured["mcp_source_registry"], source)
+
     # --- discovery ------------------------------------------------------------
 
     def test_server_discover_advertises_both_eras_with_cache_hints(self) -> None:

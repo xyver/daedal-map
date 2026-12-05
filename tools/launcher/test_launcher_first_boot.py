@@ -21,6 +21,24 @@ import launcher
 import launch_gui
 import runtime_manager
 from map_launch_page import MapLaunchPage
+from tools.ai.build_candidate import build_candidate as build_ai_candidate
+
+
+def test_ai_candidate_installs_through_shared_program_installer(tmp_path, monkeypatch) -> None:
+    source = WRAPPER_ROOT.parent / "ai"
+    candidate = build_ai_candidate(tmp_path / "candidate", "0.1.0-test", source_dir=source)
+    artifact = Path(candidate["artifact"])
+    program_root = tmp_path / "library" / "programs"
+    state = {"installed_programs": []}
+    monkeypatch.setattr(launcher, "PROGRAMS_ROOT", program_root)
+    monkeypatch.setattr(launcher, "load_program_state", lambda: state)
+    monkeypatch.setattr(launcher, "save_program_state", lambda value: None)
+    program = launcher.AvailableProgram("daedalmap-ai", "AI", "0.1.0-test", "", "",
+                                        candidate["sha256"], candidate["size_bytes"])
+    installed = launcher.install_program_zip(artifact, program)
+    assert (installed / "ai" / "extension.json").is_file()
+    assert (installed / "requirements.txt").is_file()
+    assert launcher.local_ai_extension_root() == installed
 
 
 def test_windowed_source_starter_logs_startup_failure(tmp_path, monkeypatch) -> None:
@@ -53,10 +71,48 @@ def test_public_download_base_ignores_private_runtime_bucket(monkeypatch) -> Non
     monkeypatch.setenv("S3_PUBLIC_BASE_URL", "https://private-runtime.example")
     assert launcher.public_base_url() == "https://downloads.daedalmap.com"
     assert launcher.engine_current_url() == (
-        "https://downloads.daedalmap.com/downloadable/engine/daedalmap/stable/current.json")
+        "https://downloads.daedalmap.com/downloadable/software/daedalmap-mapping/stable/current.json")
     monkeypatch.setenv("DAEDALMAP_ENGINE_CURRENT_URL", launcher.engine_current_url())
     assert launcher.public_base_url() == "https://downloads.daedalmap.com"
     assert launcher.packs_index_url() == "https://downloads.daedalmap.com/downloadable/packs/index.json"
+
+
+def test_mapping_software_pointer_uses_shared_program_installer(tmp_path, monkeypatch) -> None:
+    current_url = "https://downloads.example/downloadable/software/daedalmap-mapping/stable/current.json"
+    manifest_url = "https://downloads.example/downloadable/software/daedalmap-mapping/stable/1.2.3/manifest.json"
+    manifest_sha = "a" * 64
+    zip_sha = "b" * 64
+    current = {"product": "daedalmap-mapping", "current_version": "1.2.3",
+               "release_manifest": "1.2.3/manifest.json", "release_manifest_sha256": manifest_sha}
+    release = {"product": "daedalmap-mapping", "version": "1.2.3", "source_commit": "abc",
+               "artifact": {"download_url": manifest_url.replace("manifest.json", "mapping.zip"),
+                            "sha256": zip_sha, "size_bytes": 123}}
+    calls = []
+
+    def read(url, **kwargs):
+        calls.append((url, kwargs.get("expected_sha256", "")))
+        return current if url == current_url else release
+
+    install_dir = tmp_path / "programs" / "daedalmap-mapping" / "1.2.3"
+    install_dir.mkdir(parents=True)
+    (install_dir / "app.py").write_text("", encoding="utf-8")
+    (install_dir / "requirements.txt").write_text("", encoding="utf-8")
+    installed = []
+    monkeypatch.setattr(launcher, "engine_current_url", lambda: current_url)
+    monkeypatch.setattr(launcher, "read_json_url", read)
+    monkeypatch.setattr(launcher, "ensure_dirs", lambda: None)
+    monkeypatch.setattr(launcher, "load_public_env", lambda: None)
+    monkeypatch.setattr(launcher, "save_state", installed.append)
+    monkeypatch.setattr(launcher, "install_published_program", lambda program, _log, _prepare: (
+        installed.append(program), install_dir)[1])
+
+    state = launcher.install_engine(lambda _message: None)
+
+    assert calls == [(current_url, ""), (manifest_url, manifest_sha)]
+    assert installed[0].product == "daedalmap-mapping"
+    assert installed[0].sha256 == zip_sha
+    assert state.install_dir == str(install_dir)
+    assert installed[1] is state
 
 
 def test_map_launch_page_reports_startup_and_failure() -> None:
@@ -1193,7 +1249,7 @@ def test_installed_mapping_launch_does_not_automatically_update(tmp_path, monkey
     assert calls[-1] is state
 
 
-def test_local_mapping_rebuild_reuses_one_install_slot(tmp_path, monkeypatch) -> None:
+def test_local_mapping_rebuild_uses_versioned_program_slots(tmp_path, monkeypatch) -> None:
     if not (launcher.WRAPPER_ROOT / "build" / "export_downloadable_engine.py").is_file():
         pytest.skip("Private local package exporter is not present in a public checkout")
     source = tmp_path / "public-source"
@@ -1208,6 +1264,8 @@ def test_local_mapping_rebuild_reuses_one_install_slot(tmp_path, monkeypatch) ->
                    check=True, capture_output=True)
     monkeypatch.setattr(launcher, "APP_ROOT", tmp_path / "library")
     monkeypatch.setattr(launcher, "ENGINE_ROOT", tmp_path / "library" / "engine")
+    monkeypatch.setattr(launcher, "PROGRAMS_ROOT", tmp_path / "library" / "programs")
+    monkeypatch.setattr(launcher, "PROGRAMS_STATE_PATH", tmp_path / "library" / "programs.json")
     monkeypatch.setattr(launcher, "STATE_PATH", tmp_path / "library" / "state.json")
     monkeypatch.setattr(launcher, "RUNTIME_CONFIG_PATH", tmp_path / "library" / "runtime_config.json")
     runtime = tmp_path / "library" / "runtime"
@@ -1224,28 +1282,20 @@ def test_local_mapping_rebuild_reuses_one_install_slot(tmp_path, monkeypatch) ->
     monkeypatch.setenv("DAEDALMAP_MAPPING_LOCAL_PACKAGES", "1")
     monkeypatch.setenv("DAEDALMAP_MAPPING_TEST_PYTHON", sys.executable)
     first = launcher.build_and_install_local_mapping(lambda _: None)
-    assert first.version == "local-dev"
+    assert first.version.startswith("local-dev-")
     assert (Path(first.install_dir) / "app.py").read_text(encoding="utf-8") == "first"
     (source / "app.py").write_text("second", encoding="utf-8")
     second = launcher.build_and_install_local_mapping(lambda _: None)
-    assert second.version == first.version
-    assert second.install_dir == first.install_dir
+    assert second.version != first.version
+    assert second.install_dir != first.install_dir
     assert (Path(second.install_dir) / "app.py").read_text(encoding="utf-8") == "second"
-    assert (tmp_path / "library" / "engine" / ".local-dev.previous" / "app.py").read_text(encoding="utf-8") == "first"
-    assert {path.name for path in (tmp_path / "library" / "engine").iterdir()} == {"local-dev", ".local-dev.previous"}
-    assert (tmp_path / "library" / "local-releases" / "local-dev.zip").is_file()
-    retained_manifest = json.loads((tmp_path / "library" / "local-releases" / "local-dev-release.json").read_text(encoding="utf-8"))
-    assert retained_manifest["artifact"]["download_url"] == (tmp_path / "library" / "local-releases" / "local-dev.zip").as_uri()
-    original_replace = launcher.os.replace
-    with monkeypatch.context() as locked:
-        def fail_locked_swap(source_path, destination_path):
-            if Path(source_path) == Path(second.install_dir) and Path(destination_path).name == ".local-dev.previous":
-                raise PermissionError("installed engine is in use")
-            return original_replace(source_path, destination_path)
-
-        locked.setattr(launcher.os, "replace", fail_locked_swap)
-        with pytest.raises(PermissionError, match="installed engine is in use"):
-            launcher.build_and_install_local_mapping(lambda _: None)
+    assert (Path(first.install_dir) / "app.py").read_text(encoding="utf-8") == "first"
+    assert Path(second.install_dir).parent == tmp_path / "library" / "programs" / "daedalmap-mapping"
+    retained_root = tmp_path / "library" / "local-releases" / second.version
+    retained_manifest = json.loads((retained_root / "manifest.json").read_text(encoding="utf-8"))
+    assert (retained_root / retained_manifest["artifact"]["filename"]).is_file()
+    assert retained_manifest["artifact"]["download_url"] == (
+        retained_root / retained_manifest["artifact"]["filename"]).as_uri()
     assert (Path(second.install_dir) / "app.py").read_text(encoding="utf-8") == "second"
     assert launcher.has_usable_installed_engine()
     class FailedBuild:
@@ -1256,7 +1306,7 @@ def test_local_mapping_rebuild_reuses_one_install_slot(tmp_path, monkeypatch) ->
     with pytest.raises(launcher.LauncherError, match="builder failed"):
         launcher.build_and_install_local_mapping(lambda _: None)
     assert (Path(second.install_dir) / "app.py").read_text(encoding="utf-8") == "second"
-    assert launcher.load_state().version == "local-dev"
+    assert launcher.load_state().version == second.version
     assert (tmp_path / "library" / "runtime_config.json").is_file()
 
 

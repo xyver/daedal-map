@@ -382,6 +382,18 @@ def load_order_item_dataframe(
                 _code = _normalize_loc_id_like_token(next(iter(_resolved)))
                 if _code:
                     pushdown_prefix = _code
+        elif str(source_metadata.get("geographic_level") or "").strip().lower() == "admin_0":
+            # A named country is one small series. Push its country code into
+            # the source read before the default-window fallback below, so a
+            # ten-year request does not become one unrelated latest snapshot.
+            try:
+                _resolved = expand_region_func(region)
+            except TypeError:
+                _resolved = expand_region_func(region, prefer_water_body=False)
+            if isinstance(_resolved, (set, list, tuple)) and len(_resolved) == 1:
+                _code = str(next(iter(_resolved))).strip().upper()
+                if re.fullmatch(r"[A-Z]{3}", _code):
+                    pushdown_prefix = _code
         elif is_usa_high_admin:
             state_prefix = _resolve_usa_state_prefix(region)
             if state_prefix:
@@ -427,6 +439,20 @@ def load_order_item_dataframe(
         year_end = None
 
     exact_filters, in_filters, compare_filters = _classify_pushdown_filters(filters_for_pushdown)
+    # Broad country groups need the same location predicate at Parquet read
+    # time. Otherwise the render cap selects the first global rows before the
+    # later region filter, leaving an incomplete animated map.
+    if (
+        region
+        and not pushdown_prefix
+        and str(source_metadata.get("geographic_level") or "").strip().lower() == "admin_0"
+        and "loc_id" not in exact_filters
+        and "loc_id" not in in_filters
+        and expand_region_func is not None
+    ):
+        region_codes = {str(code).strip().upper() for code in expand_region_func(region)}
+        if len(region_codes) > 1 and all(re.fullmatch(r"[A-Z]{3}", code) for code in region_codes):
+            in_filters["loc_id"] = sorted(region_codes)
     requested_geo_level = item.get("geo_level")
     if requested_geo_level and load_source_metadata_func is not None and "geo_level" not in exact_filters:
         try:

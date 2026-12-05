@@ -21,7 +21,7 @@ _PACKAGE_ROOT = Path(__file__).resolve().parents[2]
 for _runtime_root in (_PACKAGE_ROOT, _PACKAGE_ROOT / "runtime"):
     if (_runtime_root / "mcp_surface_shared.py").is_file() and str(_runtime_root) not in sys.path:
         sys.path.insert(0, str(_runtime_root))
-from mcp_surface_shared import (MARINE_JURISDICTION_FAMILIES, MARINE_POINT_FAMILIES,
+from mcp_surface_shared import (MARINE_POINT_FAMILIES,
                                 build_tool_definitions, public_geometry_family_id)
 from bridge_tools_shared import bridge_query_result
 from mapmover.runtime.bbox_geometry import (
@@ -312,7 +312,7 @@ class DownloadedGeometryBackend:
                     row["admin_level"] = 0
                 row["_package_id"] = package["metadata"].get("package_id")
                 row["_tier"] = package["metadata"].get("package_tier")
-                family = row.get("family") or ("water_body" if meta.get("release_unit_id") == "MARINE" and row.get("level") == "water_body" else "marine_jurisdiction" if meta.get("release_unit_id") == "MARINE" else "administrative")
+                family = row.get("family") or ("water_body" if meta.get("release_unit_id") == "MARINE" and row.get("level") == "water_body" else "maritime_zone" if meta.get("release_unit_id") == "MARINE" else "administrative")
                 row["family"] = public_geometry_family_id(family, row.get("subtype"))
                 row["country"] = row.get("iso_a3") or row.get('country_iso3') or (meta.get("country_code") if meta.get("country_code") != "GLOBAL" else str(row["loc_id"]).split("-")[0])
                 row["polygon_kind"] = {"exact": "exact", "display": "simplified"}.get(file.get("component"))
@@ -474,14 +474,61 @@ class DownloadedGeometryBackend:
                 raise ValueError("point is outside WGS84 bounds")
         return points
 
+    def _marine_selected_v11(self) -> bool:
+        return any(p["metadata"].get("country_code") == "MARINE"
+                   and p["metadata"].get("version") == "1.1.0"
+                   for p in self.packages)
+
+    def _marine_selected_point_result(self, item: dict[str, Any], family: str,
+                                      selected_path: Path) -> dict[str, Any]:
+        candidates = []
+        for package, file in self._records():
+            if (package["metadata"].get("country_code") != "MARINE"
+                    or package["metadata"].get("version") != "1.1.0"
+                    or file["archive_path"].replace(chr(92), "/")
+                       != "predicate/bbox_index.parquet"):
+                continue
+            self._verify_file(file)
+            candidates = pq.read_table(file["local_path"],
+                columns=["loc_id", "name", "query_lon_shift"],
+                filters=[("family", "=", family),
+                         ("bbox_min_lon", "<=", item["lon"]),
+                         ("bbox_max_lon", ">=", item["lon"]),
+                         ("bbox_min_lat", "<=", item["lat"]),
+                         ("bbox_max_lat", ">=", item["lat"])]).to_pylist()
+            break
+        ids = {row["loc_id"] for row in candidates}
+        if len(ids) > 1000:
+            raise ValueError("family_point_shape_budget_exceeded")
+        shapes = {row["loc_id"]: row for row in
+                  self._load(geometry=True, loc_ids=sorted(ids), selected_path=selected_path)
+                  } if ids else {}
+        matches = {}
+        for row in candidates:
+            loc_id = row["loc_id"]
+            shape_row = shapes.get(loc_id)
+            if shape_row and _shape(shape_row["geometry"]).covers(
+                    Point(float(item["lon"]) + float(row["query_lon_shift"]),
+                          float(item["lat"]))):
+                matches[loc_id] = {"loc_id": loc_id, "name": shape_row.get("name"),
+                                   "family": family}
+        return {"point": {"lat": item["lat"], "lon": item["lon"]},
+                "family": family,
+                "family_result": {"family": family,
+                                  "status": "matched" if matches else "no_point_overlap",
+                                  "matches": [matches[key] for key in sorted(matches)]}}
+
     def _selected_point_bank(self, scope: str, family: str, water_kind: str | None) -> Path | None:
         """Choose one installed point bank from one declared scope and family."""
         if scope == "GLOBAL":
             names = {"exact/admin_0.parquet", "display/admin_0.parquet"}
         elif scope == "MARINE":
-            stem = ("jurisdictions" if family in MARINE_JURISDICTION_FAMILIES else
-                    "named_water_areas" if water_kind == "named" else "water_bodies")
-            names = {f"exact/{stem}.parquet", f"display/{stem}.parquet"}
+            if self._marine_selected_v11():
+                names = {f"exact/{family}.parquet", f"display/{family}.parquet"}
+            else:
+                stem = ("jurisdictions" if family == "maritime_zone" else
+                        "named_water_areas" if water_kind == "named" else "water_bodies")
+                names = {f"exact/{stem}.parquet", f"display/{stem}.parquet"}
         else:
             names = {"display/admin_0_3.parquet"}
         choices = []
@@ -507,21 +554,16 @@ class DownloadedGeometryBackend:
         if len(selected) != 1:
             raise ValueError(f"Ambiguous installed point bank for {scope} {family}; remove duplicate editions")
         path = next(iter(selected))
-        if scope == "MARINE" and family in MARINE_JURISDICTION_FAMILIES:
-            selected_file = next(file for _package, file in self._records()
-                                 if file["local_path"] == path)
-            self._verify_file(selected_file)
-            if "subtype" not in self.schemas[path].names:
-                return None
-            available = set(pq.read_table(path, columns=["subtype"])["subtype"].to_pylist())
-            if family not in available:
-                return None
         return path
 
     def _point_result(self, item: dict[str, Any], *, shallow: str | None = None,
                       family: str = "administrative", target_level: int | None = None,
                       selected_path: Path | None = None, scope: str | None = None) -> dict[str, Any]:
         point = Point(item["lon"], item["lat"])
+        if scope == "MARINE" and self._marine_selected_v11():
+            if selected_path is None:
+                raise ValueError("Marine selected point bank is unavailable")
+            return self._marine_selected_point_result(item, family, selected_path)
         selected_rows = self._load(geometry=True, point=point, selected_path=selected_path)
         matches = self._dedupe([row for row in selected_rows
                                 if (row.get("family") == family or scope == "MARINE" and family == "water_body")
@@ -533,7 +575,9 @@ class DownloadedGeometryBackend:
                 "family_result": {"family": family,
                                   "status": "matched" if matches else "no_point_overlap",
                                   "matches": [{"loc_id": row["loc_id"], "name": row.get("name"),
-                                               "family": family} for row in matches]},
+                                               "family": family,
+                                               **({"subtype": row.get("subtype")} if family == "maritime_zone" else {})}
+                                              for row in matches]},
             }
         if shallow:
             identity = (lambda loc_id: self._identity_in_scope(loc_id, scope)) if scope else self._identity
@@ -620,9 +664,9 @@ class DownloadedGeometryBackend:
                 return _error("point_family_required", "Select one family for the selected scope")
             if family not in allowed.get(scope, {"administrative"}):
                 return _error("invalid_point_family", "Family has no point route in the selected scope")
-            if scope == "MARINE" and family == "water_body" and water_kind not in {"named", "zone"}:
+            if scope == "MARINE" and family == "water_body" and not self._marine_selected_v11() and water_kind not in {"named", "zone"}:
                 return _error("water_kind_required", "Marine water_body requires water_kind named or zone")
-            if water_kind and (scope != "MARINE" or family != "water_body"):
+            if water_kind and (scope != "MARINE" or family != "water_body" or self._marine_selected_v11()):
                 return _error("water_kind_not_applicable", "water_kind applies only to MARINE water_body")
         if family != "administrative":
             if deep:

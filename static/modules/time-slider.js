@@ -13,12 +13,14 @@
  */
 
 import { ChoroplethModel, setDependencies as setChoroplethModelDeps } from './models/model-choropleth.js';
+let onMetricSelected = null;
 
 // Dependencies (MapAdapter, ChoroplethManager) are forwarded straight to
 // ChoroplethModel -- TimeSlider itself no longer touches either directly
 // (see models/model-choropleth.js, display_unification_2026-07.md Task F).
 export function setDependencies(deps) {
   setChoroplethModelDeps(deps);
+  onMetricSelected = typeof deps.onMetricSelected === 'function' ? deps.onMetricSelected : null;
 }
 
 const TIMESTAMP_GRANULARITIES = new Set([
@@ -99,15 +101,15 @@ export const TIME_SYSTEM = {
     // At maximum (1460 steps/frame): 1460 * 6 * 15 = ~15yr/sec
     const hoursPerSecond = stepsPerFrame * 6 * this.MAX_FPS;
     if (hoursPerSecond < 1) return `${Math.round(hoursPerSecond * 60)}m/sec`;  // Minutes for slow speeds
-    if (hoursPerSecond < 24) {
+    if (hoursPerSecond < 24 * 0.999) {
       const shownHours = hoursPerSecond < 10
         ? Math.round(hoursPerSecond * 10) / 10
         : Math.round(hoursPerSecond);
       return `${shownHours}h/sec`;
     }
-    if (hoursPerSecond < 168) return `${Math.round(hoursPerSecond / 24)}d/sec`;
-    if (hoursPerSecond < 720) return `${Math.round(hoursPerSecond / 168)}w/sec`;
-    if (hoursPerSecond < 8760) return `${Math.round(hoursPerSecond / 720)}mo/sec`;
+    if (hoursPerSecond < 168 * 0.999) return `${Math.round(hoursPerSecond / 24)}d/sec`;
+    if (hoursPerSecond < 720 * 0.999) return `${Math.round(hoursPerSecond / 168)}w/sec`;
+    if (hoursPerSecond < 8760 * 0.999) return `${Math.round(hoursPerSecond / 720)}mo/sec`;
     return `${(hoursPerSecond / 8760).toFixed(1)}yr/sec`;
   },
 
@@ -162,6 +164,7 @@ export const TimeSlider = {
   // at 30fps it displayed as 2yr/sec until the first button click reset it.
   stepsPerFrame: TIME_SYSTEM.sliderToStepsPerFrame(0.72),
   speedSliderValue: 0.72,
+  _speedMode: 'auto',   // A person's speed choice survives later data and metric updates.
   _inEventMode: false,     // True when animating specific event (vs world view)
   _previousSpeedSlider: null, // Saved speed when entering event mode
   playTimeout: null,       // For new stepsPerFrame-based playback
@@ -808,6 +811,7 @@ export const TimeSlider = {
     const stepsPerFrame = hoursPerSecond / (6 * TIME_SYSTEM.MAX_FPS);
     const sliderValue = TIME_SYSTEM.stepsPerFrameToSlider(stepsPerFrame);
     this.setSpeedFromSlider(sliderValue);
+    this._speedMode = 'source';
     if (this.speedSlider) this.speedSlider.value = sliderValue;
     console.log(`TimeSlider: Applied source animation default (${this.getEffectiveSpeedLabel()})`);
     return true;
@@ -828,6 +832,7 @@ export const TimeSlider = {
     const presetValue = SPEED_PRESETS[presetName];
     if (presetValue !== undefined) {
       this.setSpeedFromSlider(presetValue);
+      this._speedMode = 'manual';
       if (this.speedSlider) {
         this.speedSlider.value = presetValue;
       }
@@ -916,19 +921,34 @@ export const TimeSlider = {
     console.log(`TimeSlider: Exited event mode, restored ${this.getEffectiveSpeedLabel()}`);
   },
 
-  /**
-   * Suggest speed based on the time range being viewed.
-   * @param {number} timeRangeMs - Total time range in milliseconds
-   * @returns {number} Suggested slider position (0-1)
+  /** Start near one observed interval per wall-clock second. The median
+   * ignores isolated missing periods (for example, a weekend in daily data).
+   * A single observation cannot establish cadence, so use its declared grain.
    */
-  suggestSpeedForRange(timeRangeMs) {
-    const days = timeRangeMs / (24 * 60 * 60 * 1000);
+  suggestSpeedForCadence(times, granularity = 'yearly') {
+    const unique = [...new Set((times || []).filter(Number.isFinite))].sort((a, b) => a - b);
+    const gaps = [];
+    for (let i = 1; i < unique.length; i++) gaps.push(unique[i] - unique[i - 1]);
+    gaps.sort((a, b) => a - b);
+    const grainMs = {
+      seconds: 1000, '12m': 12 * 60 * 1000, '1h': 60 * 60 * 1000,
+      '2h': 2 * 60 * 60 * 1000, '6h': 6 * 60 * 60 * 1000,
+      '12h': 12 * 60 * 60 * 1000, daily: 86400000,
+      '2d': 2 * 86400000, weekly: 7 * 86400000,
+      monthly: 365.2425 * 86400000 / 12,
+      yearly: 365.2425 * 86400000
+    }[granularity] || 365.2425 * 86400000;
+    const cadenceMs = gaps.length ? gaps[Math.floor((gaps.length - 1) / 2)] : grainMs;
+    const stepsPerFrame = cadenceMs * TIME_SYSTEM.FRAME_INTERVAL_MS /
+      (1000 * TIME_SYSTEM.BASE_STEP_MS);
+    return TIME_SYSTEM.stepsPerFrameToSlider(stepsPerFrame);
+  },
 
-    if (days <= 7) return SPEED_PRESETS.DETAIL;        // Week or less: 6hr detail
-    if (days <= 90) return SPEED_PRESETS.DAILY;        // 3 months: daily
-    if (days <= 365) return SPEED_PRESETS.WEEKLY;      // 1 year: weekly
-    if (days <= 3650) return SPEED_PRESETS.MONTHLY;    // 10 years: monthly
-    return SPEED_PRESETS.OVERVIEW;                      // Longer: yearly overview
+  applyAutomaticSpeed() {
+    if (this._speedMode !== 'auto') return;
+    const value = this.suggestSpeedForCadence(this.sortedTimes, this.granularity);
+    this.setSpeedFromSlider(value);
+    if (this.speedSlider) this.speedSlider.value = value;
   },
 
   /**
@@ -948,7 +968,7 @@ export const TimeSlider = {
     // Configure slider
     this.speedSlider.min = 0;
     this.speedSlider.max = 1;
-    this.speedSlider.step = 0.01;
+    this.speedSlider.step = 0.001;
     this.speedSlider.value = this.speedSliderValue;
 
     // Set initial label
@@ -959,6 +979,7 @@ export const TimeSlider = {
     // Add speed slider event listener
     this.speedSlider.addEventListener('input', (e) => {
       this.setSpeedFromSlider(parseFloat(e.target.value));
+      this._speedMode = 'manual';
     });
 
     // Initialize loop checkbox
@@ -981,6 +1002,7 @@ export const TimeSlider = {
         const newValue = Math.max(0, currentValue - SPEED_STEP);
         this.speedSlider.value = newValue;
         this.setSpeedFromSlider(newValue);
+        this._speedMode = 'manual';
       });
     }
 
@@ -990,6 +1012,7 @@ export const TimeSlider = {
         const newValue = Math.min(1, currentValue + SPEED_STEP);
         this.speedSlider.value = newValue;
         this.setSpeedFromSlider(newValue);
+        this._speedMode = 'manual';
       });
     }
 
@@ -1051,9 +1074,7 @@ export const TimeSlider = {
     // Sort available times for navigation
     this.sortedTimes = [...this.availableTimes].sort((a, b) => a - b);
     this.currentTime = this.maxTime;  // Start at latest time (already normalized)
-    const timeSpanMs = Math.max(0, this.maxTime - this.minTime);
-    const suggestedSpeed = this.suggestSpeedForRange(timeSpanMs);
-    this.setSpeedFromSlider(suggestedSpeed);
+    this._speedMode = 'auto';
 
     // Choropleth data storage, gap-filling, and metric resolution are owned
     // by ChoroplethModel (stores original range for restoration when
@@ -1061,6 +1082,8 @@ export const TimeSlider = {
     // argument if it wasn't in availableMetrics.
     console.log('TimeSlider.init: metricYearRanges received:', metricYearRanges || {});
     this.metricKey = ChoroplethModel.init(this, timeData, baseGeojson, metricKey, availableMetrics, metricYearRanges);
+    this.applyCurrentMetricTimeRange();
+    this.applyAutomaticSpeed();
 
     // Cache DOM elements
     this.container = document.getElementById('timeSliderContainer');
@@ -1102,6 +1125,7 @@ export const TimeSlider = {
     // Reset play button state
     this.playBtn.textContent = '|>';
     this.playBtn.title = 'Play';
+    this.syncPlaybackAvailability();
 
     // Show slider
     this.show();
@@ -1146,6 +1170,8 @@ export const TimeSlider = {
     // still available, else falls back to first) is owned by ChoroplethModel.
     // Must run AFTER the TIME range fields above are current.
     ChoroplethModel.mergeData(this, timeData, baseGeojson, availableMetrics, metricYearRanges);
+    this.applyCurrentMetricTimeRange();
+    this.applyAutomaticSpeed();
 
     this.currentTime = currentTime != null ? currentTime : this.maxTime;
     if (this.currentTime < this.minTime) {
@@ -1156,6 +1182,7 @@ export const TimeSlider = {
 
     this.renderMetricTabs();
     this.configureSliderScale();
+    this.syncPlaybackAvailability();
 
     if (this.titleLabel) {
       this.titleLabel.textContent = this.metricKey || 'Time';
@@ -1684,6 +1711,8 @@ export const TimeSlider = {
 
     // Configure slider (auto-detects indexed vs linear scale based on data density)
     this.configureSliderScale();
+    if (this.titleLabel) this.titleLabel.textContent = scale.label;
+    this.syncPlaybackAvailability();
 
     // Update map (only for choropleth scales with baseGeojson)
     ChoroplethModel.renderForScale(this);
@@ -1906,6 +1935,34 @@ export const TimeSlider = {
     return formatted.length > 20 ? formatted.substring(0, 17) + '...' : formatted;
   },
 
+  applyCurrentMetricTimeRange() {
+    const range = this.metricYearRanges?.[this.metricKey];
+    if (range && Array.isArray(range.available_years) && !range.available_years.length) {
+      this.sortedTimes = [];
+      return;
+    }
+    if (!range || !Array.isArray(range.available_years) || !range.available_years.length) return;
+    this.minTime = this.normalizeToTimestamp(range.min);
+    this.maxTime = this.normalizeToTimestamp(range.max);
+    this.sortedTimes = range.available_years
+      .map((value) => this.normalizeToTimestamp(value))
+      .filter((value) => value >= this.minTime && value <= this.maxTime)
+      .sort((a, b) => a - b);
+    if (this.currentTime < this.minTime || this.currentTime > this.maxTime) {
+      this.currentTime = this.maxTime;
+    }
+  },
+
+  syncPlaybackAvailability() {
+    if (!this.playBtn) return;
+    const canAnimate = this.sortedTimes.length > 1;
+    if (!canAnimate && this.isPlaying) this.pause();
+    this.playBtn.disabled = !canAnimate;
+    this.playBtn.title = canAnimate ? 'Play'
+      : this.sortedTimes.length === 1 ? 'Only one observed time is available'
+        : 'No observed times are available';
+  },
+
   /**
    * Switch to a different metric.
    * @param {string} metric - Metric name to activate
@@ -1927,7 +1984,7 @@ export const TimeSlider = {
     // Adjust slider range if metric has specific year range
     console.log('TimeSlider.setActiveMetric: Looking up', metric, 'in', this.metricYearRanges);
     const metricRange = this.metricYearRanges?.[metric];
-    if (metricRange) {
+    if (metricRange && metricRange.min != null && metricRange.max != null) {
       // Normalize year range to timestamps
       const normalizedMin = this.normalizeToTimestamp(metricRange.min);
       const normalizedMax = this.normalizeToTimestamp(metricRange.max);
@@ -1948,8 +2005,12 @@ export const TimeSlider = {
       this.slider.value = this.currentTime;
       this.yearLabel.textContent = this.formatTimeLabel(this.currentTime);
 
-      // Rebuild sortedTimes from availableTimes (don't destructively filter)
-      this.sortedTimes = [...this.availableTimes]
+      // Each metric may have sparse observations. Step through its actual
+      // years instead of unrelated years supplied by other loaded metrics.
+      const metricTimes = Array.isArray(metricRange.available_years)
+        ? metricRange.available_years.map((value) => this.normalizeToTimestamp(value))
+        : this.availableTimes;
+      this.sortedTimes = [...metricTimes]
         .filter(t => t >= this.minTime && t <= this.maxTime)
         .sort((a, b) => a - b);
     } else {
@@ -1963,22 +2024,28 @@ export const TimeSlider = {
       this.maxLabel.textContent = this.formatTimeLabel(this.maxTime);
 
       // Rebuild sortedTimes with full range
-      this.sortedTimes = [...this.availableTimes]
-        .filter(t => t >= this.minTime && t <= this.maxTime)
-        .sort((a, b) => a - b);
+      this.sortedTimes = Array.isArray(metricRange?.available_years) && !metricRange.available_years.length
+        ? []
+        : [...this.availableTimes]
+          .filter(t => t >= this.minTime && t <= this.maxTime)
+          .sort((a, b) => a - b);
     }
 
     // Re-render metric tabs to update active state
+    this.applyAutomaticSpeed();
     this.renderMetricTabs();
+    this.syncPlaybackAvailability();
 
     // Reinitialize choropleth scale + repaint current time with new metric colors
     ChoroplethModel.renderMetric(this, metric);
+    onMetricSelected?.(metric);
   },
 
   /**
    * Start playback animation (forward)
    */
   play() {
+    if (this.sortedTimes.length < 2) return;
     this.playDirection = 1;
     this.startPlayback();
   },
@@ -2125,6 +2192,7 @@ export const TimeSlider = {
 
     // Clear unified speed control state (Phase 7)
     this.speedSliderValue = 0.72;
+    this._speedMode = 'auto';
     this.stepsPerFrame = TIME_SYSTEM.sliderToStepsPerFrame(this.speedSliderValue);
     this.loopEnabled = true;  // Keep loop enabled (default on)
     this._inEventMode = false;

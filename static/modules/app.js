@@ -838,7 +838,14 @@ export const App = {
     setNavDeps({ MapAdapter, ViewportLoader, App });
     setPopupDeps({ App, ChoroplethManager });
     setChatDeps({ MapAdapter, App, SelectionManager, OverlayController, OverlaySelector });
-    setTimeDeps({ MapAdapter, ChoroplethManager });
+    setTimeDeps({ MapAdapter, ChoroplethManager, onMetricSelected: (metric) => {
+      const lane = normalizeChatMapLane(ChatManager?.mode || this.currentCanvasMode || 'explore');
+      const display = MetricDisplayRegistry.getLaneDisplays(lane)
+        .find((entry) => entry.metric_key === metric && entry.visibility);
+      if (display) this.selectMetricDisplay(lane, display.display_id);
+      this.syncMetricDisplayRegistryForCurrentState(lane);
+      MapAdapter.refreshLockedPopup?.();
+    } });
     setChoroDeps({ MapAdapter });
     setSelectionDeps({ MapAdapter, ChatManager });
     setHurricaneDeps({ TimeSlider, MapAdapter });
@@ -1778,6 +1785,7 @@ export const App = {
       boundMinTime: TimeSlider.boundMinTime,
       boundMaxTime: TimeSlider.boundMaxTime,
       speedSliderValue: TimeSlider.speedSliderValue,
+      speedMode: TimeSlider._speedMode,
       activeScaleId: TimeSlider.activeScaleId || null,
       isLiveMode: Boolean(TimeSlider.isLiveMode),
       isLiveLocked: Boolean(TimeSlider.isLiveLocked)
@@ -1788,6 +1796,8 @@ export const App = {
     if (!timeSliderState || !TimeSlider) return;
     if (typeof timeSliderState.speedSliderValue === 'number' && TimeSlider.setSpeedFromSlider) {
       TimeSlider.setSpeedFromSlider(timeSliderState.speedSliderValue);
+      TimeSlider._speedMode = ['auto', 'source'].includes(timeSliderState.speedMode)
+        ? timeSliderState.speedMode : 'manual';
       if (TimeSlider.speedSlider) {
         TimeSlider.speedSlider.value = String(timeSliderState.speedSliderValue);
       }
@@ -2119,7 +2129,13 @@ export const App = {
   renderMetricDisplayRegistryLayers(lane = ChatManager?.mode || this.currentCanvasMode || 'explore') {
     const normalizedLane = normalizeChatMapLane(lane);
     const displays = MetricDisplayRegistry.getLaneDisplays(normalizedLane);
-    MapAdapter?.renderMetricDisplayLayers?.(displays, {
+    // Many filled metrics cannot be read simultaneously on one polygon. Keep
+    // their popup/tab records, but avoid duplicating large boundary GeoJSON in
+    // a MapLibre source for every metric in a broad Explore order.
+    const renderable = normalizedLane === 'explore' && displays.filter((d) => d.visibility).length > 3
+      ? displays.filter((d) => d.display_id === this.getCurrentMetricDisplayId())
+      : displays;
+    MapAdapter?.renderMetricDisplayLayers?.(renderable, {
       currentDisplayId: this.getCurrentMetricDisplayId()
     });
     this.refreshSelectedDisplayLegend(normalizedLane);
@@ -2209,10 +2225,7 @@ export const App = {
       this.activeMetricOrderContext = null;
       this.clearMetricPrefetch();
     }
-    MapAdapter?.renderMetricDisplayLayers?.(MetricDisplayRegistry.getLaneDisplays(normalizedLane), {
-      currentDisplayId: this.getCurrentMetricDisplayId()
-    });
-    this.refreshSelectedDisplayLegend(normalizedLane);
+    this.renderMetricDisplayRegistryLayers(normalizedLane);
   },
 
   clearPointCollectionsForSources(sourceIds = []) {

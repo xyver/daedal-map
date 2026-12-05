@@ -1,0 +1,6 @@
+{
+  "schema_version": 1,
+  "product": "daedalmap-ai",
+  "mapping_interface": 1,
+  "provider_capabilities": ["anthropic"]
+}

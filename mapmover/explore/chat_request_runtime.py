@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from mapmover.catalog_surface import catalog_surface_scope
+from mapmover.explore.chat_lane_runtime import maybe_build_pack_discovery_payload
 import re
 
 
@@ -103,6 +104,18 @@ def prepare_explore_request(
             "hints": {},
             "shortcut_payload": None,
         }
+
+    if build_chat_response_func is not None:
+        with catalog_surface_scope(route_context.catalog_surface):
+            pack_discovery = maybe_build_pack_discovery_payload(query, build_chat_response_func, auth_user)
+        if pack_discovery is not None:
+            return {
+                "request_context": request_context,
+                "query": query,
+                "chat_history": chat_history,
+                "hints": {},
+                "shortcut_payload": pack_discovery,
+            }
 
     with catalog_surface_scope(route_context.catalog_surface):
         hints = explore_orchestrator.preprocess(

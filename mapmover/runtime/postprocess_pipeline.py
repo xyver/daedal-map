@@ -126,6 +126,14 @@ def apply_default_time_windows(
     open_ended_time_markers = (
         "all time",
         "of all time",
+        "all available years",
+        "all years",
+        "across time",
+        "over time",
+        "through time",
+        "full time range",
+        "entire time range",
+        "full history",
         "ever recorded",
         "ever observed",
         "in history",
@@ -149,6 +157,14 @@ def apply_default_time_windows(
             if part
         )
         if any(marker in query_text for marker in open_ended_time_markers):
+            source_id = item.get("source_id")
+            metadata = load_source_metadata(source_id) if source_id else None
+            temporal = metadata.get("temporal_coverage", {}) if isinstance(metadata, dict) else {}
+            available_start = _coerce_coverage_year(temporal.get("start"))
+            available_end = _coerce_coverage_year(temporal.get("end"))
+            if available_start is not None and available_end is not None:
+                item["year_start"] = available_start
+                item["year_end"] = available_end
             item["_time_hint_applied"] = True
             continue
 

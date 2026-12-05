@@ -169,11 +169,11 @@ export function handleResponse(ctx, response, deps = {}) {
       btnContainer.className = 'metric-warning-buttons';
 
       const yesBtn = document.createElement('button');
-      yesBtn.textContent = 'Yes, show all';
+      yesBtn.textContent = 'Add all to Order';
       yesBtn.className = 'chat-action-btn confirm';
       yesBtn.addEventListener('click', () => {
         btnContainer.remove();
-        ctx.resendWithForce();
+        ctx.acceptPendingMetricOrder?.();
       });
 
       const noBtn = document.createElement('button');

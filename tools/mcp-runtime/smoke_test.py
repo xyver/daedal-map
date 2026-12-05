@@ -7,6 +7,7 @@ import json
 import sys
 import tempfile
 from pathlib import Path
+from unittest.mock import patch
 
 from fastapi.testclient import TestClient
 
@@ -16,6 +17,7 @@ if str(BUNDLE_ROOT) not in sys.path:
     sys.path.insert(0, str(BUNDLE_ROOT))
 
 from server import create_app, packaged_services  # noqa: E402
+import server  # noqa: E402
 
 
 def _verify_bundle_manifest() -> int:
@@ -127,6 +129,31 @@ def main() -> int:
     with tempfile.TemporaryDirectory(prefix="daedalmap-mcp-smoke-") as temp_name:
         data_root = Path(temp_name) / "data"
         _fixture(data_root)
+        simulated_bundle = Path(temp_name) / "exported-bundle"
+        simulated_bundle.mkdir()
+        (simulated_bundle / "BUNDLE-MANIFEST.json").write_text(
+            json.dumps({"services": ["research"]}), encoding="utf-8",
+        )
+        with patch.object(server, "BUNDLE_ROOT", simulated_bundle):
+            for attempt in (
+                lambda: create_app(data_root, cloud_source={"bucket": "ignored", "prefix": "ignored"}),
+                lambda: server.main(["--source", "s3://ignored/ignored", "--services", "research"]),
+            ):
+                try:
+                    attempt()
+                except ValueError as exc:
+                    if "require a local data folder" not in str(exc):
+                        raise
+                else:
+                    raise RuntimeError("Downloaded MCP bundle accepted a cloud source")
+        if (BUNDLE_ROOT / "BUNDLE-MANIFEST.json").is_file():
+            try:
+                create_app(data_root, cloud_source={"bucket": "ignored", "prefix": "ignored"})
+            except ValueError as exc:
+                if "require a local data folder" not in str(exc):
+                    raise
+            else:
+                raise RuntimeError("Downloaded MCP bundle accepted a cloud source")
         available = packaged_services()
         modes = {}
         dispatched_calls = {service: 0 for service in available}

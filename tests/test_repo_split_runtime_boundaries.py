@@ -74,6 +74,11 @@ class RepoSplitRuntimeBoundaryTests(unittest.TestCase):
 
         self.assertEqual(data_loading._agent_catalog_output_root(), Path(override))
 
+    def test_local_agent_catalog_uses_installed_data_root(self) -> None:
+        os.environ.pop("COUNTY_MAP_AGENT_CATALOG_OUTPUT_ROOT", None)
+        with mock.patch.object(data_loading, "get_data_plane_mode", return_value="local"):
+            self.assertEqual(data_loading._agent_catalog_output_root(), data_loading.DATA_ROOT / "agent_catalog")
+
     def test_api_pack_detail_hydration_strips_private_browser_artifact_paths(self) -> None:
         payload = {
             "pack_id": "demo_pack",

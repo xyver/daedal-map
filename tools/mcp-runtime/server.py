@@ -95,6 +95,11 @@ def _configure_environment(data_root: Path, runtime_root: Path, *,
         sys.path.insert(0, str(runtime_root))
     from mapmover.runtime_config import set_local_data_plane_mode
     set_local_data_plane_mode("cloud" if cloud_source is not None else "local")
+    from mapmover.data_loading import clear_catalog_cache, clear_api_discovery_cache
+    from mapmover.api_query_runtime import clear_api_source_spec_cache
+    clear_catalog_cache()
+    clear_api_discovery_cache()
+    clear_api_source_spec_cache()
     from mapmover.runtime.geometry_catalog import clear_geometry_catalog_cache
     clear_geometry_catalog_cache()
 
@@ -110,6 +115,8 @@ def create_app(
 ) -> FastAPI:
     """Create a loopback MCP app over one selected local or cloud folder."""
 
+    if (BUNDLE_ROOT / "BUNDLE-MANIFEST.json").is_file() and cloud_source is not None:
+        raise ValueError("Downloaded MCP bundles require a local data folder")
     selected = _select_services(services)
     runtime_path = _resolve_existing_dir(runtime_root, "Public runtime")
     if str(runtime_path) not in sys.path:
@@ -329,6 +336,10 @@ def main(argv: list[str] | None = None) -> int:
     selected = _select_services(args.services)
     source_arg = str(args.source or "").strip()
     cloud_requested = any((args.cloud_bucket, args.cloud_prefix, args.cloud_endpoint, args.cloud_region))
+    if (BUNDLE_ROOT / "BUNDLE-MANIFEST.json").is_file() and (
+        source_arg.lower().startswith("s3://") or cloud_requested
+    ):
+        raise ValueError("Downloaded MCP bundles require a local data folder")
     if source_arg and (args.data_root or args.cloud_bucket or args.cloud_prefix):
         raise ValueError("Choose one source folder with --source; do not combine source selectors")
     if source_arg.lower().startswith("s3://"):

@@ -571,8 +571,17 @@ def process_metric_items(
                 & frame["time_key"].notna()
                 & frame["metric_value"].notna()
             ]
+            if frame.empty and not temporal_use_timestamps and (temporal_granularity or "yearly") == "yearly":
+                metric_year_ranges[label] = {"min": None, "max": None, "available_years": []}
             if not frame.empty:
                 frame = frame.drop_duplicates(subset=["geom_loc_id", "time_key"], keep="last")
+                if not temporal_use_timestamps and (temporal_granularity or "yearly") == "yearly":
+                    actual_years = sorted({int(value) for value in frame["time_key"]})
+                    metric_year_ranges[label] = {
+                        "min": actual_years[0],
+                        "max": actual_years[-1],
+                        "available_years": actual_years,
+                    }
                 for row in frame.itertuples(index=False):
                     geom_loc_id = row.geom_loc_id
                     time_key = row.time_key

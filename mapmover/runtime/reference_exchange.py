@@ -1709,9 +1709,15 @@ def _scope_spine_metadata(profile: dict[str, Any], coverage: dict[str, Any]) -> 
     if family_id == "administrative" and spine.get("admin_hierarchy_node_count") is not None:
         result["hierarchy_count_basis"] = "current_selected_admin_view_by_level"
         result["hierarchy_count_note"] = (
-            "This counts the selected hierarchy once, with each level's source_year shown in hierarchy_levels; "
-            "it is not a total across historical editions."
+            "This counts the selected hierarchy once; hierarchy_levels reports node counts, "
+            "while source years are reported by selected source edition where available. "
+            "It is not a total across historical editions."
         )
+        if profile.get("release_unit_id") == "GLOBAL":
+            result["hierarchy_count_note"] += (
+                " GLOBAL includes 16 hierarchy-only reference identities without polygons "
+                "(52,860 nodes versus 52,844 selected Admin shapes)."
+            )
     for key in ("root_loc_id", "strict_parent_count", "graph_manifest_sha256"):
         if key in spine:
             result[key] = spine[key]

@@ -28,13 +28,14 @@ from ..geometry_handlers import (
 
 from ..paths import DATA_ROOT
 from ..data_loading import load_source_metadata
+from ..api_query_runtime import get_explore_source_spec, get_source_parquet_path
+from ..execution.dataset_query_display import query_display_rows, count_display_rows
 from ..source_time_contract import available_years_for_range, metadata_metric_year_range
 from ..aggregation_system import build_aggregation_spec, apply_temporal_aggregation
 from ..foundation_helpers import load_runtime_result_cap_helpers
 from ..foundation_helpers import load_global_country_display_frame
 from ..duckdb_helpers import (
     can_query_event_source,
-    count_rows,
     is_cloud_mode,
     parquet_columns,
     path_to_uri,
@@ -52,7 +53,6 @@ from ..execution.event_loading import (
     resolve_event_source_id as resolve_event_source_id_impl,
 )
 from ..execution.source_loading import (
-    candidate_parquet_paths as candidate_parquet_paths_impl,
     get_source_path as get_source_path_impl,
     load_source_data as load_source_data_impl,
 )
@@ -275,6 +275,19 @@ def load_source_data(
     requested_limit: int | None = None,
     data_file: str | None = None,
 ) -> tuple:
+    spec = get_explore_source_spec(source_id)
+    if spec is None:
+        raise ValueError(f"Dataset-query source is unavailable: {source_id}")
+    if data_file and Path(data_file).name != Path(spec.parquet_name).name:
+        raise ValueError(f"Display file is outside the dataset-query contract for {source_id}: {data_file}")
+    metadata = load_source_metadata(source_id)
+    if metadata is None:
+        metadata = next((
+            source for source in (_load_catalog() or {}).get("sources", [])
+            if source.get("source_id") == source_id
+        ), None)
+    row_reader = lambda parquet_path, **filters: query_display_rows(spec, parquet_path, **filters)
+    row_counter = lambda parquet_path, **filters: count_display_rows(spec, parquet_path, **filters)
     return load_runtime_source_data(
         source_id,
         load_source_data_func=load_source_data_impl,
@@ -288,12 +301,12 @@ def load_source_data(
         requested_limit=requested_limit,
         data_file=data_file,
         get_source_path_func=_get_source_path,
-        load_source_metadata_func=load_source_metadata,
-        candidate_parquet_paths_func=candidate_parquet_paths_impl,
+        load_source_metadata_func=lambda _source_id: metadata,
+        candidate_parquet_paths_func=lambda *_args, **_kwargs: [get_source_parquet_path(spec)],
         is_cloud_mode_func=is_cloud_mode,
         path_to_uri_func=path_to_uri,
-        select_rows_func=select_rows,
-        count_rows_func=count_rows,
+        select_rows_func=row_reader,
+        count_rows_func=row_counter,
         logger=logger,
     )
 

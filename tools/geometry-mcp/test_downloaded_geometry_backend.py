@@ -289,14 +289,14 @@ class InstalledSideFamilyTest(unittest.TestCase):
             }, tier="display")
             _package(root, "marine", "downloadable_geometry_package", "MARINE", {
                 "reference/identities.parquet": ("reference", [
-                    {"loc_id": "AAA-EEZ", "family": "marine_jurisdiction", "subtype": "exclusive_economic_zone"},
-                    {"loc_id": "XOP-HS", "family": "marine_jurisdiction", "subtype": "high_seas"},
+                    {"loc_id": "AAA-EEZ", "family": "maritime_zone", "subtype": "exclusive_economic_zone"},
+                    {"loc_id": "XOP-HS", "family": "maritime_zone", "subtype": "high_seas"},
                     {"loc_id": "IHO-1", "family": "water_body", "subtype": "named_water_area"},
                 ]),
                 "display/jurisdictions.parquet": ("display", [
-                    {**row("AAA-EEZ"), "family": "marine_jurisdiction",
+                    {**row("AAA-EEZ"), "family": "maritime_zone",
                      "subtype": "exclusive_economic_zone"},
-                    {**row("XOP-HS"), "family": "marine_jurisdiction",
+                    {**row("XOP-HS"), "family": "maritime_zone",
                      "subtype": "high_seas"},
                 ]),
                 "display/water_bodies.parquet": ("display", [row("XZONE")]),
@@ -326,17 +326,17 @@ class InstalledSideFamilyTest(unittest.TestCase):
             self.assertEqual({p.name for p in backend.verified}, {"named_water_areas.parquet"})
             backend.verified.clear()
             high_seas = backend.call("resolve_point", {
-                "lat": 0, "lon": 0, "scope_id": "MARINE", "family": "high_seas",
+                "lat": 0, "lon": 0, "scope_id": "MARINE", "family": "maritime_zone",
             })
-            self.assertEqual([row["loc_id"] for row in high_seas["family_result"]["matches"]], ["XOP-HS"])
+            self.assertEqual([row["loc_id"] for row in high_seas["family_result"]["matches"]], ["AAA-EEZ", "XOP-HS"])
             self.assertEqual({p.name for p in backend.verified}, {"jurisdictions.parquet"})
             backend.verified.clear()
             missing_family = backend.call("resolve_point", {
                 "lat": 0, "lon": 0, "scope_id": "MARINE", "family": "territorial_seas",
             })
-            self.assertEqual(missing_family["error"]["code"], "selected_scope_unavailable")
+            self.assertEqual(missing_family["error"]["code"], "invalid_point_family")
             self.assertEqual({row["family_id"] for row in backend.call("get_geography", {"scope_id": "MARINE"})["coverage"]},
-                             {"exclusive_economic_zone", "high_seas", "water_body"})
+                             {"maritime_zone", "water_body"})
             backend.verified.clear()
             country_result = backend.call("resolve_point", {
                 "lat": 0, "lon": 0, "scope_id": "USA", "family": "administrative",
@@ -399,7 +399,7 @@ class InstalledSideFamilyTest(unittest.TestCase):
             root = Path(temporary)
             _package(root, "marine", "downloadable_geometry_package", "MARINE", {
                 "reference/identities.parquet": ("reference", [
-                    {"loc_id": "AAA-EEZ", "family": "marine_jurisdiction", "subtype": "exclusive_economic_zone", "name": "Example EEZ"},
+                    {"loc_id": "AAA-EEZ", "family": "maritime_zone", "subtype": "exclusive_economic_zone", "name": "Example EEZ"},
                     {"loc_id": "XLAKE", "family": "water_body", "subtype": "water_body", "name": "Example lake"},
                 ]),
                 "display/water_bodies.parquet": ("display", [
@@ -418,9 +418,9 @@ class InstalledSideFamilyTest(unittest.TestCase):
             backend = DownloadedGeometryBackend(root)
             catalog = backend.call("get_catalog", {"catalog": "geometry"})
             self.assertEqual({row["family_id"] for row in catalog["families"]},
-                             {"exclusive_economic_zone", "water_body"})
+                             {"maritime_zone", "water_body"})
             self.assertEqual(catalog["external_reference_bridges"][0]["external_system"], "overture_gers")
-            self.assertEqual(backend.call("get_loc_id_info", {"loc_id": "AAA-EEZ"})["family"], "exclusive_economic_zone")
+            self.assertEqual(backend.call("get_loc_id_info", {"loc_id": "AAA-EEZ"})["family"], "maritime_zone")
             self.assertEqual(backend.call("get_shape", {"loc_id": "AAA-EEZ"})["error"]["code"], "shape_unavailable")
             self.assertTrue(backend.call("get_shape", {"loc_id": "XLAKE"})["has_shape"])
             exact = backend.call("convert_reference", {"iso3": "AAA", "from_system": "overture_gers", "value": "gers-exact"})

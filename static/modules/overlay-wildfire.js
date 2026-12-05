@@ -181,6 +181,7 @@ export function exitWildfirePerimeter(controller, deps, skipRestore = false) {
 export function handleFireAnimation(controller, data, deps) {
   const { MapAdapter, TimeSlider } = deps;
   const { perimeter, eventId, durationDays, startTime, latitude, longitude } = data;
+  if (controller._fireAnimState) exitFireAnimation(controller, deps, true);
   const returnViewState = controller.captureViewState?.();
   console.log(`OverlayController: Starting fire animation for ${eventId} (${durationDays} days)`);
   if (!perimeter?.geometry) return console.warn('OverlayController: No perimeter data for fire animation');
@@ -203,8 +204,8 @@ export function handleFireAnimation(controller, data, deps) {
   MapAdapter.map.addSource(sourceId, { type: 'geojson', data: perimeter });
   MapAdapter.map.addLayer({ id: layerId, type: 'fill', source: sourceId, paint: { 'fill-color': '#ff4400', 'fill-opacity': 0 } });
   MapAdapter.map.addLayer({ id: strokeId, type: 'line', source: sourceId, paint: { 'line-color': '#ff6600', 'line-width': 2, 'line-opacity': 0 } });
-  const scaleId = `fire-${String(eventId).substring(0, 12)}`;
-  const fireDate = new Date(startTime).toLocaleDateString('en-US', { month: 'short', day: 'numeric', year: 'numeric' });
+  const scaleId = `fire-${String(eventId)}`;
+  const fireDate = new Date(startTime).toLocaleDateString('en-US', { month: 'short', day: 'numeric', year: 'numeric', timeZone: 'UTC' });
   const timestamps = [];
   const dayMs = 24 * 60 * 60 * 1000;
   const sampleStep = Math.max(dayMs, Math.ceil(durationDays / 365) * dayMs);
@@ -233,6 +234,7 @@ export function handleFireAnimation(controller, data, deps) {
 export function handleFireProgression(controller, data, deps) {
   const { MapAdapter, TimeSlider } = deps;
   const { snapshots, eventId, totalDays, latitude, longitude } = data;
+  if (controller._fireAnimState) exitFireAnimation(controller, deps, true);
   const returnViewState = controller.captureViewState?.();
   console.log(`OverlayController: Starting fire progression for ${eventId} (${totalDays} daily snapshots)`);
   if (!snapshots?.length) return console.warn('OverlayController: No snapshots for fire progression');
@@ -271,8 +273,8 @@ export function handleFireProgression(controller, data, deps) {
   MapAdapter.map.addLayer({ id: layerIdB, type: 'fill', source: sourceIdB, paint: { 'fill-color': '#ff4400', 'fill-opacity': 0, 'fill-opacity-transition': { duration: 300, delay: 0 } } });
   MapAdapter.map.addLayer({ id: strokeIdA, type: 'line', source: sourceIdA, paint: { 'line-color': '#ff6600', 'line-width': 2, 'line-opacity': 0.9, 'line-opacity-transition': { duration: 300, delay: 0 } } });
   MapAdapter.map.addLayer({ id: strokeIdB, type: 'line', source: sourceIdB, paint: { 'line-color': '#ff6600', 'line-width': 2, 'line-opacity': 0, 'line-opacity-transition': { duration: 300, delay: 0 } } });
-  const scaleId = `fireprog-${eventId.substring(0, 10)}`;
-  const fireDate = new Date(minTime).toLocaleDateString('en-US', { month: 'short', day: 'numeric', year: 'numeric' });
+  const scaleId = `fireprog-${String(eventId)}`;
+  const fireDate = new Date(minTime).toLocaleDateString('en-US', { month: 'short', day: 'numeric', year: 'numeric', timeZone: 'UTC' });
   if (TimeSlider) {
     const added = TimeSlider.addScale({ id: scaleId, label: `Fire ${fireDate} (${totalDays}d)`, granularity: 'daily', useTimestamps: true, currentTime: minTime, timeRange: { min: minTime, max: maxTime, available: timestamps }, mapRenderer: 'fire-progression' });
     if (added) {
@@ -317,14 +319,15 @@ export function exitFireAnimation(controller, deps, skipRestore = false) {
   const { MapAdapter, TimeSlider } = deps;
   TimeSlider?.pause?.();
   if (controller._fireAnimState) {
-    const { sourceIdA, sourceIdB, layerIdA, layerIdB, strokeIdA, strokeIdB, scaleId, returnViewState } = controller._fireAnimState;
-    [layerIdA, layerIdB, strokeIdA, strokeIdB].forEach(id => { if (id && MapAdapter.map.getLayer(id)) MapAdapter.map.removeLayer(id); });
-    [sourceIdA, sourceIdB].forEach(id => { if (id && MapAdapter.map.getSource(id)) MapAdapter.map.removeSource(id); });
+    const { sourceId, sourceIdA, sourceIdB, layerId, layerIdA, layerIdB, strokeId, strokeIdA, strokeIdB, scaleId, returnViewState } = controller._fireAnimState;
+    [layerId, layerIdA, layerIdB, strokeId, strokeIdA, strokeIdB].forEach(id => { if (id && MapAdapter.map.getLayer(id)) MapAdapter.map.removeLayer(id); });
+    [sourceId, sourceIdA, sourceIdB].forEach(id => { if (id && MapAdapter.map.getSource(id)) MapAdapter.map.removeSource(id); });
     if (TimeSlider && scaleId) {
       TimeSlider.removeScale(scaleId);
       TimeSlider.exitEventAnimation?.();
     }
     controller._fireAnimState = null;
+    controller.activeFireScaleId = null;
     if (!skipRestore) restoreWildfireOverlay(controller, deps, returnViewState);
   }
   if (controller._fireTimeHandler && TimeSlider) {

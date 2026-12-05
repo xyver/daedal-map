@@ -26,6 +26,72 @@ const newTract = {
 const { GeometryCache } = await import('../static/modules/cache.js');
 const { ViewportLoader, setDependencies } = await import('../static/modules/viewport-loader.js');
 
+for (const availableLevel of [3, 2, 0]) {
+  test(`direct SF zoom to Admin 5 discovers Admin ${availableLevel} below empty depths`, async () => {
+    const bbox = { west: -122.52, south: 37.70, east: -122.35, north: 37.82 };
+    const feature = (level) => ({
+      type: 'Feature',
+      properties: { loc_id: level === 0 ? 'USA' : `USA-SF-${level}`, admin_level: level,
+        bbox_min_lon: -123, bbox_min_lat: 37, bbox_max_lon: -122, bbox_max_lat: 38 },
+      geometry: { type: 'Polygon', coordinates: [[[-123, 37], [-122, 37], [-122, 38], [-123, 37]]] }
+    });
+    const originalFetch = globalThis.fetch;
+    const originalDocument = globalThis.document;
+    const originalDecode = window.MessagePack.decode;
+    const requestedLevels = [];
+    const rendered = [];
+    const displayedLevels = [];
+    globalThis.document = {
+      getElementById: (id) => id === 'totalAreas' ? { set textContent(_value) {} } : null,
+      querySelector: () => null
+    };
+    window.MessagePack.decode = (bytes) => bytes[0] === 1
+      ? { rows: [{ loc_id: feature(availableLevel).properties.loc_id }] }
+      : bytes[0] === 2 ? { features: [feature(availableLevel)] } : { rows: [] };
+    globalThis.fetch = async (url) => {
+      let kind = 2;
+      if (url.includes('/geometry/index')) {
+        const level = Number(new URL(url, 'http://localhost').searchParams.get('admin_level'));
+        requestedLevels.push(level);
+        kind = level === availableLevel ? 1 : 0;
+      }
+      return { ok: true, arrayBuffer: async () => new Uint8Array([kind]).buffer };
+    };
+    setDependencies({
+      MapAdapter: { map: { getBounds: () => ({
+        getWest: () => bbox.west, getSouth: () => bbox.south,
+        getEast: () => bbox.east, getNorth: () => bbox.north
+      }) }, loadGeoJSONWithFade: (data) => rendered.push(data.features) },
+      NavigationManager: { updateLevelDisplay: (level) => displayedLevels.push(level) }
+    });
+    try {
+      ViewportLoader.cancelActiveRequest();
+      GeometryCache.clear();
+      GeometryCache.add([feature(0)]);
+      ViewportLoader.lastRenderedLevel = 0;
+      ViewportLoader.currentAdminLevel = 5;
+      await ViewportLoader.doLoad(5);
+      assert.deepEqual(requestedLevels, Array.from({ length: 5 - availableLevel }, (_, i) => 5 - i)
+        .concat(availableLevel === 0 ? [] : [availableLevel]));
+      assert.equal(rendered.at(-1)[0].properties.admin_level, availableLevel);
+      assert.equal(displayedLevels.at(-1), availableLevel);
+      assert.equal(ViewportLoader.currentAdminLevel, 5, 'zoom target stays separate from displayed depth');
+      assert.equal(ViewportLoader.abortController, null);
+      assert.equal(GeometryCache.inFlightByLevel.size, 0);
+      const count = requestedLevels.length;
+      await ViewportLoader.doLoad(5);
+      assert.equal(requestedLevels.length, count, 'covered empty depths are reused');
+      assert.equal(rendered.at(-1)[0].properties.admin_level, availableLevel);
+    } finally {
+      ViewportLoader.cancelActiveRequest();
+      GeometryCache.clear();
+      globalThis.fetch = originalFetch;
+      globalThis.document = originalDocument;
+      window.MessagePack.decode = originalDecode;
+    }
+  });
+}
+
 test('zoom holds Admin 3 when Admin 4 has no published rows, including cached revisits', async () => {
   const bbox = { west: -95.3, south: 38.8, east: -95.2, north: 38.9 };
   const bounds = {

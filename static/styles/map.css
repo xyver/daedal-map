@@ -1757,6 +1757,59 @@ body.chat-mode-ops #timeSliderContainer { display: none !important; }
   padding: 4px 6px;
 }
 
+.popup-metric-list {
+  width: min(520px, calc(100vw - 70px));
+  max-height: min(58vh, 480px);
+  overflow-y: auto;
+  padding-right: 4px;
+}
+
+.popup-metric-source {
+  color: #a9cadb;
+  font-size: 11px;
+  font-weight: 700;
+  padding: 2px 4px 6px;
+}
+
+.popup-metric-section {
+  padding: 4px 5px;
+  border-top: 1px solid rgba(123, 231, 255, 0.1);
+  cursor: pointer;
+}
+
+.popup-metric-row {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: baseline;
+  gap: 8px;
+  padding: 2px 0;
+}
+
+.popup-metric-section:hover,
+.popup-metric-section.is-selected {
+  background: rgba(123, 231, 255, 0.08);
+}
+
+.popup-metric-label {
+  min-width: 0;
+  line-height: 1.3;
+}
+
+.popup-metric-value {
+  text-align: right;
+  white-space: nowrap;
+  font-weight: 700;
+  padding-left: 8px;
+}
+
+.popup-metric-value small {
+  display: inline;
+  margin-left: 6px;
+  color: #91aebc;
+  font-size: 10px;
+  font-weight: 400;
+}
+
 .network-feature-popup .maplibregl-popup-content {
   background: #101d2b;
   color: #eaf4ff;

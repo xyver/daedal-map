@@ -793,6 +793,24 @@ class GeometryPointResolutionRuntimeTests(unittest.TestCase):
         self.assertEqual([row["loc_id"] for row in result["stack"]], ["NZL", "NZL-AUK", "NZL-AUK-001"])
         self.assertEqual(result["query_layout"], "global_admin0_2_baseline")
 
+    def test_strict_country_batch_keeps_land_match_beside_coastal_miss(self):
+        land_stack = [
+            {"loc_id": "USA", "admin_level": 0, "name": "United States"},
+            {"loc_id": "USA-FL", "admin_level": 1, "name": "Florida"},
+            {"loc_id": "USA-FL-011", "admin_level": 2, "name": "Broward"},
+        ]
+        with (
+            patch("mapmover.geometry_handlers.resolve_admin_spine_query_points",
+                  return_value=[{"stack": land_stack}, {"stack": [{"loc_id": "USA", "admin_level": 0}]}]),
+            patch("mapmover.geometry_handlers.get_country_supported_deep_admin_levels", return_value=[]),
+        ):
+            results = resolve_points_to_locations(
+                [{"lon": -80.1, "lat": 26.1}, {"lon": -80.0, "lat": 26.1}],
+                country_scope="USA", target_admin_level=2, strict_scope=True,
+            )
+        self.assertEqual(results[0]["matched"]["loc_id"], "USA-FL-011")
+        self.assertEqual(results[1]["error"]["code"], "no_point_overlap")
+
     def test_resolve_points_to_locations_batches_country_admin_reads(self):
         import pandas as pd
 

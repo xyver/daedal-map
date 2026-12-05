@@ -1230,201 +1230,25 @@ def _local_primary_parquet(source_dir: Path, metadata: dict[str, Any], entry: di
 
 
 def _local_source_spec(source_id: str):
-    """Build an execution spec for a source in the operator-chosen local folder.
-
-    Only reachable while the local source is active. The spec is built and
-    returned directly: it is never written into
-    api_query_runtime.API_SOURCE_SPECS and the source is never added to
-    SUPPORTED_DYNAMIC_SOURCES, because both are process-wide and shared with
-    the public /api/v1/query/dataset route. The parquet path is stored as an
-    absolute path, so resolution never depends on the runtime's import-time
-    DATA_ROOT.
-    """
+    """Resolve one source from the selected local catalog into the shared query contract."""
     if not _local_override_active():
         return None
     source_id = str(source_id or "").strip()
     entry = _local_entry_by_source_id(source_id)
     if entry is None:
         return None
-
-    try:
-        from mapmover.api_query_runtime import (
-            ApiMetricSpec,
-            ApiSourceSpec,
-            _build_metric_specs_from_metadata,
-            normalize_time_granularity,
-            parse_analysis_dimensions,
-        )
-    except ImportError:
-        return None
-
     metadata = _local_source_metadata(entry)
     source_dir = _local_source_dir(entry)
     parquet_path = _local_primary_parquet(source_dir, metadata, entry)
     if parquet_path is None:
         return None
-
-    metrics_owner = metadata if isinstance(metadata.get("metrics"), dict) else entry
-    metrics = _build_metric_specs_from_metadata(
-        metrics_owner if isinstance(metrics_owner.get("metrics"), dict) else None
-    )
-    data_type = str(
-        entry.get("data_type") or metadata.get("data_type") or "metrics"
-    ).strip()
-    if data_type == "events":
-        metrics.setdefault(
-            "event_count",
-            ApiMetricSpec(
-                metric_id="event_count",
-                column="event_count",
-                description="Count of events matching the applied filters",
-            ),
-        )
-    if not metrics:
-        return None
-
-    metadata_temporal = metadata.get("temporal_coverage")
-    metadata_temporal = (
-        metadata_temporal if isinstance(metadata_temporal, dict) else {}
-    )
-    # A source's own metadata is authoritative when it explicitly marks the
-    # data static. Catalog snapshots can retain an old year field after a
-    # source is converted from time-series to a static assessment.
-    if str(metadata_temporal.get("kind") or "").strip().lower() == "static":
-        temporal = metadata_temporal
-    else:
-        temporal = entry.get("temporal_coverage")
-        if not isinstance(temporal, dict) or not temporal:
-            temporal = metadata_temporal
-    is_static = str(temporal.get("kind") or "").strip().lower() == "static"
-    time_field_raw = (
-        None
-        if is_static
-        else temporal.get("field") or entry.get("time_field") or metadata.get("time_field")
-    )
-    time_field = str(time_field_raw).strip() if time_field_raw else None
-    time_granularity = (
-        None
-        if is_static
-        else normalize_time_granularity(
-            temporal.get("granularity")
-            or entry.get("time_granularity")
-            or metadata.get("time_granularity")
-        )
-    )
-    if data_type == "events":
-        query_mode = "single_source_events"
-    elif time_field:
-        query_mode = "single_source"
-    else:
-        query_mode = "single_source_static"
-
-    location_field = str(
-        entry.get("location_field") or metadata.get("location_field") or "loc_id"
-    ).strip()
-    filterable_fields = {location_field}
-    sortable_fields = {location_field}
-    if time_field:
-        filterable_fields.add(time_field)
-        sortable_fields.add(time_field)
-    for owner in (metadata, entry):
-        declared_filterable = owner.get("filterable_fields")
-        if isinstance(declared_filterable, list):
-            filterable_fields.update(
-                str(field).strip() for field in declared_filterable if str(field).strip()
-            )
-        declared_sortable = owner.get("sortable_fields")
-        if isinstance(declared_sortable, list):
-            sortable_fields.update(
-                str(field).strip() for field in declared_sortable if str(field).strip()
-            )
-    sortable_fields.update(metrics.keys())
-    analysis_dimensions = parse_analysis_dimensions(metadata)
-
     try:
-        default_limit = int(entry.get("default_limit") or metadata.get("default_limit") or 100)
-        max_limit = int(entry.get("max_limit") or metadata.get("max_limit") or 1000)
-    except (TypeError, ValueError):
-        default_limit, max_limit = 100, 1000
-
-    spec = ApiSourceSpec(
-        source_id=source_id,
-        pack_id=str(
-            entry.get("pack_id") or metadata.get("pack_id") or LOCAL_DEFAULT_PACK_ID
-        ),
-        parquet_name=str(parquet_path),
-        query_mode=query_mode,
-        location_field=location_field,
-        time_field=time_field,
-        time_granularity=str(time_granularity) if time_granularity else None,
-        metrics=metrics,
-        filterable_fields=filterable_fields,
-        sortable_fields=sortable_fields,
-        location_filter_mode=str(
-            entry.get("location_filter_mode")
-            or metadata.get("location_filter_mode")
-            or "hierarchical_loc_id"
-        ).strip(),
-        hierarchical_filter_fields=tuple(
-            str(field).strip()
-            for field in (
-                metadata.get("hierarchical_filter_fields")
-                or entry.get("hierarchical_filter_fields")
-                or []
-            )
-            if str(field or "").strip()
-        ),
-        delimited_hierarchical_filter_fields=tuple(
-            str(field).strip()
-            for field in (
-                metadata.get("delimited_hierarchical_filter_fields")
-                or entry.get("delimited_hierarchical_filter_fields")
-                or []
-            )
-            if str(field or "").strip()
-        ),
-        derive_usa_iso3166_2_prefixes=bool(
-            metadata.get("derive_usa_iso3166_2_prefixes")
-            or entry.get("derive_usa_iso3166_2_prefixes")
-        ),
-        filter_value_aliases={
-            str(field).strip(): {
-                str(alias).strip().lower(): tuple(values if isinstance(values, list) else [values])
-                for alias, values in aliases.items()
-                if str(alias or "").strip() and values is not None
-            }
-            for field, aliases in (
-                metadata.get("filter_value_aliases")
-                or (
-                    metadata.get("routing_hints", {}).get("filter_value_aliases")
-                    if isinstance(metadata.get("routing_hints"), dict)
-                    else None
-                )
-                or entry.get("filter_value_aliases")
-                or (
-                    entry.get("routing_hints", {}).get("filter_value_aliases")
-                    if isinstance(entry.get("routing_hints"), dict)
-                    else None
-                )
-                or {}
-            ).items()
-            if str(field or "").strip() and isinstance(aliases, dict)
-        },
-        family_admin_crosswalks=tuple(
-            item
-            for item in (
-                metadata.get("family_admin_crosswalks")
-                or entry.get("family_admin_crosswalks")
-                or []
-            )
-            if isinstance(item, dict)
-        ),
-        default_limit=default_limit,
-        max_limit=max_limit,
-        analysis_dimensions=analysis_dimensions,
+        from mapmover.api_query_runtime import build_installed_source_spec
+    except ImportError:
+        return None
+    return build_installed_source_spec(
+        source_id, catalog_source=entry, metadata=metadata, parquet_path=parquet_path,
     )
-    object.__setattr__(spec, "local_parquet_path", str(parquet_path))
-    return spec
 
 
 def _execute_source_data_query(*, payload: dict[str, Any], boundary_source_ids: list[str]) -> dict[str, Any]:

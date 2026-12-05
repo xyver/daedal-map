@@ -456,9 +456,22 @@ def get_effective_active_pack_ids(full_catalog: dict, state: dict | None = None)
     return []
 
 
-def build_active_catalog(full_catalog: dict, state: dict | None = None, catalog_surface: str | None = "explore") -> dict:
+def build_active_catalog(
+    full_catalog: dict,
+    state: dict | None = None,
+    catalog_surface: str | None = "explore",
+    *,
+    include_all_installed_sources: bool = False,
+) -> dict:
     state = state or load_pack_state()
-    visible_catalog = filter_catalog_for_product_surface(full_catalog, catalog_surface)
+    # In local Mapping the user's installed catalog is the admission boundary.
+    # Hosted product-surface flags describe cloud publication, not local map
+    # visibility. Managed-pack activation still applies below.
+    visible_catalog = (
+        full_catalog
+        if include_all_installed_sources and RUNTIME_MODE == "local" and catalog_surface == "explore"
+        else filter_catalog_for_product_surface(full_catalog, catalog_surface)
+    )
     sources = visible_catalog.get("sources", [])
     packs = visible_catalog.get("packs", [])
 

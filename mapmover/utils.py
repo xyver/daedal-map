@@ -5,7 +5,6 @@ Utility functions for normalization, unit conversion, and data cleaning.
 import re
 import json
 import unicodedata
-import pandas as pd
 from pathlib import Path
 import logging
 
@@ -276,7 +275,7 @@ def clean_nans(obj):
         return {k: clean_nans(v) for k, v in obj.items()}
     elif isinstance(obj, list):
         return [clean_nans(item) for item in obj]
-    elif isinstance(obj, float) and (pd.isna(obj) or obj != obj):
+    elif isinstance(obj, float) and obj != obj:
         return None
     return obj
 

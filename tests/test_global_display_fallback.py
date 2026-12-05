@@ -62,6 +62,38 @@ def test_default_country_viewport_uses_global_display_and_bbox_index():
     assert props["bbox_min_lon"] == 19
 
 
+def test_deep_country_display_filters_sf_viewport_before_fetching_shapes():
+    """Admin 4/5 stay available; bbox and selected IDs bound the response."""
+    with tempfile.TemporaryDirectory() as temp_dir:
+        bank = Path(temp_dir) / 'deep' / 'USA-CA.parquet'
+        bank.parent.mkdir()
+        rows = []
+        for level in (4, 5):
+            for name, west, south, tract in [('SF', -122.43, 37.75, '000100'), ('LA', -118.25, 34.04, '000200')]:
+                rows.append({
+                    'loc_id': f'USA-CA-075-{tract}-1' + ('-1000' if level == 5 else ''),
+                    'admin_level': level, 'name': name,
+                    'bbox_min_lon': west, 'bbox_min_lat': south,
+                    'bbox_max_lon': west + .01, 'bbox_max_lat': south + .01,
+                    'geometry': _shape(west, south, west + .01, south + .01),
+                })
+        pd.DataFrame(rows).to_parquet(bank, index=False)
+        with patch.object(geometry_handlers, '_country_display_sources',
+                          return_value=([bank], None, 'country_display_release')):
+            for level in (4, 5):
+                index_rows = geometry_handlers.load_country_display_rows(
+                    'USA', admin_level=level, bbox=(-122.52, 37.70, -122.35, 37.82),
+                    columns=['loc_id', 'admin_level', 'name'],
+                )
+                assert index_rows['name'].tolist() == ['SF']
+                assert index_rows['admin_level'].tolist() == [level]
+                assert 'geometry' not in index_rows.columns
+                features = geometry_handlers.get_display_geometries(index_rows['loc_id'].tolist())
+                assert len(features['features']) == 1
+                assert features['features'][0]['properties']['name'] == 'SF'
+                assert features['features'][0]['properties']['admin_level'] == level
+
+
 def test_viewport_routes_profiled_and_default_countries_to_global_through_admin2():
     global_rows = pd.DataFrame([
         {"loc_id": "CAF-G1", "admin_level": 1},

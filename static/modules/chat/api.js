@@ -82,11 +82,17 @@ export async function sendStreamingRequest(payload, onProgress, path = '/chat/st
   let result = null;
   let buffer = '';
   let deltaText = '';
+  let lastStage = 'initial';
+  let eventCount = 0;
+  let traceId = null;
 
   const processSseLine = (line) => {
     if (!line.startsWith('data: ')) return;
     try {
       const data = JSON.parse(line.slice(6));
+      eventCount += 1;
+      lastStage = data.stage || lastStage;
+      traceId = data.extra?.trace_id || traceId;
 
       if (data.stage === 'complete') {
         result = data.result;
@@ -130,6 +136,16 @@ export async function sendStreamingRequest(payload, onProgress, path = '/chat/st
   const trailingLine = buffer.trim();
   if (trailingLine) {
     processSseLine(trailingLine);
+  }
+
+  if (result == null) {
+    const error = new Error(`Chat stream ended before a result (last stage: ${lastStage}).`);
+    error.code = 'CHAT_STREAM_INCOMPLETE';
+    error.lastStage = lastStage;
+    error.eventCount = eventCount;
+    error.status = response.status;
+    error.traceId = traceId;
+    throw error;
   }
 
   return result;

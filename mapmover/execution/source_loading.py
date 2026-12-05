@@ -324,15 +324,14 @@ def load_source_data(
         df = last_df
     else:
         parquet_files = list(source_dir.glob("*.parquet"))
-        if not parquet_files:
-            raise ValueError(f"No parquet file found for {source_id} in {source_dir}")
-
         parquet_path = None
         for candidate in parquet_candidates:
             if candidate.exists():
                 parquet_path = candidate
                 break
         if parquet_path is None:
+            if not parquet_files:
+                raise ValueError(f"No parquet file found for {source_id} in {source_dir}")
             parquet_path = parquet_files[0]
 
         df = pd.DataFrame()

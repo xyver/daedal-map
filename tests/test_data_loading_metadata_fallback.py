@@ -8,6 +8,12 @@ from mapmover import data_loading
 
 
 class SourceMetadataFallbackTests(unittest.TestCase):
+    def setUp(self):
+        data_loading.clear_metadata_cache()
+
+    def tearDown(self):
+        data_loading.clear_metadata_cache()
+
     def test_cloud_source_path_prefers_published_catalog_over_stale_wip_cache(self):
         with TemporaryDirectory() as temp, patch(
             "mapmover.data_loading.DATA_ROOT", Path(temp)
@@ -91,7 +97,6 @@ class SourceMetadataFallbackTests(unittest.TestCase):
             "source_id": "example_monthly_source",
             "path": "global/climate/example_monthly_source",
         }
-        data_loading._metadata_cache.pop("example_monthly_source", None)
 
         with patch("mapmover.data_loading.get_data_plane_mode", return_value="cloud"), patch(
             "mapmover.data_loading._catalog_cache", {"sources": [source_contract]}
@@ -105,7 +110,6 @@ class SourceMetadataFallbackTests(unittest.TestCase):
         self.assertEqual(result["source_id"], "example_monthly_source")
         fetch_json.assert_called_once_with("global/climate/example_monthly_source/metadata.json")
         load_full_catalog.assert_not_called()
-        data_loading._metadata_cache.pop("example_monthly_source", None)
 
     def test_cloud_metadata_failure_uses_embedded_catalog_contract(self):
         source_contract = {
@@ -114,7 +118,6 @@ class SourceMetadataFallbackTests(unittest.TestCase):
             "metrics": {"temperature_c": {"name": "Temperature"}},
             "routing_hints": {"query_aliases": ["example temperature"]},
         }
-        data_loading._metadata_cache.pop("example_monthly_source", None)
 
         with patch("mapmover.data_loading.get_data_plane_mode", return_value="cloud"), patch(
             "mapmover.data_loading._catalog_cache", {"sources": [source_contract]}
@@ -130,7 +133,85 @@ class SourceMetadataFallbackTests(unittest.TestCase):
         self.assertEqual(result["source_id"], "example_monthly_source")
         self.assertEqual(result["metrics"]["temperature_c"]["name"], "Temperature")
         self.assertEqual(result["routing_hints"]["query_aliases"], ["example temperature"])
-        data_loading._metadata_cache.pop("example_monthly_source", None)
+
+
+class SourceCatalogIsolationTests(unittest.TestCase):
+    def setUp(self):
+        data_loading.clear_catalog_cache()
+
+    def tearDown(self):
+        data_loading.clear_catalog_cache()
+
+    def test_surface_and_transport_switches_select_the_matching_contract(self):
+        from mapmover.catalog_surface import catalog_surface_scope
+        with TemporaryDirectory() as temp:
+            root = Path(temp)
+            catalogs = {}
+            for surface in ("published", "wip"):
+                folder = root / surface
+                folder.mkdir()
+                for filename in ("metadata.json", "reference.json"):
+                    (folder / filename).write_text(json.dumps({"edition": surface, "transport": "local"}), encoding="utf-8")
+                catalogs[surface] = {"sources": [{"source_id": "shared", "path": surface}]}
+            mode = ["local"]
+            with patch.object(data_loading, "DATA_ROOT", root), patch.object(
+                data_loading, "get_data_plane_mode", side_effect=lambda: mode[0]
+            ), patch.object(data_loading, "_catalog_cache", catalogs["published"]), patch.object(
+                data_loading, "load_full_catalog", return_value=catalogs["wip"]
+            ), patch.object(data_loading, "_full_catalog_cache", catalogs["wip"]), patch.object(
+                data_loading, "_fetch_json_from_s3",
+                side_effect=lambda path: {"edition": path.split("/")[0], "transport": "cloud"}
+            ):
+                for transport in ("local", "cloud", "local"):
+                    mode[0] = transport
+                    for surface in ("wip", "published", "wip"):
+                        with self.subTest(transport=transport, surface=surface), catalog_surface_scope(surface):
+                            self.assertEqual(data_loading.get_source_path("shared"), root / surface)
+                            expected = {"edition": surface, "transport": transport}
+                            metadata = data_loading.load_source_metadata("shared")
+                            self.assertEqual(metadata, expected)
+                            self.assertEqual(data_loading.load_source_reference("shared"), expected)
+                            metadata["edition"] = "caller mutation"
+                            self.assertEqual(data_loading.load_source_metadata("shared"), expected)
+
+    def test_catalog_refresh_invalidates_metadata_at_unchanged_path(self):
+        from mapmover.catalog_surface import catalog_surface_scope
+        selected = {"sources": [{"source_id": "shared", "path": "selected"}]}
+        edition = ["old"]
+        def fetch(path):
+            return selected if path == "catalog.json" else {"edition": edition[0]}
+        with patch.object(data_loading, "get_data_plane_mode", return_value="cloud"), patch.object(
+            data_loading, "_fetch_json_from_s3", side_effect=fetch
+        ), patch.object(data_loading, "build_active_catalog", side_effect=lambda raw, **kw: raw), catalog_surface_scope("published"):
+            data_loading.load_catalog(force_refresh=True)
+            self.assertEqual(data_loading.load_source_metadata("shared"), {"edition": "old"})
+            edition[0] = "new"
+            data_loading.load_catalog(force_refresh=True)
+            self.assertEqual(data_loading.load_source_metadata("shared"), {"edition": "new"})
+            selected["sources"] = [{"source_id": "other", "path": "other"}]
+            data_loading.load_catalog(force_refresh=True)
+            self.assertIsNone(data_loading.load_source_metadata("shared"))
+
+    def test_cloud_metadata_fallback_does_not_poison_recovery(self):
+        from mapmover.catalog_surface import catalog_surface_scope
+        selected = {"sources": [{"source_id": "shared", "path": "selected", "edition": "embedded"}]}
+        with patch.object(data_loading, "get_data_plane_mode", return_value="cloud"), patch.object(
+            data_loading, "_catalog_cache", selected
+        ), patch.object(data_loading, "_allow_local_source_fallback", return_value=False), patch.object(
+            data_loading, "_fetch_json_from_s3", side_effect=[OSError("offline"), {"edition": "recovered"}]
+        ), catalog_surface_scope("published"):
+            self.assertEqual(data_loading.load_source_metadata("shared")["edition"], "embedded")
+            self.assertEqual(data_loading.load_source_metadata("shared"), {"edition": "recovered"})
+
+    def test_cached_missing_wip_catalog_does_not_recurse(self):
+        import time
+        from mapmover.catalog_surface import catalog_surface_scope
+        with patch.object(data_loading, "get_data_plane_mode", return_value="cloud"), patch.object(
+            data_loading, "_full_catalog_missing_time", time.time()
+        ), patch.object(data_loading, "_catalog_cache", {"sources": []}), patch.object(
+            data_loading, "_catalog_cache_time", time.time()
+        ), patch.object(data_loading, "build_active_catalog", side_effect=lambda raw, **kw: raw), catalog_surface_scope("wip"):
+            self.assertEqual(data_loading.load_full_catalog(), {"sources": []})
 
 
 if __name__ == "__main__":

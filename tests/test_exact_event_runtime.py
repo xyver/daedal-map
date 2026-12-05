@@ -1,7 +1,10 @@
 from __future__ import annotations
 
 import unittest
+import asyncio
 from unittest.mock import patch
+
+import msgpack
 
 from mapmover.catalog_surface import get_catalog_surface_override
 from mapmover.routes.disasters.related import (
@@ -11,6 +14,23 @@ from mapmover.routes.disasters.related import (
     _resolve_event_record,
     get_event_payload,
 )
+from mapmover.routes.mapping_events import mapping_get_event
+
+
+class MappingEventRouteTests(unittest.TestCase):
+    def test_mapping_route_uses_shared_event_reader(self) -> None:
+        expected = {"event": {"event_id": "evt-1", "name": "Example"}, "pack_id": "earthquakes", "source_id": "usgs"}
+        with patch("mapmover.routes.mapping_events.get_event_payload", return_value=expected) as reader:
+            response = asyncio.run(mapping_get_event("evt-1", "earthquakes", "usgs", []))
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(msgpack.unpackb(response.body), expected)
+        reader.assert_called_once_with("evt-1", pack_id="earthquakes", source_id="usgs", include=[])
+
+    def test_mapping_route_rejects_unknown_companion(self) -> None:
+        with patch("mapmover.routes.mapping_events.get_event_payload") as reader:
+            response = asyncio.run(mapping_get_event("evt-1", "earthquakes", None, ["everything"]))
+        self.assertEqual(response.status_code, 400)
+        reader.assert_not_called()
 
 
 class ExactEventRuntimeTests(unittest.TestCase):

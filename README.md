@@ -181,6 +181,15 @@ configure a commercial verifier.
 
 ### Runtime modes
 
+There are three deployment contexts, but one Mapping runtime: the hosted online
+app, a developer preview started from this checkout, and the downloaded local
+app. The developer preview is a test deployment, not a separate product or
+query implementation. With the `local/local` settings above, it reads this
+machine's `DATA_ROOT` just like the downloaded app. To test hosted cloud data
+and access policy, use a separately configured `local/cloud` preview and run
+the hosted contract checks before release. A `local/local` preview does not
+prove hosted catalog, authentication, payment, or network behavior.
+
 | `INSTALL_MODE` | `RUNTIME_MODE` | Use |
 |---|---|---|
 | `local` | `local` | Your machine, your data folder |

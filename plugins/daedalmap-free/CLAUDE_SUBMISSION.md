@@ -8,7 +8,7 @@ Open https://claude.ai/directory/manage in the account that should own the listi
 
 | Field | Entry |
 | --- | --- |
-| Server URL | `https://app.daedalmap.com/mcp/free` |
+| Server URL | `https://app.daedalmap.com/mcp/free?registry=claude` |
 | URL mode | One fixed URL |
 | Authentication | No sign-in / no authentication |
 | Name | DaedalMap Geography |

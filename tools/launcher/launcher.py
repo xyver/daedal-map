@@ -51,8 +51,9 @@ from geometry_store import (GEOMETRY_TIERS, GeometryStoreError, geometry_info_ur
 from styled_dialog import messagebox
 
 
-DEFAULT_PRODUCT = "daedalmap"
+DEFAULT_PRODUCT = "daedalmap-mapping"
 NETWORK_PRODUCT = "daedalmap-network"
+AI_PRODUCT = "daedalmap-ai"
 NETWORK_EDITOR_PORT = 8124
 
 
@@ -855,7 +856,8 @@ def _with_retries(operation_name: str, fn, *, log=None, attempts: int = HTTP_RET
             delay *= 2
 
 
-def read_json_url(url: str, *, log=None, attempts: int = HTTP_RETRY_ATTEMPTS) -> dict:
+def read_json_url(url: str, *, log=None, attempts: int = HTTP_RETRY_ATTEMPTS,
+                  expected_sha256: str = "") -> dict:
     require_connected_mode()
     def fetch() -> bytes:
         request = urllib.request.Request(url, headers={"User-Agent": HTTP_USER_AGENT})
@@ -864,6 +866,8 @@ def read_json_url(url: str, *, log=None, attempts: int = HTTP_RETRY_ATTEMPTS) ->
 
     try:
         raw = _with_retries(f"Fetch {url}", fetch, log=log, attempts=attempts)
+        if expected_sha256 and hashlib.sha256(raw).hexdigest() != expected_sha256:
+            raise LauncherError(f"Manifest checksum mismatch at {url}")
         data = json.loads(raw.decode("utf-8"))
     except urllib.error.URLError as exc:
         raise LauncherError(f"Could not fetch {url}: {exc}") from exc
@@ -1108,8 +1112,8 @@ def public_base_url() -> str:
     if explicit:
         return explicit
     engine_url = os.environ.get("DAEDALMAP_ENGINE_CURRENT_URL", "").strip()
-    if engine_url and "/downloadable/engine/" in engine_url:
-        return engine_url.split("/downloadable/engine/", 1)[0].rstrip("/")
+    if engine_url and "/downloadable/software/" in engine_url:
+        return engine_url.split("/downloadable/software/", 1)[0].rstrip("/")
     return DEFAULT_PUBLIC_BASE_URL
 
 
@@ -1117,7 +1121,7 @@ def engine_current_url() -> str:
     explicit = os.environ.get("DAEDALMAP_ENGINE_CURRENT_URL", "").strip()
     if explicit:
         return explicit
-    return f"{public_base_url()}/downloadable/engine/{DEFAULT_PRODUCT}/stable/current.json"
+    return f"{public_base_url()}/downloadable/software/{DEFAULT_PRODUCT}/stable/current.json"
 
 
 def packs_index_url() -> str:
@@ -1283,6 +1287,31 @@ def installed_network_root() -> Path | None:
     return None
 
 
+def local_ai_extension_root() -> Path | None:
+    """Resolve only a compatible installed AI program or explicit dev source."""
+    if local_source_mode():
+        configured = os.environ.get("DAEDALMAP_AI_SOURCE_ROOT", "").strip()
+        source = Path(configured).expanduser().resolve() if configured else linked_program_source_root(AI_PRODUCT)
+        if source is not None:
+            if (source / "ai" / "extension.json").is_file() and (source / "ai" / "provider.py").is_file():
+                return source
+            raise LauncherError(f"Local AI source is missing its extension: {source}")
+    entries = load_program_state()["installed_programs"]
+    entry = next((item for item in reversed(entries) if item.get("product") == AI_PRODUCT), None)
+    if not entry or not entry.get("install_dir"):
+        return None
+    root = Path(str(entry["install_dir"])).resolve()
+    try:
+        metadata = json.loads((root / "ai" / "extension.json").read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None
+    if (root.is_relative_to(PROGRAMS_ROOT.resolve()) and
+            metadata.get("product") == AI_PRODUCT and metadata.get("mapping_interface") == 1 and
+            (root / "ai" / "provider.py").is_file()):
+        return root
+    return None
+
+
 def _copy_local_custom_tree(source: Path, destination: Path) -> None:
     """Create an editable copy once; later switches preserve user changes."""
     base = LOCAL_CUSTOM_ROOT.resolve()
@@ -1342,7 +1371,8 @@ def installed_runtime_entries(mapping_state: EngineState | None = None) -> list[
     if source is not None:
         entries.append({"product": "daedalmap-mapping", "version": "local-source",
                         "install_dir": str(source)})
-    elif has_usable_installed_engine(state):
+    elif has_usable_installed_engine(state) and not any(
+            entry.get("product") == DEFAULT_PRODUCT for entry in entries):
         entries.append({"product": "daedalmap-mapping", "version": state.version,
                         "install_dir": state.install_dir, "source_commit": state.source_commit})
     return entries
@@ -1395,13 +1425,13 @@ def program_cards_for_filter(programs: list[AvailableProgram], installed_entries
                              view: str, local_network: Path | None = None) -> list[tuple[AvailableProgram, dict | None, bool]]:
     if view == "cloud":
         return [row for row in program_cards_for_view(programs, installed_entries)
-                if row[0].artifact_url and row[0].size_bytes > 0]
+                if row[0].product != DEFAULT_PRODUCT and row[0].artifact_url and row[0].size_bytes > 0]
     by_version = {(item.product, item.version): item for item in programs}
     rows = []
     for entry in installed_entries:
         product = str(entry.get("product") or "")
         version = str(entry.get("version") or "")
-        if not product or product == NETWORK_PRODUCT and local_network:
+        if not product or product == DEFAULT_PRODUCT or product == NETWORK_PRODUCT and local_network:
             continue
         item = by_version.get((product, version)) or AvailableProgram(
             product, program_display_name(entry.get("title") or product), version,
@@ -1612,6 +1642,7 @@ def stable_pack_current_url(
 
 def build_runtime_env() -> dict[str, str]:
     env = os.environ.copy()
+    env.pop("DAEDALMAP_AI_EXTENSION_ROOT", None)
     if local_mapping_source_root() is None:
         env.pop("DAEDALMAP_NETWORK_ROOT", None)
     env["INSTALL_MODE"] = "local"
@@ -1655,16 +1686,27 @@ def build_runtime_env() -> dict[str, str]:
     if network_root:
         env["DAEDALMAP_NETWORK_ROOT"] = str(network_root)
         env["DAEDALMAP_NETWORK_AUTO_START"] = "1" if network_start_with_mapping() else "0"
+    ai_root = local_ai_extension_root()
+    if ai_root:
+        env["DAEDALMAP_AI_EXTENSION_ROOT"] = str(ai_root)
     return env
 
 
 def fetch_release_info(log) -> tuple[dict, dict]:
-    current = read_json_url(engine_current_url(), log=log)
-    release_url = str(current.get("release_manifest_url") or "").strip()
-    if not release_url:
-        raise LauncherError("Engine current manifest is missing release_manifest_url")
-    release = read_json_url(release_url, log=log)
-    log("Fetched engine manifests via public HTTP URL")
+    current_url = engine_current_url()
+    current = read_json_url(current_url, log=log)
+    version = str(current.get("current_version") or "").strip()
+    relative = str(current.get("release_manifest") or "").strip()
+    manifest_sha = str(current.get("release_manifest_sha256") or "").lower()
+    if (current.get("product") != DEFAULT_PRODUCT or
+            not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]*", version) or
+            relative != f"{version}/manifest.json" or
+            not re.fullmatch(r"[0-9a-f]{64}", manifest_sha)):
+        raise LauncherError("Mapping Software pointer is invalid")
+    release_url = urllib.parse.urljoin(current_url, relative)
+    release = read_json_url(release_url, log=log, expected_sha256=manifest_sha)
+    current["_manifest_url"] = release_url
+    log("Fetched Mapping Software manifests via public HTTP URL")
     return current, release
 
 
@@ -1675,7 +1717,7 @@ def install_engine(log) -> EngineState:
 
     version = str(release.get("version") or "").strip()
     source_commit = str(release.get("source_commit") or "").strip()
-    release_url = str(current.get("release_manifest_url") or "").strip()
+    release_url = str(current.get("_manifest_url") or "").strip()
     artifact = release.get("artifact") or {}
     artifact_url = str(artifact.get("download_url") or "").strip()
     expected_sha = str(artifact.get("sha256") or "").strip().lower()
@@ -1683,52 +1725,15 @@ def install_engine(log) -> EngineState:
     if not version or not artifact_url or not expected_sha:
         raise LauncherError("Release manifest is missing version, artifact URL, or sha256")
     if str(release.get("product") or "") != DEFAULT_PRODUCT or str(current.get("current_version") or "") != version:
-        raise LauncherError("Engine current pointer and versioned release do not match")
+        raise LauncherError("Mapping Software pointer and manifest do not match")
     if not isinstance(expected_size, int) or expected_size <= 0:
         raise LauncherError("Engine release is missing a valid artifact size")
 
-    install_dir = ENGINE_ROOT / version
-    if (install_dir / "app.py").exists():
-        log(f"Engine {version} already installed at {install_dir}")
-        state = EngineState(
-            version=version,
-            install_dir=str(install_dir),
-            source_commit=source_commit,
-            release_manifest_url=release_url,
-        )
-        save_state(state)
-        return state
-
-    cache_zip = CACHE_ROOT / f"{DEFAULT_PRODUCT}-engine-{version}.zip"
-    log(f"Downloading engine {version}")
-    download_file(artifact_url, cache_zip, log=log, progress=_make_download_progress_reporter(log))
-    log("Downloaded engine artifact via public HTTP URL")
-
-    log("Verifying SHA256")
-    if cache_zip.stat().st_size != expected_size:
-        raise LauncherError("Engine artifact size does not match its release manifest")
-    actual_sha = sha256_file(cache_zip).lower()
-    if actual_sha != expected_sha:
-        try:
-            cache_zip.unlink()
-            log(f"Deleted cached artifact after hash mismatch: {cache_zip}")
-        except OSError as exc:
-            log(f"Could not delete cached artifact {cache_zip}: {exc}")
-        raise LauncherError(
-            "Engine artifact hash mismatch. "
-            f"Expected {expected_sha}, got {actual_sha}."
-        )
-
-    with tempfile.TemporaryDirectory(prefix="daedalmap-engine-") as temp_dir:
-        extract_root = Path(temp_dir) / "extract"
-        extract_root.mkdir(parents=True, exist_ok=True)
-        log("Extracting engine")
-        safe_extract_zip(cache_zip, extract_root)
-        if not (extract_root / "app.py").exists():
-            raise LauncherError("Extracted engine does not contain app.py at the root")
-        if install_dir.exists():
-            shutil.rmtree(install_dir)
-        shutil.move(str(extract_root), str(install_dir))
+    program = AvailableProgram(DEFAULT_PRODUCT, "Explore Map", version, release_url,
+                               artifact_url, expected_sha, expected_size)
+    install_dir = install_published_program(program, log, lambda: None)
+    if not (install_dir / "app.py").is_file() or not (install_dir / "requirements.txt").is_file():
+        raise LauncherError("Mapping Software ZIP is missing its runtime entry or requirements")
 
     state = EngineState(
         version=version,
@@ -1742,7 +1747,7 @@ def install_engine(log) -> EngineState:
 
 
 def build_and_install_local_mapping(log, *, before_replace=None) -> EngineState:
-    """Refresh one reusable local test package and keep one previous install."""
+    """Build the current source through the Mapping Software program installer."""
     output_root = local_mapping_packages_root()
     if output_root is None or getattr(sys, "frozen", False):
         raise LauncherError("Local Mapping packages require the source launcher in development mode")
@@ -1751,9 +1756,9 @@ def build_and_install_local_mapping(log, *, before_replace=None) -> EngineState:
     python = Path(os.environ.get("DAEDALMAP_MAPPING_TEST_PYTHON", "") or sys.executable).resolve()
     if not (source / "app.py").is_file() or not exporter.is_file() or not python.is_file():
         raise LauncherError("Local Mapping source, exporter, or Python is missing")
-    version = "local-dev"
+    fingerprint = local_mapping_source_fingerprint()
+    version = f"local-dev-{fingerprint[:8]}-{time.time_ns()}"
     APP_ROOT.mkdir(parents=True, exist_ok=True)
-    ENGINE_ROOT.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory(prefix=".mapping-package-", dir=APP_ROOT) as temporary:
         temporary_root = Path(temporary)
         command = [str(python), str(exporter), "--source-root", str(source),
@@ -1763,7 +1768,7 @@ def build_and_install_local_mapping(log, *, before_replace=None) -> EngineState:
                                 text=True, encoding="utf-8", errors="replace")
         if result.returncode:
             raise LauncherError(f"Local Mapping package failed: {(result.stderr or result.stdout)[-1200:]}")
-        release_path = temporary_root / "downloadable" / "engine" / DEFAULT_PRODUCT / "stable" / version / "release.json"
+        release_path = temporary_root / "downloadable" / "software" / DEFAULT_PRODUCT / "stable" / version / "manifest.json"
         release = json.loads(release_path.read_text(encoding="utf-8"))
         artifact = release.get("artifact") if isinstance(release.get("artifact"), dict) else {}
         filename = str(artifact.get("filename") or "")
@@ -1777,52 +1782,27 @@ def build_and_install_local_mapping(log, *, before_replace=None) -> EngineState:
                 not isinstance(expected_size, int) or archive.stat().st_size != expected_size or
                 sha256_file(archive) != expected_sha):
             raise LauncherError("Local Mapping ZIP does not match its release manifest")
-        staging = Path(tempfile.mkdtemp(prefix=".local-dev-stage-", dir=ENGINE_ROOT))
-        try:
-            safe_extract_zip(archive, staging)
-            if not (staging / "app.py").is_file() or not (staging / "requirements.txt").is_file():
-                raise LauncherError("Local Mapping ZIP is missing its runtime entry or requirements")
-            if before_replace is not None:
-                before_replace()
-            install_dir = ENGINE_ROOT / version
-            backup = ENGINE_ROOT / ".local-dev.previous"
-            if backup.exists() and not install_dir.exists():
-                os.replace(backup, install_dir)  # Recover an interrupted prior swap.
-            if backup.exists():
-                shutil.rmtree(backup)
-            old_installed = install_dir.exists()
-            old_moved = False
-            new_installed = False
-            try:
-                if old_installed:
-                    os.replace(install_dir, backup)
-                    old_moved = True
-                os.replace(staging, install_dir)
-                new_installed = True
-                output_root.mkdir(parents=True, exist_ok=True)
-                package_copy = output_root / "local-dev.zip"
-                release_copy = output_root / "local-dev-release.json"
-                shutil.copy2(archive, package_copy.with_suffix(".zip.tmp"))
-                os.replace(package_copy.with_suffix(".zip.tmp"), package_copy)
-                release["artifact"] = {**artifact, "filename": package_copy.name,
-                                       "download_url": package_copy.as_uri()}
-                release_copy.with_suffix(".json.tmp").write_text(json.dumps(release, indent=2), encoding="utf-8")
-                os.replace(release_copy.with_suffix(".json.tmp"), release_copy)
-                state = EngineState(version=version, install_dir=str(install_dir),
-                                    source_commit=str(release.get("source_commit") or ""),
-                                    release_manifest_url=release_copy.as_uri())
-                save_state(state)
-            except Exception:
-                if new_installed and install_dir.exists():
-                    shutil.rmtree(install_dir)
-                if old_moved and backup.exists():
-                    os.replace(backup, install_dir)
-                raise
-            log(f"Installed local Mapping test build at {install_dir} (SHA-256 {expected_sha})")
-            return state
-        finally:
-            if staging.exists() and staging.resolve().is_relative_to(ENGINE_ROOT.resolve()):
-                shutil.rmtree(staging)
+        if before_replace is not None:
+            before_replace()
+        retained = output_root / version
+        retained.mkdir(parents=True, exist_ok=False)
+        package_copy = retained / archive.name
+        release_copy = retained / "manifest.json"
+        shutil.copy2(archive, package_copy)
+        release["artifact"] = {**artifact, "download_url": package_copy.as_uri()}
+        release_copy.write_text(json.dumps(release, indent=2), encoding="utf-8")
+        program = AvailableProgram(DEFAULT_PRODUCT, "Explore Map", version,
+                                   release_copy.as_uri(), package_copy.as_uri(),
+                                   expected_sha, expected_size)
+        install_dir = install_program_zip(package_copy, program)
+        if not (install_dir / "app.py").is_file() or not (install_dir / "requirements.txt").is_file():
+            raise LauncherError("Local Mapping ZIP is missing its runtime entry or requirements")
+        state = EngineState(version=version, install_dir=str(install_dir),
+                            source_commit=str(release.get("source_commit") or ""),
+                            release_manifest_url=release_copy.as_uri())
+        save_state(state)
+        log(f"Installed local Mapping test build at {install_dir} (SHA-256 {expected_sha})")
+        return state
 
 
 def local_mapping_source_fingerprint() -> str:
@@ -1842,7 +1822,7 @@ def local_mapping_installed_fingerprint() -> str:
     release = local_mapping_packages_root()
     if release is None:
         return ""
-    path = release / "local-dev-release.json"
+    path = release / load_state().version / "manifest.json"
     try:
         data = json.loads(path.read_text(encoding="utf-8"))
         fingerprint = str(data.get("source_fingerprint") or "")
@@ -3211,8 +3191,7 @@ class LauncherApp:
                                   not any(entry.get("product") == NETWORK_PRODUCT for entry in installed_programs))
         self.sync_navigation(mapping_installed, installed_products)
         self.refresh_network_settings()
-        openai_ready = bool(os.environ.get("OPENAI_API_KEY", "").strip())
-        anthropic_ready = bool(os.environ.get("ANTHROPIC_API_KEY", "").strip())
+        ai_root = local_ai_extension_root()
         runtime_running = is_runtime_reachable()
         source_root = local_mapping_source_root()
         mapping_version = ("local source" if source_root else
@@ -3239,9 +3218,10 @@ class LauncherApp:
         self.refresh_saved_corpora_list()
         llm_text = "\n".join(
             [
-                f"OpenAI key: {'configured' if openai_ready else 'not configured'}",
-                f"Anthropic key: {'configured' if anthropic_ready else 'not configured'}",
-                "Provider keys are read from the launcher environment at startup.",
+                f"AI program: {'installed' if ai_root else 'not installed'}",
+                "Anthropic is the first local provider adapter.",
+                "Provider keys are stored for this Windows user in Mapping runtime state.",
+                "AI Setup controls are being built; use the AI program CLI for now.",
             ]
         )
         self.llm_var.set(llm_text)
@@ -4190,7 +4170,12 @@ class LauncherApp:
 
         def work():
             installed = install_published_program(program, self.append_log, self.prepare_program_runtime)
+            if program.product == DEFAULT_PRODUCT:
+                save_state(EngineState(version=program.version, install_dir=str(installed),
+                                       release_manifest_url=program.manifest_url))
             self.append_log(f"{'Updated' if updating else 'Installed'} {program.title} v{program.version} at {installed}")
+            if program.product == AI_PRODUCT and is_runtime_reachable():
+                self.append_log("Restart Explore Map to load the AI program")
             running = self.program_processes.get(program.product)
             if running is not None and running.poll() is None:
                 self.append_log(f"Restart {program.title} to use the new version")
@@ -4224,7 +4209,12 @@ class LauncherApp:
             if not decision["approved"]:
                 return
             installed = install_program_zip(zip_path, program)
+            if program.product == DEFAULT_PRODUCT:
+                save_state(EngineState(version=program.version, install_dir=str(installed),
+                                       release_manifest_url=program.manifest_url))
             self.append_log(f"Imported {program.title} v{program.version} from {zip_path} to {installed}")
+            if program.product == AI_PRODUCT and is_runtime_reachable():
+                self.append_log("Restart Explore Map to load the AI program")
             self.root.after(0, self.update_program_list)
             if program.product != "daedalmap-historical-version-generator":
                 self.prepare_program_runtime()

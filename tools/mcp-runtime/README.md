@@ -20,8 +20,7 @@ not forward queries to the hosted API.
 - a DaedalMap data folder containing `catalog.json` for Research
 - extracted geometry data packages (each retains its `geometry.json`) for
   local Geometry, a full developer data root with
-  `geometry/geometry_catalog.json`, or an explicitly selected cloud folder
-  containing that catalog
+  `geometry/geometry_catalog.json`
 
 After extracting the release:
 
@@ -50,12 +49,18 @@ The default endpoints are:
 
 ## Select one data folder
 
-The downloaded server reads one folder selected at startup. `catalog.json`
+The downloaded server reads one local folder selected at startup. `catalog.json`
 for Research, `geometry/geometry_catalog.json` for Geometry, source metadata,
 and their referenced payloads all belong under that same folder. Select a
-local path or an S3-compatible bucket/prefix; restart to switch folders. MCP
+local path; restart to switch folders. MCP
 tool arguments cannot change the source. A missing selected catalog or payload
-is an error, with no fallback to another local or cloud folder.
+is an error, with no fallback to a cloud catalog. Exported bundles reject
+cloud source selection.
+
+## Developer source-checkout cloud reads
+
+The source checkout retains an explicit cloud selector for publication checks.
+The commands in this section do not apply to an exported MCP bundle.
 
 Set cloud credentials in the local environment through the normal AWS
 credential chain; never send them in an MCP call or put them in the source URI.
@@ -88,7 +93,7 @@ Research downloads its selected Parquet file there before querying it;
 Geometry uses the existing artifact reader and its own bounded cache. The
 cache never supplies a catalog or payload if the selected cloud object is
 missing. For large Research sources, allow disk space for the selected file.
-The source is read-only; the local program never publishes to the selected
+The source is read-only; the developer server never publishes to the selected
 folder. The legacy `--data-root` and `--cloud-bucket`/`--cloud-prefix` options
 still work, but `--source` is the simpler selection.
 
@@ -118,10 +123,10 @@ example `D:\DaedalMapData\Germany`, `D:\DaedalMapData\France`, and
 parent directory to `server.py --data-root`; single-package roots also work.
 Restart the server after installing/removing packages to refresh discovery.
 
-Downloaded-package mode exposes the current 14-tool Geography MCP roster
+Downloaded-package mode exposes the current 12-tool Geography MCP roster
 and the same tool schemas as the hosted facade: `get_tool_help`, `get_catalog`,
 `get_pack`, `get_geography`, `resolve_point`, `resolve_deep_point`,
-`resolve_bbox`, `resolve_deep_bbox`, `get_loc_id_info`,
+`get_loc_id_info`,
 `identify_dataset_geography`, `identify_reference_system`, `convert_reference`,
 `compare_geographies`, and `get_shape`. It returns typed unavailable results
 when installed packages lack the needed data. Local package sidecars are

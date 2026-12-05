@@ -569,6 +569,7 @@ export const TrackModel = {
     // Click handler for track lines - show unified popup
     this.clickHandler = (e) => {
       if (e.features.length > 0) {
+        if (!DisasterPopup.claimMapClick(e)) return;
         if (TimeSlider?.isPlaying) TimeSlider.pause();
         const feature = e.features[0];
         const props = feature.properties;
@@ -579,7 +580,7 @@ export const TrackModel = {
           // A clicked forecast should retain the same uncertainty context as
           // its hover state for the lifetime of the locked popup.
           this._showForecastHover?.(String(props.storm_id || ''));
-          DisasterPopup.show(coords, props, 'hurricane');
+          DisasterPopup.show(coords, props, 'hurricane', options.eventPackId);
         }
       }
     };
@@ -776,6 +777,7 @@ export const TrackModel = {
     // Click handler for point markers - show unified popup
     this.clickHandler = (e) => {
       if (e.features.length > 0) {
+        if (!DisasterPopup.claimMapClick(e)) return;
         if (TimeSlider?.isPlaying) TimeSlider.pause();
         const feature = e.features[0];
         const props = feature.properties;
@@ -784,7 +786,7 @@ export const TrackModel = {
           (e.lngLat ? [e.lngLat.lng, e.lngLat.lat] : null);
         // Show unified disaster popup
         if (coords) {
-          DisasterPopup.show(coords, props, 'hurricane');
+          DisasterPopup.show(coords, props, 'hurricane', options.eventPackId);
         }
       }
     };
@@ -853,6 +855,9 @@ export const TrackModel = {
     if (this.emptyClickHandler) return;
     this.emptyClickHandler = (e) => {
       if (!MapAdapter?.popupLocked) return;
+      // The 10-year preset keeps storm layers beside other disasters. A click
+      // on a fire, quake, or flood must not dismiss that event's new popup.
+      if (DisasterPopup.currentType !== 'hurricane' || MapAdapter.hasRenderedEventAt?.(e.point)) return;
       const layersToCheck = [
         CONFIG.layers.hurricaneCircle,
         CONFIG.layers.hurricaneCircle + '-hit',

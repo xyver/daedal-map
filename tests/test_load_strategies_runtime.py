@@ -9,6 +9,49 @@ from mapmover.execution.load_strategies import (
 
 
 class LoadStrategiesRuntimeTests(unittest.TestCase):
+    def test_named_country_keeps_default_history_in_admin0_read(self):
+        captured = {}
+
+        def load_source_data(_source_id, **kwargs):
+            captured.update(kwargs)
+            return [], {}
+
+        load_order_item_dataframe(
+            item={"source_id": "14", "metric": "ind_14_3_1", "region": "australia",
+                  "year_start": 2016, "year_end": 2025,
+                  "_defaulted_time_range": {"year_start": 2016, "year_end": 2025}},
+            temporal_mode=True,
+            aggregate_item_cache={},
+            load_disaster_aggregate_data_func=lambda *_: (None, None),
+            load_source_data_func=load_source_data,
+            expand_region_func=lambda _: {"AUS"},
+            load_source_metadata_func=lambda _: {"geographic_level": "admin_0"},
+        )
+        self.assertEqual(captured["loc_id_prefix"], "AUS")
+        self.assertIsNone(captured["year"])
+        self.assertEqual(captured["compare_filters"], [("year", ">=", 2016), ("year", "<=", 2025)])
+
+    def test_broad_admin0_region_filters_before_the_parquet_cap(self):
+        captured = {}
+
+        def load_source_data(_source_id, **kwargs):
+            captured.update(kwargs)
+            return [], {}
+
+        load_order_item_dataframe(
+            item={"source_id": "wb_education", "metric": "literacy_rate_adult_total",
+                  "region": "south america", "year_start": 1970, "year_end": 2024},
+            temporal_mode=True,
+            aggregate_item_cache={},
+            load_disaster_aggregate_data_func=lambda *_: (None, None),
+            load_source_data_func=load_source_data,
+            expand_region_func=lambda _: {"ARG", "BOL", "BRA", "CHL", "COL", "ECU", "GUY", "PER", "PRY", "SUR", "URY", "VEN"},
+            load_source_metadata_func=lambda _: {"geographic_level": "admin_0"},
+        )
+        self.assertEqual(len(captured["in_filters"]["loc_id"]), 12)
+        self.assertIn("VEN", captured["in_filters"]["loc_id"])
+        self.assertEqual(captured["compare_filters"], [("year", ">=", 1970), ("year", "<=", 2024)])
+
     @pytest.mark.fixture_drift(
         "classify_pushdown_filters now also returns ignored_presence; fixture predates it. Not spine related."
     )
