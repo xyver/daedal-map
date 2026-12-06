@@ -29,7 +29,7 @@ def test_disaster_state_and_county_filters_use_pinned_global_crosswalk(tmp_path,
     monkeypatch.setattr(bridge_api, "get_external_adapter", lambda _system: object())
     monkeypatch.setattr(bridge_api, "admitted_bridge", lambda _adapter: SimpleNamespace(
         identity_translation_path="geometry/preferred_lookup.parquet"))
-    api._preferred_global_aliases_for_region_id.cache_clear()
+    api._global_aliases_for_preferred_loc_id.cache_clear()
     try:
         for pack, region, expected in [
             ("tornadoes", "USA-OK", "tornado"),
@@ -45,7 +45,7 @@ def test_disaster_state_and_county_filters_use_pinned_global_crosswalk(tmp_path,
             )
             assert rows == [{"event_id": expected}]
     finally:
-        api._preferred_global_aliases_for_region_id.cache_clear()
+        api._global_aliases_for_preferred_loc_id.cache_clear()
 from mapmover.runtime.api_contract_normalization import normalize_machine_region_ids
 
 

@@ -746,7 +746,6 @@ def _usa_admin1_aliases_for_region_id(loc_id: str) -> tuple[str, ...]:
     return (f"USA-{iso_3166_2[-2:]}",)
 
 
-@lru_cache(maxsize=512)
 def _preferred_global_aliases_for_region_id(loc_id: str) -> tuple[str, ...]:
     """Resolve published USA state/county IDs to the Global IDs used by events.
 
@@ -756,7 +755,6 @@ def _preferred_global_aliases_for_region_id(loc_id: str) -> tuple[str, ...]:
     preferred = str(loc_id or "").strip().upper()
     if not re.fullmatch(r"USA-[A-Z]{2}(?:-[0-9]{3})?", preferred):
         return ()
-    from .duckdb_helpers import run_df
     from .runtime.external_reference_adapters import (
         GERS_SYSTEM, admitted_bridge, get_external_adapter,
     )
@@ -765,7 +763,15 @@ def _preferred_global_aliases_for_region_id(loc_id: str) -> tuple[str, ...]:
     bridge = admitted_bridge(adapter) if adapter is not None else None
     if bridge is None or not bridge.identity_translation_path:
         return ()
-    lookup = path_to_uri(DATA_ROOT / bridge.identity_translation_path)
+    return _global_aliases_for_preferred_loc_id(preferred, bridge.identity_translation_path)
+
+
+@lru_cache(maxsize=512)
+def _global_aliases_for_preferred_loc_id(preferred: str, translation_path: str) -> tuple[str, ...]:
+    """Cache by the bridge's immutable selected revision path."""
+    from .duckdb_helpers import run_df
+
+    lookup = path_to_uri(DATA_ROOT / translation_path)
     frame = run_df(
         "SELECT baseline_loc_id FROM read_parquet(?) "
         "WHERE preferred_loc_id = ? OR starts_with(preferred_loc_id, ?)",
@@ -794,9 +800,8 @@ def _expand_hierarchical_prefixes_for_spec(spec: ApiSourceSpec, prefixes: list[s
         if not prefix:
             continue
         append_candidate(prefix)
-        if spec.pack_id in {"earthquakes", "floods", "hurricanes", "tornadoes", "tsunamis", "volcanoes", "wildfires"}:
-            for alias in _preferred_global_aliases_for_region_id(prefix):
-                append_candidate(alias)
+        for alias in _preferred_global_aliases_for_region_id(prefix):
+            append_candidate(alias)
         if spec.derive_usa_iso3166_2_prefixes or prefix.upper().startswith("USA-"):
             for alias in _usa_admin1_aliases_for_region_id(prefix):
                 append_candidate(alias)
