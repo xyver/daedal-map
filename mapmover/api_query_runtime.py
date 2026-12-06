@@ -73,6 +73,7 @@ class ApiSourceSpec:
     max_limit: int = MAX_LIMIT
     metadata_source_id: str | None = None
     analysis_dimensions: dict[str, ApiAnalysisDimensionSpec] = dataclass_field(default_factory=dict)
+    affected_area_path: Path | None = None
 
 
 CURRENCY_SOURCE_SPEC = ApiSourceSpec(
@@ -840,25 +841,34 @@ def _append_hierarchical_prefix_where(
     params: list[Any],
 ) -> list[str]:
     exact_or_descendant_parts: list[str] = []
+    quoted_col = ".".join(quote_ident(part) for part in col.split("."))
+    if not delimited:
+        # Preferred USA state filters can expand to hundreds of exact Global
+        # Admin 2 ids. One IN predicate is cheaper than one OR per county.
+        values = [prefix.upper() for prefix in prefixes]
+        exact_or_descendant_parts.append(
+            f"upper({quoted_col}) IN ({', '.join('?' for _ in values)})"
+        )
+        params.extend(values)
     for prefix in prefixes:
         prefix_upper = prefix.upper()
         if delimited:
-            exact_or_descendant_parts.append(f"upper({quote_ident(col)}) = ?")
+            exact_or_descendant_parts.append(f"upper({quoted_col}) = ?")
             params.append(prefix_upper)
-            exact_or_descendant_parts.append(f"starts_with(upper({quote_ident(col)}), ?)")
+            exact_or_descendant_parts.append(f"starts_with(upper({quoted_col}), ?)")
             params.append(f"{prefix_upper}|")
-            exact_or_descendant_parts.append(f"contains(upper({quote_ident(col)}), ?)")
+            exact_or_descendant_parts.append(f"contains(upper({quoted_col}), ?)")
             params.append(f"|{prefix_upper}|")
-            exact_or_descendant_parts.append(f"ends_with(upper({quote_ident(col)}), ?)")
+            exact_or_descendant_parts.append(f"ends_with(upper({quoted_col}), ?)")
             params.append(f"|{prefix_upper}")
-            exact_or_descendant_parts.append(f"starts_with(upper({quote_ident(col)}), ?)")
+            exact_or_descendant_parts.append(f"starts_with(upper({quoted_col}), ?)")
             params.append(f"{prefix_upper}-")
-            exact_or_descendant_parts.append(f"contains(upper({quote_ident(col)}), ?)")
+            exact_or_descendant_parts.append(f"contains(upper({quoted_col}), ?)")
             params.append(f"|{prefix_upper}-")
-        else:
-            exact_or_descendant_parts.append(f"upper({quote_ident(col)}) = ?")
-            params.append(prefix_upper)
-            exact_or_descendant_parts.append(f"starts_with(upper({quote_ident(col)}), ?)")
+        elif not re.fullmatch(r"[A-Z]{3}-G[^-]+-G[^-]+", prefix_upper):
+            # The selected Global land spine ends at Admin 2, so its leaf
+            # identities have no descendants to test.
+            exact_or_descendant_parts.append(f"starts_with(upper({quoted_col}), ?)")
             params.append(f"{prefix_upper}-")
     return exact_or_descendant_parts
 
@@ -1076,6 +1086,11 @@ def _build_dynamic_source_spec(
         max_limit=int(metadata.get("max_limit") or source_defaults["max_limit"]),
         metadata_source_id=metadata_source_id,
         analysis_dimensions=analysis_dimensions,
+        affected_area_path=(
+            Path(parquet_path).parent / str(metadata["affected_area_file"])
+            if parquet_path and metadata.get("affected_area_file")
+            else None
+        ),
     )
     if parquet_path_override is not None:
         object.__setattr__(spec, "local_parquet_path", str(parquet_path))
@@ -1802,6 +1817,25 @@ def execute_dataset_query(
                         params=params,
                     )
                 )
+        if (
+            spec.query_mode == "single_source_events"
+            and col == spec.location_field
+            and spec.affected_area_path is not None
+        ):
+            # Keep one physical event row. A storm can have many affected
+            # places, so a join would duplicate it and inflate event_count.
+            params.append(path_to_uri(spec.affected_area_path))
+            area_parts = _append_hierarchical_prefix_where(
+                col="affected.affected_loc_id",
+                prefixes=expanded_prefixes,
+                delimited=col in delimited_fields,
+                params=params,
+            )
+            exact_or_descendant_parts.append(
+                "EXISTS (SELECT 1 FROM read_parquet(?) AS affected "
+                "WHERE affected.event_id = event_rows.event_id AND ("
+                + " OR ".join(area_parts) + "))"
+            )
         if exact_or_descendant_parts:
             where_parts.append("(" + " OR ".join(exact_or_descendant_parts) + ")")
         else:

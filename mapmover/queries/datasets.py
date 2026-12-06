@@ -91,7 +91,7 @@ def grouped_event_count(
         select_parts.append(f"MIN({quote_ident(col)}) AS {quote_ident(col)}")
     select_parts.append("COUNT(*) AS event_count")
 
-    sql = f"SELECT {', '.join(select_parts)} FROM read_parquet(?)"
+    sql = f"SELECT {', '.join(select_parts)} FROM read_parquet(?) AS event_rows"
     params: list[Any] = [*case_params, path_to_uri(parquet_path), *where_params]
     where_parts = list(where_parts)
     having_parts = list(having_parts)
@@ -126,7 +126,7 @@ def dataset_time_slice(
 ) -> pd.DataFrame:
     """Selected validated columns of a dataset parquet under pre-built filters."""
     select_expr = ", ".join(quote_ident(col) for col in columns)
-    sql = f"SELECT {select_expr} FROM read_parquet(?)"
+    sql = f"SELECT {select_expr} FROM read_parquet(?) AS event_rows"
     params: list[Any] = [path_to_uri(parquet_path), *where_params]
     where_parts = list(where_parts)
     order_parts = list(order_parts)
@@ -145,7 +145,7 @@ def dataset_time_slice(
 
 def filtered_row_count(parquet_path: Path, *, where_parts=(), where_params=()) -> int:
     """Count rows using the dataset engine's already validated predicate."""
-    sql = "SELECT COUNT(*) AS row_count FROM read_parquet(?)"
+    sql = "SELECT COUNT(*) AS row_count FROM read_parquet(?) AS event_rows"
     if where_parts:
         sql += " WHERE " + " AND ".join(where_parts)
     return int(run_df(sql, [path_to_uri(parquet_path), *where_params]).iloc[0]["row_count"])
