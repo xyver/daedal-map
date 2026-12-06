@@ -125,7 +125,28 @@ def prewarm_country_routing_indexes(catalog: dict[str, Any] | None = None) -> di
                 or current.get("release_id") != release_id
                 or current.get("version") != version
                 or pin.get("path") != manifest_path):
-            raise ValueError(f"Country routing release selection changed: {country}")
+            # Some retained routing indexes predate a catalog-only country
+            # revision. Admit the current catalog's bounded controls directly,
+            # without warming the predecessor's identity partitions.
+            selected = (
+                str(profile.get("query_layout_manifest") or ""),
+                str(profile.get("reference_graph_manifest") or ""),
+            )
+            allowed = (f"geometry/countries/{country}/",
+                       f"geometry/units/{country}/releases/{release_id}/selected/")
+            if not all(path.startswith(allowed) and path.endswith("/manifest.json")
+                       and ".." not in PurePosixPath(path).parts for path in selected):
+                raise ValueError(f"Country routing release selection changed: {country}")
+            for relative in selected:
+                content = read_artifact_bytes(relative, lane="active")
+                control_manifest = json.loads(content)
+                if (control_manifest.get("status") != "PASS"
+                        or control_manifest.get("release_id") != release_id):
+                    raise ValueError(f"Country catalog-selected control differs: {country}")
+                total_bytes += len(content)
+                warm_paths.append(relative)
+            countries.append(country)
+            continue
         manifest_bytes = read_artifact_bytes(manifest_path, lane="active")
         warm_paths.append(manifest_path)
         if hashlib.sha256(manifest_bytes).hexdigest() != pin.get("sha256"):
@@ -243,7 +264,9 @@ def prewarm_reference_identities() -> dict[str, Any]:
         for value in ((iso_codes.get(section) or {}).get("codes") or [])
         if str(value).strip()
     ))
-    admin0 = load_global_admin0_identities(codes) or {}
+    from .geometry_catalog import load_geometry_catalog
+    display = (load_geometry_catalog().get("runtime_query_layouts") or {}).get("global_admin0_display") or {}
+    admin0 = (load_global_admin0_identities(codes) or {}) if display.get("layout_id") == "global_admin0_display_v1" else {}
     usa_crosswalk = load_country_crosswalk("USA") or {}
     usa_rows = prewarm_shallow_identity_index("USA", maximum_level=2)
     result = {

@@ -89,3 +89,35 @@ def test_selected_country_prewarm_rejects_changed_control_bytes():
           patch('mapmover.runtime.published_artifacts.pin_artifact_paths', return_value=0)):
         with pytest.raises(ValueError, match='hash mismatch'):
             reference_prewarm.prewarm_country_routing_indexes({'country_profiles': [profile]})
+
+
+def test_stale_legacy_index_uses_catalog_selected_country_controls():
+    profile = {
+        'country_code': 'CAN', 'release_id': 'can_release', 'release_version': '1.3.7',
+        'release_status': 'published',
+        'query_layout_manifest': 'geometry/countries/CAN/admin_spine/exact/can_release_v2/manifest.json',
+        'reference_graph_manifest': 'geometry/countries/CAN/releases/1.3.7/reference_graph/manifest.json',
+    }
+    index = {'release_unit': {'id': 'CAN'}, 'current': {'release_id': 'can_prior', 'version': '1.3.6'}}
+    content = {'geometry/countries/CAN/index.json': json.dumps(index).encode()}
+    for path in (profile['query_layout_manifest'], profile['reference_graph_manifest']):
+        content[path] = json.dumps({'status': 'PASS', 'release_id': 'can_release'}).encode()
+    with (patch('mapmover.runtime.published_artifacts.artifact_ref', return_value=SimpleNamespace(prefix='published/')),
+          patch('mapmover.runtime.published_artifacts.artifact_prefix', return_value='published/'),
+          patch('mapmover.runtime.published_artifacts.artifact_cache_enabled', return_value=True),
+          patch('mapmover.runtime.published_artifacts.read_artifact_bytes', side_effect=lambda path, lane: content[path]),
+          patch('mapmover.runtime.published_artifacts.pin_artifact_paths', return_value=0) as pin):
+        result = reference_prewarm.prewarm_country_routing_indexes({'country_profiles': [profile]})
+    assert result['countries'] == ['CAN']
+    assert set(pin.call_args.args[0]) == set(content) | {'geometry/geometry_catalog.json'}
+
+
+def test_reference_identity_prewarm_skips_unselected_global_display():
+    with (patch('mapmover.runtime.reference_prewarm.load_reference_dict', return_value={}),
+          patch('mapmover.runtime.reference_prewarm.load_country_crosswalk', return_value={}),
+          patch('mapmover.runtime.reference_prewarm.prewarm_shallow_identity_index', return_value=0),
+          patch('mapmover.runtime.reference_prewarm.load_global_admin0_identities') as display,
+          patch('mapmover.runtime.geometry_catalog.load_geometry_catalog', return_value={'runtime_query_layouts': {}})):
+        result = reference_prewarm.prewarm_reference_identities()
+    assert result['global_admin0_identities'] == 0
+    display.assert_not_called()
