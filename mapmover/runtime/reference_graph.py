@@ -1600,23 +1600,45 @@ def indexed_public_alias_candidates(loc_ids: list[str]) -> dict[str, list[dict[s
         # Strict mode preserves unavailable/malformed indexes as route failures.
         _route_paths(global_root, IDENTITY_ROUTE_INDEX, "loc_id", values, strict=True)
         by_country.pop(country)
-    if any(country not in roots or not _country_discovery_index_current(
-        country, is_cloud_mode(), str(roots[country]),
-    ) for country in by_country):
-        return None
+    alias_sources: dict[str, tuple[str, bool]] = {}
+    for country in by_country:
+        root = roots.get(country)
+        if root is None:
+            return None
+        if _country_discovery_index_current(country, is_cloud_mode(), str(root)):
+            index_path, _ = _country_discovery_paths(country)
+            alias_sources[country] = ("?", True)
+            continue
+        # A selected release graph can answer exact public IDs from its pinned
+        # alias partitions. The separate compact discovery derivative is optional
+        # for this layout; older graph layouts still require their index.
+        manifest = _graph_json(root / "manifest.json") or {}
+        release_base = DATA_ROOT / "geometry" / "units" / country / "releases"
+        if (not root.resolve().is_relative_to(release_base.resolve())
+                or "selected" not in root.parts
+                or manifest.get("status") != "PASS"
+                or manifest.get("graph_scope") != "country"
+                or str(manifest.get("country") or "").upper() != country
+                or not manifest.get("release_id")):
+            return None
+        source = _table_source_for_roots("aliases", [root])
+        if not source:
+            return None
+        alias_sources[country] = (source, False)
     rows: dict[str, list[dict[str, Any]]] = {value: [] for value in requested}
     connection = _connection()
     try:
         for country, values in by_country.items():
-            index_path, _ = _country_discovery_paths(country)
+            source, is_index = alias_sources[country]
+            source_parameters = [path_to_uri(_country_discovery_paths(country)[0])] if is_index else []
             placeholders = ", ".join("?" for _ in values)
             cursor = connection.execute(
                 f"""SELECT external_id, reference_system, loc_id, country_scope
-                    FROM read_parquet(?)
+                    FROM read_parquet({source}, union_by_name=True)
                     WHERE external_id IN ({placeholders})
                       AND lower(alias_type) = ?
                       AND (lower(reference_system) LIKE ? OR lower(reference_system) LIKE ?)""",
-                [path_to_uri(index_path), *values, PUBLIC_ALIAS_TYPE,
+                [*source_parameters, *values, PUBLIC_ALIAS_TYPE,
                  f"{PUBLIC_REFERENCE_PREFIX}%", f"{LEGACY_PUBLIC_REFERENCE_PREFIX}%"],
             )
             columns = [item[0] for item in cursor.description]
@@ -1641,8 +1663,8 @@ def indexed_public_alias_candidates(loc_ids: list[str]) -> dict[str, list[dict[s
                 parameters = [item for key in legacy_keys for item in key]
                 cursor = connection.execute(
                     f"""SELECT external_id, reference_system, loc_id, country_scope
-                        FROM read_parquet(?) WHERE {predicates}""",
-                    [path_to_uri(index_path), *parameters],
+                        FROM read_parquet({source}, union_by_name=True) WHERE {predicates}""",
+                    [*source_parameters, *parameters],
                 )
                 columns = [item[0] for item in cursor.description]
                 for record in cursor.fetchall():
