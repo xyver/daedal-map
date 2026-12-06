@@ -44,6 +44,39 @@ def selected_package(path: Path, expected_sha256: str) -> dict:
     return package
 
 
+def selected_admin_provenance(release: dict) -> dict[tuple[int, int], tuple[str, str]]:
+    """Project pinned source names/links from the catalog-selected Admin editions."""
+    from .geometry_catalog import load_geometry_catalog
+
+    catalog = load_geometry_catalog()
+    unit, release_id = release["unit"], release["release_id"]
+    selected = next((row for row in catalog.get("country_profiles") or []
+                     if isinstance(row, dict) and row.get("country_code") == unit
+                     and row.get("release_id") == release_id
+                     and row.get("release_status") in {"approved_for_publication", "published"}), None)
+    if selected is None:
+        return {}
+    prefix = f"geometry/units/{unit}/releases/{release_id}/"
+    selected_banks = {row.get("bank_id") for row in catalog.get("geometry_banks") or []
+                      if isinstance(row, dict) and row.get("scope") == unit
+                      and row.get("family_id") == "administrative"
+                      and str(row.get("geometry_path") or "").startswith(prefix + "selected/")}
+    values: dict[tuple[int, int], set[tuple[str, str]]] = {}
+    for row in catalog.get("family_edition_index") or []:
+        if (not isinstance(row, dict) or row.get("scope_id") != unit
+                or row.get("family_id") != "administrative"
+                or row.get("bank_id") not in selected_banks
+                or not str(row.get("source_release_id") or "").startswith(prefix)
+                or type(row.get("admin_level")) is not int
+                or type(row.get("edition_year")) is not int):
+            continue
+        key = row["admin_level"], row["edition_year"]
+        values.setdefault(key, set()).add((str(row.get("source_product") or ""),
+                                           str(row.get("source_reference_url") or "")))
+    return {key: next(iter(sources)) for key, sources in values.items()
+            if len(sources) == 1 and all(next(iter(sources)))}
+
+
 def load_routes(release: dict) -> dict:
     unit = release.get("unit")
     if (release.get("contract") != "geometry_redo_detail_temporal_release_v1"
@@ -83,12 +116,14 @@ def load_routes(release: dict) -> dict:
     for (level, _year), roster in owners.items():
         if level <= 3 and roster != {""}:
             raise ValueError("temporal shallow route must be national")
+    provenance = selected_admin_provenance(release)
     records = {}
     for level, editions in years.items():
         ordered = sorted(editions)
         records[level] = [{"admin_level": level, "source_year": year,
                            "source_release_id": release["release_id"],
-                           "source_product": None, "source_evidence_url": None,
+                           "source_product": provenance.get((level, year), (None, None))[0],
+                           "source_evidence_url": provenance.get((level, year), (None, None))[1],
                            "selection_start": date(year, 1, 1).isoformat(),
                            "selection_end_exclusive": (
                                date(ordered[index + 1], 1, 1).isoformat()
