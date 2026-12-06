@@ -4086,14 +4086,25 @@ export const OverlayController = {
       const initialWindowMs = this._usesOpsRetainedHistoryWindow(overlayId)
         ? OPS_RETAINED_HISTORY_MS
         : 30 * 24 * 60 * 60 * 1000;
-      const initialWindowLabel = this._usesOpsRetainedHistoryWindow(overlayId)
+      let initialWindowLabel = this._usesOpsRetainedHistoryWindow(overlayId)
         ? 'Ops retained history'
         : 'past 30 days';
-      const initialWindowStart = now - initialWindowMs;
+
+      // A historical timeline selection should load the period being shown.
+      // Otherwise a newly toggled layer can fetch the recent month and then
+      // render zero features at the selected historical date.
+      let endMs = now;
+      const selectedTime = Number(TimeSlider.currentTime);
+      if (!this._usesOpsRetainedHistoryWindow(overlayId)
+          && Number.isFinite(selectedTime)
+          && selectedTime > 0
+          && selectedTime < now - initialWindowMs) {
+        endMs = selectedTime;
+        initialWindowLabel = '30 days ending at selected time';
+      }
+      let startMs = endMs - initialWindowMs;
 
       // Respect maxYear constraint (e.g., floods end at 2019)
-      let endMs = now;
-      let startMs = initialWindowStart;
       if (endpoint.maxYear) {
         const maxEndMs = new Date(endpoint.maxYear, 11, 31).getTime();
         if (endMs > maxEndMs) {
@@ -4131,7 +4142,7 @@ export const OverlayController = {
           available: null
         });
         this.showTimelineIfAllowed();
-        console.log(`OverlayController: TimeSlider range ${minYear}-${maxYear}, loaded past 30 days`);
+        console.log(`OverlayController: TimeSlider range ${minYear}-${maxYear}, loaded ${initialWindowLabel}`);
       }
 
       // Render with current time (uses lifecycle filtering if enabled)

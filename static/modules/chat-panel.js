@@ -1822,11 +1822,22 @@ export const ChatManager = {
     try {
       if (isDisasterPreset) {
         const controller = new AbortController();
-        const timer = window.setTimeout(() => controller.abort(), 5000);
+        const timer = window.setTimeout(() => controller.abort(), 30000);
         let response;
         try {
           // Plain fetch on purpose: /health/ready is JSON by contract (VPS heartbeat).
           response = await fetch('/health/ready', { cache: 'no-store', signal: controller.signal });
+        } catch (error) {
+          if (error?.name === 'AbortError') {
+            this.addMessage(
+              'The server is taking longer than expected to respond. Please try loading the disaster layers again.',
+              'assistant',
+              { mode: 'explore' }
+            );
+            btn.textContent = originalText;
+            return;
+          }
+          throw error;
         } finally {
           window.clearTimeout(timer);
         }

@@ -818,6 +818,7 @@ export const App = {
     normalizeBootUrl(startupMode);
     setLaneTitle(startupMode);
     const routeIntent = parseRouteIntent();
+    ViewportLoader.setOverlaySelector(OverlaySelector);
     await OverlaySelector.init({
       // Boot order is: public defaults -> explicit URL additions -> account
       // policy -> data loads. Auth/profile is already available here, so keep

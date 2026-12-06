@@ -12,10 +12,11 @@ import { NavigationManager } from './navigation.js';
 import { App } from './app.js';
 import { TimeSlider } from './time-slider.js';
 
-// These will be set by app.js to avoid circular dependencies
+// App wires the selector after startup to avoid an import cycle.
+let overlaySelector = null;
 
 function isAdminLayersActive() {
-  const activeOverlays = OverlaySelector.getActiveOverlays() || [];
+  const activeOverlays = overlaySelector?.getActiveOverlays?.() || [];
   return activeOverlays.includes('admin_layers') || activeOverlays.includes('demographics');
 }
 
@@ -25,6 +26,9 @@ function isAdminLayersActive() {
 // ============================================================================
 
 export const ViewportLoader = {
+  setOverlaySelector(selector) {
+    overlaySelector = selector;
+  },
   loadTimeout: null,
   loadResolve: null,
   currentAdminLevel: 0,
