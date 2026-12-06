@@ -152,8 +152,16 @@ export const MapAdapter = {
     // change on those toggles - everything on top stays. (Live overlays re-add
     // themselves via their own 'style.load' listeners.)
     this.map.on('style.load', () => {
+      this.ensureDarkBasemapUnderlay();
       if (OverlayController.rerenderFromCache) {
         OverlayController.rerenderFromCache();
+      }
+    });
+
+    this.map.on('styledata', () => {
+      if (!this.satelliteMode && this.map.getSource('protomaps') &&
+          !this.map.getLayer('basemap-land-underlay')) {
+        queueMicrotask(() => this.ensureDarkBasemapUnderlay());
       }
     });
 
@@ -428,6 +436,33 @@ export const MapAdapter = {
           maxzoom: 19
         }
       ]
+    }
+  },
+
+  // CARTO's dark vector tiles do not paint every ocean tile at world zoom.
+  // Keep a complete land/ocean base below its labels and borders.
+  ensureDarkBasemapUnderlay() {
+    if (this.satelliteMode || document.body?.dataset.localWrapper === 'true' ||
+        !this.map.getSource('protomaps') || !this.map.getLayer('background')) return;
+
+    if (this.map.getPaintProperty('background', 'background-color') !== '#2C353C') {
+      this.map.setPaintProperty('background', 'background-color', '#2C353C');
+    }
+    if (!this.map.getSource('basemap-land-underlay')) {
+      this.map.addSource('basemap-land-underlay', {
+        type: 'geojson',
+        data: '/static/data/offline-basemap/ne_50m_land.geojson',
+        attribution: 'Made with Natural Earth'
+      });
+    }
+    if (!this.map.getLayer('basemap-land-underlay')) {
+      const firstVectorLayer = this.map.getStyle().layers.find(layer => layer.id !== 'background');
+      this.map.addLayer({
+        id: 'basemap-land-underlay',
+        type: 'fill',
+        source: 'basemap-land-underlay',
+        paint: { 'fill-color': '#0e0e0e' }
+      }, firstVectorLayer?.id);
     }
   },
 
