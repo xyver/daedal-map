@@ -78,3 +78,52 @@ def test_selected_alias_route_index_limits_payload_partitions():
         assert reference_graph._selected_alias_paths(root, prefixes=('public.',)) == [paths[public]]
         assert reference_graph._selected_alias_paths(root, systems=('usa.census.2020.zcta5.geoid',)) == [paths[official]]
         assert reference_graph._selected_alias_paths(root, prefixes=('daedalmap.public.',)) == []
+
+
+def test_selected_place_conversion_does_not_scan_admin_crosswalks():
+    from mapmover.runtime import reference_exchange
+
+    place = "TST-XX-PLACE-72000"
+    postal = "TST-ZCTA-62712"
+    catalog = {"reference_systems": [{
+        "system": "overlay_zcta", "country_code": "TST", "callable": True,
+        "publication_status": "published", "graph_family_id": "postal_area",
+    }]}
+    edge = {
+        "source_loc_id": place, "target_loc_id": postal,
+        "source_family": "place_or_municipality", "target_family": "postal_area",
+        "relationship_type": "spatial_overlap", "is_primary": True,
+    }
+    with (
+        patch.object(reference_exchange, "resolve_loc_id_input", return_value={"ok": True, "loc_id": place}),
+        patch.object(reference_exchange, "classify_loc_id_family", return_value="admin_local"),
+        patch.object(reference_exchange, "infer_admin_level_from_loc_id", return_value=3),
+        patch.object(reference_exchange, "translate_loc_id_to_geometry_id", return_value=None),
+        patch.object(reference_exchange, "translate_geometry_id_to_local_id", return_value=None),
+        patch.object(reference_exchange, "legacy_geometry_ids_for_local_id", return_value=[]),
+        patch.object(reference_exchange, "admitted_external_adapters", return_value=[]),
+        patch.object(reference_exchange, "_crosswalk_artifacts", side_effect=AssertionError("non-admin crosswalk scan")),
+        patch.object(reference_exchange, "load_geometry_catalog", return_value=catalog),
+        patch.object(reference_graph, "identity", return_value={"family": "place_or_municipality"}),
+        patch.object(reference_graph, "aliases_for_loc_id", return_value=[]),
+        patch.object(reference_graph, "relationships_for_loc_id", return_value=[edge]) as graph_edges,
+    ):
+        result = reference_exchange.loc_id_references(place, systems=["overlay_zcta"], iso3="TST")
+    assert result["ok"] is True
+    assert any(row.get("system") == "overlay_zcta" and row.get("value") == postal
+               for row in result["references"])
+    assert graph_edges.call_args.kwargs["counterpart_families"] == {"overlay_zcta", "postal_area"}
+
+
+def test_unrouted_alias_system_does_not_open_other_family_partitions():
+    root = Path("selected_graph")
+    with (
+        patch.object(reference_graph, "reference_graph_available", return_value=True),
+        patch.object(reference_graph, "graph_roots_for_loc_id", return_value=[root]),
+        patch.object(reference_graph, "_route_paths", return_value=[]) as route,
+        patch.object(reference_graph, "_connection", side_effect=AssertionError("alias payload opened")),
+    ):
+        assert reference_graph.aliases_for_loc_id(
+            "TST-XX-PLACE-72000", systems={"overlay_zcta"},
+        ) == []
+    assert route.call_args.args[1] == reference_graph.ALIAS_SYSTEM_ROUTE_INDEX

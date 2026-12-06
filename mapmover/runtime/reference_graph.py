@@ -1259,21 +1259,60 @@ def identities(loc_ids: list[str], *, require_route: bool = False) -> list[dict[
             connection.close()
 
 
-def aliases_for_loc_id(loc_id: str, *, limit: int = 100) -> list[dict[str, Any]]:
+def aliases_for_loc_id(
+    loc_id: str, *, limit: int = 100, systems: set[str] | None = None,
+) -> list[dict[str, Any]]:
     if not reference_graph_available():
         return []
-    root = active_reference_graph_root()
-    connection = _connection()
+    maximum = max(1, int(limit))
+    if not systems:
+        # An unfiltered caller requests the complete alias surface.
+        connection = _connection()
+        try:
+            cursor = connection.execute(
+                f"""SELECT * FROM read_parquet({_table_source('aliases')}, union_by_name=True)
+                    WHERE loc_id = ? ORDER BY reference_system, external_id LIMIT ?""",
+                [str(loc_id), maximum],
+            )
+            columns = [item[0] for item in cursor.description]
+            return [dict(zip(columns, row)) for row in cursor.fetchall()]
+        finally:
+            connection.close()
+
+    # Exact system routes select pinned alias partitions before any payload is
+    # hydrated. A public family conversion must not read every unrelated alias
+    # system just to discover that its requested system has no alias row.
+    selected_systems = sorted(systems)
+    rows: list[dict[str, Any]] = []
+    connection = None
     try:
-        cursor = connection.execute(
-            f"""SELECT * FROM read_parquet({_table_source('aliases')}, union_by_name=True)
-                WHERE loc_id = ? ORDER BY reference_system, external_id LIMIT ?""",
-            [str(loc_id), max(1, int(limit))],
-        )
-        columns = [item[0] for item in cursor.description]
-        return [dict(zip(columns, row)) for row in cursor.fetchall()]
+        for root in graph_roots_for_loc_id(loc_id):
+            paths = _route_paths(root, ALIAS_SYSTEM_ROUTE_INDEX,
+                                 "reference_system", selected_systems)
+            if paths is None:
+                paths = _partition_paths(root, "aliases")
+            if not paths:
+                continue
+            source = _table_source_for_roots("aliases", [root], selected_paths=paths)
+            if not source:
+                continue
+            if connection is None:
+                connection = _connection()
+            placeholders = ", ".join("?" for _ in selected_systems)
+            cursor = connection.execute(
+                f"SELECT * FROM read_parquet({source}, union_by_name=True) "
+                f"WHERE loc_id = ? AND reference_system IN ({placeholders}) "
+                "ORDER BY reference_system, external_id LIMIT ?",
+                [str(loc_id), *selected_systems, maximum],
+            )
+            columns = [item[0] for item in cursor.description]
+            rows.extend(dict(zip(columns, values)) for values in cursor.fetchall())
+        return sorted(rows, key=lambda row: (
+            str(row.get("reference_system") or ""), str(row.get("external_id") or ""),
+        ))[:maximum]
     finally:
-        connection.close()
+        if connection is not None:
+            connection.close()
 
 
 def exact_alias_system_route_available(reference_system: str, iso3: str) -> bool:

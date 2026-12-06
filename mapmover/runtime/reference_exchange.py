@@ -3253,7 +3253,9 @@ def loc_id_references(
         for edge in edges:
             references.append(_external_edge_reference(adapter.system, edge))
     selected_crosswalk = False
-    if family in {"admin_0", "admin_local", "admin_geometry"} or inferred_level is not None:
+    # Selected graph family determines Admin crosswalk eligibility. Non-Admin IDs can
+    # resemble nested Admin IDs and must not scan unrelated country crosswalks.
+    if family in {"admin_local", "admin_geometry"} or family.startswith("admin_"):
         for artifact in _crosswalk_artifacts(target_admin_level=level, iso3=country or None):
             source = str(artifact.get("source_family") or "").strip()
             if get_external_adapter(source):
@@ -3321,7 +3323,8 @@ def loc_id_references(
     try:
         from .reference_graph import aliases_for_loc_id, relationships_for_loc_id
 
-        for alias in aliases_for_loc_id(canonical, limit=limit_per_system or 10):
+        for alias in aliases_for_loc_id(canonical, limit=limit_per_system or 10,
+                                        systems=requested if requested else None):
             system = str(alias.get("reference_system") or "").strip()
             if get_external_adapter(system):
                 continue
