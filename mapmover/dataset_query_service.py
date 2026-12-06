@@ -102,6 +102,19 @@ def _source_material_record(source_id: str) -> dict[str, Any]:
     return {}
 
 
+def _pack_material_record(pack_id: str) -> dict[str, Any]:
+    """Read the generated pack record used by query-result citations."""
+    from mapmover.catalog_surface import catalog_surface_scope
+
+    if not pack_id:
+        return {}
+    with catalog_surface_scope("api"):
+        for pack in (load_catalog() or {}).get("packs", []):
+            if isinstance(pack, dict) and str(pack.get("pack_id") or "").strip() == pack_id:
+                return pack
+    return {}
+
+
 def _get_request_ip(request: Request) -> str | None:
     return get_client_ip(request)
 
@@ -1576,6 +1589,15 @@ class _DatasetQueryRun:
             "metric_availability": metric_response_contract["metric_availability"],
             "response_obligations": metric_response_contract["response_obligations"],
         }
+        from contracts.material_policy import query_result_citation
+
+        result_citation = query_result_citation(
+            _source_material_record(spec.metadata_source_id or spec.source_id),
+            _pack_material_record(str(spec.pack_id or "")),
+            accessed=datetime.now(timezone.utc).date().isoformat(),
+        )
+        if result_citation:
+            payload_out["citation"] = result_citation
         if self.include_provenance:
             payload_out["provenance"] = {
                 "pack_id": spec.pack_id,
