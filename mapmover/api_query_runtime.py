@@ -1177,8 +1177,9 @@ def build_installed_source_spec(
     catalog_source: dict[str, Any],
     metadata: dict[str, Any],
     parquet_path: Path,
+    affected_area_path: Path | None = None,
 ) -> ApiSourceSpec | None:
-    """Build the shared query contract over a caller-selected local file."""
+    """Build the shared query contract over caller-selected local files."""
     selected_path = Path(parquet_path)
     effective_metadata = {**catalog_source, **metadata}
     effective_metadata.setdefault("runtime_primary_file", selected_path.name)
@@ -1188,6 +1189,8 @@ def build_installed_source_spec(
         metadata_override=effective_metadata,
         parquet_path_override=selected_path,
     )
+    if spec is not None and affected_area_path is not None:
+        object.__setattr__(spec, "affected_area_path", Path(affected_area_path))
     return spec if spec is not None and spec.metrics else None
 
 

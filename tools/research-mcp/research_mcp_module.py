@@ -1228,8 +1228,20 @@ def _local_source_spec(source_id: str):
         from mapmover.api_query_runtime import build_installed_source_spec
     except ImportError:
         return None
+    affected_area_path = None
+    affected_area_file = str(metadata.get("affected_area_file") or "").strip()
+    if affected_area_file:
+        from mcp_source_root_shared import relative_member
+        member = relative_member(affected_area_file)
+        source = _LOCAL_DATA_SOURCE["source"]
+        companion = source_dir / member
+        affected_area_path = (
+            source.local_file(companion.as_posix())
+            if source.kind == "cloud" else companion
+        )
     return build_installed_source_spec(
-        source_id, catalog_source=entry, metadata=metadata, parquet_path=parquet_path,
+        source_id, catalog_source=entry, metadata=metadata,
+        parquet_path=parquet_path, affected_area_path=affected_area_path,
     )
 
 
