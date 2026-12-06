@@ -44,6 +44,7 @@ def test_selected_release_alias_partitions_replace_missing_discovery_index(tmp_p
     assert rows == {"TST-01": [{"external_id": "TST-01", "reference_system": "public.tst.admin", "loc_id": "TST-01", "country_scope": "TST"}]}
     source.assert_called_once_with("aliases", [root])
     assert "selected_alias.parquet" in connection.sql
+    assert "? AS country_scope" in connection.sql
     assert "TST-01" in connection.parameters
 
 
@@ -59,3 +60,4 @@ def test_legacy_graph_without_discovery_index_remains_unavailable(tmp_path):
         patch.object(reference_graph, "_graph_json", return_value={"status": "PASS", "graph_scope": "country", "country": "TST", "release_id": "r1"}),
     ):
         assert reference_graph.indexed_public_alias_candidates(["TST-01"]) is None
+

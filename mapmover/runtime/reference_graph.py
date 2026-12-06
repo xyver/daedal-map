@@ -1631,14 +1631,16 @@ def indexed_public_alias_candidates(loc_ids: list[str]) -> dict[str, list[dict[s
         for country, values in by_country.items():
             source, is_index = alias_sources[country]
             source_parameters = [path_to_uri(_country_discovery_paths(country)[0])] if is_index else []
+            country_column = "country_scope" if is_index else "? AS country_scope"
+            country_parameters = [] if is_index else [country]
             placeholders = ", ".join("?" for _ in values)
             cursor = connection.execute(
-                f"""SELECT external_id, reference_system, loc_id, country_scope
+                f"""SELECT external_id, reference_system, loc_id, {country_column}
                     FROM read_parquet({source}, union_by_name=True)
                     WHERE external_id IN ({placeholders})
                       AND lower(alias_type) = ?
                       AND (lower(reference_system) LIKE ? OR lower(reference_system) LIKE ?)""",
-                [*source_parameters, *values, PUBLIC_ALIAS_TYPE,
+                [*country_parameters, *source_parameters, *values, PUBLIC_ALIAS_TYPE,
                  f"{PUBLIC_REFERENCE_PREFIX}%", f"{LEGACY_PUBLIC_REFERENCE_PREFIX}%"],
             )
             columns = [item[0] for item in cursor.description]
@@ -1662,9 +1664,9 @@ def indexed_public_alias_candidates(loc_ids: list[str]) -> dict[str, list[dict[s
                 predicates = " OR ".join("(external_id = ? AND lower(reference_system) = ?)" for _ in legacy_keys)
                 parameters = [item for key in legacy_keys for item in key]
                 cursor = connection.execute(
-                    f"""SELECT external_id, reference_system, loc_id, country_scope
+                    f"""SELECT external_id, reference_system, loc_id, {country_column}
                         FROM read_parquet({source}, union_by_name=True) WHERE {predicates}""",
-                    [*source_parameters, *parameters],
+                    [*country_parameters, *source_parameters, *parameters],
                 )
                 columns = [item[0] for item in cursor.description]
                 for record in cursor.fetchall():
