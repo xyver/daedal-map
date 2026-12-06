@@ -377,6 +377,10 @@ def _published_partition_path(root: Path, source: Any, sha256: Any) -> Path:
     return DATA_ROOT / relative
 
 
+def published_partition_path(root: Path, source: Any, sha256: Any) -> Path:
+    """Resolve a selected graph partition for other runtime readers."""
+    return _published_partition_path(root, source, sha256)
+
 def _country_discovery_paths(country: str) -> tuple[Path, Path]:
     # Release-scoped graphs may pin their own discovery derivative. Older
     # published graphs retain the country-level index path.
