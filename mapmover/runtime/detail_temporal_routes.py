@@ -44,11 +44,12 @@ def selected_package(path: Path, expected_sha256: str) -> dict:
     return package
 
 
-def selected_admin_provenance(release: dict) -> dict[tuple[int, int], tuple[str, str]]:
+def selected_admin_provenance(release: dict, catalog: dict | None = None) -> dict[tuple[int, int], tuple[str, str]]:
     """Project pinned source names/links from the catalog-selected Admin editions."""
     from .geometry_catalog import load_geometry_catalog
 
-    catalog = load_geometry_catalog()
+    if catalog is None:
+        catalog = load_geometry_catalog()
     unit, release_id = release["unit"], release["release_id"]
     selected = next((row for row in catalog.get("country_profiles") or []
                      if isinstance(row, dict) and row.get("country_code") == unit

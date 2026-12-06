@@ -2353,9 +2353,11 @@ def _shape_resolve_point_payload(raw: Any, request_id: str) -> dict[str, Any]:
     country = raw.get("country")
     iso3 = str(country.get("loc_id") if isinstance(country, dict) else country or "").upper()
     profile = {}
+    catalog = {}
     if iso3 and iso3 != "GLOBAL":
         from mapmover.runtime.geometry_catalog import load_geometry_catalog
-        profile = next((row for row in load_geometry_catalog().get("country_profiles") or []
+        catalog = load_geometry_catalog()
+        profile = next((row for row in catalog.get("country_profiles") or []
                         if str(row.get("country_code") or "").upper() == iso3), {})
     country_name = str(profile.get("label") or (country.get("name") if isinstance(country, dict) else "") or iso3)
     if isinstance(country, dict) and country_name:
@@ -2368,6 +2370,12 @@ def _shape_resolve_point_payload(raw: Any, request_id: str) -> dict[str, Any]:
         level_names.update({0: "Country", 1: "Province or territory", 2: "Census division",
                             3: "Census subdivision", 4: "Dissemination area", 5: "Dissemination block"})
     source_years = raw.get("selected_source_years") or {}
+    source_provenance = {}
+    if profile.get("detail_temporal_release") and profile.get("release_id"):
+        from mapmover.runtime.detail_temporal_routes import selected_admin_provenance
+        source_provenance = selected_admin_provenance(
+            {"unit": iso3, "release_id": profile["release_id"]}, catalog,
+        )
     stack = []
     for source_row in raw.get("stack") or []:
         if not isinstance(source_row, dict):
@@ -2383,6 +2391,10 @@ def _shape_resolve_point_payload(raw: Any, request_id: str) -> dict[str, Any]:
                 selected_year = source_years.get(str(level))
                 if selected_year is not None:
                     row["source_year"] = int(selected_year)
+            if type(row.get("source_year")) is int:
+                source = source_provenance.get((level, row["source_year"]))
+                if source:
+                    row["source_product"], row["source_evidence_url"] = source
         if level == 0 and str(row.get("name") or "").upper() == iso3:
             row["name"] = country_name
         stack.append(row)
@@ -2391,7 +2403,7 @@ def _shape_resolve_point_payload(raw: Any, request_id: str) -> dict[str, Any]:
     mixed_years = len(set(selected_years.values())) > 1
     matched = dict(raw.get("matched") or {})
     if stack and matched.get("loc_id") == stack[-1].get("loc_id"):
-        matched.update({key: stack[-1][key] for key in ("name", "level_label", "source_year") if key in stack[-1]})
+        matched.update({key: stack[-1][key] for key in ("name", "level_label", "source_year", "source_product", "source_evidence_url") if key in stack[-1]})
     if country_name:
         matched["country_name"] = country_name
     deep_scope_loc_id = str(raw.get("deep_scope_loc_id") or "")
