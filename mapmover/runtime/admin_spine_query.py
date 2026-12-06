@@ -88,9 +88,19 @@ def layout_available(iso3: str) -> bool:
     except ValueError:
         return False
     country = str(iso3).upper()
+    profiles = [
+        p for p in load_geometry_catalog().get("country_profiles") or []
+        if isinstance(p, dict) and str(p.get("country_code") or "").upper() == country
+        and str(p.get("release_status") or "") in {"approved_for_publication", "published"}
+    ]
+    selected_root = (
+        f"geometry/units/{country}/releases/{profiles[0].get('release_id')}/selected/"
+        if len(profiles) == 1 else ""
+    )
     if not (
         relative_root == f"geometry/countries/{country}/admin_spine/serving/exact"
         or relative_root.startswith(f"geometry/countries/{country}/admin_spine/exact/")
+        or (selected_root and relative_root.startswith(selected_root))
     ):
         return False
     expected = relative_root + "/manifest.json"

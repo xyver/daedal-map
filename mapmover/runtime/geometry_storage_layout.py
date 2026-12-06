@@ -38,6 +38,12 @@ def catalog_artifact_path(data_root: Path, record: Any) -> Path | None:
 
 def country_admin_spine_root(data_root: Path, country: str, profile: dict[str, Any]) -> Path:
     code = _country(country)
+    declared = catalog_artifact_path(data_root, {"path": profile.get("query_layout_manifest")})
+    release_root = (data_root / "geometry" / "units" / code / "releases"
+                    / country_release_id(profile) / "selected")
+    if (declared is not None and declared.name == "manifest.json"
+            and declared.parent.is_relative_to(release_root)):
+        return declared.parent
     if profile.get("canonical_runtime_namespace_required") is True:
         return data_root / "geometry" / "countries" / code / "admin_spine" / "serving" / "exact"
     return data_root / "geometry" / "countries" / code / "admin_spine" / "exact" / country_release_id(profile)
@@ -47,8 +53,11 @@ def country_reference_root(data_root: Path, country: str, profile: dict[str, Any
     code = _country(country)
     declared = catalog_artifact_path(data_root, {"path": profile.get("reference_graph_manifest")})
     country_root = data_root / "geometry" / "countries" / code
+    release_root = (data_root / "geometry" / "units" / code / "releases"
+                    / country_release_id(profile) / "selected")
     if (declared is not None and declared.name == "manifest.json"
-            and declared.parent.is_relative_to(country_root)):
+            and (declared.parent.is_relative_to(country_root)
+                 or declared.parent.is_relative_to(release_root))):
         return declared.parent
     if profile.get("canonical_runtime_namespace_required") is True:
         return data_root / "geometry" / "countries" / code / "reference" / "graph"

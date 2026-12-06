@@ -1,0 +1,91 @@
+from __future__ import annotations
+
+import hashlib
+import json
+from pathlib import Path
+from types import SimpleNamespace
+from unittest.mock import patch
+
+import pytest
+
+from mapmover.runtime import admin_spine_query, reference_prewarm
+from mapmover.runtime.geometry_storage_layout import country_admin_spine_root, country_reference_root
+
+
+def _profile() -> dict:
+    root = 'geometry/units/TST/releases/tst_release/selected'
+    return {
+        'country_code': 'TST', 'release_id': 'tst_release', 'release_version': '1.0.0',
+        'release_status': 'published', 'canonical_runtime_namespace_required': True,
+        'query_layout_manifest': root + '/serving_layout/manifest.json',
+        'reference_graph_manifest': root + '/reference_graph/manifest.json',
+        'detail_temporal_release': {'path': root + '/temporal_access', 'manifest_name': 'manifest.json'},
+    }
+
+
+def test_selected_country_layout_and_graph_follow_release_profile():
+    profile = _profile()
+    data_root = Path('data')
+    assert country_admin_spine_root(data_root, 'TST', profile) == data_root / 'geometry/units/TST/releases/tst_release/selected/serving_layout'
+    assert country_reference_root(data_root, 'TST', profile) == data_root / 'geometry/units/TST/releases/tst_release/selected/reference_graph'
+    wrong = {**profile, 'query_layout_manifest': 'geometry/units/OTHER/releases/tst_release/selected/serving_layout/manifest.json'}
+    assert country_admin_spine_root(data_root, 'TST', wrong) == data_root / 'geometry/countries/TST/admin_spine/serving/exact'
+
+
+def test_cloud_layout_available_for_selected_country_only():
+    profile = _profile()
+    selected = Path(admin_spine_query.DATA_ROOT) / 'geometry/units/TST/releases/tst_release/selected/serving_layout'
+    with (patch.object(admin_spine_query, 'is_cloud_mode', return_value=True),
+          patch.object(admin_spine_query, 'layout_root', return_value=selected),
+          patch.object(admin_spine_query, 'load_geometry_catalog', return_value={'country_profiles': [profile]}),
+          patch.object(admin_spine_query, '_published_layout_manifest_available', return_value=True) as admitted):
+        assert admin_spine_query.layout_available('TST')
+        admitted.assert_called_once_with('TST', 'geometry/units/TST/releases/tst_release/selected/serving_layout/manifest.json')
+
+
+def _selected_controls():
+    profile = _profile()
+    paths = {
+        'spatial_query_layout': profile['query_layout_manifest'],
+        'reference_graph': profile['reference_graph_manifest'],
+        'temporal_detail_access': profile['detail_temporal_release']['path'] + '/manifest.json',
+    }
+    content = {path: json.dumps({'role': role}).encode() for role, path in paths.items()}
+    manifest = {
+        'release_unit': {'id': 'TST'}, 'release_id': 'tst_release', 'version': '1.0.0',
+        'runtime': paths,
+        'objects': [
+            {'source_paths': [path], 'sha256': hashlib.sha256(body).hexdigest()}
+            for path, body in content.items()
+        ],
+    }
+    release_path = 'geometry/countries/TST/releases/1.0.0/manifest.json'
+    content[release_path] = json.dumps(manifest).encode()
+    return profile, content, release_path
+
+
+def test_selected_country_prewarm_admits_small_pinned_controls_only():
+    profile, content, release_path = _selected_controls()
+    with (patch('mapmover.runtime.published_artifacts.artifact_ref', return_value=SimpleNamespace(prefix='published/')),
+          patch('mapmover.runtime.published_artifacts.artifact_prefix', return_value='published/'),
+          patch('mapmover.runtime.published_artifacts.artifact_cache_enabled', return_value=True),
+          patch('mapmover.runtime.published_artifacts.read_artifact_bytes', side_effect=lambda path, lane: content[path]) as read,
+          patch('mapmover.runtime.published_artifacts.pin_artifact_paths', return_value=0) as pin):
+        result = reference_prewarm.prewarm_country_routing_indexes({'country_profiles': [profile]})
+    assert result['countries'] == ['TST']
+    assert result['index_bytes'] == sum(map(len, content.values()))
+    assert {call.args[0] for call in read.call_args_list} == set(content)
+    assert set(pin.call_args.args[0]) == set(content) | {'geometry/geometry_catalog.json'}
+    assert release_path in pin.call_args.args[0]
+
+
+def test_selected_country_prewarm_rejects_changed_control_bytes():
+    profile, content, _ = _selected_controls()
+    content[profile['reference_graph_manifest']] = b'changed after pin'
+    with (patch('mapmover.runtime.published_artifacts.artifact_ref', return_value=SimpleNamespace(prefix='published/')),
+          patch('mapmover.runtime.published_artifacts.artifact_prefix', return_value='published/'),
+          patch('mapmover.runtime.published_artifacts.artifact_cache_enabled', return_value=True),
+          patch('mapmover.runtime.published_artifacts.read_artifact_bytes', side_effect=lambda path, lane: content[path]),
+          patch('mapmover.runtime.published_artifacts.pin_artifact_paths', return_value=0)):
+        with pytest.raises(ValueError, match='hash mismatch'):
+            reference_prewarm.prewarm_country_routing_indexes({'country_profiles': [profile]})

@@ -74,6 +74,47 @@ def prewarm_country_routing_indexes(catalog: dict[str, Any] | None = None) -> di
         if not re.fullmatch(r"[A-Z]{3}", country):
             raise ValueError("Invalid published country code")
         base = f"geometry/countries/{country}"
+        release_id = str(profile.get("release_id") or "")
+        selected_prefix = f"geometry/units/{country}/releases/{release_id}/selected/"
+        layout_path = str(profile.get("query_layout_manifest") or "")
+        graph_path = str(profile.get("reference_graph_manifest") or "")
+        if layout_path.startswith(selected_prefix) and graph_path.startswith(selected_prefix):
+            # New country releases carry a bounded set of small, release-pinned
+            # controls. Their large spatial and identity partitions are read on
+            # demand; prewarming them would exceed the resident cache budget.
+            manifest_path = country_release_manifest_relative(country, profile)
+            manifest_bytes = read_artifact_bytes(manifest_path, lane="active")
+            manifest = json.loads(manifest_bytes)
+            if (str((manifest.get("release_unit") or {}).get("id") or "").upper() != country
+                    or manifest.get("release_id") != release_id
+                    or manifest.get("version") != str(profile.get("release_version") or "")):
+                raise ValueError(f"Country selected release manifest differs: {country}")
+            runtime = manifest.get("runtime") or {}
+            temporal = profile.get("detail_temporal_release") or {}
+            temporal_path = (str(temporal.get("path") or "").rstrip("/") + "/" +
+                             str(temporal.get("manifest_name") or "manifest.json")) if temporal.get("path") else ""
+            controls = {"spatial_query_layout": layout_path, "reference_graph": graph_path}
+            if temporal_path:
+                controls["temporal_detail_access"] = temporal_path
+            pins = {
+                str(path): str(item.get("sha256") or "")
+                for item in manifest.get("objects") or []
+                for path in item.get("source_paths") or []
+            }
+            for role, relative in controls.items():
+                if (not relative.startswith(selected_prefix) or not relative.endswith("/manifest.json")
+                        or runtime.get(role) != relative
+                        or not re.fullmatch(r"[0-9a-f]{64}", pins.get(relative, ""))):
+                    raise ValueError(f"Country selected control lacks a release pin: {country} {role}")
+                content = read_artifact_bytes(relative, lane="active")
+                if hashlib.sha256(content).hexdigest() != pins[relative]:
+                    raise ValueError(f"Country selected control hash mismatch: {country} {role}")
+                total_bytes += len(content)
+                warm_paths.append(relative)
+            total_bytes += len(manifest_bytes)
+            warm_paths.append(manifest_path)
+            countries.append(country)
+            continue
         index = control(f"{base}/index.json")
         current = index.get("current") or {}
         release_id = str(profile.get("release_id") or "")
