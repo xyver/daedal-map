@@ -455,6 +455,12 @@ export const MapAdapter = {
         attribution: 'Made with Natural Earth'
       });
     }
+    // The provider includes marine nature reserves as black landuse polygons.
+    // At world zoom they look like stray land blobs over the ocean.
+    const reserveLayer = this.map.getLayer('park_nature_reserve');
+    if (reserveLayer && reserveLayer.minzoom !== 9) {
+      this.map.setLayerZoomRange('park_nature_reserve', 9, reserveLayer.maxzoom ?? 24);
+    }
     if (!this.map.getLayer('basemap-land-underlay')) {
       const firstVectorLayer = this.map.getStyle().layers.find(layer => layer.id !== 'background');
       this.map.addLayer({
