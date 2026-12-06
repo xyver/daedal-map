@@ -213,6 +213,7 @@ export const TimeSlider = {
   maxTime: null,
   availableTimes: [],  // Times that actually have data
   sortedTimes: [],     // Sorted array for navigation
+  continuousPlayback: false,  // Explicit linear timeline without observed steps
   isPlaying: false,
   playDirection: 1,    // 1 = forward, -1 = rewind
   listenersSetup: false,  // Track if event listeners have been added
@@ -399,6 +400,9 @@ export const TimeSlider = {
       this.initSlider(rangeConfig);
     }
 
+    // Only authored continuous ranges can play without observed time steps.
+    this.continuousPlayback = rangeConfig.continuousPlayback === true;
+
     // Update granularity FIRST so normalizeToTimestamp knows whether to convert
     if (rangeConfig.granularity) {
       this.granularity = rangeConfig.granularity;
@@ -496,6 +500,7 @@ export const TimeSlider = {
     // Without this, the visible selector handles can still show an older
     // range until the user interacts with them.
     this.updateTrimHandlePositions();
+    this.syncPlaybackAvailability();
 
     this.show();
   },
@@ -933,6 +938,7 @@ export const TimeSlider = {
     // detection reads minTime/maxTime/sortedTimes/useTimestamps, so those
     // must already be current before we hand off to the model.
     // Granularity support - detect from timeRange or default to yearly (set FIRST)
+    this.continuousPlayback = false;
     this.granularity = timeRange.granularity || 'yearly';
     this.useTimestamps = timeRange.useTimestamps ||
       TIMESTAMP_GRANULARITIES.has(this.granularity);
@@ -1028,6 +1034,7 @@ export const TimeSlider = {
   updateData(timeRange, timeData, baseGeojson, availableMetrics = null, metricYearRanges = null, options = {}) {
     const currentTime = this.currentTime;
 
+    this.continuousPlayback = false;
     this.granularity = timeRange.granularity || this.granularity || 'yearly';
     this.useTimestamps = timeRange.useTimestamps ||
       TIMESTAMP_GRANULARITIES.has(this.granularity);
@@ -1555,6 +1562,7 @@ export const TimeSlider = {
 
     // Switch to new scale
     this.activeScaleId = scaleId;
+    this.continuousPlayback = false;
     this.granularity = scale.granularity;
     this.useTimestamps = scale.useTimestamps;
 
@@ -1819,7 +1827,8 @@ export const TimeSlider = {
 
   syncPlaybackAvailability() {
     if (!this.playBtn) return;
-    const canAnimate = this.sortedTimes.length > 1;
+    const canAnimate = this.sortedTimes.length > 1
+      || (this.continuousPlayback && this.minTime < this.maxTime);
     if (!canAnimate && this.isPlaying) this.pause();
     this.playBtn.disabled = !canAnimate;
     this.playBtn.title = canAnimate ? 'Play'
@@ -1909,7 +1918,8 @@ export const TimeSlider = {
    * Start playback animation (forward)
    */
   play() {
-    if (this.sortedTimes.length < 2) return;
+    if (this.sortedTimes.length < 2
+        && !(this.continuousPlayback && this.minTime < this.maxTime)) return;
     this.playDirection = 1;
     this.startPlayback();
   },
@@ -2053,6 +2063,7 @@ export const TimeSlider = {
     this.playDirection = 1;
     this.granularity = 'yearly';
     this.useTimestamps = false;
+    this.continuousPlayback = false;
 
     // Clear unified speed control state (Phase 7)
     this.speedSliderValue = 0.72;

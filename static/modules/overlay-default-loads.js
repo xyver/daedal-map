@@ -333,8 +333,10 @@ function buildExploreDisasterRangeAction(relativeYears = 10) {
     timeline: {
       min: startMs,
       max: endMs,
-      current: startMs,
+      // Start after the first week so the initial map contains active events.
+      current: Math.min(endMs, startMs + 7 * 24 * 60 * 60 * 1000),
       granularity: 'timestamp',
+      continuousPlayback: true,
       available: [],
       overlayIds
     },

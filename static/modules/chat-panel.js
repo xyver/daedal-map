@@ -1474,6 +1474,7 @@ export const ChatManager = {
           max: timeline.max,
           granularity: timeline.granularity || 'timestamp',
           available: Array.isArray(timeline.available) ? timeline.available : [],
+          continuousPlayback: timeline.continuousPlayback === true,
           replace: true
         });
         timeSlider.resetTrimBounds?.();
