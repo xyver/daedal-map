@@ -60,6 +60,13 @@ def _expand_machine_region_token(value: str) -> list[str]:
     if not LOC_IDISH_RE.match(normalized):
         return []
 
+    # Published Marine spine ids can have more than one water-body segment.
+    # They share the region_ids contract even when not present in the land
+    # geometry catalog used by the generic expansion helper below.
+    marine_id = normalized.upper()
+    if re.fullmatch(r"MARINE-[A-Z0-9]+(?:-[A-Z0-9]+)*", marine_id):
+        return [marine_id]
+
     expanded = expand_runtime_region(
         normalized,
         resolve_country_subdivision_slug_loc_id_func=lambda region: resolve_country_subdivision_slug_loc_id(
