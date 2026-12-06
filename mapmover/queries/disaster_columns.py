@@ -13,6 +13,8 @@ DISPLAY_LIFECYCLE_FIELDS = (
 # earthquakes
 EARTHQUAKE_MAP_COLUMNS = (
     "event_id",
+    "source_event_id",
+    "source_id",
     "magnitude",
     "depth_km",
     "felt_radius_km",
@@ -23,13 +25,15 @@ EARTHQUAKE_MAP_COLUMNS = (
     "loc_id",
     "latitude",
     "longitude",
+    "source_lat",
+    "source_lon",
     "mainshock_id",
     "sequence_id",
     "is_mainshock",
 )
 
 EARTHQUAKE_EVENT_COLUMNS = EARTHQUAKE_MAP_COLUMNS + (
-    "source_event_id", "display_start_timestamp", "display_end_timestamp",
+    "display_start_timestamp", "display_end_timestamp",
     "display_animation_kind", "display_wave_speed_km_per_ms", "display_max_radius_km",
 )
 
@@ -122,6 +126,8 @@ TORNADO_EVENT_COLUMNS = tuple(
 # tsunamis
 TSUNAMI_EVENT_COLUMNS = (
     "event_id",
+    "source_event_id",
+    "source_id",
     "year",
     "timestamp",
     "country",
@@ -142,6 +148,8 @@ TSUNAMI_EVENT_COLUMNS = (
     "physical_surface",
     "latitude",
     "longitude",
+    "source_lat",
+    "source_lon",
 ) + tuple(DISPLAY_LIFECYCLE_FIELDS)
 
 TSUNAMI_RUNUP_COLUMNS = (
@@ -169,9 +177,13 @@ EARTHQUAKE_LINK_SUMMARY_COLUMNS = ("event_id", "loc_id", "year", "magnitude", "p
 # volcanoes
 VOLCANO_EVENT_COLUMNS = (
     "event_id",
+    "source_event_id",
+    "source_id",
     "eruption_id",
     "volcano_name",
+    "volcano_number",
     "vei",
+    "vei_max",
     "VEI",
     "felt_radius_km",
     "damage_radius_km",
@@ -186,6 +198,8 @@ VOLCANO_EVENT_COLUMNS = (
     "loc_id",
     "latitude",
     "longitude",
+    "source_lat",
+    "source_lon",
 ) + tuple(DISPLAY_LIFECYCLE_FIELDS)
 
 VOLCANO_RELATED_EARTHQUAKE_COLUMNS = ("event_id", "volcano_name", "earthquake_event_ids")

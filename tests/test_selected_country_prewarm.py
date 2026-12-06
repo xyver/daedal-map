@@ -43,7 +43,7 @@ def test_cloud_layout_available_for_selected_country_only():
         admitted.assert_called_once_with('TST', 'geometry/units/TST/releases/tst_release/selected/serving_layout/manifest.json')
 
 
-def _selected_controls():
+def _selected_controls(release_unit=None):
     profile = _profile()
     paths = {
         'spatial_query_layout': profile['query_layout_manifest'],
@@ -52,7 +52,8 @@ def _selected_controls():
     }
     content = {path: json.dumps({'role': role}).encode() for role, path in paths.items()}
     manifest = {
-        'release_unit': {'id': 'TST'}, 'release_id': 'tst_release', 'version': '1.0.0',
+        'release_unit': release_unit if release_unit is not None else {'id': 'TST'},
+        'release_id': 'tst_release', 'version': '1.0.0',
         'runtime': paths,
         'objects': [
             {'source_paths': [path], 'sha256': hashlib.sha256(body).hexdigest()}
@@ -64,8 +65,9 @@ def _selected_controls():
     return profile, content, release_path
 
 
-def test_selected_country_prewarm_admits_small_pinned_controls_only():
-    profile, content, release_path = _selected_controls()
+@pytest.mark.parametrize('release_unit', [{'id': 'TST'}, 'TST'])
+def test_selected_country_prewarm_admits_small_pinned_controls_only(release_unit):
+    profile, content, release_path = _selected_controls(release_unit)
     with (patch('mapmover.runtime.published_artifacts.artifact_ref', return_value=SimpleNamespace(prefix='published/')),
           patch('mapmover.runtime.published_artifacts.artifact_prefix', return_value='published/'),
           patch('mapmover.runtime.published_artifacts.artifact_cache_enabled', return_value=True),

@@ -7,7 +7,7 @@ from fastapi import APIRouter
 import pandas as pd
 
 from mapmover.disaster_filters import apply_location_filters
-from mapmover.queries.disaster_paths import source_file_or_fallback
+from mapmover.queries.disaster_paths import source_file_or_fallback, volcano_vei_column
 from mapmover.duckdb_helpers import (
     make_cache_key,
     parquet_available,
@@ -69,7 +69,7 @@ async def get_eruptions_geojson(
                 cache_params={"min_vei": min_vei, "exclude_ongoing": exclude_ongoing},
                 columns=VOLCANO_EVENT_COLUMNS,
                 year=year,
-                min_value_filters={"VEI": min_vei},
+                min_value_filters={volcano_vei_column(eruptions_path): min_vei} if min_vei is not None else None,
                 like_filters={"loc_id": f"{loc_prefix}%"} if loc_prefix else None,
             )
         if min_year is not None and "year" in df.columns:

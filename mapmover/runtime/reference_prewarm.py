@@ -17,6 +17,13 @@ logger = logging.getLogger(__name__)
 _warmed_country_selection: tuple[tuple[str, str, str], ...] = ()
 
 
+def _release_unit_id(manifest: dict[str, Any]) -> str:
+    unit = manifest.get("release_unit")
+    if isinstance(unit, dict):
+        unit = unit.get("id")
+    return str(unit or "").upper() if isinstance(unit, str) else ""
+
+
 def country_routing_selection(catalog: dict[str, Any]) -> tuple[tuple[str, str, str], ...]:
     selected = [
         (str(p.get("country_code") or ""), str(p.get("release_id") or ""), str(p.get("release_version") or ""))
@@ -85,7 +92,7 @@ def prewarm_country_routing_indexes(catalog: dict[str, Any] | None = None) -> di
             manifest_path = country_release_manifest_relative(country, profile)
             manifest_bytes = read_artifact_bytes(manifest_path, lane="active")
             manifest = json.loads(manifest_bytes)
-            if (str((manifest.get("release_unit") or {}).get("id") or "").upper() != country
+            if (_release_unit_id(manifest) != country
                     or manifest.get("release_id") != release_id
                     or manifest.get("version") != str(profile.get("release_version") or "")):
                 raise ValueError(f"Country selected release manifest differs: {country}")
@@ -152,7 +159,7 @@ def prewarm_country_routing_indexes(catalog: dict[str, Any] | None = None) -> di
         if hashlib.sha256(manifest_bytes).hexdigest() != pin.get("sha256"):
             raise ValueError(f"Country routing manifest pin mismatch: {country}")
         manifest = json.loads(manifest_bytes)
-        if str((manifest.get("release_unit") or {}).get("id") or "").upper() != country:
+        if _release_unit_id(manifest) != country:
             raise ValueError(f"Country routing manifest owner mismatch: {country}")
         exact = str((manifest.get("runtime") or {}).get("exact") or "")
         graph = country_reference_relative(country, profile)

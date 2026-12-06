@@ -115,6 +115,10 @@ def add_display_lifecycle_properties(row, props: dict) -> dict:
 
 def build_geojson_features(df, property_builders: dict, lat_col: str = "latitude", lon_col: str = "longitude"):
     """Build GeoJSON point features from a DataFrame."""
+    if lat_col == "latitude" and lat_col not in df.columns and "source_lat" in df.columns:
+        lat_col = "source_lat"
+    if lon_col == "longitude" and lon_col not in df.columns and "source_lon" in df.columns:
+        lon_col = "source_lon"
     if df.empty or lat_col not in df.columns or lon_col not in df.columns:
         return []
     valid_mask = df[lat_col].notna() & df[lon_col].notna()
@@ -148,6 +152,8 @@ def get_earthquake_property_builders():
     """Return property builders dict for earthquake GeoJSON features."""
     return {
         "event_id": lambda r: r.get("event_id", ""),
+        "source_event_id": lambda r: r.get("source_event_id"),
+        "source_id": lambda r: r.get("source_id"),
         "magnitude": lambda r: safe_float(r, "magnitude"),
         "depth_km": lambda r: safe_float(r, "depth_km"),
         "felt_radius_km": lambda r: safe_float(r, "felt_radius_km", 0),
@@ -157,8 +163,8 @@ def get_earthquake_property_builders():
         "timestamp": lambda r: safe_str(r, "timestamp", None),
         "year": lambda r: safe_int(r, "year"),
         "loc_id": lambda r: r.get("loc_id", ""),
-        "latitude": lambda r: safe_float(r, "latitude"),
-        "longitude": lambda r: safe_float(r, "longitude"),
+        "latitude": lambda r: safe_float(r, "latitude", safe_float(r, "source_lat")),
+        "longitude": lambda r: safe_float(r, "longitude", safe_float(r, "source_lon")),
         "mainshock_id": lambda r: r.get("mainshock_id") if r.get("mainshock_id") else None,
         "sequence_id": lambda r: r.get("sequence_id") if r.get("sequence_id") else None,
     }
@@ -168,6 +174,8 @@ def get_tsunami_property_builders():
     """Return property builders dict for tsunami source event GeoJSON features."""
     return {
         "event_id": lambda r: r.get("event_id", ""),
+        "source_event_id": lambda r: r.get("source_event_id"),
+        "source_id": lambda r: r.get("source_id"),
         "year": lambda r: safe_int(r, "year"),
         "timestamp": lambda r: safe_str(r, "timestamp", None),
         "country": lambda r: r.get("country", ""),
@@ -189,8 +197,8 @@ def get_tsunami_property_builders():
         "geometry_bank": lambda r: safe_str(r, "geometry_bank", None),
         "geometry_candidate_count": lambda r: safe_int(r, "geometry_candidate_count"),
         "physical_surface": lambda r: safe_str(r, "physical_surface", None),
-        "latitude": lambda r: safe_float(r, "latitude"),
-        "longitude": lambda r: safe_float(r, "longitude"),
+        "latitude": lambda r: safe_float(r, "latitude", safe_float(r, "source_lat")),
+        "longitude": lambda r: safe_float(r, "longitude", safe_float(r, "source_lon")),
         "is_source": lambda r: True,
     }
 
@@ -212,8 +220,8 @@ def get_landslide_property_builders():
         "damage_usd": lambda r: safe_float(r, "damage_usd"),
         "source": lambda r: r.get("source", ""),
         "loc_id": lambda r: r.get("loc_id", ""),
-        "latitude": lambda r: safe_float(r, "latitude"),
-        "longitude": lambda r: safe_float(r, "longitude"),
+        "latitude": lambda r: safe_float(r, "latitude", safe_float(r, "source_lat")),
+        "longitude": lambda r: safe_float(r, "longitude", safe_float(r, "source_lon")),
         "intensity": lambda r: min(5, 1 + math.log10(max(1, safe_int(r, "deaths", 0) or 1))),
         "felt_radius_km": lambda r: 5 + 5 * min(5, math.log10(max(1, safe_int(r, "deaths", 0) or 1))),
         "damage_radius_km": lambda r: 2 + 3 * min(5, math.log10(max(1, safe_int(r, "deaths", 0) or 1))),
@@ -224,9 +232,12 @@ def get_eruption_property_builders():
     """Return property builders dict for volcanic eruption GeoJSON features."""
     return {
         "event_id": lambda r: r.get("event_id", ""),
+        "source_event_id": lambda r: r.get("source_event_id"),
+        "source_id": lambda r: r.get("source_id"),
         "eruption_id": lambda r: safe_int(r, "eruption_id"),
         "volcano_name": lambda r: r.get("volcano_name", ""),
-        "VEI": lambda r: safe_int(r, "vei") or safe_int(r, "VEI"),
+        "volcano_number": lambda r: r.get("volcano_number"),
+        "VEI": lambda r: safe_int(r, "vei", safe_int(r, "VEI", safe_int(r, "vei_max"))),
         "felt_radius_km": lambda r: safe_float(r, "felt_radius_km", 10.0),
         "damage_radius_km": lambda r: safe_float(r, "damage_radius_km", 3.0),
         "activity_type": lambda r: r.get("activity_type", ""),
@@ -238,6 +249,6 @@ def get_eruption_property_builders():
         "duration_days": lambda r: safe_float(r, "duration_days"),
         "is_ongoing": lambda r: safe_bool(r, "is_ongoing", False),
         "loc_id": lambda r: r.get("loc_id", ""),
-        "latitude": lambda r: safe_float(r, "latitude"),
-        "longitude": lambda r: safe_float(r, "longitude"),
+        "latitude": lambda r: safe_float(r, "latitude", safe_float(r, "source_lat")),
+        "longitude": lambda r: safe_float(r, "longitude", safe_float(r, "source_lon")),
     }

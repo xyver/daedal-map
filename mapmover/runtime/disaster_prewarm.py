@@ -16,7 +16,7 @@ from mapmover.duckdb_helpers import (
     make_preload_cache_key,
 )
 from mapmover.queries.events import select_filtered_event_rows
-from mapmover.queries.disaster_paths import first_available_path, source_file_or_fallback
+from mapmover.queries.disaster_paths import first_available_path, source_file_or_fallback, volcano_vei_column
 from mapmover.paths import COUNTRIES_DIR
 from mapmover.queries.disaster_columns import (
     EARTHQUAKE_MAP_COLUMNS as earthquake_columns,
@@ -127,7 +127,7 @@ def prewarm_disaster_sources(global_dir: Path) -> None:
                 columns=volcano_columns,
                 start=preload_start,
                 end=preload_end,
-                min_value_filters={"VEI": 3},
+                min_value_filters={volcano_vei_column(vol_path): 3},
             )
             if not df.empty and "is_ongoing" in df.columns:
                 df = df[df["is_ongoing"] != True]

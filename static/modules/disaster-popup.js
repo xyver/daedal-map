@@ -1581,12 +1581,15 @@ const DisasterPopup = {
     // Source URLs by type - most data sources have predictable URL patterns
     const sourceUrlBuilders = {
       earthquake: (id, data) => {
-        // USGS IDs (like us7000rnr8, ak2026xxx) link directly to eventpage
-        // NOAA-SIG IDs are internal - link to NCEI significant earthquake search
-        if (id && !id.startsWith('NOAA-SIG')) {
-          return `https://earthquake.usgs.gov/earthquakes/eventpage/${id}`;
+        const nativeId = String(data.source_event_id || '').trim();
+        const sourceId = String(data.source_id || '').trim().toLowerCase();
+        if (sourceId === 'usgs_comcat' && /^[a-z0-9_-]+$/i.test(nativeId)) {
+          return `https://earthquake.usgs.gov/earthquakes/eventpage/${encodeURIComponent(nativeId)}`;
         }
-        // For NOAA significant earthquakes, link to NCEI search with year filter
+        // Older map rows can carry the native USGS id directly.
+        if (!sourceId && /^[a-z]{1,4}\d[a-z0-9_-]*$/i.test(String(id || ''))) {
+          return `https://earthquake.usgs.gov/earthquakes/eventpage/${encodeURIComponent(id)}`;
+        }
         if (data.year) {
           return `https://www.ngdc.noaa.gov/hazel/view/hazards/earthquake/search?minYear=${data.year}&maxYear=${data.year}`;
         }
@@ -1594,8 +1597,8 @@ const DisasterPopup = {
       },
       tsunami: (id, data) => {
         // Our TS IDs preserve the NOAA NCEI tsunami id with zero padding.
-        const eventId = String(data.event_id || id || '').trim();
-        const eventMatch = eventId.match(/^TS0*(\d+)$/i);
+        const eventId = String(data.source_event_id || data.event_id || id || '').trim();
+        const eventMatch = eventId.match(/^(?:TS0*|noaa_ncei_hazel:)?(\d+)$/i);
         if (eventMatch) {
           return `https://www.ngdc.noaa.gov/hazel/view/hazards/tsunami/event-more-info/${Number(eventMatch[1])}`;
         }
@@ -1609,7 +1612,7 @@ const DisasterPopup = {
       volcano: (id, data) => {
         // Smithsonian GVP - volcano_number links to volcano page, eruption_id to eruption
         const vnum = data.volcano_number || data.vnum;
-        const eruptionId = data.eruption_id;
+        const eruptionId = data.source_event_id || data.eruption_id;
         if (vnum && eruptionId) {
           return `https://volcano.si.edu/volcano.cfm?vn=${vnum}&vtab=Eruptions#erupt_${eruptionId}`;
         }
@@ -1717,7 +1720,9 @@ const DisasterPopup = {
     // Build source URL if available
     const urlBuilder = sourceUrlBuilders[eventType];
     const sourceUrl = urlBuilder ? urlBuilder(data.event_id, data) : null;
-    const sourceName = data.source_name || data.source || data.data_source || defaultSources[eventType] || 'Unknown';
+    const sourceName = data.source_name || data.source || data.data_source
+      || (eventType === 'earthquake' && data.source_id === 'noaa_significant' ? 'NOAA NCEI Significant Earthquake Database' : null)
+      || defaultSources[eventType] || 'Unknown';
     const productUrl = data.source_product_url && data.source_product_url !== sourceUrl
       ? data.source_product_url
       : null;
