@@ -163,3 +163,30 @@ def test_research_local_spec_delegates_without_changing_selected_file(source, mo
     assert result.local_parquet_path == str(path)
     assert result.metrics["gdp"].column == "gdp"
     assert "test_metric" not in api.API_SOURCE_SPECS
+
+
+def test_event_count_synthetic_display_and_physical_aggregate(tmp_path, monkeypatch):
+    yearly_path = tmp_path / "yearly.parquet"
+    event_path = tmp_path / "events.parquet"
+    pd.DataFrame({"loc_id": ["FRA"], "year": [2024], "event_count": [18]}).to_parquet(yearly_path, index=False)
+    pd.DataFrame({"event_id": ["a", "b"], "loc_id": ["FRA", "FRA"],
+                  "year": [2024, 2024]}).to_parquet(event_path, index=False)
+    paths = {"aggregate": yearly_path, "events": event_path}
+    monkeypatch.setattr(api, "get_source_parquet_path", lambda spec: paths[spec.source_id])
+    monkeypatch.setattr(display, "get_source_parquet_path", lambda spec: paths[spec.source_id])
+    metric = {"event_count": api.ApiMetricSpec("event_count", "event_count", "Event count")}
+    aggregate = api.ApiSourceSpec("aggregate", "test_pack", "yearly.parquet", "single_source",
+                                  "loc_id", "year", "yearly", metric,
+                                  {"loc_id", "year"}, {"loc_id", "year", "event_count"})
+    events = api.ApiSourceSpec("events", "test_pack", "events.parquet", "single_source_events",
+                               "loc_id", "year", "yearly", metric,
+                               {"loc_id", "year", "event_id"}, {"loc_id", "year", "event_count"})
+    with duckdb.connect() as connection:
+        monkeypatch.setattr(duckdb_helpers, "is_cloud_mode", lambda: False)
+        monkeypatch.setattr(duckdb_helpers, "_get_thread_connection", lambda: connection)
+        rows = api.execute_dataset_query(aggregate, select_columns=["loc_id", "year", "event_count"],
+                                         exact_filters={"year": 2024})
+        assert rows[0]["event_count"] == 18
+        displayed = display.query_display_rows(events, event_path, columns=["loc_id", "year", "event_count"],
+                                               exact_filters={"year": 2024})
+        assert displayed.iloc[0]["event_count"] == 2

@@ -26,6 +26,8 @@ def query_display_rows(
     if Path(parquet_path).resolve() != get_source_parquet_path(spec).resolve():
         raise ValueError(f"Display file differs from dataset-query source for {spec.source_id}")
     available = get_api_source_columns(spec)
+    if "event_count" in spec.metrics and "event_count" not in available:
+        available = available | {"event_count"}
     selected = [column for column in dict.fromkeys(columns or []) if column in available]
     if not selected and not count_only:
         raise ValueError(f"No requested display columns exist for {spec.source_id}")

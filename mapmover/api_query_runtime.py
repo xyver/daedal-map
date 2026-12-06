@@ -1696,7 +1696,11 @@ def execute_dataset_query(
 
     parquet_path = get_source_parquet_path(spec)
     available_cols = parquet_columns(parquet_path)
-    synthetic_event_count = "event_count" in {spec.metrics[column].column for column in spec.metrics if column == "event_count"}
+    synthetic_event_count = (
+        "event_count" not in available_cols
+        and "event_count" in spec.metrics
+        and spec.metrics["event_count"].column == "event_count"
+    )
     requested_event_count_only = (
         synthetic_event_count
         and len(select_columns) >= 1
