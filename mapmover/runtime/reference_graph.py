@@ -290,6 +290,7 @@ def clear_reference_graph_cache() -> None:
     _country_discovery_index_current.cache_clear()
     _release_paths.cache_clear()
     _partition_source_map.cache_clear()
+    _alias_system_index_rows.cache_clear()
     _compact_admin_route_specs.cache_clear()
 
 
@@ -1543,6 +1544,37 @@ def resolve_public_loc_ids(loc_ids: list[str]) -> list[dict[str, Any]]:
     })) for value in requested]
 
 
+
+@lru_cache(maxsize=64)
+def _alias_system_index_rows(root_text: str, cloud_mode: bool) -> tuple[tuple[str, str], ...]:
+    """Read the small selected alias route index, without opening payload banks."""
+    index = Path(root_text) / ALIAS_SYSTEM_ROUTE_INDEX
+    try:
+        if index.is_file():
+            records = pq.read_table(index, columns=["reference_system", "path"]).to_pylist()
+        elif cloud_mode:
+            records = select_rows(index, columns=["reference_system", "path"]).to_dict(orient="records")
+        else:
+            raise FileNotFoundError(index)
+    except Exception as exc:
+        raise ReferenceRouteUnavailable("selected alias-system route index is unavailable") from exc
+    return tuple((str(row.get("reference_system") or "").lower(),
+                  str(row.get("path") or "")) for row in records)
+
+
+def _selected_alias_paths(root: Path, *, systems: tuple[str, ...] = (),
+                          prefixes: tuple[str, ...] = ()) -> list[Path]:
+    rows = _alias_system_index_rows(str(root), is_cloud_mode())
+    source_map = _partition_source_map(str(root), "aliases")
+    selected = []
+    for system, path in rows:
+        if system in systems or any(system.startswith(prefix) for prefix in prefixes):
+            if path not in source_map:
+                raise ReferenceRouteUnavailable("alias-system route differs from selected partition pins")
+            selected.append(source_map[path])
+    return list(dict.fromkeys(selected))
+
+
 def indexed_public_alias_candidates(loc_ids: list[str]) -> dict[str, list[dict[str, Any]]] | None:
     """Find preferred public and supported legacy IDs in country indexes.
 
@@ -1621,9 +1653,9 @@ def indexed_public_alias_candidates(loc_ids: list[str]) -> dict[str, list[dict[s
                 or str(manifest.get("country") or "").upper() != country
                 or not manifest.get("release_id")):
             return None
-        source = _table_source_for_roots("aliases", [root])
-        if not source:
-            return None
+        paths = _selected_alias_paths(root, prefixes=(PUBLIC_REFERENCE_PREFIX,
+                                                     LEGACY_PUBLIC_REFERENCE_PREFIX))
+        source = _table_source_for_roots("aliases", [root], selected_paths=paths)
         alias_sources[country] = (source, False)
     rows: dict[str, list[dict[str, Any]]] = {value: [] for value in requested}
     connection = _connection()
@@ -1633,22 +1665,23 @@ def indexed_public_alias_candidates(loc_ids: list[str]) -> dict[str, list[dict[s
             source_parameters = [path_to_uri(_country_discovery_paths(country)[0])] if is_index else []
             country_column = "country_scope" if is_index else "? AS country_scope"
             country_parameters = [] if is_index else [country]
-            placeholders = ", ".join("?" for _ in values)
-            cursor = connection.execute(
-                f"""SELECT external_id, reference_system, loc_id, {country_column}
-                    FROM read_parquet({source}, union_by_name=True)
-                    WHERE external_id IN ({placeholders})
-                      AND lower(alias_type) = ?
-                      AND (lower(reference_system) LIKE ? OR lower(reference_system) LIKE ?)""",
-                [*country_parameters, *source_parameters, *values, PUBLIC_ALIAS_TYPE,
-                 f"{PUBLIC_REFERENCE_PREFIX}%", f"{LEGACY_PUBLIC_REFERENCE_PREFIX}%"],
-            )
-            columns = [item[0] for item in cursor.description]
-            for record in cursor.fetchall():
-                row = dict(zip(columns, record))
-                external_id = str(row.get("external_id") or "").upper()
-                if external_id in rows and str(row.get("country_scope") or "").upper() == country:
-                    rows[external_id].append(row)
+            if source:
+                placeholders = ", ".join("?" for _ in values)
+                cursor = connection.execute(
+                    f"""SELECT external_id, reference_system, loc_id, {country_column}
+                        FROM read_parquet({source}, union_by_name=True)
+                        WHERE external_id IN ({placeholders})
+                          AND lower(alias_type) = ?
+                          AND (lower(reference_system) LIKE ? OR lower(reference_system) LIKE ?)""",
+                    [*country_parameters, *source_parameters, *values, PUBLIC_ALIAS_TYPE,
+                     f"{PUBLIC_REFERENCE_PREFIX}%", f"{LEGACY_PUBLIC_REFERENCE_PREFIX}%"],
+                )
+                columns = [item[0] for item in cursor.description]
+                for record in cursor.fetchall():
+                    row = dict(zip(columns, record))
+                    external_id = str(row.get("external_id") or "").upper()
+                    if external_id in rows and str(row.get("country_scope") or "").upper() == country:
+                        rows[external_id].append(row)
             legacy_keys: dict[tuple[str, str], str] = {}
             if country == "USA":
                 for value in values:
@@ -1661,6 +1694,13 @@ def indexed_public_alias_candidates(loc_ids: list[str]) -> dict[str, list[dict[s
                     elif tribal:
                         legacy_keys[(tribal.group(1), "usa.census.2025.aiannhce")] = value
             if legacy_keys:
+                if not is_index:
+                    legacy_paths = _selected_alias_paths(roots[country],
+                        systems=tuple({system for _, system in legacy_keys}))
+                    source = _table_source_for_roots("aliases", [roots[country]],
+                                                     selected_paths=legacy_paths)
+                if not source:
+                    continue
                 predicates = " OR ".join("(external_id = ? AND lower(reference_system) = ?)" for _ in legacy_keys)
                 parameters = [item for key in legacy_keys for item in key]
                 cursor = connection.execute(
