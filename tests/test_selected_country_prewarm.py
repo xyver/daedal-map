@@ -145,3 +145,29 @@ def test_marine_prewarm_follows_selected_reference_graph_pin():
     assert result['marine_reference_bytes'] == len(content)
     assert any(call.args[0] == graph_path for call in read.call_args_list)
     assert graph_path in pin.call_args.args[0]
+
+
+def test_global_component_prewarm_uses_selected_point_edition(tmp_path):
+    profile, content, _ = _selected_controls()
+    component = b'component-index'
+    local = tmp_path / 'component_bbox_index.parquet'
+    local.write_bytes(component)
+    component_path = 'geometry/runtime/global_admin0_point/releases/1.1.1/component_bbox_index.parquet'
+    catalog = {
+        'country_profiles': [profile],
+        'runtime_query_layouts': {'global_admin0_point': {
+            'layout_id': 'global_admin0_point_query_v3',
+            'point_bank': {'path': 'geometry/runtime/global_admin0_point/releases/1.1.1/point_bank.parquet'},
+            'component_bbox_index': {'path': component_path, 'sha256': hashlib.sha256(component).hexdigest()},
+            'full_release': {'version': '1.2.0'},
+        }},
+    }
+    with (patch('mapmover.runtime.published_artifacts.artifact_ref', return_value=SimpleNamespace(prefix='published/')),
+          patch('mapmover.runtime.published_artifacts.artifact_prefix', return_value='published/'),
+          patch('mapmover.runtime.published_artifacts.artifact_cache_enabled', return_value=True),
+          patch('mapmover.runtime.published_artifacts.read_artifact_bytes', side_effect=lambda path, lane: content[path]),
+          patch('mapmover.runtime.published_artifacts.resolve_artifact_path', return_value=local),
+          patch('mapmover.runtime.published_artifacts.pin_artifact_paths', return_value=0) as pin):
+        result = reference_prewarm.prewarm_country_routing_indexes(catalog)
+    assert result['global_component_bbox_bytes'] == len(component)
+    assert component_path in pin.call_args.args[0]
