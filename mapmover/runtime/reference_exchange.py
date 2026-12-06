@@ -1773,9 +1773,45 @@ def geography_detail(*, family_id: str | None = None, scope_id: str | None = Non
     }
     admitted_index = catalog.get("family_edition_index")
     has_edition_index = isinstance(admitted_index, list)
-    admitted_rows = [item for item in admitted_index or [] if isinstance(item, dict)
-                     and str(item.get("publication_status") or "").lower() in
-                     {"published", "approved_for_publication", "active", "current"}]
+    # A release-scoped catalog can still label its selected edition records
+    # "candidate" after promotion. Admit only records whose bank and source
+    # manifest both belong to that catalog-selected release.
+    selected_banks = {
+        (str(bank.get("scope") or "").upper(), str(bank.get("bank_id") or "")): bank
+        for bank in public_banks if isinstance(bank, dict)
+    }
+    selected_prefixes = {
+        unit: f"geometry/units/{unit}/releases/{profile['release_id']}/"
+        for profile in catalog.get("country_profiles") or []
+        if isinstance(profile, dict)
+        for unit in [str(profile.get("country_code") or "").upper()]
+        if unit in country_profiles
+        and profile.get("release_status") in {"approved_for_publication", "published"}
+        and isinstance(profile.get("release_id"), str) and profile["release_id"]
+        and profile.get("release_version") == country_profiles[unit].get("release_version")
+        and profile.get("reference_graph_manifest") == country_profiles[unit].get("reference_graph_manifest")
+    }
+    admitted_rows = [
+        item for item in admitted_index or [] if isinstance(item, dict) and (
+            str(item.get("publication_status") or "").lower() in
+            {"published", "approved_for_publication", "active", "current"}
+            or (
+                str(item.get("publication_status") or "").lower() == "candidate"
+                and (str(item.get("scope_id") or "").upper(), str(item.get("bank_id") or "")) in selected_banks
+                and str(selected_banks[(str(item.get("scope_id") or "").upper(), str(item.get("bank_id") or ""))].get("geometry_path") or "").startswith(
+                    selected_prefixes.get(str(item.get("scope_id") or "").upper(), "__no_release__")
+                )
+                and (
+                    str(item.get("source_release_id") or "") in (
+                        selected_banks[(str(item.get("scope_id") or "").upper(), str(item.get("bank_id") or ""))].get("source_release_ids") or []
+                    )
+                    or str(item.get("source_release_id") or "").startswith(
+                        selected_prefixes.get(str(item.get("scope_id") or "").upper(), "__no_release__")
+                    )
+                )
+            )
+        )
+    ]
     pairs = []
     for fid, entry in sorted(index.items()):
         if family and fid != family:
@@ -1878,6 +1914,11 @@ def geography_detail(*, family_id: str | None = None, scope_id: str | None = Non
                         edition["authority"] = "Multiple provincial sources"
                         edition["authority_basis"] = "composite_bank_source_reference_urls"
             years = sorted({item["edition_year"] for item in editions})
+            if not domain_profile and fid != "administrative":
+                row["source_editions"] = editions
+                if not row["available_levels"]:
+                    row["available_levels"] = []
+                    row["available_levels_status"] = "no_numbered_levels_declared"
             if has_edition_index:
                 row["edition_years"] = years
                 ranges = [{"edition_year": item["edition_year"],
