@@ -1,0 +1,57 @@
+﻿from pathlib import Path
+from unittest.mock import patch
+
+from mapmover.geometry_handlers import _direct_family_bank_path
+from mapmover.runtime import reference_geometry_bank
+
+ROOT = "geometry/units/TST/releases/tst_release/selected/"
+
+
+def _catalog():
+    return {
+        "country_profiles": [{
+            "country_code": "TST",
+            "release_id": "tst_release",
+            "release_profile": "detail_primary",
+            "reference_graph_manifest": ROOT + "reference_graph/manifest.json",
+        }],
+        "geometry_banks": [{
+            "scope": "TST",
+            "family_id": "postal_area",
+            "bank_role": "selected_source_editions_detail",
+            "geometry_path": ROOT + "family_banks/families/postal_area/shapes.parquet",
+        }],
+    }
+
+
+def test_selected_country_family_bank_replaces_legacy_shape_route():
+    catalog = _catalog()
+    with (
+        patch.object(reference_geometry_bank, "is_cloud_mode", return_value=True),
+        patch.object(reference_geometry_bank, "load_geometry_catalog", return_value=catalog),
+    ):
+        assert reference_geometry_bank._selected_release_bank({
+            "namespace_release": "tst_release", "family": "postal_area",
+        }) == ROOT + "family_banks/families/postal_area/shapes.parquet"
+    with (
+        patch("mapmover.geometry_handlers.is_cloud_mode", return_value=True),
+        patch("mapmover.runtime.geometry_catalog.load_geometry_catalog", return_value=catalog),
+    ):
+        assert _direct_family_bank_path("overlay_zcta", "TST") is None
+
+
+def test_selected_family_bank_cannot_escape_release():
+    catalog = _catalog()
+    catalog["geometry_banks"][0]["geometry_path"] = "geometry/countries/TST/zcta/TST.parquet"
+    with (
+        patch.object(reference_geometry_bank, "is_cloud_mode", return_value=True),
+        patch.object(reference_geometry_bank, "load_geometry_catalog", return_value=catalog),
+    ):
+        try:
+            reference_geometry_bank._selected_release_bank({
+                "namespace_release": "tst_release", "family": "postal_area",
+            })
+        except ValueError as exc:
+            assert "path differs" in str(exc)
+        else:
+            raise AssertionError("unselected bank path was admitted")

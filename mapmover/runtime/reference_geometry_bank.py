@@ -63,6 +63,23 @@ def _selected_release_bank(identity: dict[str, Any]) -> str | None:
         for profile in catalog.get(key) or []:
             if not isinstance(profile, dict) or profile.get("release_id") != release_id:
                 continue
+            country = str(profile.get("country_code") or "").upper()
+            selected_root = f"geometry/units/{country}/releases/{release_id}/selected/"
+            if (profile.get("release_profile") == "detail_primary"
+                    and str(profile.get("reference_graph_manifest") or "").startswith(selected_root)):
+                matches = [
+                    row for row in catalog.get("geometry_banks") or []
+                    if isinstance(row, dict)
+                    and str(row.get("scope") or "").upper() == country
+                    and row.get("family_id") == family
+                    and row.get("bank_role") == "selected_source_editions_detail"
+                ]
+                if len(matches) != 1:
+                    raise ValueError("selected release family bank inventory differs")
+                path = str(matches[0].get("geometry_path") or "")
+                if not path.startswith(selected_root) or not path.lower().endswith(".parquet"):
+                    raise ValueError("selected release family bank path differs")
+                return path
             artifacts = (profile.get("active_release") or {}).get("runtime_artifacts") or {}
             banks = artifacts.get("family_shape_banks") or {}
             selected = banks.get(family) if isinstance(banks, dict) else None

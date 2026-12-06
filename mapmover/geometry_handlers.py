@@ -519,6 +519,20 @@ def _concat_geometry_frames(frames: list[pd.DataFrame], requested_ids: list[str]
 def _direct_family_bank_path(family: str | None, iso3: str) -> Path | None:
     family_value = str(family or "").strip().lower()
     iso3_value = str(iso3 or "").strip().upper()
+    # Selected release families are graph-owned. Legacy direct files must not
+    # shadow the admitted family bank when a new country release is active.
+    if is_cloud_mode() and iso3_value:
+        from .runtime.geometry_catalog import load_geometry_catalog
+        catalog = load_geometry_catalog()
+        for profile in catalog.get("country_profiles") or []:
+            if (profile.get("country_code") == iso3_value
+                    and profile.get("release_profile") == "detail_primary"):
+                selected_root = (
+                    f"geometry/units/{iso3_value}/releases/"
+                    f"{profile.get('release_id')}/selected/"
+                )
+                if str(profile.get("reference_graph_manifest") or "").startswith(selected_root):
+                    return None
     if family_value == "overlay_zcta" and iso3_value:
         return DATA_ROOT / "geometry" / "countries" / iso3_value / "zcta" / f"{iso3_value}.parquet"
     if family_value == "overlay_tribal" and iso3_value:
