@@ -3298,6 +3298,26 @@ def loc_id_references(
             {"ok": bool(canonical), "loc_id": canonical, "family": family,
              "references": references, "reference_count": len(references)}, resolution,
         ))
+    # A public reference system can name a graph family differently (for
+    # example, a published postal system backed by the postal-area family).
+    # Resolve that mapping from the selected catalog before routing edges.
+    graph_family_to_system = {system: system for system in requested}
+    graph_system_prefixes: dict[str, tuple[str, ...]] = {}
+    if requested:
+        for item in load_geometry_catalog().get("reference_systems") or []:
+            if not isinstance(item, dict):
+                continue
+            system = _normalize_system(item.get("system"))
+            if (system not in requested or item.get("callable") is not True
+                    or item.get("publication_status") != "published"
+                    or str(item.get("country_code") or "").upper() != country):
+                continue
+            graph_family = str(item.get("graph_family_id") or item.get("family_id") or "").strip()
+            if graph_family:
+                graph_family_to_system[graph_family] = system
+            prefixes = tuple(str(value) for value in item.get("graph_loc_id_prefixes") or [] if value)
+            if prefixes:
+                graph_system_prefixes[system] = prefixes
     try:
         from .reference_graph import aliases_for_loc_id, relationships_for_loc_id
 
@@ -3315,14 +3335,30 @@ def loc_id_references(
                 "source_vintage": alias.get("source_vintage"),
             })
         graph_limit = max(1, min(int(limit_per_system or 10) * 10, 100))
-        for edge in relationships_for_loc_id(canonical, limit=graph_limit):
+        graph_system_counts: dict[str, int] = {}
+        graph_system_matches: dict[str, list[dict[str, Any]]] = {}
+        for reference in references:
+            system = str(reference.get("system") or "")
+            graph_system_counts[system] = graph_system_counts.get(system, 0) + 1
+        for edge in relationships_for_loc_id(
+            canonical, limit=graph_limit,
+            counterpart_families=set(graph_family_to_system) if requested else None,
+        ):
             outgoing = str(edge.get("source_loc_id") or "") == canonical
-            system = str(edge.get("target_family") if outgoing else edge.get("source_family") or "").strip()
+            graph_family = str(edge.get("target_family") if outgoing else edge.get("source_family") or "").strip()
+            system = graph_family_to_system.get(graph_family, graph_family)
+            target_loc_id = str(edge.get("target_loc_id") if outgoing else edge.get("source_loc_id") or "")
+            prefixes = graph_system_prefixes.get(system)
+            if prefixes and not target_loc_id.startswith(prefixes):
+                continue
             if get_external_adapter(system):
                 continue
             if requested and system not in requested:
                 continue
-            references.append({
+            if graph_system_counts.get(system, 0) >= max(1, int(limit_per_system or 10)):
+                continue
+            graph_system_counts[system] = graph_system_counts.get(system, 0) + 1
+            graph_reference = {
                 "system": system,
                 "value": edge.get("target_loc_id") if outgoing else edge.get("source_loc_id"),
                 "name": edge.get("target_name") if outgoing else edge.get("source_name"),
@@ -3338,7 +3374,21 @@ def loc_id_references(
                 "is_primary": edge.get("is_primary"),
                 "method": edge.get("method"),
                 "authority": edge.get("authority"),
-            })
+            }
+            references.append(graph_reference)
+            if system in graph_system_prefixes:
+                graph_system_matches.setdefault(system, []).append(graph_reference)
+        # The graph's primary flag is scoped to a graph family. Several public
+        # systems can share that family, so select a primary within each
+        # prefix-scoped public system when the family primary belongs elsewhere.
+        for matches in graph_system_matches.values():
+            if matches and not any(item.get("is_primary") is True for item in matches):
+                best = max(matches, key=lambda item: (
+                    float((item.get("source_area_share") if item.get("direction") == "outgoing"
+                           else item.get("target_area_share")) or 0),
+                    str(item.get("value") or ""),
+                ))
+                best["is_primary"] = True
     except Exception:
         pass
     if requested:
@@ -3416,11 +3466,20 @@ def convert_reference(
                      "geoboundaries.code", "historical_country", "water_body",
                      "marine_eez", "regional_base", "us_census_geoid"}
     if target not in known_targets and not get_external_adapter(target):
-        country_catalog = load_country_geometry_catalog(str(iso3 or "").upper())
+        country = str(iso3 or "").upper()
+        country_catalog = load_country_geometry_catalog(country)
+        selected_catalog = load_geometry_catalog()
         known_targets.update(
             _normalize_system(item.get("system"))
             for item in country_catalog.get("reference_systems") or []
             if isinstance(item, dict) and item.get("callable") is True
+        )
+        known_targets.update(
+            _normalize_system(item.get("system"))
+            for item in selected_catalog.get("reference_systems") or []
+            if isinstance(item, dict) and item.get("callable") is True
+            and str(item.get("country_code") or "").upper() == country
+            and item.get("publication_status") == "published"
         )
         for item in country_catalog.get("crosswalks") or []:
             if isinstance(item, dict) and item.get("callable") is True and item.get("publication_status") == "published":

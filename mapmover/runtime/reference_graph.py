@@ -695,22 +695,29 @@ def _identity_route_paths(
 
 def _relationship_route_records(
     root: Path, family: str, endpoint_column: str,
+    counterpart_families: set[str] | None = None,
 ) -> list[dict[str, Any]]:
     if endpoint_column not in {"source_family", "target_family"} or not family:
         return []
     index_path = root / PARTITION_INDEXES["relationships"]
     try:
+        counterpart = "target_family" if endpoint_column == "source_family" else "source_family"
+        columns = ["path", "evidence_class", "strict_parent"]
+        if counterpart_families is not None:
+            columns.append(counterpart)
         if index_path.is_file():
             rows = pq.read_table(
-                index_path, columns=["path", "evidence_class", "strict_parent"],
+                index_path, columns=columns,
                 filters=[(endpoint_column, "=", family)],
             ).to_pylist()
         elif is_cloud_mode():
-            frame = select_rows(index_path, columns=["path", "evidence_class", "strict_parent"],
+            frame = select_rows(index_path, columns=columns,
                                 exact_filters={endpoint_column: family})
             rows = frame.to_dict("records")
         else:
             raise ReferenceRouteUnavailable(f"relationship routing index unavailable: {index_path}")
+        if counterpart_families is not None:
+            rows = [row for row in rows if str(row.get(counterpart) or "") in counterpart_families]
         path_map = _partition_source_map(str(root), "relationships")
     except ReferenceRouteUnavailable:
         raise
@@ -1845,7 +1852,8 @@ def identify_aliases(
 
 
 def relationships_for_loc_id(
-    loc_id: str, *, direction: str = "both", limit: int = 100, stable_order: bool = False
+    loc_id: str, *, direction: str = "both", limit: int = 100, stable_order: bool = False,
+    counterpart_families: set[str] | None = None,
 ) -> list[dict[str, Any]]:
     if not reference_graph_available():
         return []
@@ -1865,7 +1873,7 @@ def relationships_for_loc_id(
             endpoint = "source_family" if column == "source_loc_id" else "target_family"
             rows: list[dict[str, Any]] = []
             for root in roots:
-                for route in _relationship_route_records(root, family, endpoint):
+                for route in _relationship_route_records(root, family, endpoint, counterpart_families):
                     path = route["resolved_path"]
                     columns = set(parquet_columns(path))
                     source = f"['{_sql_path(path)}']"
