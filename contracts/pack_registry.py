@@ -24,17 +24,17 @@ from contracts.tool_access import (
 PACK_REGISTRY: dict[str, dict] = {
     "earthquakes": {
         "display_name": "earthquakes",
-        "pricing": "paid_x402_base_usdc",
+        "pricing": "free",
         "mcp_tool_allowlist": ("get_catalog", "get_pack", "get_data", "get_event"),
         "mcp_prompt_allowlist": ("largest_earthquake_in_range", "count_disaster_events"),
         "mcp_name": "com.daedalmap/earthquakes",
         "mcp_title": "DaedalMap Earthquake Data",
-        "mcp_description": "Historical earthquake events from 2150 BC to present. Paid per call from account credit. Small queries stay cheap; very broad scans cost more or need narrower filters. Call unpaid first to see the exact price before committing.",
+        "mcp_description": "Historical earthquake events and affected-place counts, including early historical dates and precise timestamps where the source provides them. Free hosted access; no payment required.",
         "registry_meta": {
             "categories": ["hazard", "geospatial", "data"],
             "highlights": [
                 "Historical earthquake event data with structured filters",
-                "Paid MCP access for earthquake counts and event rows",
+                "Free MCP access for earthquake counts and event rows",
                 "Country and region lookups tied to DaedalMap loc_id geography",
             ],
         },
@@ -49,7 +49,7 @@ PACK_REGISTRY: dict[str, dict] = {
         "mcp_prompt_allowlist": ("count_disaster_events",),
         "mcp_name": "com.daedalmap/floods",
         "mcp_title": "DaedalMap Flood Events",
-        "mcp_description": "Global large flood events from 1985 to present from the Dartmouth Flood Observatory Global Flood Records (CC0 public domain), including flood extent polygons, fatalities, displaced, severity, main cause, and a flood impact index, plus MODIS satellite-mapped extents from the Global Flood Database. Free - no payment required.",
+        "mcp_description": "Dartmouth Flood Observatory historical flood events and affected regions, with NOAA U.S. storm flood records as a separate supplement. Free hosted access; no payment required.",
         "registry_meta": {
             "categories": ["hazard", "geospatial", "data"],
             "highlights": [
@@ -64,17 +64,17 @@ PACK_REGISTRY: dict[str, dict] = {
     },
     "hurricanes": {
         "display_name": "hurricanes",
-        "pricing": "paid_x402_base_usdc",
+        "pricing": "free",
         "mcp_tool_allowlist": ("get_catalog", "get_pack", "get_data", "get_event"),
         "mcp_prompt_allowlist": ("count_disaster_events",),
         "mcp_name": "com.daedalmap/hurricanes",
         "mcp_title": "DaedalMap Hurricane and Tropical Cyclone Data",
-        "mcp_description": "Global tropical cyclone tracks from IBTrACS, 1842-present. Wind, pressure, and paths. Paid per call from account credit. Small queries stay cheap; very broad scans cost more or need narrower filters. Call unpaid first to see the exact price before committing.",
+        "mcp_description": "Historical tropical cyclone tracks and affected-place counts, with storm-level peak wind and available track observations. Free hosted access; no payment required.",
         "registry_meta": {
             "categories": ["hazard", "geospatial", "data"],
             "highlights": [
                 "Global tropical cyclone and hurricane track records",
-                "Paid MCP access for hurricane and cyclone event queries",
+                "Free MCP access for hurricane and cyclone event queries",
                 "Country and basin lookups tied to DaedalMap loc_id geography",
             ],
         },
@@ -84,17 +84,17 @@ PACK_REGISTRY: dict[str, dict] = {
     },
     "tornadoes": {
         "display_name": "tornadoes",
-        "pricing": "paid_x402_base_usdc",
+        "pricing": "free",
         "mcp_tool_allowlist": ("get_catalog", "get_pack", "get_data", "get_event"),
         "mcp_prompt_allowlist": ("count_disaster_events",),
         "mcp_name": "com.daedalmap/tornadoes",
         "mcp_title": "DaedalMap Tornado Events",
-        "mcp_description": "United States tornado events from 1950 to present from the NOAA Storm Prediction Center, including track paths, EF/Fujita intensity ratings, casualties, and damage estimates. Paid per call from account credit. Small queries stay cheap; very broad scans cost more or need narrower filters. Call unpaid first to see the exact price before committing.",
+        "mcp_description": "Historical NCEI tornado events and paths from 1950 onward, with source-backed times and affected-place counts. Free hosted access; no payment required.",
         "registry_meta": {
             "categories": ["hazard", "geospatial", "data"],
             "highlights": [
                 "US tornado event records 1950-present with track paths and intensity",
-                "Paid MCP access for tornado counts, casualties, and damage estimates",
+                "Free MCP access for tornado counts, casualties, and damage estimates",
                 "State and region lookups tied to DaedalMap loc_id geography",
             ],
         },
@@ -104,17 +104,17 @@ PACK_REGISTRY: dict[str, dict] = {
     },
     "tsunamis": {
         "display_name": "tsunamis",
-        "pricing": "paid_x402_base_usdc",
+        "pricing": "free",
         "mcp_tool_allowlist": ("get_catalog", "get_pack", "get_data", "get_event"),
         "mcp_prompt_allowlist": ("count_disaster_events",),
         "mcp_name": "com.daedalmap/tsunamis",
         "mcp_title": "DaedalMap Tsunami Data",
-        "mcp_description": "Historical tsunami events from 2000 BC to present. Paid per call from account credit. Small queries stay cheap; very broad scans cost more or need narrower filters. Call unpaid first to see the exact price before committing.",
+        "mcp_description": "Historical tsunami events and affected-place counts, with source precision preserved for early dates. Free hosted access; no payment required.",
         "registry_meta": {
             "categories": ["hazard", "geospatial", "data"],
             "highlights": [
                 "Historical tsunami event data and wave-height metrics",
-                "Paid MCP access for tsunami counts and event rows",
+                "Free MCP access for tsunami counts and event rows",
                 "Country and coastal-region lookups tied to DaedalMap geography",
             ],
         },
@@ -124,17 +124,17 @@ PACK_REGISTRY: dict[str, dict] = {
     },
     "wildfires": {
         "display_name": "wildfires",
-        "pricing": "paid_x402_base_usdc",
+        "pricing": "free",
         "mcp_tool_allowlist": ("get_catalog", "get_pack", "get_data", "get_event"),
         "mcp_prompt_allowlist": ("count_disaster_events",),
         "mcp_name": "com.daedalmap/wildfires",
         "mcp_title": "DaedalMap Wildfire Events",
-        "mcp_description": "Global, U.S., and Canada wildfire event and aggregate data, including burned area, duration, and source-aware regional routing. Paid per call from account credit. Start with an unpaid call to inspect the exact price before committing.",
+        "mcp_description": "Historical global, U.S., and Canada wildfire events and affected-place counts, with source-specific progression kept separate. Free hosted access; no payment required.",
         "registry_meta": {
             "categories": ["hazard", "geospatial", "data"],
             "highlights": [
                 "Source-aware wildfire coverage across global, U.S., and Canada event lanes",
-                "Paid MCP access for wildfire event discovery, burned-area questions, and regional rollups",
+                "Free MCP access for wildfire event discovery, burned-area questions, and regional rollups",
                 "Country, province, state, and county lookups tied to DaedalMap loc_id geography",
             ],
         },
@@ -327,7 +327,7 @@ PACK_REGISTRY: dict[str, dict] = {
         "mcp_prompt_allowlist": ("count_disaster_events",),
         "mcp_name": "com.daedalmap/volcanoes",
         "mcp_title": "DaedalMap Volcanic Activity",
-        "mcp_description": "Historical volcanic eruption records from Holocene to present, including VEI and location data. Free - no payment required.",
+        "mcp_description": "Historical volcanic eruption events and affected-place counts with source precision preserved. Free hosted access; no payment required.",
         "registry_meta": {
             "categories": ["hazard", "geospatial", "data"],
             "highlights": [

@@ -428,6 +428,14 @@ def compact_pack_detail(payload: Any, *, catalog: str = "data") -> Any:
     )
     if payload.get("paid_data_calls") is False:
         result.pop("pricing", None)
+    material = payload.get("material_policy") or {}
+    if isinstance(material, dict):
+        citation = material.get("citation") or {}
+        attribution = material.get("attribution") or {}
+        if isinstance(citation, dict) and citation.get("text"):
+            result["citation"] = citation["text"]
+        if isinstance(attribution, dict) and attribution.get("text"):
+            result["attribution_text"] = attribution["text"]
     download = payload.get("download")
     if isinstance(download, dict) and download.get("published_at"):
         result["build_published_at"] = download["published_at"]
