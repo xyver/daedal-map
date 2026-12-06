@@ -203,17 +203,23 @@ def prewarm_country_routing_indexes(catalog: dict[str, Any] | None = None) -> di
     if isinstance(marine_release, dict) and marine_release.get("publication_status") in {
         "published", "approved_for_publication",
     }:
-        manifest = str(marine_release.get("version_manifest_path") or "")
-        if not manifest.startswith("geometry/domains/MARINE/") or not manifest.endswith("/manifest.json"):
-            raise ValueError("Selected Marine release has no safe Reference manifest path")
-        marine_root = PurePosixPath(manifest).parent
-        for name in ("identities.parquet", "relationships.parquet"):
-            relative = str(marine_root / "reference" / name)
-            local = resolve_artifact_path(relative, lane="active", max_bytes=1024 * 1024)
-            if local is None:
-                raise RuntimeError(f"Selected Marine Reference artifact could not be cached: {relative}")
-            marine_reference_bytes += local.stat().st_size
-            warm_paths.append(relative)
+        graph = (marine_release.get("runtime_artifacts") or {}).get("reference_graph") or {}
+        relative = str(graph.get("path") or "")
+        expected_hash = str(graph.get("sha256") or "")
+        if (not (relative.startswith("geometry/marine/") or relative.startswith("geometry/domains/MARINE/"))
+                or not relative.endswith("/manifest.json")
+                or ".." in PurePosixPath(relative).parts
+                or not re.fullmatch(r"[0-9a-f]{64}", expected_hash)):
+            raise ValueError("Selected Marine Reference graph lacks a safe catalog pin")
+        content = read_artifact_bytes(relative, lane="active")
+        if hashlib.sha256(content).hexdigest() != expected_hash:
+            raise ValueError("Selected Marine Reference graph hash mismatch")
+        graph_manifest = json.loads(content)
+        if (graph_manifest.get("status") != "PASS"
+                or graph_manifest.get("release_id") != marine_release.get("release_id")):
+            raise ValueError("Selected Marine Reference graph differs from catalog")
+        marine_reference_bytes = len(content)
+        warm_paths.append(relative)
     global_component_bbox_bytes = 0
     global_layout = (selected_catalog.get("runtime_query_layouts") or {}).get("global_admin0_point") or {}
     if global_layout.get("layout_id") == "global_admin0_point_query_v3":

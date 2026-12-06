@@ -121,3 +121,27 @@ def test_reference_identity_prewarm_skips_unselected_global_display():
         result = reference_prewarm.prewarm_reference_identities()
     assert result['global_admin0_identities'] == 0
     display.assert_not_called()
+
+
+def test_marine_prewarm_follows_selected_reference_graph_pin():
+    graph_path = 'geometry/marine/releases/1.1.0/reference_graph/manifest.json'
+    content = json.dumps({'status': 'PASS', 'release_id': 'marine_release'}).encode()
+    marine_profile = {'release_unit_id': 'MARINE', 'active_release': {
+        'publication_status': 'published', 'release_id': 'marine_release',
+        'runtime_artifacts': {'reference_graph': {
+            'path': graph_path, 'sha256': hashlib.sha256(content).hexdigest(),
+        }},
+    }}
+    country_profile, country_content, _ = _selected_controls()
+    country_content[graph_path] = content
+    with (patch('mapmover.runtime.published_artifacts.artifact_ref', return_value=SimpleNamespace(prefix='published/')),
+          patch('mapmover.runtime.published_artifacts.artifact_prefix', return_value='published/'),
+          patch('mapmover.runtime.published_artifacts.artifact_cache_enabled', return_value=True),
+          patch('mapmover.runtime.published_artifacts.read_artifact_bytes', side_effect=lambda path, lane: country_content[path]) as read,
+          patch('mapmover.runtime.published_artifacts.pin_artifact_paths', return_value=0) as pin):
+        result = reference_prewarm.prewarm_country_routing_indexes({
+            'country_profiles': [country_profile], 'domain_profiles': [marine_profile],
+        })
+    assert result['marine_reference_bytes'] == len(content)
+    assert any(call.args[0] == graph_path for call in read.call_args_list)
+    assert graph_path in pin.call_args.args[0]
