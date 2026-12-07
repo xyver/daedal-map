@@ -12,6 +12,7 @@ from shapely.geometry import box
 from shapely.wkb import dumps
 
 from mapmover.runtime import detail_temporal_routes as routes
+from mapmover.runtime.detail_temporal_mcp import coverage
 from mapmover.runtime.detail_temporal_release import (
     load_release, read_identity_metadata, read_shape, select_edition,
 )
@@ -22,6 +23,25 @@ def sha(path):
 
 
 class CountryRouteTests(unittest.TestCase):
+    def test_coverage_uses_exact_identity_membership(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            selected = {"route_based": True, "root": root, "records": {2: []}, "routes": {}}
+            for year, loc_id, end in ((2021, "USA-CT-001", "2022-01-01"),
+                                      (2022, "USA-CT-120", None)):
+                identity = root / f"identity_{year}.parquet"
+                pq.write_table(pa.table({"loc_id": [loc_id]}), identity)
+                selected["routes"][2, year, ""] = {"identity": identity.name,
+                                                      "identity_sha256": sha(identity)}
+                selected["records"][2].append({"source_year": year,
+                    "selection_start": f"{year}-01-01", "selection_end_exclusive": end})
+            with patch("mapmover.runtime.detail_temporal_mcp.selected", return_value=(selected, {})):
+                self.assertEqual(coverage("USA-CT-120", 2)["source_years"], [2022])
+                historical = coverage("USA-CT-001", 2)
+                self.assertEqual(historical["source_years"], [2021])
+                self.assertFalse(historical["latest_held_edition"])
+                self.assertIsNone(coverage("USA-CT-999", 2))
+
     def test_selected_owner_year_and_member_pins(self):
         with tempfile.TemporaryDirectory() as temp:
             root = Path(temp)

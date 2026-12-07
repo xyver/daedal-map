@@ -8,6 +8,8 @@ from datetime import date
 from functools import lru_cache
 from pathlib import Path, PurePosixPath
 
+import pyarrow as pa
+import pyarrow.parquet as pq
 from shapely.wkb import loads as load_wkb
 
 from ..duckdb_helpers import is_cloud_mode
@@ -156,6 +158,33 @@ def members(selected: dict, route: dict) -> tuple[Path, Path, dict]:
             or (package.get("owner") or "") != (route.get("owner") or "")):
         raise ValueError("selected temporal route differs from package")
     return safe_path(root, route["identity"]), safe_path(root, route["geometry_index"]), package
+
+
+@lru_cache(maxsize=64)
+def _national_identity_roster(path: Path, digest: str) -> frozenset[str]:
+    content = payload(path)
+    if hashlib.sha256(content).hexdigest() != digest:
+        raise ValueError("selected temporal identity roster drift")
+    table = pq.read_table(pa.BufferReader(content), columns=["loc_id"])
+    return frozenset(table.column("loc_id").to_pylist())
+
+
+def identity_coverage(selected: dict, level: int, loc_id: str) -> dict | None:
+    """Read exact coverage from small national Admin identity rosters."""
+    editions = selected["records"].get(level) or []
+    held = []
+    for edition in editions:
+        route = selected["routes"][(level, edition["source_year"], "")]
+        path = safe_path(selected["root"], route["identity"])
+        if loc_id in _national_identity_roster(path, route["identity_sha256"]):
+            held.append(edition)
+    if not held:
+        return None
+    return {"source_years": [edition["source_year"] for edition in held],
+            "earliest_source_year": held[0]["source_year"],
+            "latest_source_year": held[-1]["source_year"],
+            "latest_selection_start": held[-1]["selection_start"],
+            "latest_held_edition": held[-1]["selection_end_exclusive"] is None}
 
 
 def read(selected: dict, level: int, year: int, loc_id: str, *,

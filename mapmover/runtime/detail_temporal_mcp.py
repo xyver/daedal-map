@@ -72,6 +72,9 @@ def coverage(loc_id: str, level: int | str | None) -> dict | None:
     number = _level(level)
     if match is None or number is None:
         return None
+    if match[0].get("route_based") and number in (0, 1, 2):
+        from .detail_temporal_routes import identity_coverage
+        return identity_coverage(match[0], number, loc_id)
     return edition_coverage(match[0]).get(number)
 
 
