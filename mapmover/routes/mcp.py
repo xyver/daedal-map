@@ -3583,12 +3583,16 @@ def _get_loc_id_info_items(loc_ids: list[str], payload: dict[str, Any]) -> list[
                             connection_family=payload.get("connection_family"))
 
 
-def _normalize_tool_error(value: Any, *, default_code: str, default_message: str) -> dict[str, str]:
+def _normalize_tool_error(value: Any, *, default_code: str, default_message: str) -> dict[str, Any]:
     if isinstance(value, dict):
-        return {
+        error: dict[str, Any] = {
             "code": str(value.get("code") or default_code),
             "message": str(value.get("message") or value.get("error") or default_message),
         }
+        systems = value.get("available_target_systems")
+        if error["code"] == "unsupported_target_system" and isinstance(systems, list):
+            error["available_target_systems"] = [system for system in systems if isinstance(system, str)]
+        return error
     if value:
         return {"code": default_code, "message": str(value)}
     return {"code": default_code, "message": default_message}
@@ -4021,7 +4025,7 @@ def _convert_reference_item(payload: dict[str, Any]) -> dict[str, Any]:
     try:
         from mapmover.runtime.reference_exchange import convert_reference
 
-        return convert_reference(
+        result = convert_reference(
             from_system=from_system,
             value=value,
             to_system=to_system,
@@ -4035,8 +4039,37 @@ def _convert_reference_item(payload: dict[str, Any]) -> dict[str, Any]:
             admin_level_hint=payload.get("admin_level_hint"),
             as_of=payload.get("as_of"),
         )
+        _add_conversion_result_names([result])
+        return result
     except Exception as exc:
         return {"ok": False, "from_system": from_system, "input": value, "to_system": to_system, "error": {"code": "convert_reference_failed", "message": str(exc)}}
+
+
+def _add_conversion_result_names(results: list[dict[str, Any]]) -> None:
+    """Label returned loc_ids through one exact graph lookup per conversion batch."""
+    from mapmover.runtime.reference_graph import identities
+
+    rows_by_id: dict[str, list[dict[str, Any]]] = {}
+    for result in results:
+        for row in result.get("results") or []:
+            value = row.get("value")
+            if (not row.get("name") and isinstance(value, str)
+                    and re.fullmatch(r"[A-Z]{3}(?:-[A-Z0-9]+)*", value)
+                    and (row.get("direction") in {"incoming", "outgoing"}
+                         or row.get("system") in {"daedalmap.loc_id", "admin_local", "admin_geometry"})):
+                rows_by_id.setdefault(value, []).append(row)
+    if not rows_by_id:
+        return
+    try:
+        found = identities(list(rows_by_id), require_route=True)
+    except Exception:
+        # Optional labels must not turn valid conversion evidence into a miss.
+        return
+    for identity in found:
+        name = identity.get("name")
+        if isinstance(name, str) and name.strip():
+            for row in rows_by_id.get(identity.get("loc_id"), []):
+                row["name"] = name
 
 
 def _compare_geographies_item(payload: dict[str, Any]) -> dict[str, Any]:
@@ -4103,6 +4136,7 @@ def _convert_reference_items(items: list[Any], base_payload: dict[str, Any]) -> 
         })
         results.append(None)
     batch_results = convert_references_batch(requests)
+    _add_conversion_result_names(batch_results)
     for index, result in zip(valid_indexes, batch_results):
         item = items[index]
         if item.get("row_index") is not None:

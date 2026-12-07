@@ -119,6 +119,36 @@ class ModernProtocolTests(unittest.TestCase):
             )
         self.assertEqual(response.status_code, 200, response.text)
 
+    def test_conversion_preserves_supported_targets_on_error(self) -> None:
+        with mock.patch("mapmover.runtime.reference_exchange.convert_reference", return_value={
+            "ok": False, "results": [],
+            "error": {"code": "unsupported_target_system", "message": "Choose a supported target.",
+                      "available_target_systems": ["admin_2", "overlay_zcta"]},
+        }):
+            response = self._modern("tools/call", {"name": "convert_reference", "arguments": {
+                "iso3": "USA", "from_system": "zip", "value": "80202", "to_system": "metro_area",
+            }}, name="convert_reference")
+        self.assertEqual(response.status_code, 200, response.text)
+        error = response.json()["result"]["structuredContent"]["error"]
+        self.assertEqual(error["available_target_systems"], ["admin_2", "overlay_zcta"])
+
+    def test_conversion_labels_ranked_rows_using_one_exact_identity_read(self) -> None:
+        from mapmover.routes.mcp import _add_conversion_result_names
+
+        rows = [
+            {"value": "USA-ZCTA-80202", "direction": "incoming", "name": None},
+            {"value": "USA-CO-031", "direction": "outgoing", "name": "Existing county label"},
+            {"value": "USA-ZCTA-80202", "direction": "outgoing"},
+            {"value": "00202", "system": "overlay_zcta"},
+        ]
+        with mock.patch("mapmover.runtime.reference_graph.identities", return_value=[
+            {"loc_id": "USA-ZCTA-80202", "name": "ZCTA 80202"},
+        ]) as read:
+            _add_conversion_result_names([{"results": rows[:2]}, {"results": rows[2:]}])
+        read.assert_called_once_with(["USA-ZCTA-80202"], require_route=True)
+        self.assertEqual([row.get("name") for row in rows],
+                         ["ZCTA 80202", "Existing county label", "ZCTA 80202", None])
+
     # --- modern validation errors -------------------------------------------
 
     def _assert_error(self, response, status: int, code: int) -> dict:
