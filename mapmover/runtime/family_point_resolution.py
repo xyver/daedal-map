@@ -154,6 +154,7 @@ def resolve_family_points(
 ) -> list[dict[str, dict[str, Any]]]:
     """Resolve a point batch, returning one explicit outcome per family/point."""
     from mapmover.mcp_execution import mark_mcp_stage, record_mcp_file
+    from .selected_family_query import resolve_selected_family_points, selected_family_paths
 
     mark_mcp_stage("family_catalog")
     country = str(country or "").strip().upper()
@@ -185,6 +186,22 @@ def resolve_family_points(
                     "status": "family_not_available",
                     "matches": [],
                 }
+            continue
+
+        selected_paths = selected_family_paths(country, family)
+        if selected_paths:
+            mark_mcp_stage("family_bounds_and_exact_shapes")
+            for path in selected_paths:
+                record_mcp_file(str(path.relative_to(DATA_ROOT)))
+            try:
+                outcomes = resolve_selected_family_points(selected_paths, family, point_rows)
+            except ValueError as exc:
+                outcomes = [{
+                    "family": family, "status": "family_lookup_error", "matches": [],
+                    "error": {"code": "family_query_failed", "message": str(exc)},
+                }] * len(point_rows)
+            for result, outcome in zip(results, outcomes):
+                result[family] = outcome
             continue
 
         family_files = artifacts.get(family) or {}

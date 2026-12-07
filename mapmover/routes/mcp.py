@@ -2205,7 +2205,10 @@ async def _execute_resolve_point_tool(request: Request, arguments: dict[str, Any
             request_id, rpc_request_id, code="point_family_required",
             message="Select one family from get_catalog(catalog='geometry') for the selected scope_id.",
         )
-    if family not in allowed_families.get(scope, {"administrative"}):
+    from mapmover.runtime.selected_family_query import selected_family_paths
+
+    if (family not in allowed_families.get(scope, {"administrative"})
+            and (scope in allowed_families or selected_family_paths(scope, family) is None)):
         return _point_tool_contract_error(
             request_id, rpc_request_id, code="invalid_point_family",
             message=f"family {family} has no point route in {scope}; select one published family for that scope.",
@@ -3275,7 +3278,7 @@ async def _execute_resolve_bbox_tool(request: Request, arguments: dict[str, Any]
 
     payload = dict(arguments or {})
     request_id = str(payload.get("request_id") or rpc_request_id or "")
-    unexpected = sorted(set(payload) - {"corners", "scope_id", "as_of", "request_id"})
+    unexpected = sorted(set(payload) - {"corners", "scope_id", "family", "as_of", "request_id"})
     if unexpected:
         return _point_tool_contract_error(request_id, rpc_request_id,
                                           code="bbox_contract_violation",
@@ -3291,7 +3294,23 @@ async def _execute_resolve_bbox_tool(request: Request, arguments: dict[str, Any]
                                           code="invalid_bbox_scope",
                                           message="scope_id must be GLOBAL or one published country listed by get_tool_help")
     as_of = payload.get("as_of")
-    if as_of is not None:
+    family = str(payload.get("family", "administrative") or "").strip()
+    if family != "administrative":
+        from mapmover.runtime.selected_family_query import resolve_selected_family_bbox, selected_family_paths
+
+        paths = selected_family_paths(scope, family)
+        if paths is None:
+            return _point_tool_contract_error(request_id, rpc_request_id, code="invalid_bbox_family",
+                                              message=f"family {family} has no viewport route in {scope}.")
+        if as_of is not None:
+            return _point_tool_contract_error(request_id, rpc_request_id, code="temporal_bbox_scope_unavailable",
+                                              message="Dated bbox lookup requires a selected administrative index.")
+        try:
+            result = await run_mcp_blocking("resolve_bbox", resolve_selected_family_bbox, paths,
+                                            scope, family, payload["corners"], diagnostic_id=request_id)
+        except ValueError as exc:
+            return _point_tool_contract_error(request_id, rpc_request_id, code="family_bbox_failed", message=str(exc))
+    elif as_of is not None:
         if not isinstance(as_of, str) or not re.fullmatch(r"\d{4}-\d{2}-\d{2}", as_of):
             return _jsonrpc_error(rpc_request_id, -32602, "as_of must be an ISO date YYYY-MM-DD")
         try:

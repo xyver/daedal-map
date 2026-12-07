@@ -93,6 +93,7 @@ def test_dated_deep_bbox_routes_to_temporal_owner():
     corners = [{"lat": 0, "lon": 0}, {"lat": 0, "lon": 1},
                {"lat": 1, "lon": 0}, {"lat": 1, "lon": 1}]
     with (mock.patch("mapmover.routes.mcp._live_tool_rate_limit_response", return_value=None),
+          mock.patch("mapmover.runtime.family_point_resolution.shallow_scope", return_value=("CAN", "CAN-BC", None)),
           mock.patch("mapmover.runtime.temporal_admin_deep_query._catalog_deep_index", return_value=("index/manifest.json", "sha")),
           mock.patch("mapmover.routes.mcp.run_mcp_blocking", new_callable=mock.AsyncMock) as run):
         run.return_value = {"shallow_loc_id": "CAN-BC", "as_of": "2021-06-01", "best_match": None}

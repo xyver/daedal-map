@@ -292,7 +292,7 @@ def build_tool_definitions(*, include_paused: bool = False) -> list[dict]:
                 "type": "object",
                 "properties": {
                     "scope_id": {"type": "string", "minLength": 3, "description": "GLOBAL, MARINE, or one published ISO3 country. No automatic fallback into another scope."},
-                    "family": {"type": "string", "enum": ["administrative", *MARINE_POINT_FAMILIES], "description": "One exact family within the selected scope."},
+                    "family": {"type": "string", "pattern": "^[a-z][a-z0-9_]*$", "description": "One family with a selected point route in the requested scope."},
                     "water_kind": {"type": "string", "enum": ["named", "zone"], "description": "Required only for MARINE water_body: named seas or water zones."},
                     "lat": {"type": "number", "minimum": -90, "maximum": 90, "description": "Latitude in WGS84 decimal degrees."},
                     "lon": {"type": "number", "minimum": -180, "maximum": 180, "description": "Longitude in WGS84 decimal degrees."},
@@ -332,6 +332,7 @@ def build_tool_definitions(*, include_paused: bool = False) -> list[dict]:
                 "type": "object",
                 "properties": {
                     "scope_id": {"type": "string", "minLength": 3, "default": "GLOBAL", "description": "GLOBAL (default) or one published ISO3 country. No automatic cross-scope routing."},
+                    "family": {"type": "string", "pattern": "^[a-z][a-z0-9_]*$", "default": "administrative", "description": "One family with a selected viewport route in the requested scope."},
                     "as_of": {"type": "string", "format": "date", "description": "Optional YYYY-MM-DD date for a country Admin 0-3 Detail viewport; omit for the latest admitted layout."},
                     "corners": {
                         "type": "array", "minItems": 4, "maxItems": 4,

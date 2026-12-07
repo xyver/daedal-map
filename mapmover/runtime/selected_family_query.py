@@ -1,0 +1,110 @@
+"""Spatial queries against selected family bounds and their exact edition shapes."""
+
+from __future__ import annotations
+
+from pathlib import Path
+import re
+
+from shapely import from_wkb
+from shapely.geometry import Point
+
+from contracts.material_policy import material_access_facts
+from ..duckdb_helpers import parquet_available, path_to_uri, run_df
+from ..paths import DATA_ROOT
+from .bbox_geometry import MAX_BBOX_CANDIDATES, overlap_percentages, projected_viewport, rectangle_bounds
+from .geometry_catalog import load_geometry_catalog
+from .geometry_predicate_query import read_bbox_candidates_for_points
+from .geometry_storage_layout import catalog_artifact_path
+
+
+def selected_family_paths(country: str, family: str) -> tuple[Path, Path] | None:
+    """Use only a catalog-selected, publication-cleared exact family route."""
+    catalog = load_geometry_catalog()
+    route = ((catalog.get("runtime_query_layouts", {}).get("family_bounds") or {}).get(country) or {}).get(family)
+    if not isinstance(route, dict):
+        return None
+    profile = next((row for row in catalog.get("country_profiles", [])
+                    if row.get("country_code") == country), {})
+    if (profile.get("release_status") not in {"published", "approved_for_publication"}
+            or family not in (profile.get("available_family_ids") or [])
+            or not profile.get("release_id") or route.get("source_release_id") != profile["release_id"]):
+        return None
+    bank = next((row for row in catalog.get("geometry_banks", [])
+                 if row.get("scope") == country and row.get("family") == family
+                 and row.get("bank_id") == route.get("bank_id")
+                 and row.get("geometry_path") == route.get("shape_path")), None)
+    access = material_access_facts(bank)
+    if (not access["publication_cleared"] or not access["surface_access"]["hosted_results"]
+            or any(not re.fullmatch(r"[0-9a-f]{64}", str(route.get(field) or ""))
+                   for field in ("index_sha256", "shape_sha256"))):
+        return None
+    index = catalog_artifact_path(DATA_ROOT, {"path": route.get("index_path")})
+    shapes = catalog_artifact_path(DATA_ROOT, {"path": route.get("shape_path")})
+    if not index or not shapes or index.suffix != ".parquet" or shapes.suffix != ".parquet":
+        return None
+    return index, shapes
+
+
+def _exact_shapes(shape_path: Path, candidates: list[dict]) -> dict:
+    keys = {(row["loc_id"], row["source_edition"]) for row in candidates}
+    if len(keys) > MAX_BBOX_CANDIDATES:
+        raise ValueError("Too many family candidates. Narrow the viewport or split the point batch.")
+    if not keys:
+        return {}
+    # Match paired IDs and editions before decoding any polygons.
+    placeholders = ", ".join("(?, ?)" for _ in keys)
+    ordered_keys = sorted(keys)
+    parameters = [path_to_uri(shape_path), ordered_keys[0][0], ordered_keys[-1][0],
+                  *(item for key in ordered_keys for item in key)]
+    records = run_df(
+        f"SELECT loc_id, source_edition, geometry FROM read_parquet(?) "
+        f"WHERE loc_id BETWEEN ? AND ? AND (loc_id, source_edition) IN ({placeholders})",
+        parameters, raw_geoparquet=True,
+    ).to_dict("records")
+    exact = {(row["loc_id"], row["source_edition"]): from_wkb(bytes(row["geometry"])) for row in records}
+    if set(exact) != keys or len(records) != len(keys):
+        raise ValueError("Selected family shapes do not match the bounds index")
+    return exact
+
+
+_ATTRIBUTES = ("loc_id", "name", "source_edition")
+
+
+def resolve_selected_family_points(paths: tuple[Path, Path], family: str, points: list[dict]) -> list[dict]:
+    index, shapes = paths
+    if not parquet_available(index):
+        raise ValueError("Selected family bounds are unavailable")
+    candidates = read_bbox_candidates_for_points(index, points, columns=_ATTRIBUTES).to_dict("records")
+    exact = _exact_shapes(shapes, candidates)
+    points_geo = [Point(float(row["lon"]), float(row["lat"])) for row in points]
+    matches: list[list[dict]] = [[] for _ in points]
+    for row in candidates:
+        position = int(row["point_position"])
+        key = row["loc_id"], row["source_edition"]
+        if exact[key].covers(points_geo[position]):
+            matches[position].append({"family": family, **{key: row[key] for key in _ATTRIBUTES}})
+    return [{"family": family, "status": "matched" if found else "no_point_overlap",
+             "matches": sorted(found, key=lambda row: (row["loc_id"], row["source_edition"]))}
+            for found in matches]
+
+
+def resolve_selected_family_bbox(paths: tuple[Path, Path], country: str, family: str, corners: list[dict]) -> dict:
+    index, shapes = paths
+    west, south, east, north = rectangle_bounds(corners)
+    viewport = projected_viewport((west, south, east, north))
+    candidates = run_df(
+        "SELECT loc_id, name, source_edition FROM read_parquet(?) WHERE bbox_min_lon <= ? "
+        "AND bbox_max_lon >= ? AND bbox_min_lat <= ? AND bbox_max_lat >= ? LIMIT ?",
+        [path_to_uri(index), east, west, north, south, MAX_BBOX_CANDIDATES + 1],
+    ).to_dict("records")
+    if len(candidates) > MAX_BBOX_CANDIDATES:
+        raise ValueError("Too many family candidates. Narrow the viewport.")
+    exact = _exact_shapes(shapes, candidates)
+    matches = []
+    for row in candidates:
+        overlap = overlap_percentages(exact[(row["loc_id"], row["source_edition"])], viewport)
+        if overlap is not None:
+            matches.append({**row, **overlap})
+    matches.sort(key=lambda row: (-row["view_coverage_pct"], row["loc_id"], row["source_edition"]))
+    return {"scope_id": country, "family": family, "status": "matched" if matches else "no_bbox_overlap",
+            "matches": matches}
