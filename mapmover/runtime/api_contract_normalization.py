@@ -57,6 +57,11 @@ def _expand_machine_region_token(value: str) -> list[str]:
             return [normalized]
         return []
 
+    # MARINE is the published root scope for every marine loc_id.  It is a
+    # valid broad filter, not an incomplete composite ID such as "MARINE-".
+    if normalized.upper() == "MARINE":
+        return ["MARINE"]
+
     if not LOC_IDISH_RE.match(normalized):
         return []
 

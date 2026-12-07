@@ -332,7 +332,7 @@ def normalize_data_tool_error(
         if code == "multi_source_not_supported":
             error["retry_hint"] = (
                 "Call get_pack with detail='full', then retry get_data with a metric subset "
-                "that belongs to one published source. get_data does not accept source_id."
+                "that belongs to one published source, or retry with that source_id together with the same pack_id."
             )
         next_step = {
             "action": "inspect_pack_query_contract",

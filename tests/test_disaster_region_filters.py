@@ -6,6 +6,7 @@ from types import SimpleNamespace
 import pandas as pd
 
 from mapmover import api_query_runtime as api
+from mapmover import dataset_query_service as query_service
 from mapmover.runtime import external_reference_adapters as bridge_api
 
 
@@ -52,7 +53,52 @@ from mapmover.runtime.api_contract_normalization import normalize_machine_region
 def test_published_marine_composite_loc_id_is_accepted():
     loc_id = "MARINE-MRG23621-MRG23628-MRG23635-MRG24086"
     assert normalize_machine_region_ids([loc_id]) == ([loc_id], None)
+    assert normalize_machine_region_ids(["MARINE"]) == (["MARINE"], None)
     assert normalize_machine_region_ids(["MARINE-"])[1] is not None
+
+
+def test_explicit_source_is_allowed_when_bound_to_its_pack(monkeypatch):
+    spec = api.ApiSourceSpec(
+        "tsunami_aggregates", "tsunamis", "yearly.parquet", "single_source",
+        "loc_id", "year", "yearly", {}, {"loc_id", "year"}, {"loc_id", "year"},
+    )
+    monkeypatch.setattr(query_service, "get_api_source_spec", lambda source_id: spec if source_id == spec.source_id else None)
+    run = object.__new__(query_service._DatasetQueryRun)
+    run.req = SimpleNamespace(state=SimpleNamespace())
+    run.payload = {
+        "pack_id": "tsunamis",
+        "source_id": "tsunami_aggregates",
+        "metrics": ["event_count"],
+        "filters": {"time": {"value": 2011}},
+    }
+    run.request_id = None
+
+    assert run.resolve_source() is None
+    assert run.source_id == "tsunami_aggregates"
+    assert run.pack_id == "tsunamis"
+
+
+def test_release_envelope_event_sources_discover_packaged_affected_areas(tmp_path, monkeypatch):
+    source = tmp_path / "data" / "sources" / "earthquakes_events" / "events.parquet"
+    source.parent.mkdir(parents=True)
+    pd.DataFrame([("MARINE-XOP", 2011, "quake-1")], columns=["loc_id", "year", "event_id"]).to_parquet(source, index=False)
+    areas = tmp_path / "data" / "packs" / "earthquakes" / "data" / "locations" / "event_areas.parquet"
+    areas.parent.mkdir(parents=True)
+    pd.DataFrame([("quake-1", "JPN")], columns=["event_id", "affected_loc_id"]).to_parquet(areas, index=False)
+    monkeypatch.setattr(api, "get_source_path", lambda _source_id: str(source.parent))
+    metadata = {
+        "pack_id": "earthquakes", "location_field": "loc_id", "time_field": "year",
+        "runtime_primary_file": "events.parquet", "data_type": "events",
+        "temporal_coverage": {"field": "year", "granularity": "yearly"},
+    }
+    spec = api._build_dynamic_source_spec(
+        "earthquakes_events", catalog_source=metadata, metadata_override=metadata,
+        parquet_path_override=source,
+    )
+    assert spec is not None
+    assert spec.affected_area_path == areas
+    rows = api.execute_dataset_query(spec, select_columns=["loc_id", "event_id"], exact_filters={"year": 2011}, hierarchical_prefix_filters={"loc_id": ["JPN"]})
+    assert rows == [{"loc_id": "MARINE-XOP", "event_id": "quake-1"}]
 
 
 def test_hurricane_affected_area_filter_keeps_one_row_per_storm(tmp_path, monkeypatch):
