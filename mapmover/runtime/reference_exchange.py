@@ -2617,6 +2617,39 @@ def resolve_reference(
                     "message": invalid_census_geoid_message(text),
                 },
             }
+        source_vintage = "census_2020"
+        if loc_id.startswith("USA-CT-"):
+            from .reference_graph import identity
+
+            node = identity(loc_id) or {}
+            vintage = str(node.get("source_vintage") or "")
+            if re.fullmatch(r"[0-9]{4}", vintage):
+                source_vintage = f"census_{vintage}"
+            if node.get("valid_to") or as_of is not None:
+                from .detail_temporal_mcp import coverage, selected
+                from .detail_temporal_release import read_identity_metadata
+
+                if as_of is None:
+                    held = coverage(loc_id, level, valid_to=node["valid_to"]) or {}
+                    years = held.get("source_years") or []
+                    return _clean_json({"ok": False, "from_system": system, "input": value,
+                        "error": {"code": "historical_reference_requires_as_of",
+                            "message": "This Census GEOID is historical. Supply as_of to select its source edition.",
+                            "historical_candidates": [{"loc_id": loc_id, "source_years": years,
+                                "suggested_as_of": f"{years[0]}-01-01" if years else None}]}})
+                detail = selected(loc_id)
+                if detail:
+                    when = str(as_of)
+                    when += "-01-01" if len(when) == 4 else "-01" if len(when) == 7 else ""
+                    try:
+                        historical = read_identity_metadata(detail[0], int(level[6:]), loc_id, as_of=when)
+                    except (KeyError, ValueError):
+                        return _clean_json({"ok": False, "from_system": system, "input": value,
+                            "error": {"code": "reference_not_found", "message": "GEOID is absent from the selected source edition."}})
+                    return _clean_json({"ok": True, "from_system": system, "input": value,
+                        "normalized_input": text, "resolved_loc_id": loc_id, "resolved_family": "admin_boundary",
+                        "admin_level": level, "match_type": "selected_source_edition_identity",
+                        "source_vintage": f"census_{historical['source_year']}"})
         availability = get_geometry_availability([loc_id])
         item = (availability.get("items") or [{}])[0]
         return _clean_json({
@@ -2630,7 +2663,7 @@ def resolve_reference(
             "match_type": "exact_identifier_crosswalk",
             "geometry_available": bool(item.get("has_shape")),
             "geometry": item,
-            "source_vintage": "census_2020",
+            "source_vintage": source_vintage,
         })
     if system == "un.m49":
         from .global_admin0_query import load_global_admin0_identities
@@ -2888,6 +2921,9 @@ def resolve_references_batch(requests: list[dict[str, Any]]) -> list[dict[str, A
 
             value = str(request.get("value") or "").strip()
             loc_id = census_geoid_to_loc_id(value)
+            if loc_id and loc_id.startswith("USA-CT-"):
+                results[index] = resolve_reference(**request)
+                continue
             census_candidates.append((index, request, value, loc_id, census_geoid_level(value)))
             continue
         if system == "geoboundaries.code":

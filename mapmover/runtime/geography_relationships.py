@@ -358,6 +358,14 @@ def _admin_spine_relationship(left_loc_id: str, right_loc_id: str,
             "left_inside_right": False,
             "right_inside_left": True,
         }
+    if (left_family == right_family == "admin_2"
+            and all(re.fullmatch(r"USA-[A-Z]{2}-[0-9]{3}", value) for value in (left, right))
+            and left_identity.get("source_system") == right_identity.get("source_system") == "source_series"
+            and left_identity.get("source_vintage")
+            and left_identity.get("source_vintage") == right_identity.get("source_vintage")):
+        return {**evidence, "decisive": True, "relationship_basis": "same_edition_county_partition",
+                "hierarchy_relation": "distinct_partition_members", "spatial_relation": "no_overlap",
+                "intersects": None, "left_inside_right": False, "right_inside_left": False}
     return {
         **evidence,
         "decisive": False,
@@ -373,6 +381,7 @@ def _direct_graph_relationship(left_loc_id: str, right_loc_id: str,
     left = canonicalize_loc_id(left_loc_id)
     right = canonicalize_loc_id(right_loc_id)
     claims: set[str] = set()
+    generic_overlap = False
     evidence = []
     for edge in edges:
         source = canonicalize_loc_id(str(edge.get("source_loc_id") or ""))
@@ -390,7 +399,17 @@ def _direct_graph_relationship(left_loc_id: str, right_loc_id: str,
         elif kind in {"disjoint", "no_overlap"}:
             claims.add("no_overlap")
         elif "overlap" in kind or kind == "intersects":
-            claims.add("overlaps")
+            left_share, right_share = (edge.get("source_area_share"), edge.get("target_area_share"))
+            if source != left:
+                left_share, right_share = right_share, left_share
+            area = edge.get("intersection_area")
+            full_left = isinstance(left_share, (int, float)) and abs(1 - left_share) <= 1e-8
+            full_right = isinstance(right_share, (int, float)) and abs(1 - right_share) <= 1e-8
+            if isinstance(area, (int, float)) and area > 0:
+                claims.add("equals" if full_left and full_right else "within" if full_left
+                           else "contains" if full_right else "overlaps")
+            else:
+                generic_overlap = True
         evidence.append({
             "source_loc_id": source, "target_loc_id": target,
             "relationship_id": edge.get("relationship_id"),
@@ -400,11 +419,14 @@ def _direct_graph_relationship(left_loc_id: str, right_loc_id: str,
             "valid_from": edge.get("valid_from"), "valid_to": edge.get("valid_to"),
             "source_area_share": edge.get("source_area_share"),
             "target_area_share": edge.get("target_area_share"),
+            "intersection_area": edge.get("intersection_area"),
             "match_share": edge.get("match_share"), "method": edge.get("method"),
             "authority": edge.get("authority"), "direction": direction,
         })
     if not evidence:
         return None
+    if generic_overlap and not claims:
+        claims.add("overlaps")
     relation = next(iter(claims)) if len(claims) == 1 else "unknown"
     return {
         "relationship_basis": "selected_reference_graph",
@@ -468,10 +490,11 @@ def compare_geographies(
     common_when = _parse_date(as_of, field="as_of")
     left_when = _parse_date(left_as_of, field="left_as_of") or common_when
     right_when = _parse_date(right_as_of, field="right_as_of") or common_when
-    left_identity = identity_fetcher(left_id, left_when)
-    right_identity = identity_fetcher(right_id, right_when)
+    left_identity = dict(identity_fetcher(left_id, left_when))
+    right_identity = dict(identity_fetcher(right_id, right_when))
     for identity, requested, alias in ((left_identity, left_requested, left_alias),
                                        (right_identity, right_requested, right_alias)):
+        identity.pop("geometry_bank", None)
         if requested != alias:
             identity["requested_loc_id"] = requested
             identity["resolved_from_country_geometry_alias"] = True

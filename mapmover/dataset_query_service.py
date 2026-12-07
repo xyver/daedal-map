@@ -676,6 +676,15 @@ class _DatasetQueryRun:
             else:
                 normalized_region_ids.extend(expanded_ids or [])
         normalized_region_ids = list(dict.fromkeys(normalized_region_ids))
+        if any(value.startswith("USA-CBSA-") or (value.startswith("USA-") and "-PLACE-" in value)
+               for value in normalized_region_ids):
+            metadata = load_source_metadata(spec.metadata_source_id or spec.source_id) or {}
+            geography = str(metadata.get("geographic_level") or "").strip().lower()
+            if geography in {"county", "state", "country", "0", "1", "2"} or geography.startswith("admin_"):
+                return self.spec_error(
+                    "location_not_supported", "This source requires administrative region IDs for its region filter.",
+                    400, retry_hint="Use get_loc_id_info with connection_family=admin_2 to find county IDs for the requested region.",
+                )
         if self.unrecognized_region_ids and not normalized_region_ids:
             source_geographic_level = str(
                 (load_source_metadata(self.spec.metadata_source_id or self.spec.source_id) or {}).get("geographic_level") or ""

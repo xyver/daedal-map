@@ -1,7 +1,32 @@
+import hashlib
+import json
 from pathlib import Path
 from unittest.mock import patch
 
 from mapmover.runtime import reference_graph
+
+
+def test_country_discovery_uses_catalog_pinned_sibling_manifest(tmp_path, monkeypatch):
+    selected = tmp_path / "geometry/units/USA/releases/r1/selected"
+    root = selected / "reference_graph_v13"
+    locator = selected / "reference_discovery_v13" / "manifest.json"
+    locator.parent.mkdir(parents=True)
+    locator.with_name("identifier_index.parquet").touch()
+    raw = json.dumps({"status": "PASS", "schema_version": "reference_discovery_index_v1",
+        "artifact": "identifier_index.parquet", "source_graphs": {
+            "USA": {"release_id": "r1", "root": root.relative_to(tmp_path).as_posix()}}}).encode()
+    locator.write_bytes(raw)
+    profile = {"country_code": "USA", "reference_discovery_manifest": {
+        "path": locator.relative_to(tmp_path).as_posix(), "sha256": hashlib.sha256(raw).hexdigest()}}
+    monkeypatch.setattr(reference_graph, "DATA_ROOT", tmp_path)
+    monkeypatch.setattr(reference_graph, "load_geometry_catalog", lambda: {"country_profiles": [profile]})
+    monkeypatch.setattr(reference_graph, "reference_graph_roots", lambda: {"USA": root})
+    monkeypatch.setattr(reference_graph, "_graph_json", lambda _: {"release_id": "r1"})
+    assert reference_graph._country_discovery_index_current("USA", False, str(root))
+    reference_graph._country_discovery_index_current.cache_clear()
+    locator.write_bytes(raw + b"\n")
+    assert not reference_graph._country_discovery_index_current("USA", False, str(root))
+    reference_graph._country_discovery_index_current.cache_clear()
 
 
 def test_warm_country_graph_and_partition_authority_follow_catalog_activation(tmp_path, monkeypatch):

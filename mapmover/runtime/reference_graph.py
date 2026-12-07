@@ -25,6 +25,7 @@ from ..runtime_config import get_runtime_config
 from .published_artifacts import read_artifact_bytes, read_artifact_json, relative_data_path
 from .geometry_catalog import load_geometry_catalog
 from .geometry_storage_layout import (
+    catalog_artifact_path,
     country_reference_root,
     country_release_manifest_relative,
     released_artifact_path,
@@ -393,11 +394,25 @@ def published_partition_path(root: Path, source: Any, sha256: Any) -> Path:
     """Resolve a selected graph partition for other runtime readers."""
     return _published_partition_path(root, source, sha256)
 
+def _country_discovery_pin(country: str) -> dict[str, Any]:
+    for profile in load_geometry_catalog().get("country_profiles") or []:
+        if profile.get("country_code") == country:
+            return profile.get("reference_discovery_manifest") or {}
+    return {}
+
+
 def _country_discovery_paths(country: str) -> tuple[Path, Path]:
     # Release-scoped graphs may pin their own discovery derivative. Older
     # published graphs retain the country-level index path.
     root = reference_graph_roots().get(country)
     release_root = (DATA_ROOT / "geometry" / "countries" / country / "releases").resolve()
+    pin = _country_discovery_pin(country)
+    if pin:
+        manifest = catalog_artifact_path(DATA_ROOT, pin)
+        if (root is None or manifest is None or manifest.name != "manifest.json"
+                or not manifest.resolve().is_relative_to(root.resolve().parent)):
+            raise ReferenceRouteUnavailable(f"invalid selected discovery manifest: {country}")
+        return manifest.with_name("identifier_index.parquet"), manifest
     if root is not None and root.resolve().is_relative_to(release_root):
         scoped = root / COUNTRY_DISCOVERY_DIRECTORY
         if _graph_json(scoped / "manifest.json"):
@@ -410,7 +425,18 @@ def _country_discovery_paths(country: str) -> tuple[Path, Path]:
 def _country_discovery_index_current(country: str, cloud_mode: bool, root_text: str) -> bool:
     """A country's compact index is pinned only to that country's graph."""
     index_path, manifest_path = _country_discovery_paths(country)
-    manifest = _graph_json(manifest_path) or {}
+    pin = _country_discovery_pin(country)
+    try:
+        if pin:
+            raw = (read_artifact_bytes(_relative_data_path(manifest_path), lane="active")
+                   if cloud_mode else manifest_path.read_bytes())
+            if hashlib.sha256(raw).hexdigest() != pin.get("sha256"):
+                return False
+            manifest = json.loads(raw)
+        else:
+            manifest = _graph_json(manifest_path) or {}
+    except (OSError, ValueError):
+        return False
     if (str(manifest.get("status") or "").upper() != "PASS"
             or manifest.get("schema_version") != "reference_discovery_index_v1"
             or manifest.get("artifact") != "identifier_index.parquet"):
@@ -419,6 +445,8 @@ def _country_discovery_index_current(country: str, cloud_mode: bool, root_text: 
     if set(source_graphs) != {country}:
         return False
     expected = source_graphs.get(country) or {}
+    if pin and expected.get("root") != _relative_data_path(Path(root_text)):
+        return False
     release_id = str(expected.get("release_id") or "")
     if not release_id or release_id != str(
         (_graph_json(Path(root_text) / "manifest.json") or {}).get("release_id") or ""
@@ -2131,7 +2159,7 @@ def relationships_between_loc_ids(left_loc_id: str, right_loc_id: str, *, limit:
                             "source_loc_id", "target_loc_id", "source_family", "target_family",
                             "relationship_id", "relationship_type", "relationship_subtype",
                             "relationship_vintage", "valid_from", "valid_to", "authority",
-                            "source_area_share", "target_area_share", "match_share", "method",
+                            "source_area_share", "target_area_share", "intersection_area", "match_share", "method",
                         ) if name in columns]
                         cursor = connection.execute(
                             f"SELECT {', '.join(projected)} FROM read_parquet({source}) WHERE source_loc_id = ? AND target_loc_id = ? LIMIT ?",

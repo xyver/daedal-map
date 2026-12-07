@@ -21,6 +21,8 @@ _IDENTIFIER_HEADERS = {
     "huc10", "huc12", "aiannhce", "reference_id", "geography_id",
 }
 _AXIS_TOKENS = {"latitude", "lat", "longitude", "lon", "lng", "long"}
+_GEOGRAPHIC_NAME_HEADERS = {"country_name", "state_name", "province_name", "county_name",
+                            "municipality_name", "city_name", "place_name", "district_name"}
 
 
 def _header(name: Any) -> str:
@@ -95,14 +97,17 @@ def identify_dataset_geography(
         candidates = [max(candidates, key=lambda item: (len(item["sampleValues"]),
             int(item["nonempty"]), item["header"]))]
     for column in clean:
-        if _header(column["name"]) not in _IDENTIFIER_HEADERS or not any(column["values"]):
+        header = _header(column["name"])
+        if header not in _IDENTIFIER_HEADERS | _GEOGRAPHIC_NAME_HEADERS or not any(column["values"]):
             continue
+        is_name = header in _GEOGRAPHIC_NAME_HEADERS
         candidates.append({"id": f"dataset-column-{len(candidates) + 1}",
             "kind": "reference", "header": column["name"], "columns": [column["name"]],
             "sampleValues": list(dict.fromkeys(value for value in column["values"] if value)),
             "nonempty": int(column["nonempty_count"] or len(column["values"])),
-            "formatMatchRate": 1.0, "localConfidence": "", "serverHinted": True,
-            "confidenceScore": 0.0, "expectedSystem": "", "expectedLevel": "",
+            "formatMatchRate": 0.0 if is_name else 1.0, "localConfidence": "", "serverHinted": True,
+            "confidenceScore": 0.0, "expectedSystem": "admin_boundary" if is_name else "",
+            "expectedLevel": "admin_2" if header == "county_name" else "",
             "countryScope": country, "catalog": {"ok": True, "status": "not_checked",
                 "recommended_binding": None}})
     candidates.sort(key=lambda item: (item["kind"] != "coordinates", item["header"].lower()))
