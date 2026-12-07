@@ -18,6 +18,7 @@ import pyarrow.parquet as pq
 from pathlib import Path
 from typing import Any, Callable
 
+from ..catalog_cache_policy import control_catalog_cache_epoch
 from ..duckdb_helpers import is_cloud_mode, lease_query_connection, parquet_columns, path_to_uri, select_rows
 from ..paths import DATA_ROOT
 from ..runtime_config import get_runtime_config
@@ -191,7 +192,8 @@ def _missing_graph_files(
 
 
 @lru_cache(maxsize=4)
-def _discover_roots(data_root_text: str, override: str, cloud_mode: bool) -> tuple[tuple[str, str], ...]:
+def _discover_roots(data_root_text: str, override: str, cloud_mode: bool,
+                    _catalog_epoch: int = 0) -> tuple[tuple[str, str], ...]:
     data_root = Path(data_root_text)
     if override:
         if override.startswith("["):
@@ -277,9 +279,11 @@ def _country_for_root(root: Path) -> str:
 def reference_graph_roots() -> dict[str, Path]:
     """Return every discoverable country graph, keyed by ISO3."""
     override = str(os.getenv(ENV_NAME, "")).strip()
+    cloud_mode = is_cloud_mode()
+    catalog_epoch = control_catalog_cache_epoch() if cloud_mode and not override else 0
     return {
         country: Path(path)
-        for country, path in _discover_roots(str(DATA_ROOT), override, is_cloud_mode())
+        for country, path in _discover_roots(str(DATA_ROOT), override, cloud_mode, catalog_epoch)
     }
 
 
@@ -295,7 +299,8 @@ def clear_reference_graph_cache() -> None:
 
 
 @lru_cache(maxsize=32)
-def _release_paths(unit: str, scope: str = "country", release_id: str = "") -> dict[str, tuple[str, ...]]:
+def _release_paths(unit: str, scope: str = "country", release_id: str = "",
+                   _catalog_epoch: int = 0) -> dict[str, tuple[str, ...]]:
     """Load the selected release's hash-to-path authority for any graph scope."""
     domain = scope != "country"
     profile = next(
@@ -370,9 +375,15 @@ def _published_partition_path(root: Path, source: Any, sha256: Any) -> Path:
     scope = str(graph.get("graph_scope") or "country")
     domain = scope in {"global", "marine", "domain"}
     unit = str(graph.get("scope_id") or "").upper() if domain else country
+    # A catalog activation can change the graph and its contained manifest
+    # while retaining the same country, release ID and public pack version.
+    release_paths = _release_paths(
+        unit, scope if domain else "country", str(graph.get("release_id") or "") if domain else "",
+        control_catalog_cache_epoch(),
+    )
     relative = released_artifact_path(
         original, str(sha256 or ""),
-        _release_paths(unit, scope if domain else "country", str(graph.get("release_id") or "") if domain else ""),
+        release_paths,
         strict=domain or _strict_country_layout(country),
     )
     return DATA_ROOT / relative

@@ -4,6 +4,54 @@ from unittest.mock import patch
 from mapmover.runtime import reference_graph
 
 
+def test_warm_country_graph_and_partition_authority_follow_catalog_activation(tmp_path, monkeypatch):
+    base = "geometry/units/TST/releases/tst_release/selected"
+    release = "geometry/countries/TST/releases/1.4.0"
+    first_root = f"{base}/graph_v11"
+    second_root = f"{base}/graph_v12"
+    first_manifest = f"{release}/control_v11/contained_manifest.json"
+    second_manifest = f"{release}/control_v12/contained_manifest.json"
+    first_partition = f"{first_root}/identities.parquet"
+    second_partition = f"{second_root}/identities.parquet"
+
+    def profile(root, manifest):
+        return {"country_code": "TST", "release_id": "tst_release", "release_version": "1.4.0",
+                "release_status": "published", "reference_graph_manifest": f"{root}/manifest.json",
+                "release_manifest_path": manifest}
+
+    def contained(root, path, digest):
+        return {"release_id": "tst_release", "version": "1.4.0",
+                "runtime": {"reference_graph": f"{root}/manifest.json"},
+                "objects": [{"source_paths": [path], "sha256": digest}]}
+
+    manifests = {first_manifest: contained(first_root, first_partition, "a" * 64),
+                 second_manifest: contained(second_root, second_partition, "b" * 64),
+                 f"{first_root}/manifest.json": {"country": "TST"},
+                 f"{second_root}/manifest.json": {"country": "TST"}}
+    catalog = {"country_profiles": [profile(first_root, first_manifest)]}
+    epoch = 101
+    monkeypatch.setattr(reference_graph, "DATA_ROOT", tmp_path)
+    monkeypatch.delenv(reference_graph.ENV_NAME, raising=False)
+    monkeypatch.setattr(reference_graph, "is_cloud_mode", lambda: True)
+    monkeypatch.setattr(reference_graph, "load_geometry_catalog", lambda: catalog)
+    monkeypatch.setattr(reference_graph, "control_catalog_cache_epoch", lambda: epoch)
+    monkeypatch.setattr(reference_graph, "parquet_columns", lambda _: ["path"])
+    monkeypatch.setattr(reference_graph, "read_artifact_json", lambda path, *, lane: manifests[path])
+
+    reference_graph.clear_reference_graph_cache()
+    try:
+        assert reference_graph.reference_graph_roots()["TST"] == tmp_path / first_root
+        assert reference_graph.published_partition_path(tmp_path / first_root, first_partition, "a" * 64) == tmp_path / first_partition
+
+        catalog["country_profiles"] = [profile(second_root, second_manifest)]
+        epoch += 1
+
+        assert reference_graph.published_partition_path(tmp_path / second_root, second_partition, "b" * 64) == tmp_path / second_partition
+        assert reference_graph.reference_graph_roots()["TST"] == tmp_path / second_root
+    finally:
+        reference_graph.clear_reference_graph_cache()
+
+
 class AliasConnection:
     description = [(name,) for name in (
         "external_id", "reference_system", "loc_id", "country_scope",
