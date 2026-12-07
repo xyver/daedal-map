@@ -19,6 +19,7 @@ written as ae/oe/ue), so "Koeln", "Koln", and the umlaut spelling all match.
 from __future__ import annotations
 
 import threading
+import re
 from functools import lru_cache
 from pathlib import Path
 from typing import Any, Callable
@@ -43,11 +44,13 @@ _SPINE_CACHE: dict[tuple[str, str], pa.Table] = {}
 @lru_cache(maxsize=4096)
 def name_keys(text: str) -> dict[str, tuple[str, ...]]:
     """Return the exact and suffix-stripped match keys for one query text."""
-    row = queries.name_match_keys(text)
-    plain, translit, plain_stripped, translit_stripped = row or ("", "", "", "")
+    rows = [queries.name_match_keys(text) or ("", "", "", "")]
+    saint = re.sub(r"^Saint\s+", "St. ", text, flags=re.IGNORECASE)
+    if saint != text:
+        rows.append(queries.name_match_keys(saint) or ("", "", "", ""))
     return {
-        "exact": tuple(dict.fromkeys(key for key in (plain, translit) if key)),
-        "stripped": tuple(dict.fromkeys(key for key in (plain_stripped, translit_stripped) if key)),
+        "exact": tuple(dict.fromkeys(key for row in rows for key in row[:2] if key)),
+        "stripped": tuple(dict.fromkeys(key for row in rows for key in row[2:] if key)),
     }
 
 

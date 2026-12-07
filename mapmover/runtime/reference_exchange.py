@@ -124,6 +124,13 @@ def _normalize_system(system: str | None) -> str:
     return SYSTEM_ALIASES.get(value, value)
 
 
+def _conversion_target(system: str | None, iso3: str | None) -> str:
+    target = _normalize_system(system)
+    if str(iso3 or "").upper() == "USA":
+        return {"county": "admin_2", "congressional_district": "congressional_district_119"}.get(target, target)
+    return target
+
+
 def _unique_catalog_country_for_reference_system(system: str) -> str | None:
     """Infer scope only when the published catalog declares one country.
 
@@ -2457,7 +2464,8 @@ def _admin_text_result(value: str, *, country_hint: str | None, admin_level_hint
         "matches": raw.get("matches") or {},
         "error": raw.get("error"),
         **({"parent_loc_id": raw["parent_loc_id"]} if raw.get("parent_loc_id") else {}),
-        **({"candidates": raw["candidates"], "candidate_count": raw.get("candidate_count")} if raw.get("candidates") else {}),
+        **({"candidates": raw["candidates"], "candidate_count": raw.get("candidate_count"),
+            "candidates_truncated": raw.get("candidates_truncated", False)} if raw.get("candidates") else {}),
     }
 
 
@@ -2636,7 +2644,24 @@ def resolve_reference(
                 when = (f"{as_of}-01-01" if re.fullmatch(r"[0-9]{4}", as_of)
                         else f"{as_of}-01" if re.fullmatch(r"[0-9]{4}-[0-9]{2}", as_of)
                         else as_of)
-                matches = find_admin_name(detail[0], text, as_of=when, levels=levels)
+                name, separator, region = text.partition(",")
+                owner = None
+                if separator:
+                    from .graph_name_lookup import spine_candidates
+
+                    parent = spine_candidates(country, region.strip(), levels=[1])
+                    if parent.get("status") == "matched":
+                        owner = str(parent["match"]["loc_id"])
+                    else:
+                        name = text
+                name = name.strip()
+                matches = find_admin_name(detail[0], name, as_of=when, levels=levels)
+                if owner:
+                    matches = [row for row in matches if row["loc_id"].startswith(owner + "-")]
+                if not matches and name.lower().endswith(" county") and 2 in levels:
+                    matches = find_admin_name(detail[0], name[:-7].rstrip(), as_of=when, levels=(2,))
+                    if owner:
+                        matches = [row for row in matches if row["loc_id"].startswith(owner + "-")]
                 if len(matches) == 1:
                     match = matches[0]
                     return _clean_json({"ok": True, "from_system": system, "input": value,
@@ -3235,6 +3260,19 @@ def loc_id_references(
     # reverse external-reference lookup out of existence.
     loc_country = canonical.split("-", 1)[0] if "-" in canonical else ""
     country = str(loc_country or iso3 or "").strip().upper()
+    selected_postal_system = next((
+        row for row in load_geometry_catalog().get("reference_systems") or []
+        if isinstance(row, dict) and row.get("system") == "overlay_zcta"
+        and row.get("country_code") == country and row.get("callable") is True
+        and row.get("publication_status") == "published"
+        and row.get("graph_family_id") == "postal_area"
+        and row.get("graph_loc_id_prefixes")
+    ), None) if requested == {"overlay_zcta"} else None
+    # The current USA catalog exposes this published system but does not
+    # yet declare its exact graph-edition binding.
+    congressional_edition = ("census_tiger_2025_congressional_districts_119"
+                             if country == "USA" and requested == {"congressional_district_119"}
+                             else None)
     for adapter in admitted_external_adapters():
         if requested and adapter.system not in requested:
             continue
@@ -3255,7 +3293,7 @@ def loc_id_references(
     selected_crosswalk = False
     # Selected graph family determines Admin crosswalk eligibility. Non-Admin IDs can
     # resemble nested Admin IDs and must not scan unrelated country crosswalks.
-    if family in {"admin_local", "admin_geometry"} or family.startswith("admin_"):
+    if not selected_postal_system and (family in {"admin_local", "admin_geometry"} or family.startswith("admin_")):
         for artifact in _crosswalk_artifacts(target_admin_level=level, iso3=country or None):
             source = str(artifact.get("source_family") or "").strip()
             if get_external_adapter(source):
@@ -3323,8 +3361,12 @@ def loc_id_references(
     try:
         from .reference_graph import aliases_for_loc_id, relationships_for_loc_id
 
-        for alias in aliases_for_loc_id(canonical, limit=limit_per_system or 10,
-                                        systems=requested if requested else None):
+        # A measured place/Admin-to-ZCTA conversion uses the relationship
+        # index directly. ZCTA identities can still have exact postal aliases.
+        alias_rows = [] if (selected_postal_system and family != "postal_area") or congressional_edition else aliases_for_loc_id(
+            canonical, limit=limit_per_system or 10, systems=requested if requested else None,
+        )
+        for alias in alias_rows:
             system = str(alias.get("reference_system") or "").strip()
             if get_external_adapter(system):
                 continue
@@ -3338,6 +3380,15 @@ def loc_id_references(
                 "source_vintage": alias.get("source_vintage"),
             })
         graph_limit = max(1, min(int(limit_per_system or 10) * 10, 100))
+        ranked_read = {}
+        if selected_postal_system or congressional_edition:
+            graph_limit = max(1, int(limit_per_system or 10))
+            ranked_read = {
+                "counterpart_prefixes": tuple((selected_postal_system or {}).get("graph_loc_id_prefixes") or ()),
+                "counterpart_edition": congressional_edition,
+                "rank_overlap": True,
+                "min_overlap_share": min_share,
+            }
         graph_system_counts: dict[str, int] = {}
         graph_system_matches: dict[str, list[dict[str, Any]]] = {}
         for reference in references:
@@ -3345,7 +3396,10 @@ def loc_id_references(
             graph_system_counts[system] = graph_system_counts.get(system, 0) + 1
         for edge in relationships_for_loc_id(
             canonical, limit=graph_limit,
-            counterpart_families=set(graph_family_to_system) if requested else None,
+            counterpart_families=({"postal_area"} if selected_postal_system else
+                                  {"electoral_district"} if congressional_edition else
+                                  set(graph_family_to_system) if requested else None),
+            **ranked_read,
         ):
             outgoing = str(edge.get("source_loc_id") or "") == canonical
             graph_family = str(edge.get("target_family") if outgoing else edge.get("source_family") or "").strip()
@@ -3463,7 +3517,7 @@ def convert_reference(
 ) -> dict[str, Any]:
     """Convert a value from one reference system to another through ``loc_id``."""
     source = _normalize_system(from_system)
-    target = _normalize_system(to_system)
+    target = _conversion_target(to_system, iso3)
     requested_source = str(from_system or "").strip().lower().replace("-", "_").replace(" ", "_")
     known_targets = {LOC_ID_SYSTEM, "admin_local", "admin_geometry", "admin_boundary",
                      "geoboundaries.code", "historical_country", "water_body",
@@ -3490,18 +3544,16 @@ def convert_reference(
         if target not in known_targets:
             return _clean_json({"ok": False, "from_system": source, "input": value,
                 "to_system": target, "results": [], "error": {"code": "unsupported_target_system",
-                "message": f"{target} is not a published target system in {iso3}."}})
-    if requested_source in PUBLIC_ZIP_ALIASES and target in {LOC_ID_SYSTEM, "admin_local", "admin_geometry"}:
-        resolved = resolve_reference(
+                "message": f"{target} is not a published target system in {iso3}. Choose a system from available_target_systems.",
+                "available_target_systems": sorted(known_targets - {""})}})
+    postal_resolved = None
+    if requested_source in PUBLIC_ZIP_ALIASES and str(iso3 or "").upper() == "USA" and not crosswalk_id:
+        postal_resolved = resolve_reference(
             from_system=US_ZCTA_GEOID_SYSTEM,
             value=value,
             iso3=iso3,
             limit=limit,
         )
-        loc_id = resolved.get("resolved_loc_id")
-        if not loc_id:
-            return _clean_json({"ok": False, "from": resolved, "to_system": target, "error": _source_conversion_error(resolved)})
-        return _clean_json({"ok": True, "from": resolved, "to_system": target, "results": [{"system": target, "value": loc_id}]})
     target_adapter = get_external_adapter(target)
     if source in {LOC_ID_SYSTEM, "admin_local", "admin_geometry"} and target_adapter:
         # A typed external bridge is already a loc_id <-> external-id index.
@@ -3566,7 +3618,7 @@ def convert_reference(
                 "message": f"no {target_adapter.system} reference is published for that loc_id",
             },
         })
-    records = _catalog_crosswalks(country_scope=iso3)
+    records = _catalog_crosswalks(country_scope=iso3) if postal_resolved is None else []
     direct_record, _forward, route_error = _direct_crosswalk_route(
         records, source_system=source, target_system=target, crosswalk_id=crosswalk_id,
     )
@@ -3596,11 +3648,11 @@ def convert_reference(
                 "lineage": direct_record.get("source_material_identity"),
             },
         })
-    source_error = reference_source_admission_error(source, iso3)
+    source_error = reference_source_admission_error(source, iso3) if postal_resolved is None else None
     if source_error:
         return _clean_json({"ok": False, "from_system": source, "input": value,
                             "to_system": target, "results": [], "error": source_error})
-    resolved = resolve_reference(
+    resolved = postal_resolved if postal_resolved is not None else resolve_reference(
         from_system=from_system,
         value=value,
         iso3=iso3,
@@ -3668,9 +3720,10 @@ def convert_references_batch(requests: list[dict[str, Any]]) -> list[dict[str, A
     catalog_by_country: dict[str, list[dict[str, Any]]] = {}
     for index, request in enumerate(requests):
         from_system = _normalize_system(request.get("from_system"))
-        target = _normalize_system(request.get("to_system") or LOC_ID_SYSTEM)
+        target = _conversion_target(request.get("to_system") or LOC_ID_SYSTEM, request.get("iso3") or "USA")
         requested_source = str(request.get("from_system") or "").strip().lower().replace("-", "_").replace(" ", "_")
-        if requested_source in PUBLIC_ZIP_ALIASES and target in {LOC_ID_SYSTEM, "admin_local", "admin_geometry"}:
+        if (requested_source in PUBLIC_ZIP_ALIASES and str(request.get("iso3") or "USA").upper() == "USA"
+                and not request.get("crosswalk_id")):
             results[index] = convert_reference(**request)
             continue
         iso3 = str(request.get("iso3") or "USA").strip().upper()
@@ -3741,7 +3794,7 @@ def convert_references_batch(requests: list[dict[str, Any]]) -> list[dict[str, A
     reverse_groups: dict[tuple[Any, ...], list[tuple[int, dict[str, Any], dict[str, Any], str]]] = {}
     external_reverse_groups: dict[tuple[Any, ...], list[tuple[int, dict[str, Any], dict[str, Any], str]]] = {}
     for index, request, resolved in zip(source_indexes, (requests[i] for i in source_indexes), resolved_sources):
-        target = _normalize_system(request.get("to_system") or LOC_ID_SYSTEM)
+        target = _conversion_target(request.get("to_system") or LOC_ID_SYSTEM, request.get("iso3") or "USA")
         loc_id = str(resolved.get("resolved_loc_id") or "").strip()
         if not loc_id:
             results[index] = _clean_json({

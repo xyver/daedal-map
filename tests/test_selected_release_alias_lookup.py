@@ -127,3 +127,56 @@ def test_unrouted_alias_system_does_not_open_other_family_partitions():
             "TST-XX-PLACE-72000", systems={"overlay_zcta"},
         ) == []
     assert route.call_args.args[1] == reference_graph.ALIAS_SYSTEM_ROUTE_INDEX
+
+
+def test_ranked_relationship_read_limits_distinct_zctas_after_filtering(tmp_path):
+    import pyarrow as pa
+    import pyarrow.parquet as pq
+
+    county = "TST-COUNTY"
+
+    def write(name, rows):
+        path = tmp_path / name
+        pq.write_table(pa.Table.from_pylist(rows), path)
+        return {"resolved_path": path}
+
+    def incoming(zip_id, county_share, vintage="2026"):
+        return {
+            "source_loc_id": zip_id, "target_loc_id": county,
+            "source_area_share": 0.95, "target_area_share": county_share,
+            "relationship_vintage": vintage,
+        }
+
+    partitions = [
+        write("first.parquet", [
+            incoming("TST-ZCTA-001", 0.00001),
+            incoming("TST-ZCTA-300", 0.3),
+        ]),
+        write("second.parquet", [
+            incoming("TST-OTHER-01", 0.9),
+            incoming("TST-ZCTA-400", 0.4, "zcta@2025"),
+            incoming("TST-ZCTA-400", 0.4, "zcta@2026"),
+            incoming("TST-ZCTA-250", 0.25),
+        ]),
+    ]
+    with (
+        patch.object(reference_graph, "reference_graph_available", return_value=True),
+        patch.object(reference_graph, "graph_roots_for_loc_id", return_value=[tmp_path]),
+        patch.object(reference_graph, "identity", return_value={"family": "admin_2"}),
+        patch.object(reference_graph, "_relationship_route_records",
+                     side_effect=lambda _, family, endpoint, counterparts:
+                     partitions if endpoint == "target_family" else []),
+    ):
+        rows = reference_graph.relationships_for_loc_id(
+            county, limit=2, counterpart_families={"postal_area"},
+            counterpart_prefixes=("TST-ZCTA-",), rank_overlap=True, min_overlap_share=0.1,
+        )
+        edition_rows = reference_graph.relationships_for_loc_id(
+            county, limit=2, counterpart_families={"postal_area"},
+            counterpart_edition="zcta", rank_overlap=True,
+        )
+    assert [(row["source_loc_id"], row["target_area_share"]) for row in rows] == [
+        ("TST-ZCTA-400", 0.4), ("TST-ZCTA-300", 0.3),
+    ]
+    assert rows[0]["relationship_vintage"] == "zcta@2026"
+    assert [row["source_loc_id"] for row in edition_rows] == ["TST-ZCTA-400"]

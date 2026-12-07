@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import math
 from typing import Any
 import re
 
@@ -17,6 +18,21 @@ from .reference_graph import (
 
 CONNECTION_LIMIT = 50
 MAX_CONNECTION_OFFSET = 10000
+OVERLAP_MEASUREMENT_FIELDS = (
+    "intersection_area", "source_area_share", "target_area_share", "is_primary",
+    "primary_policy", "area_crs", "source_centroid_target_loc_id",
+)
+OVERLAP_NUMERIC_FIELDS = ("intersection_area", "source_area_share", "target_area_share")
+SIDECHAIN_FAMILIES = {"place_or_municipality", "postal_area"}
+
+
+def _overlap_edition_pair(vintage: Any) -> dict[str, str]:
+    if not isinstance(vintage, str):
+        return {}
+    labels = vintage.split("@")
+    if len(labels) != 2 or not all(labels):
+        return {}
+    return {"source_edition": labels[0], "target_edition": labels[1]}
 
 
 def _connection(edge: dict[str, Any], canonical: str) -> dict[str, Any]:
@@ -50,10 +66,10 @@ def _connection(edge: dict[str, Any], canonical: str) -> dict[str, Any]:
         "authority": edge.get("authority"),
     }
     if measured_overlap:
-        result["overlap_evidence"] = {key: edge[key] for key in (
-            "intersection_area", "source_area_share", "target_area_share", "is_primary",
-            "primary_policy", "area_crs", "source_centroid_target_loc_id",
-        ) if edge.get(key) is not None}
+        result.update(_overlap_edition_pair(edge.get("relationship_vintage")))
+        result["overlap_evidence"] = {
+            key: edge[key] for key in OVERLAP_MEASUREMENT_FIELDS if edge.get(key) is not None
+        }
         other = str(result.get("loc_id") or "").upper().split("-")
         subject = canonical.split("-")
         if (len(other) > 2 and len(subject) > 2 and other[0] == subject[0]
@@ -74,7 +90,7 @@ def _connection(edge: dict[str, Any], canonical: str) -> dict[str, Any]:
             "A spatial overlap alone does not identify which offset applies on a date."
         )
     for field in ("source_years", "relationship_vintages", "validity_windows", "temporal_evidence_note",
-                  "time_zone_variants", "time_zone_connection_group"):
+                  "time_zone_variants", "time_zone_connection_group", "overlap_editions"):
         if field in edge:
             result[field] = edge[field]
     return result
@@ -122,6 +138,77 @@ def _collapse_temporal_parent_edges(edges: list[dict[str, Any]]) -> list[dict[st
                 edge["valid_from"] = None
                 edge["valid_to"] = None
     return collapsed
+
+
+def _collapse_matching_overlap_editions(edges: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Group identical measured overlaps and retain each distinct edition's evidence."""
+    groups: dict[tuple[Any, ...], list[list[dict[str, Any]]]] = {}
+    for edge in edges:
+        kind = edge.get("relationship_type") or edge.get("relationship")
+        if (kind not in {"spatial_overlap", "overlap"} or edge.get("intersection_area") is None
+                or edge.get("time_zone_connection_group")):
+            continue
+        key = tuple(edge.get(field) for field in (
+            "source_loc_id", "target_loc_id", "source_family", "target_family",
+            "relationship_subtype", "authority",
+            *(name for name in OVERLAP_MEASUREMENT_FIELDS if name not in OVERLAP_NUMERIC_FIELDS),
+        )) + (kind,)
+        groups.setdefault(key, [])
+        for rows in groups[key]:
+            if all(_same_measurement(rows[0].get(field), edge.get(field)) for field in OVERLAP_NUMERIC_FIELDS):
+                rows.append(edge)
+                break
+        else:
+            groups[key].append([edge])
+
+    grouped: dict[int, dict[str, Any]] = {}
+    skipped: set[int] = set()
+    for rows in (rows for partitions in groups.values() for rows in partitions):
+        vintages = list(dict.fromkeys(row.get("relationship_vintage") for row in rows))
+        if len(vintages) < 2 or not all(vintages):
+            continue
+        editions = [
+            {**{field: row.get(field) for field in (
+                "relationship_id", "relationship_vintage", "valid_from", "valid_to",
+            )}, **_overlap_edition_pair(row.get("relationship_vintage"))}
+            for row in rows
+        ]
+        grouped[id(rows[0])] = {
+            **rows[0], "relationship_id": None, "relationship_vintage": None,
+            "valid_from": None, "valid_to": None, "relationship_vintages": vintages,
+            "overlap_editions": editions,
+        }
+        skipped.update(id(row) for row in rows[1:])
+    return [grouped.get(id(edge), edge) for edge in edges if id(edge) not in skipped]
+
+
+def _same_measurement(left: Any, right: Any) -> bool:
+    if left is None or right is None:
+        return left is right
+    try:
+        return math.isclose(float(left), float(right), rel_tol=1e-9, abs_tol=1e-12)
+    except (TypeError, ValueError):
+        return False
+
+
+def _measured_county_containment(edges: list[dict[str, Any]], canonical: str) -> list[dict[str, Any]]:
+    counties = {}
+    for edge in edges:
+        outgoing = str(edge.get("source_loc_id") or "").upper() == canonical
+        if edge.get("target_family" if outgoing else "source_family") != "admin_2":
+            continue
+        connection = _connection(edge, canonical)
+        if connection["relationship_kind"] != "overlaps" or not connection["loc_id"]:
+            continue
+        field = "source_area_share" if connection["direction"] == "outgoing" else "target_area_share"
+        share = (connection.get("overlap_evidence") or {}).get(field)
+        if not _same_measurement(share, 1.0):
+            continue
+        counties[connection["loc_id"]] = {
+            "loc_id": connection["loc_id"], "family": "admin_2",
+            "basis": "measured_overlap", "share_of_queried_place": share,
+        }
+    return [counties[key] for key in sorted(counties)]
 
 
 def _collapse_seasonal_time_zone_edges(edges: list[dict[str, Any]], canonical: str) -> list[dict[str, Any]]:
@@ -236,7 +323,7 @@ def _filter_overlap_slivers(edges: list[dict[str, Any]], canonical: str, minimum
     return kept
 
 
-def _connection_priority(edge: dict[str, Any], canonical: str) -> tuple[Any, ...]:
+def _connection_priority(edge: dict[str, Any], canonical: str, prioritize_overlays: bool = False) -> tuple[Any, ...]:
     """Put hierarchy first, then rank measured overlaps by queried-place share."""
     kind = str(edge.get("relationship_type") or edge.get("relationship") or "")
     outgoing = str(edge.get("source_loc_id") or "").upper() == canonical
@@ -249,8 +336,10 @@ def _connection_priority(edge: dict[str, Any], canonical: str) -> tuple[Any, ...
             share = float(edge.get(key))
         except (TypeError, ValueError):
             share = -1.0
-        return (1, -share, other)
-    return (3, 0.0, other)
+        family = edge.get("target_family" if outgoing else "source_family")
+        deep_admin = prioritize_overlays and bool(re.fullmatch(r"admin_[3-9]\d*", str(family or "")))
+        return (3 if deep_admin else 1, -share, other)
+    return (4, 0.0, other)
 
 
 def _edge_in_connection_group(edge: dict[str, Any], canonical: str, group: str) -> bool:
@@ -343,7 +432,8 @@ def _marine_info_items(loc_ids: list[str], connection_offset: int = 0,
 
 def graph_info_items(loc_ids: list[str], *, connection_offset: int = 0,
                      min_overlap_share: float = 0.0,
-                     connection_group: str = "all") -> list[dict[str, Any]]:
+                     connection_group: str = "all",
+                     connection_family: str | None = None) -> list[dict[str, Any]]:
     """Return selected-graph records without catalog, shape, or adapter reads."""
     if not isinstance(connection_offset, int) or not 0 <= connection_offset <= MAX_CONNECTION_OFFSET:
         raise ValueError("connection_offset is outside the supported range")
@@ -363,12 +453,16 @@ def graph_info_items(loc_ids: list[str], *, connection_offset: int = 0,
                   and marine_reference_graph_root() is not None)
     marine_ids = [] if marine_1_1 else [value for value in unique if is_marine_loc_id(value)]
     if marine_ids:
-        marine = _marine_info_items(marine_ids, connection_offset, connection_group)
+        marine = (_marine_info_items(marine_ids, connection_offset, connection_group)
+                  if connection_family is None else {
+                      value: _route_error(value, "the legacy Marine relationship layout has no indexed family filter")
+                      for value in marine_ids
+                  })
         country_ids = [value for value in requested if value not in marine]
         if not country_ids:
             return [marine[value] for value in requested]
         country = graph_info_items(country_ids, connection_offset=connection_offset, min_overlap_share=min_overlap_share,
-                                   connection_group=connection_group)
+                                   connection_group=connection_group, connection_family=connection_family)
         by_country = iter(country)
         return [marine[value] if value in marine else next(by_country) for value in requested]
     # Each country's index answers for its own IDs, so a country without a
@@ -426,25 +520,39 @@ def graph_info_items(loc_ids: list[str], *, connection_offset: int = 0,
                 "error": {"code": "not_found", "message": "loc_id has no identity in the selected reference graph"},
             }
             continue
+        family = identity.get("geography_family") or identity.get("family")
+        prioritize_overlays = family in SIDECHAIN_FAMILIES and connection_group == "all"
         try:
             # Annual parent edges collapse to one connection. Read a modest
             # cushion up front so a common temporal place does not repeat the
             # same remote partition scan for each doubled limit.
             raw_limit = max(connection_offset + CONNECTION_LIMIT + 1,
-                            1024 if connection_group == "overlaps" else 256)
+                            1024 if connection_group == "overlaps" or prioritize_overlays else 256)
             while True:
-                raw_edges = relationships_for_loc_id(canonical, limit=raw_limit, stable_order=True)
+                family_route = {"counterpart_families": {connection_family}} if connection_family else {}
+                raw_edges = relationships_for_loc_id(canonical, limit=raw_limit, stable_order=True,
+                                                    **family_route)
                 edges = _collapse_seasonal_time_zone_edges(
                     _filter_overlap_slivers(_collapse_temporal_parent_edges(raw_edges), canonical, min_overlap_share),
                     canonical,
                 )
+                edges = _collapse_matching_overlap_editions(edges)
+                if connection_family:
+                    edges = [
+                        edge for edge in edges
+                        if edge.get("target_family" if edge.get("source_loc_id") == canonical else "source_family")
+                        == connection_family
+                    ]
+                contained_in = (_measured_county_containment(edges, canonical)
+                                if family in SIDECHAIN_FAMILIES else [])
                 edges = [edge for edge in edges if _edge_in_connection_group(edge, canonical, connection_group)]
                 # Ranking a prefix would hide a stronger overlap on a later page.
                 # Read to completion for ranked overlaps; other groups retain
                 # bounded prefix paging for large parent/child graphs.
                 complete = len(raw_edges) < raw_limit
                 if complete or raw_limit >= 50000 or (
-                    connection_group != "overlaps" and len(edges) >= connection_offset + CONNECTION_LIMIT + 1
+                    connection_group != "overlaps" and not prioritize_overlays
+                    and len(edges) >= connection_offset + CONNECTION_LIMIT + 1
                 ):
                     break
                 raw_limit = min(max(raw_limit * 2, raw_limit + CONNECTION_LIMIT), 50000)
@@ -459,7 +567,7 @@ def graph_info_items(loc_ids: list[str], *, connection_offset: int = 0,
             continue
         # A ranked prefix would shift later pages, so sort only complete reads.
         if complete:
-            edges.sort(key=lambda edge: _connection_priority(edge, canonical))
+            edges.sort(key=lambda edge: _connection_priority(edge, canonical, prioritize_overlays))
         connections = [_connection(edge, canonical)
                        for edge in edges[connection_offset:connection_offset + CONNECTION_LIMIT]]
         shared_child_evidence = _share_repeated_child_edition_evidence(connections)
@@ -468,7 +576,6 @@ def graph_info_items(loc_ids: list[str], *, connection_offset: int = 0,
             canonical, identity.get("admin_level") if identity.get("admin_level") is not None
             else identity.get("geography_family") or identity.get("family")
         )
-        family = identity.get("geography_family") or identity.get("family")
         from .marine_name_presentation import present_marine_name
         name, source_name = present_marine_name(
             identity.get("name"),
@@ -481,6 +588,7 @@ def graph_info_items(loc_ids: list[str], *, connection_offset: int = 0,
             "family": family,
             "admin_level": identity.get("admin_level"),
             "parent_id": identity.get("parent_loc_id") or identity.get("parent_id"),
+            **({"contained_in": contained_in} if contained_in else {}),
             "valid_from": identity.get("valid_from"),
             "valid_to": identity.get("valid_to"),
             "connections": connections,
@@ -489,7 +597,9 @@ def graph_info_items(loc_ids: list[str], *, connection_offset: int = 0,
             "connection_limit": CONNECTION_LIMIT,
             "connection_offset": connection_offset,
             "connection_group": connection_group,
+            **({"connection_family": connection_family} if connection_family else {}),
             "connection_order": ("queried_place_overlap_share_desc" if complete and connection_group == "overlaps"
+                                 else "hierarchy_then_overlays_before_deep_admin" if complete and prioritize_overlays
                                  else "hierarchy_then_overlap_share_desc" if complete
                                  else "graph_index_prefix"),
             **({"min_overlap_share": min_overlap_share, "overlap_filter_basis": "share_of_queried_place",

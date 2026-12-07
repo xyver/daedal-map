@@ -1,0 +1,76 @@
+from mapmover.runtime import detail_temporal_mcp, geometry_catalog, loc_id_graph_info
+
+
+PLACE = "USA-IL-PLACE-72000"
+COUNTY = "USA-IL-167"
+SCHOOL = "USA-IL-UNSD-37080"
+
+
+def edge(target, family, vintage="2026", area=25.0, share=0.25, target_share=0.25):
+    return {
+        "source_loc_id": PLACE,
+        "target_loc_id": target,
+        "source_family": "place_or_municipality",
+        "target_family": family,
+        "relationship_type": "spatial_overlap",
+        "relationship_id": f"{target}-{vintage}",
+        "relationship_vintage": vintage,
+        "intersection_area": area,
+        "source_area_share": share,
+        "target_area_share": target_share,
+    }
+
+
+def test_place_paging_groups_editions_and_preserves_measured_county(monkeypatch):
+    edges = [edge(f"USA-TRACT-{i:02}", "admin_3", share=0.7) for i in range(52)]
+    county = edge(COUNTY, "admin_2", share=0.999999999999993)
+    edges.extend([
+        county,
+        edge(SCHOOL, "school_district", "places@school_2025", target_share=0.686697918037976),
+        edge(SCHOOL, "school_district", "places@school_2026", target_share=0.6866979180379761),
+    ])
+    monkeypatch.setattr(geometry_catalog, "load_geometry_catalog", lambda: {})
+    monkeypatch.setattr(detail_temporal_mcp, "coverage", lambda *_: None)
+    monkeypatch.setattr(loc_id_graph_info, "indexed_public_alias_candidates", lambda _: {})
+    monkeypatch.setattr(loc_id_graph_info, "identities", lambda *_args, **_kwargs: [{
+        "loc_id": PLACE, "name": "Springfield", "geography_family": "place_or_municipality",
+    }])
+    monkeypatch.setattr(loc_id_graph_info, "relationships_for_loc_id", lambda _, limit, **kw: edges[:limit])
+
+    first = loc_id_graph_info.graph_info_items([PLACE])[0]
+    second = loc_id_graph_info.graph_info_items([PLACE], connection_offset=50)[0]
+    assert first["parent_id"] is None
+    assert first["contained_in"] == second["contained_in"] == [{
+        "loc_id": COUNTY, "family": "admin_2", "basis": "measured_overlap",
+        "share_of_queried_place": county["source_area_share"],
+    }]
+    assert first["next_connection_offset"] == 50
+    assert not second["has_more"]
+    combined = first["connections"] + second["connections"]
+    assert len({row["loc_id"] for row in combined}) == len(combined) == 54
+    assert [row["loc_id"] for row in combined[:2]] == [COUNTY, SCHOOL]
+    assert combined[1]["relationship_id"] is None
+    assert [row["relationship_vintage"] for row in combined[1]["overlap_editions"]] == [
+        "places@school_2025", "places@school_2026",
+    ]
+    assert combined[1]["overlap_editions"][0]["source_edition"] == "places"
+    assert combined[1]["overlap_editions"][0]["target_edition"] == "school_2025"
+    filtered = loc_id_graph_info.graph_info_items([PLACE], connection_family="school_district")[0]
+    assert filtered["connection_family"] == "school_district"
+    assert [row["loc_id"] for row in filtered["connections"]] == [SCHOOL]
+    assert not filtered["has_more"]
+
+
+def test_overlap_editions_preserve_changed_measurements_and_reverse_containment():
+    old = edge(SCHOOL, "school_district", "2025", share=0.25)
+    new = edge(SCHOOL, "school_district", "2026", share=0.3)
+    assert loc_id_graph_info._collapse_matching_overlap_editions([old, new]) == [old, new]
+    incoming = {
+        **edge(PLACE, "place_or_municipality", target_share=1.0),
+        "source_loc_id": COUNTY,
+        "source_family": "admin_2",
+    }
+    assert loc_id_graph_info._measured_county_containment([incoming], PLACE)[0]["loc_id"] == COUNTY
+    assert not loc_id_graph_info._measured_county_containment(
+        [{**incoming, "target_area_share": 0.99}], PLACE
+    )

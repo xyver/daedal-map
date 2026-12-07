@@ -466,6 +466,10 @@ def resolve_admin_text_to_loc_id(
                 "error_code": "name_source_unavailable",
             }
         if spine.get("status") == "matched":
+            if effective_level_hint is None and spine.get("strength") == "stripped":
+                placed = place_result()
+                if placed and not placed.get("error"):
+                    return placed
             row = spine["match"]
             entry = _build_match_entry(
                 str(row["loc_id"]),
@@ -582,6 +586,7 @@ def resolve_admin_text_to_loc_id(
                 candidates.append(candidate)
         result["candidates"] = candidates[:25]
         result["candidate_count"] = len(candidates)
+        result["candidates_truncated"] = len(candidates) > len(result["candidates"])
         result["error"] = (
             "ambiguous admin name; add the parent region to the text "
             "(for example 'Washington County, Oregon') or use a subdivision "

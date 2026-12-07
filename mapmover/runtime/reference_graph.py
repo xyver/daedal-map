@@ -1893,6 +1893,10 @@ def identify_aliases(
 def relationships_for_loc_id(
     loc_id: str, *, direction: str = "both", limit: int = 100, stable_order: bool = False,
     counterpart_families: set[str] | None = None,
+    counterpart_prefixes: tuple[str, ...] = (),
+    counterpart_edition: str | None = None,
+    rank_overlap: bool = False,
+    min_overlap_share: float | None = None,
 ) -> list[dict[str, Any]]:
     if not reference_graph_available():
         return []
@@ -1910,6 +1914,8 @@ def relationships_for_loc_id(
         requested_limit = max(1, int(limit))
         def selected_rows(column: str, *, exclude_self: bool = False) -> list[dict[str, Any]]:
             endpoint = "source_family" if column == "source_loc_id" else "target_family"
+            other = "target_loc_id" if column == "source_loc_id" else "source_loc_id"
+            share = "source_area_share" if column == "source_loc_id" else "target_area_share"
             rows: list[dict[str, Any]] = []
             for root in roots:
                 for route in _relationship_route_records(root, family, endpoint, counterpart_families):
@@ -1918,9 +1924,36 @@ def relationships_for_loc_id(
                     source = f"['{_sql_path(path)}']"
                     spine_parent = route.get("strict_parent") is True and route.get("evidence_class") == "admin_spine_parent_column"
                     if not spine_parent and {"source_loc_id", "target_loc_id"} <= columns:
-                        self_filter = " AND source_loc_id IS DISTINCT FROM ?" if exclude_self else ""
+                        filters = [f"{column} = ?"]
+                        parameters = [str(loc_id)]
+                        if exclude_self:
+                            filters.append("source_loc_id IS DISTINCT FROM ?")
+                            parameters.append(str(loc_id))
+                        if counterpart_prefixes:
+                            filters.append("(" + " OR ".join(f"starts_with({other}, ?)" for _ in counterpart_prefixes) + ")")
+                            parameters.extend(counterpart_prefixes)
+                        if counterpart_edition:
+                            if "relationship_vintage" not in columns:
+                                continue
+                            edition_position = 2 if column == "source_loc_id" else 1
+                            filters.append(f"split_part(relationship_vintage, '@', {edition_position}) = ?")
+                            parameters.append(counterpart_edition)
                         order = ""
-                        if stable_order:
+                        qualify = ""
+                        if rank_overlap:
+                            if share not in columns:
+                                continue
+                            filters.append(f"isfinite({share})")
+                            if min_overlap_share is not None:
+                                filters.append(f"{share} >= ?")
+                                parameters.append(float(min_overlap_share))
+                            rank = f"{share} DESC, {other}"
+                            for field in ("relationship_vintage", "relationship_id"):
+                                if field in columns:
+                                    rank += f", {field} DESC NULLS LAST"
+                            qualify = f" QUALIFY row_number() OVER (PARTITION BY {other} ORDER BY {rank}) = 1"
+                            order = f" ORDER BY {rank}"
+                        elif stable_order:
                             keys = [name for name in (
                                 "source_loc_id", "target_loc_id", "source_family", "target_family",
                                 "relationship_id", "relationship_type", "relationship_vintage",
@@ -1928,12 +1961,14 @@ def relationships_for_loc_id(
                             ) if name in columns]
                             order = " ORDER BY " + ", ".join(keys)
                         cursor = connection.execute(
-                            f"SELECT * FROM read_parquet({source}) WHERE {column} = ?{self_filter}{order} LIMIT ?",
-                            [str(loc_id), *([str(loc_id)] if exclude_self else []), requested_limit],
+                            f"SELECT * FROM read_parquet({source}) WHERE {' AND '.join(filters)}{qualify}{order} LIMIT ?",
+                            [*parameters, requested_limit],
                         )
                         names = [item[0] for item in cursor.description]
                         rows.extend(dict(zip(names, values)) for values in cursor.fetchall())
                     elif spine_parent and {"loc_id", "parent_id", "admin_level", "parent_admin_level"} <= columns:
+                        if rank_overlap or counterpart_prefixes or counterpart_edition:
+                            continue
                         # The graph's strict Admin parent partition references
                         # the spine bank itself. Its edge is loc_id -> parent_id.
                         predicate = "loc_id" if column == "source_loc_id" else "parent_id"
@@ -1966,7 +2001,7 @@ def relationships_for_loc_id(
                             })
                     else:
                         raise ReferenceRouteUnavailable(f"relationship partition has no supported edge columns: {path}")
-                    if len(rows) >= requested_limit:
+                    if not rank_overlap and len(rows) >= requested_limit:
                         return rows[:requested_limit]
             return rows
 
@@ -1980,6 +2015,17 @@ def relationships_for_loc_id(
             # incoming scan; never deduplicate by relationship_id, which may
             # be null on many distinct selected graph edges.
 
+        if rank_overlap:
+            def overlap_order(row: dict[str, Any]) -> tuple[float, str]:
+                outgoing = row["source_loc_id"] == loc_id
+                value = row["target_loc_id" if outgoing else "source_loc_id"]
+                share = row["source_area_share" if outgoing else "target_area_share"]
+                return -float(share), str(value)
+
+            unique: dict[str, dict[str, Any]] = {}
+            for row in sorted(rows, key=overlap_order):
+                unique.setdefault(overlap_order(row)[1], row)
+            rows = list(unique.values())
         return rows[:requested_limit]
     finally:
         connection.close()

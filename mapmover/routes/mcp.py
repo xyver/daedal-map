@@ -2336,6 +2336,13 @@ def _shape_resolve_point_payload(raw: Any, request_id: str) -> dict[str, Any]:
                 "code": str(raw_error.get("code") or "resolve_failed"),
                 "message": str(raw_error.get("message") or raw_error),
             }
+            country = raw.get("country")
+            country_id = country.get("loc_id") if isinstance(country, dict) else country
+            if error["code"] == "no_point_overlap" and country_id not in {None, "", "GLOBAL", "MARINE"}:
+                error["message"] += (
+                    ". For an offshore point, try scope_id=MARINE with family=water_body "
+                    "or family=maritime_zone."
+                )
         else:
             error = {"code": "resolve_failed", "message": str(raw_error)}
         return {
@@ -2376,6 +2383,17 @@ def _shape_resolve_point_payload(raw: Any, request_id: str) -> dict[str, Any]:
         source_provenance = selected_admin_provenance(
             {"unit": iso3, "release_id": profile["release_id"]}, catalog,
         )
+    temporal_release = None
+    if raw.get("as_of") is None and profile.get("detail_temporal_release"):
+        from mapmover.runtime.detail_temporal_mcp import selected as selected_detail
+        from mapmover.runtime.detail_temporal_release import select_edition
+
+        try:
+            temporal_release = selected_detail(iso3)
+        except (OSError, ValueError, KeyError):
+            # The current spatial layout can still answer when its separate
+            # temporal metadata artifact is unavailable.
+            pass
     stack = []
     for source_row in raw.get("stack") or []:
         if not isinstance(source_row, dict):
@@ -2395,6 +2413,13 @@ def _shape_resolve_point_payload(raw: Any, request_id: str) -> dict[str, Any]:
                 source = source_provenance.get((level, row["source_year"]))
                 if source:
                     row["source_product"], row["source_evidence_url"] = source
+                if temporal_release and not row.get("source_edition"):
+                    try:
+                        row["source_edition"] = select_edition(
+                            temporal_release[0], level, source_year=row["source_year"],
+                        )
+                    except ValueError:
+                        pass
         if level == 0 and str(row.get("name") or "").upper() == iso3:
             row["name"] = country_name
         stack.append(row)
@@ -2403,7 +2428,9 @@ def _shape_resolve_point_payload(raw: Any, request_id: str) -> dict[str, Any]:
     mixed_years = len(set(selected_years.values())) > 1
     matched = dict(raw.get("matched") or {})
     if stack and matched.get("loc_id") == stack[-1].get("loc_id"):
-        matched.update({key: stack[-1][key] for key in ("name", "level_label", "source_year", "source_product", "source_evidence_url") if key in stack[-1]})
+        matched.update({key: stack[-1][key] for key in (
+            "name", "level_label", "source_year", "source_edition", "source_product", "source_evidence_url",
+        ) if key in stack[-1]})
     if country_name:
         matched["country_name"] = country_name
     deep_scope_loc_id = str(raw.get("deep_scope_loc_id") or "")
@@ -3341,7 +3368,8 @@ async def _execute_resolve_deep_bbox_tool(request: Request, arguments: dict[str,
 @_guard_mcp_execution("get_loc_id_info")
 async def _execute_get_loc_id_info_tool(request: Request, arguments: dict[str, Any], rpc_request_id: Any) -> Response:
     started_at = time.perf_counter()
-    allowed = {"loc_id", "loc_ids", "batch_id", "request_id", "connection_offset", "min_overlap_share", "connection_group"}
+    allowed = {"loc_id", "loc_ids", "batch_id", "request_id", "connection_offset", "min_overlap_share",
+               "connection_group", "connection_family"}
     unknown = set(arguments) - allowed
     if unknown or ("loc_id" in arguments) == ("loc_ids" in arguments):
         return _jsonrpc_error(rpc_request_id, -32602, "use exactly one of loc_id or loc_ids; no other fields are accepted")
@@ -3372,6 +3400,11 @@ async def _execute_get_loc_id_info_tool(request: Request, arguments: dict[str, A
     if group not in {"all", "parent", "children", "overlaps"}:
         return _jsonrpc_error(rpc_request_id, -32602, "connection_group must be all, parent, children, or overlaps")
     payload["connection_group"] = group
+    family_filter = arguments.get("connection_family")
+    if family_filter is not None:
+        if not isinstance(family_filter, str) or not re.fullmatch(r"[a-z][a-z0-9_]{0,79}", family_filter):
+            return _jsonrpc_error(rpc_request_id, -32602, "connection_family must be one graph family ID")
+        payload["connection_family"] = family_filter
     request_id = str(payload.get("request_id") or "")
     batch_id = str(payload.get("batch_id") or "").strip() or None
     if "loc_ids" in payload:
@@ -3546,7 +3579,8 @@ def _get_loc_id_info_items(loc_ids: list[str], payload: dict[str, Any]) -> list[
 
     return graph_info_items(loc_ids, connection_offset=payload.get("connection_offset", 0),
                             min_overlap_share=payload.get("min_overlap_share", 0.0),
-                            connection_group=payload.get("connection_group", "all"))
+                            connection_group=payload.get("connection_group", "all"),
+                            connection_family=payload.get("connection_family"))
 
 
 def _normalize_tool_error(value: Any, *, default_code: str, default_message: str) -> dict[str, str]:
