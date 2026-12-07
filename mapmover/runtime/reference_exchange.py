@@ -2424,10 +2424,9 @@ def _direct_loc_id_result(value: str, *, request_system: str) -> dict[str, Any]:
                 "message": "value is not a parseable loc_id",
             },
         }
-    # Passthrough normalizes case; it does not confer existence. Without this
-    # check an Overture GERS UUID, or any dash-separated token, came back as a
-    # confirmed loc_id purely because it had the right punctuation.
-    if not verify_loc_ids([loc_id]):
+    # The canonical status is set only after an exact graph identity lookup.
+    # Other statuses still need an existence check before returning the ID.
+    if resolution.get("status") != "canonical" and not verify_loc_ids([loc_id]):
         return {
             "ok": False,
             "from_system": request_system,

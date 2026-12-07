@@ -6,6 +6,22 @@ COUNTY = "USA-IL-167"
 SCHOOL = "USA-IL-UNSD-37080"
 
 
+def test_direct_reference_reuses_graph_identity_confirmation(monkeypatch):
+    from mapmover.runtime import reference_exchange
+
+    probes = []
+    monkeypatch.setattr(reference_exchange, "verify_loc_ids", lambda ids: probes.extend(ids) or set())
+    monkeypatch.setattr(reference_exchange, "resolve_loc_id_input", lambda loc_id: {
+        "ok": True, "status": "canonical" if loc_id == PLACE else "unchanged", "loc_id": loc_id,
+    })
+
+    assert reference_exchange.resolve_reference(from_system="loc_id", value=PLACE)["resolved_loc_id"] == PLACE
+    assert probes == []
+    unknown = "USA-UNKNOWN"
+    assert reference_exchange.resolve_reference(from_system="loc_id", value=unknown)["error"]["code"] == "loc_id_not_found"
+    assert probes == [unknown]
+
+
 def test_admin_parent_group_skips_unrelated_relationship_routes(monkeypatch):
     county = "USA-CT-001"
     captured = {}
