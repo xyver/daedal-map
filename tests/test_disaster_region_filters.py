@@ -68,6 +68,45 @@ def test_volcanic_country_attribution_matches_offshore_without_rewriting_anchor(
     }
 
 
+def test_eez_country_filters_preserve_anchors_and_prefer_observed_matches(tmp_path, monkeypatch):
+    events = tmp_path / "events.parquet"
+    areas = tmp_path / "areas.parquet"
+    pd.DataFrame([
+        ("origin", "JPN-G1", "Japan", None),
+        ("offshore", "MARINE-XOP", "Japan", "JPN"),
+        ("affected", "MARINE-XOP", "Japan", "JPN"),
+        ("source", "MARINE-XOP", "Japan", None),
+        ("other", "MARINE-XOP", None, "TON"),
+        ("unassigned", "MARINE-XOP", None, None),
+        ("land", "FJI-G1", "Japan", "JPN"),
+    ], columns=["event_id", "loc_id", "source_country", "eez_country_loc_id"]).to_parquet(events, index=False)
+    pd.DataFrame([("affected", "JPN-G1"), ("affected", "JPN-G2")],
+                 columns=["event_id", "affected_loc_id"]).to_parquet(areas, index=False)
+    monkeypatch.setattr(api, "get_source_parquet_path", lambda _spec: events)
+    spec = api.ApiSourceSpec(
+        "earthquakes_events", "earthquakes", "events.parquet", "single_source_events",
+        "loc_id", "year", "yearly", {}, set(), set(), affected_area_path=areas,
+    )
+
+    def query(regions):
+        return api.execute_dataset_query(
+            spec, select_columns=["event_id", "loc_id"], hierarchical_prefix_filters={"loc_id": regions},
+            include_match_reason=True,
+        )
+
+    rows = query(["JPN", "TON"])
+    assert len(rows) == 5
+    assert {row["event_id"]: (row["loc_id"], row["matched_via"]) for row in rows} == {
+        "origin": ("JPN-G1", "origin"),
+        "offshore": ("MARINE-XOP", "eez"),
+        "affected": ("MARINE-XOP", "affected_area"),
+        "source": ("MARINE-XOP", "source_country"),
+        "other": ("MARINE-XOP", "eez"),
+    }
+    assert {row["event_id"] for row in query(["JPN-G1"])} == {"origin", "affected"}
+    assert {row["matched_via"] for row in query(["MARINE"])} == {"origin"}
+
+
 def test_disaster_event_count_keeps_stored_location_and_physical_counts_filter(tmp_path, monkeypatch):
     from dataclasses import replace
 

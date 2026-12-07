@@ -1843,7 +1843,10 @@ def execute_dataset_query(
                 )
         origin_parts = exact_or_descendant_parts.copy()
         origin_params = params[origin_param_start:]
-        source_country_match = False
+        alternate_matches = []
+        country_prefixes = sorted({
+            value.upper() for value in normalized_prefixes if re.fullmatch(r"[A-Za-z]{3}", value)
+        })
         if (
             spec.source_id in {"earthquakes_events", "volcanoes_events"}
             and col == spec.location_field and "source_country" in available_cols
@@ -1852,39 +1855,48 @@ def execute_dataset_query(
             # for country queries and marine-anchored rows.
             from .runtime.geography_reference import load_country_name_to_iso3_map
 
-            countries = {value.upper() for value in normalized_prefixes if re.fullmatch(r"[A-Za-z]{3}", value)}
             names = sorted({
-                name.upper() for name, iso3 in load_country_name_to_iso3_map().items() if iso3 in countries
-            }) if countries else []
+                name.upper() for name, iso3 in load_country_name_to_iso3_map().items() if iso3 in country_prefixes
+            }) if country_prefixes else []
             if names:
-                source_country_match = True
                 anchor = quote_ident(col)
-                exact_or_descendant_parts.append(
-                    f"(starts_with(upper({anchor}), 'MARINE-') AND "
-                    f"upper(trim(source_country)) IN ({', '.join('?' for _ in names)}))"
+                alternate_matches.append(
+                    ("source_country", f"(starts_with(upper({anchor}), 'MARINE-') AND "
+                     f"upper(trim(source_country)) IN ({', '.join('?' for _ in names)}))", names)
                 )
-                params.extend(names)
+        if (
+            spec.query_mode == "single_source_events" and col == spec.location_field
+            and "eez_country_loc_id" in available_cols and country_prefixes
+        ):
+            anchor = quote_ident(col)
+            placeholders = ", ".join("?" for _ in country_prefixes)
+            alternate_matches.insert(
+                0, ("eez", f"(starts_with(upper({anchor}), 'MARINE-') AND "
+                    f"eez_country_loc_id IN ({placeholders}))", country_prefixes)
+            )
         affected_match = (
             spec.query_mode == "single_source_events"
             and col == spec.location_field
             and spec.affected_area_path is not None
         )
-        affected_param_start = len(params)
         if affected_match:
             # Keep one physical event row. A storm can have many affected
             # places, so a join would duplicate it and inflate event_count.
-            params.append(path_to_uri(spec.affected_area_path))
+            affected_params = [path_to_uri(spec.affected_area_path)]
             area_parts = _append_hierarchical_prefix_where(
                 col="affected.affected_loc_id",
                 prefixes=expanded_prefixes,
                 delimited=col in delimited_fields,
-                params=params,
+                params=affected_params,
             )
-            exact_or_descendant_parts.append(
-                "EXISTS (SELECT 1 FROM read_parquet(?) AS affected "
-                "WHERE affected.event_id = event_rows.event_id AND ("
-                + " OR ".join(area_parts) + "))"
+            alternate_matches.insert(
+                0, ("affected_area", "EXISTS (SELECT 1 FROM read_parquet(?) AS affected "
+                    "WHERE affected.event_id = event_rows.event_id AND ("
+                    + " OR ".join(area_parts) + "))", affected_params)
             )
+        for _, condition, bindings in alternate_matches:
+            exact_or_descendant_parts.append(condition)
+            params.extend(bindings)
         if exact_or_descendant_parts:
             where_parts.append("(" + " OR ".join(exact_or_descendant_parts) + ")")
         else:
@@ -1893,19 +1905,13 @@ def execute_dataset_query(
             )
         if (include_match_reason and col == spec.location_field and "event_id" in selected
                 and spec.query_mode == "single_source_events" and origin_parts):
-            if source_country_match and affected_match:
-                # Parameter order follows the CASE branches. Prefer the
-                # anchor, then a linked affected place, then source attribution.
-                affected_params = params[affected_param_start:]
-                match_reason = (
-                    "CASE WHEN " + " OR ".join(origin_parts) + " THEN 'origin' WHEN "
-                    + exact_or_descendant_parts[-1] + " THEN 'affected_area' ELSE 'source_country' END"
-                )
-                match_params = [*origin_params, *affected_params]
-            elif source_country_match or affected_match:
-                alternate = "affected_area" if affected_match else "source_country"
-                match_reason = "CASE WHEN " + " OR ".join(origin_parts) + f" THEN 'origin' ELSE '{alternate}' END"
-                match_params = origin_params
+            if alternate_matches:
+                branches = [f"WHEN ({' OR '.join(origin_parts)}) THEN 'origin'"]
+                match_params = origin_params.copy()
+                for reason, condition, bindings in alternate_matches:
+                    branches.append(f"WHEN {condition} THEN '{reason}'")
+                    match_params.extend(bindings)
+                match_reason = "CASE " + " ".join(branches) + " END"
             else:
                 match_reason = "'origin'"
 
