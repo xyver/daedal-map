@@ -276,6 +276,7 @@ def build_tool_definitions(*, include_paused: bool = False) -> list[dict]:
                     "relationship_depth": {"type": "integer", "minimum": 1, "maximum": 2, "default": 1, "description": "Bounded cross-hazard traversal depth when relationships is included."},
                     "geometry_mode": {"type": "string", "enum": ["current", "timeline"], "default": "current", "description": "current returns the representative/current shape; timeline returns bounded progression frames where supported."},
                     "limit": {"type": "integer", "minimum": 1, "maximum": 500, "default": 100, "description": "Per-section ceiling for relationships, affected places, observations, or geometry frames."},
+                    "affected_places_offset": {"type": "integer", "minimum": 0, "default": 0, "description": "Start of the affected-place page. Pass next_offset from the previous affected_places result until it is null."},
                     "request_id": {"type": "string", "description": "Optional caller-supplied request id for tracing."},
                 },
                 "required": ["pack_id", "source_id", "event_id"],

@@ -387,7 +387,7 @@ def _event_relationship_rows(event_id: str, *, depth: int, limit: int) -> dict:
     }
 
 
-def _event_affected_places(candidate: dict, event_id: str, *, limit: int) -> dict:
+def _event_affected_places(candidate: dict, event_id: str, *, limit: int, offset: int = 0) -> dict:
     pack_id = str(candidate.get("pack_id") or "").strip().lower()
     source_id = str(candidate.get("source_id") or "").strip().lower()
     event_area_name = pack_id
@@ -411,20 +411,26 @@ def _event_affected_places(candidate: dict, event_id: str, *, limit: int) -> dic
     effective_limit = max(1, min(int(limit or 100), EVENT_DETAIL_LIMIT))
     rows = pd.DataFrame()
     available = False
+    columns = ("affected_loc_id", "impact_type", "area_km2", "pct_affected", "distance_km")
     for path in candidate_paths:
         if not parquet_available(path):
             continue
         available = True
         rows = select_rows(
             path,
-            columns=["event_id", "affected_loc_id", "impact_type", "area_km2", "pct_affected", "distance_km"],
+            columns=columns,
             exact_filters={"event_id": event_id},
+            order_by=columns,
             limit=effective_limit + 1,
+            offset=offset,
         )
-        if not rows.empty:
+        if not rows.empty or (offset and not select_rows(
+            path, columns=["event_id"], exact_filters={"event_id": event_id}, limit=1,
+        ).empty):
             break
     if not available:
-        return {"places": [], "count": 0, "truncated": False, "available": False}
+        return {"places": [], "count": 0, "truncated": False, "available": False,
+                "offset": offset, "next_offset": None}
     truncated = len(rows) > effective_limit
     places = []
     for _, row in rows.head(effective_limit).iterrows():
@@ -433,7 +439,8 @@ def _event_affected_places(candidate: dict, event_id: str, *, limit: int) -> dic
             for key, value in row.to_dict().items()
             if key != "event_id" and json_safe(value) is not None
         })
-    return {"places": places, "count": len(places), "truncated": truncated, "available": True}
+    return {"places": places, "count": len(places), "truncated": truncated, "available": True,
+            "offset": offset, "next_offset": offset + len(places) if truncated else None}
 
 
 def _event_observations(candidate: dict, row: dict, *, limit: int) -> dict:
@@ -616,6 +623,7 @@ def get_event_payload(
     relationship_depth: int = 1,
     geometry_mode: str = "current",
     limit: int = 100,
+    affected_places_offset: int = 0,
 ) -> dict | None:
     """Return one event plus explicitly requested companion layers."""
     from mapmover.mcp_execution import mark_mcp_stage
@@ -661,7 +669,7 @@ def get_event_payload(
     if "affected_places" in requested:
         mark_mcp_stage("event_affected_places")
         payload["affected_places"] = _event_affected_places(
-            candidate, canonical_event_id, limit=limit,
+            candidate, canonical_event_id, limit=limit, offset=affected_places_offset,
         )
     if "observations" in requested:
         mark_mcp_stage("event_observations")

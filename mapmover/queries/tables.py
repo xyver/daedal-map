@@ -21,8 +21,9 @@ def select_rows(
     in_filters: dict | None = None,
     compare_filters: list[tuple[str, str, object]] | None = None,
     starts_with_filters: dict | None = None,
-    order_by: str | None = None,
+    order_by: str | tuple[str, ...] | None = None,
     limit: int | None = None,
+    offset: int = 0,
     raw_geoparquet: bool = False,
 ) -> pd.DataFrame:
     if not parquet_available(parquet_path):
@@ -81,11 +82,16 @@ def select_rows(
     sql = f"SELECT {select_expr} FROM read_parquet(?)"
     if where:
         sql += " WHERE " + " AND ".join(where)
-    if order_by and order_by in available_cols:
-        sql += f" ORDER BY {quote_ident(order_by)} ASC NULLS LAST"
+    order_columns = (order_by,) if isinstance(order_by, str) else order_by or ()
+    order_terms = [f"{quote_ident(column)} ASC NULLS LAST" for column in order_columns if column in available_cols]
+    if order_terms:
+        sql += " ORDER BY " + ", ".join(order_terms)
     if limit is not None and int(limit) > 0:
         sql += " LIMIT ?"
         params.append(int(limit))
+    if offset > 0:
+        sql += " OFFSET ?"
+        params.append(offset)
     return run_df(sql, params, raw_geoparquet=raw_geoparquet)
 
 

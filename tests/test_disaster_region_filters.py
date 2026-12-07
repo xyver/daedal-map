@@ -107,6 +107,35 @@ def test_eez_country_filters_preserve_anchors_and_prefer_observed_matches(tmp_pa
     assert {row["matched_via"] for row in query(["MARINE"])} == {"origin"}
 
 
+def test_affected_places_have_stable_pages_and_keep_selected_source(tmp_path, monkeypatch):
+    from mapmover.runtime import event_payload_service as service
+
+    source = tmp_path / "selected"
+    source.mkdir()
+    pd.DataFrame([
+        ("test-event", "USA-G3", "wind"),
+        ("test-event", "USA-G1", "wind"),
+        ("test-event", "USA-G2", "wind"),
+    ], columns=["event_id", "affected_loc_id", "impact_type"]).to_parquet(source / "event_areas.parquet")
+    legacy = tmp_path / "disasters" / "event_areas"
+    legacy.mkdir(parents=True)
+    pd.DataFrame([("test-event", "USA-G4")], columns=["event_id", "affected_loc_id"]).to_parquet(
+        legacy / "hurricanes.parquet"
+    )
+    monkeypatch.setattr(service, "GLOBAL_DIR", tmp_path)
+    monkeypatch.setattr(service, "_resolve_exact_event_parquet_for_candidate",
+                        lambda _: (source / "events.parquet", {}))
+    candidate = {"pack_id": "hurricanes", "source_id": "hurricanes"}
+    first = service._event_affected_places(candidate, "test-event", limit=2)
+    second = service._event_affected_places(candidate, "test-event", limit=2, offset=first["next_offset"])
+    beyond = service._event_affected_places(candidate, "test-event", limit=2, offset=3)
+    assert [row["affected_loc_id"] for row in [*first["places"], *second["places"]]] == [
+        "USA-G1", "USA-G2", "USA-G3",
+    ]
+    assert second["next_offset"] is None
+    assert beyond["places"] == []
+
+
 def test_disaster_event_count_keeps_stored_location_and_physical_counts_filter(tmp_path, monkeypatch):
     from dataclasses import replace
 

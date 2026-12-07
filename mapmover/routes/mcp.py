@@ -5098,6 +5098,9 @@ async def _execute_get_event_tool(
         return _jsonrpc_error(rpc_request_id, -32602, "get_event geometry_mode must be current or timeline")
     if "limit" in arguments and (type(arguments["limit"]) is not int or not 1 <= arguments["limit"] <= 500):
         return _jsonrpc_error(rpc_request_id, -32602, "get_event limit must be an integer from 1 to 500")
+    if "affected_places_offset" in arguments and (type(arguments["affected_places_offset"]) is not int
+                                                  or arguments["affected_places_offset"] < 0):
+        return _jsonrpc_error(rpc_request_id, -32602, "get_event affected_places_offset must be a nonnegative integer")
     if "request_id" in arguments and not isinstance(arguments["request_id"], str):
         return _jsonrpc_error(rpc_request_id, -32602, "get_event request_id must be a string")
     payload = _ensure_request_id(arguments, "get_event")
@@ -5200,6 +5203,7 @@ async def _execute_get_event_tool(
             relationship_depth=int(payload.get("relationship_depth") or 1),
             geometry_mode=str(payload.get("geometry_mode") or "current"),
             limit=requested_limit,
+            affected_places_offset=int(payload.get("affected_places_offset") or 0),
             diagnostic_id=str(payload.get("request_id") or ""),
         )
     except (MCPExecutionCapacityError, MCPExecutionTimeoutError):
