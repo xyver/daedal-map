@@ -9,7 +9,7 @@ from shapely import from_wkb
 from shapely.geometry import Point
 
 from contracts.material_policy import material_access_facts
-from ..duckdb_helpers import lease_query_connection, parquet_available, path_to_uri, run_df
+from ..duckdb_helpers import parquet_available, path_to_uri, run_df, run_rows
 from ..paths import DATA_ROOT
 from .bbox_geometry import MAX_BBOX_CANDIDATES, overlap_percentages, projected_viewport, rectangle_bounds
 from .geometry_catalog import load_geometry_catalog
@@ -56,22 +56,12 @@ def _exact_shapes(shape_path: Path, candidates: list[dict]) -> dict:
     ordered_keys = sorted(keys)
     parameters = [path_to_uri(shape_path), ordered_keys[0][0], ordered_keys[-1][0],
                   *(item for key in ordered_keys for item in key)]
-    with lease_query_connection() as connection:
-        threads, convert = connection.execute(
-            "SELECT current_setting('threads'), current_setting('enable_geoparquet_conversion')"
-        ).fetchone()
-        # Large WKB pages can exhaust the shared memory limit when two scan threads decode concurrently.
-        try:
-            connection.execute("SET threads = 1")
-            connection.execute("SET enable_geoparquet_conversion = false")
-            records = connection.execute(
-                f"SELECT loc_id, source_edition, geometry FROM read_parquet(?) "
-                f"WHERE loc_id BETWEEN ? AND ? AND (loc_id, source_edition) IN ({placeholders})",
-                parameters,
-            ).fetchall()
-        finally:
-            connection.execute("SET enable_geoparquet_conversion = ?", [convert])
-            connection.execute("SET threads = ?", [threads])
+    # Large WKB pages can exhaust the memory limit when scan threads decode concurrently.
+    records = run_rows(
+        f"SELECT loc_id, source_edition, geometry FROM read_parquet(?) "
+        f"WHERE loc_id BETWEEN ? AND ? AND (loc_id, source_edition) IN ({placeholders})",
+        parameters, raw_geoparquet=True, max_threads=1,
+    )
     exact = {(loc_id, edition): from_wkb(bytes(geometry)) for loc_id, edition, geometry in records}
     if set(exact) != keys or len(records) != len(keys):
         raise ValueError("Selected family shapes do not match the bounds index")

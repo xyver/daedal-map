@@ -512,15 +512,22 @@ def _execute_df(con, sql: str, params: list, *, raw_geoparquet: bool = False) ->
             con.execute("SET enable_geoparquet_conversion=true")
 
 
-def _execute_rows(con, sql: str, params: list, *, raw_geoparquet: bool = False) -> list[tuple]:
+def _execute_rows(con, sql: str, params: list, *, raw_geoparquet: bool = False,
+                  max_threads: int | None = None) -> list[tuple]:
     with mcp_duckdb_query(con):
-        if not raw_geoparquet:
-            return con.execute(sql, params).fetchall()
-        con.execute("SET enable_geoparquet_conversion=false")
+        prior_threads = None
+        if max_threads is not None:
+            prior_threads = con.execute("SELECT current_setting('threads')").fetchone()[0]
+            con.execute("SET threads = ?", [min(prior_threads, max_threads)])
         try:
+            if raw_geoparquet:
+                con.execute("SET enable_geoparquet_conversion=false")
             return con.execute(sql, params).fetchall()
         finally:
-            con.execute("SET enable_geoparquet_conversion=true")
+            if raw_geoparquet:
+                con.execute("SET enable_geoparquet_conversion=true")
+            if prior_threads is not None:
+                con.execute("SET threads = ?", [prior_threads])
 
 
 def run_df(sql: str, params: list, *, raw_geoparquet: bool = False) -> pd.DataFrame:
@@ -539,14 +546,15 @@ def run_df(sql: str, params: list, *, raw_geoparquet: bool = False) -> pd.DataFr
         _release_query_connection(con, generation=generation, discard=discard)
 
 
-def run_rows(sql: str, params: list, *, raw_geoparquet: bool = False) -> list[tuple]:
+def run_rows(sql: str, params: list, *, raw_geoparquet: bool = False,
+             max_threads: int | None = None) -> list[tuple]:
     if not is_cloud_mode():
         con = _get_thread_connection()
-        return _execute_rows(con, sql, params, raw_geoparquet=raw_geoparquet)
+        return _execute_rows(con, sql, params, raw_geoparquet=raw_geoparquet, max_threads=max_threads)
     con, generation = _acquire_query_connection()
     discard = False
     try:
-        return _execute_rows(con, sql, params, raw_geoparquet=raw_geoparquet)
+        return _execute_rows(con, sql, params, raw_geoparquet=raw_geoparquet, max_threads=max_threads)
     except Exception as exc:
         if _looks_like_connection_error(exc):
             discard = True

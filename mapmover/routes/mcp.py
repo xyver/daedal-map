@@ -112,6 +112,7 @@ MCP_GEOMETRY_BULK_TOOLS = {"create_geometry_export", "create_conversion_job"}
 # Leave room inside the ten-second interactive budget for auth and response
 # shaping. A family point query must use a bounded selected release layout.
 FAMILY_POINT_WORKER_TIMEOUT_SECONDS = 8
+SELECTED_FAMILY_POINT_WORKER_TIMEOUT_SECONDS = 24
 MCP_ANALYTICS_NAMESPACE = "com.daedalmap/analytics"
 
 
@@ -2865,6 +2866,7 @@ async def _execute_point_lookup_batch(
     elif valid_points:
         family_started = time.perf_counter()
         from mapmover.runtime.family_point_resolution import resolve_family_points, resolve_marine_points
+        from mapmover.runtime.selected_family_query import selected_family_paths
 
         if point_scope_id == "MARINE":
             family_results = await run_mcp_blocking(
@@ -2873,6 +2875,7 @@ async def _execute_point_lookup_batch(
             )
         else:
             stop_event = threading.Event()
+            selected_paths = selected_family_paths(country_scope or "", requested_family)
             family_results = await run_mcp_blocking(
                 execution_tool_name,
                 resolve_family_points,
@@ -2880,7 +2883,8 @@ async def _execute_point_lookup_batch(
                 [requested_family],
                 valid_points,
                 diagnostic_id=request_id,
-                timeout_seconds=FAMILY_POINT_WORKER_TIMEOUT_SECONDS,
+                timeout_seconds=(SELECTED_FAMILY_POINT_WORKER_TIMEOUT_SECONDS if selected_paths
+                                 else FAMILY_POINT_WORKER_TIMEOUT_SECONDS),
                 stop_event=stop_event,
                 cancellation_event=stop_event,
             )
@@ -3166,6 +3170,7 @@ async def _execute_point_lookup_tool(
         else:
             family_started = time.perf_counter()
             from mapmover.runtime.family_point_resolution import resolve_family_points, resolve_marine_points
+            from mapmover.runtime.selected_family_query import selected_family_paths
 
             if point_scope_id == "MARINE":
                 resolved_families = await run_mcp_blocking(
@@ -3178,6 +3183,7 @@ async def _execute_point_lookup_tool(
                 )
             else:
                 stop_event = threading.Event()
+                selected_paths = selected_family_paths(country_scope or "", requested_family)
                 resolved_families = await run_mcp_blocking(
                     execution_tool_name,
                     resolve_family_points,
@@ -3185,7 +3191,8 @@ async def _execute_point_lookup_tool(
                     [requested_family],
                     [{"lon": lon, "lat": lat}],
                     diagnostic_id=request_id,
-                    timeout_seconds=FAMILY_POINT_WORKER_TIMEOUT_SECONDS,
+                    timeout_seconds=(SELECTED_FAMILY_POINT_WORKER_TIMEOUT_SECONDS if selected_paths
+                                     else FAMILY_POINT_WORKER_TIMEOUT_SECONDS),
                     stop_event=stop_event,
                     cancellation_event=stop_event,
                 )
