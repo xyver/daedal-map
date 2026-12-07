@@ -80,7 +80,7 @@ EVENT_LABEL_FIELDS = {
     "volcanoes_events": ("volcano_name",),
     "wildfires_events": ("reported_fire_name", "cnfdb_cause_code", "time_precision"),
 }
-DISASTER_ADMIN_AGGREGATES = {"earthquake_aggregates", "hurricane_aggregates", "volcano_aggregates"}
+DISASTER_ADMIN_AGGREGATES = {"earthquake_aggregates", "hurricane_aggregates", "noaa_flood_aggregates", "volcano_aggregates"}
 DISASTER_PACKS = {"earthquakes", "floods", "hurricanes", "tornadoes", "tsunamis", "volcanoes", "wildfires"}
 
 
