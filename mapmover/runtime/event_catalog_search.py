@@ -146,7 +146,7 @@ def _catalog_event_sources_for_pack(pack_id: str, *, catalog: dict | None = None
             "_path_depth": len(path_parts) if path_parts else 999,
             "_normalized_path": normalized_path,
         }
-        if override.get("parquet_path"):
+        if override.get("parquet_path") and not normalized_path.startswith(("data/releases/", "data/sources/")):
             candidate["parquet_path"] = override["parquet_path"]
         candidates.append(candidate)
 
@@ -260,7 +260,8 @@ def _resolve_exact_event_parquet_for_candidate(candidate: dict):
     direct_path = candidate.get("parquet_path")
     if direct_path:
         return Path(direct_path), {}
-    return _resolve_exact_event_parquet(str(candidate.get("source_id") or ""))
+    with catalog_surface_scope("api"):
+        return _resolve_exact_event_parquet(str(candidate.get("source_id") or ""))
 
 
 def _normalize_event_search_text(value: str) -> str:

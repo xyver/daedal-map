@@ -111,6 +111,19 @@ def test_exact_event_reads_release_affected_places(tmp_path, monkeypatch):
     assert {row["affected_loc_id"] for row in result["places"]} == {"USA-G1", "USA-G2"}
 
 
+def test_published_hurricane_exact_lookup_prefers_selected_catalog(tmp_path, monkeypatch):
+    from mapmover.runtime import event_catalog_search as search
+
+    catalog = {"sources": [{
+        "pack_id": "hurricanes", "source_id": "hurricanes", "data_type": "events",
+        "path": "data/releases/hurricanes/1.2.0/data/sources/hurricanes",
+    }]}
+    candidate, = search._catalog_event_sources_for_pack("hurricanes", catalog=catalog)
+    installed = tmp_path / "data/releases/hurricanes/1.2.0/data/sources/hurricanes/events.parquet"
+    monkeypatch.setattr(search, "_resolve_exact_event_parquet", lambda source: (installed, {}) if source == "hurricanes" else None)
+    assert search._resolve_exact_event_parquet_for_candidate(candidate) == (installed, {})
+
+
 def test_disaster_state_and_county_filters_use_pinned_global_crosswalk(tmp_path, monkeypatch):
     lookup = tmp_path / "geometry" / "preferred_lookup.parquet"
     lookup.parent.mkdir(parents=True)

@@ -1844,9 +1844,12 @@ def execute_dataset_query(
         origin_parts = exact_or_descendant_parts.copy()
         origin_params = params[origin_param_start:]
         source_country_match = False
-        if spec.source_id == "volcanoes_events" and col == spec.location_field and "source_country" in available_cols:
-            # GVP publishes a country attribution independently of the eruption
-            # anchor. Use it only for country queries and marine-anchored rows.
+        if (
+            spec.source_id in {"earthquakes_events", "volcanoes_events"}
+            and col == spec.location_field and "source_country" in available_cols
+        ):
+            # Source attribution is independent of the anchor. Use it only
+            # for country queries and marine-anchored rows.
             from .runtime.geography_reference import load_country_name_to_iso3_map
 
             countries = {value.upper() for value in normalized_prefixes if re.fullmatch(r"[A-Za-z]{3}", value)}
