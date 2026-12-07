@@ -81,6 +81,7 @@ EVENT_LABEL_FIELDS = {
     "wildfires_events": ("reported_fire_name", "cnfdb_cause_code", "time_precision"),
 }
 DISASTER_ADMIN_AGGREGATES = {"earthquake_aggregates", "hurricane_aggregates", "volcano_aggregates"}
+DISASTER_PACKS = {"earthquakes", "floods", "hurricanes", "tornadoes", "tsunamis", "volcanoes", "wildfires"}
 
 
 def _source_access_facts(metadata: dict[str, Any]) -> tuple[set[str], bool]:
@@ -192,6 +193,7 @@ class _DatasetQueryRun:
         self.artifact_token = get_trusted_artifact_token(req)
         self.request_fingerprint: str | None = None
         self.query_scope: dict[str, Any] | None = None
+        self.selective_scope_rejection: dict[str, Any] | None = None
         self.effective_access_lane: str | None = None
 
         self.request_id: str | None = None
@@ -1218,14 +1220,19 @@ class _DatasetQueryRun:
             except (DuckDBError, OSError, RuntimeError, ValueError, IndexError):
                 source_rows = None
             scope_rejection = query_scope_rejection(self.query_scope, source_rows=source_rows)
+            if (scope_rejection and spec.query_mode == "single_source_events"
+                    and spec.pack_id in DISASTER_PACKS
+                    and self.metrics != ["event_count"]
+                    and not self.query_scope.get("time_span_estimated")
+                    and self.query_scope["time_span_years"] <= 25
+                    and source_rows is not None and 0 <= source_rows <= 2_000_000
+                    and any(column in self.metric_columns and op in {"=", ">", ">=", "<", "<="}
+                            and type(value) in (float, int)
+                            for column, op, value in self.compare_filters)):
+                self.selective_scope_rejection = scope_rejection
+                scope_rejection = None
         if scope_rejection:
-            return self.spec_error(
-                str(scope_rejection["code"]),
-                str(scope_rejection["message"]),
-                400,
-                details=scope_rejection.get("details") if isinstance(scope_rejection.get("details"), dict) else None,
-                retry_hint=str(scope_rejection.get("retry_hint") or ""),
-            )
+            return self.reject_scope(scope_rejection)
 
         request_fingerprint_payload = build_request_fingerprint_payload(
             source_id=spec.source_id,
@@ -1242,6 +1249,12 @@ class _DatasetQueryRun:
         )
         self.request_fingerprint = build_request_fingerprint_hash(request_fingerprint_payload)
         return None
+
+    def reject_scope(self, rejection: dict[str, Any]) -> JSONResponse:
+        return self.spec_error(
+            rejection["code"], rejection["message"], 400,
+            details=rejection["details"], retry_hint=rejection["retry_hint"],
+        )
 
     # ------------------------------------------------------------------
     # Stage: access gate (trusted artifact rate limit or commercial quote)
@@ -1454,6 +1467,17 @@ class _DatasetQueryRun:
             async with AsyncExitStack() as concurrency_stack:
                 for concurrency_key in dict.fromkeys(concurrency_keys):
                     await concurrency_stack.enter_async_context(acquire_query_slot(concurrency_key))
+                if self.selective_scope_rejection:
+                    candidates = await run_mcp_blocking(
+                        "get_data", execute_dataset_query, spec,
+                        select_columns=[], exact_filters=self.exact_filters or None,
+                        in_filters=self.in_filters or None,
+                        hierarchical_prefix_filters=self.hierarchical_prefix_filters or None,
+                        compare_filters=self.compare_filters,
+                        count_only=True,
+                    )
+                    if candidates[0]["row_count"] > 50_000:
+                        return self.reject_scope(self.selective_scope_rejection)
                 return await run_mcp_blocking(
                     "get_data",
                     execute_dataset_query,

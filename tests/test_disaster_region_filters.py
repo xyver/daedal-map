@@ -1,5 +1,6 @@
 ﻿"""Published USA region IDs must resolve disaster rows bound to Global IDs."""
 
+import asyncio
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -45,6 +46,66 @@ def test_long_global_ranking_requires_a_bounded_source():
     assert query_scope_rejection(scope, source_rows=11_109) is None
     assert query_scope_rejection(scope, source_rows=1_000_000)
     assert query_scope_rejection({**scope, "limit": 101}, source_rows=11_109)
+
+
+def test_metric_sort_places_missing_values_after_ranked_values(tmp_path, monkeypatch):
+    events = tmp_path / "events.parquet"
+    pd.DataFrame([
+        ("missing", None, 4.2), ("lower", 15, 6.8), ("higher", 56_697, 7.8),
+    ], columns=["event_id", "reported_total_deaths", "magnitude"]).to_parquet(events, index=False)
+    monkeypatch.setattr(api, "get_source_parquet_path", lambda _spec: events)
+    spec = api.ApiSourceSpec("earthquakes_events", "earthquakes", "events.parquet", "single_source_events",
+                             "loc_id", "year", "yearly", {}, set(), set())
+    rows = api.execute_dataset_query(
+        spec, select_columns=["event_id", "reported_total_deaths", "magnitude"],
+        sort_items=[("reported_total_deaths", "desc")],
+    )
+    assert [row["event_id"] for row in rows] == ["higher", "lower", "missing"]
+
+
+def test_global_metric_ranking_checks_the_filtered_row_count(tmp_path, monkeypatch):
+    events = tmp_path / "events.parquet"
+    pd.DataFrame({"year": [2022] * 50_001, "value": [1] * 50_000 + [100]}).to_parquet(events, index=False)
+    monkeypatch.setattr(api, "get_source_parquet_path", lambda _spec: events)
+    monkeypatch.setattr(query_service, "get_api_analytics_metadata", lambda *_args, **_kwargs: None)
+
+    async def call_blocking(_tool, run, *args, **kwargs):
+        return run(*args, **kwargs)
+
+    monkeypatch.setattr(query_service, "run_mcp_blocking", call_blocking)
+    run = object.__new__(query_service._DatasetQueryRun)
+    run.spec = api.ApiSourceSpec("earthquakes_events", "earthquakes", "events.parquet", "single_source_events",
+                                 "loc_id", "year", "yearly", {}, set(), set())
+    run.payload = {}
+    run.req = None
+    run.current_access_lane = lambda **_kwargs: "free"
+    run.spec_error = lambda code, message, status, **_kwargs: query_service.JSONResponse({"code": code}, status)
+    run.normalized_region_ids = []
+    run.normalized_time = {"start": 2010, "end": 2023}
+    run.raw_compare_filters = [{"field": "value", "op": ">=", "value": 100}]
+    run.normalized_sort = [{"field": "value", "direction": "desc"}]
+    run.requested_sort_count = 1
+    run.metrics = run.metric_columns = ["value"]
+    run.limit = 10
+    run.available_start = 2010
+    run.available_end = 2023
+    run.equals_filters = run.exact_filters = run.in_filters = run.hierarchical_prefix_filters = {}
+    run.compare_filters = [("year", ">=", 2010), ("year", "<=", 2023), ("value", ">=", 100)]
+    run.selective_scope_rejection = None
+    run.selected_dimensions = run.label_columns = []
+    run.select_columns = ["value"]
+    run.sort_items = [("value", "desc")]
+    run.offset = 0
+    run.caller_key = "qa:selective-ranking"
+    run.caller_identity = SimpleNamespace(is_anonymous=False)
+    run.ip_hash = None
+
+    assert run.build_scope() is None
+    assert asyncio.run(run.run_query()) == [{"value": 100}]
+    run.compare_filters[-1] = ("value", ">=", 1)
+    response = asyncio.run(run.run_query())
+    assert response.status_code == 400
+    assert b"query_too_broad" in response.body
 
 
 def test_volcanic_country_attribution_matches_offshore_without_rewriting_anchor(tmp_path, monkeypatch):
