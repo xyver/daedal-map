@@ -399,8 +399,13 @@ def _event_affected_places(candidate: dict, event_id: str, *, limit: int) -> dic
     try:
         event_path, _ = _resolve_exact_event_parquet_for_candidate(candidate)
         source_local_path = event_path.parent / "event_areas.parquet"
-        if source_local_path not in candidate_paths:
-            candidate_paths.append(source_local_path)
+        from mapmover.api_query_runtime import release_affected_area_path
+
+        release_path = release_affected_area_path(event_path, pack_id)
+        selected_paths = [source_local_path]
+        if release_path is not None:
+            selected_paths.append(release_path)
+        candidate_paths = list(dict.fromkeys([*selected_paths, *candidate_paths]))
     except Exception:
         pass
     effective_limit = max(1, min(int(limit or 100), EVENT_DETAIL_LIMIT))

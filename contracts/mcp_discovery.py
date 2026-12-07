@@ -338,7 +338,12 @@ def _data_query_call(payload: dict[str, Any]) -> dict[str, Any]:
     if execution_tool in legacy_data_tools:
         execution_tool = "get_data"
     if execution_tool == "get_data":
-        arguments.pop("source_id", None)
+        if not any(
+            isinstance(source, dict) and source.get("source_id") == arguments.get("source_id")
+            and "mcp" in (source.get("catalog_surfaces") or [])
+            for source in payload.get("sources") or []
+        ):
+            arguments.pop("source_id", None)
         arguments.setdefault("pack_id", str(payload.get("pack_id") or "<selected pack_id>"))
         if not isinstance(arguments.get("metrics"), list) or not arguments["metrics"]:
             for source in payload.get("sources") or []:
@@ -453,6 +458,12 @@ def compact_pack_detail(payload: Any, *, catalog: str = "data") -> Any:
     next_step = _data_query_call(payload)
     if quick_start and next_step.get("tool") == "get_data":
         quick_start["first_query_template"] = deepcopy(next_step["arguments"])
+        if any(isinstance(source, dict) and "event_count" in _metric_ids_of(source)
+               for source in payload.get("sources") or []):
+            rule = "Request event_count by itself. Pass source_id with pack_id to choose its event or aggregate source."
+            rules = quick_start.setdefault("important_rules", [])
+            if rule not in rules:
+                rules.insert(0, rule)
     elif quick_start:
         quick_start.pop("first_query_template", None)
     result.update({
@@ -743,13 +754,14 @@ def mcp_full_pack_detail(payload: Any, *, catalog: str, source_metadata: SourceM
                 metric_id = metric_id or next(iter(entry["metrics"]), None)
                 if not metric_id:
                     continue
-                arguments = {"pack_id": pack_id, "metrics": [metric_id], "filters": {}, "limit": 100}
+                arguments = {"pack_id": pack_id, "source_id": entry["source_id"],
+                             "metrics": [metric_id], "filters": {}, "limit": 100}
                 result["next_step"] = {"tool": "get_data", "arguments": arguments}
                 if isinstance(result.get("quick_start"), dict):
                     result["quick_start"]["first_query_template"] = deepcopy(arguments)
                 break
         result["narrowing"] = (
-            "Use a source's listed metric_ids with get_data to select its rows. "
+            "Pass the selected source_id with pack_id and its listed metric IDs to get_data. "
             "Query different sources in separate get_data calls."
         )
     elif isinstance(payload.get("metrics"), dict):
@@ -786,9 +798,10 @@ def mcp_pack_source_detail(payload: Any, *, source_id: str, source_metadata: Sou
                  if len(locations[metric["metric_id"]]) == 1]
     exclusive_metric = next((metric for metric in exclusive if metric.endswith("_record_count")), None)
     exclusive_metric = exclusive_metric or next(iter(exclusive), None)
-    if exclusive_metric and "mcp" in (entry["source"].get("catalog_surfaces") or []):
+    metric = exclusive_metric or next(iter(entry["metrics"]), None)
+    if metric and "mcp" in (entry["source"].get("catalog_surfaces") or []):
         result["next_step"] = {"tool": "get_data", "arguments": {
-            "pack_id": pack_id, "metrics": [exclusive_metric], "filters": {}, "limit": 100,
+            "pack_id": pack_id, "source_id": source_id, "metrics": [metric], "filters": {}, "limit": 100,
         }}
     else:
         arguments = {"pack_id": pack_id}

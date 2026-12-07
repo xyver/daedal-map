@@ -1950,6 +1950,10 @@ def _get_data_input_error(arguments: dict[str, Any]) -> str | None:
     """Validate the public MCP query shape before the shared HTTP executor."""
     if not isinstance(arguments.get("pack_id"), str) or not arguments["pack_id"].strip():
         return "pack_id must be one nonempty published data pack ID from get_pack"
+    if "source_id" in arguments and (
+        not isinstance(arguments["source_id"], str) or not arguments["source_id"].strip()
+    ):
+        return "source_id must be one nonempty published source ID from get_pack"
     metrics = arguments.get("metrics")
     if (not isinstance(metrics, list) or not metrics
             or any(not isinstance(value, str) or not value.strip() for value in metrics)

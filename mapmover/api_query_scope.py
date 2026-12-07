@@ -34,12 +34,10 @@ def _build_query_scope_warning(scope: dict[str, Any], message: str) -> dict[str,
     }
 
 
-def _build_query_scope_cap_info(scope: dict[str, Any]) -> dict[str, Any]:
-    estimated_work_score = max(1, int(scope.get("estimated_work_score") or 0))
+def _build_query_scope_cap_info() -> dict[str, Any]:
     return {
         "cap_hit": True,
         "returned_rows": 0,
-        "available_rows": estimated_work_score,
         "cap_value": 0,
         "cap_reason": "query_scope_gate",
         "cap_kind": "display_warning",
@@ -224,7 +222,7 @@ def build_query_scope(
     }
 
 
-def query_scope_rejection(scope: dict[str, Any]) -> dict[str, Any] | None:
+def query_scope_rejection(scope: dict[str, Any], *, source_rows: int | None = None) -> dict[str, Any] | None:
     if str(scope.get("query_mode") or "") != "single_source_events":
         return None
 
@@ -242,6 +240,11 @@ def query_scope_rejection(scope: dict[str, Any]) -> dict[str, Any] | None:
     max_aggregate_unscoped_years = env_int("QUERY_MAX_AGGREGATE_UNSCOPED_YEARS", 50, minimum=1)
     max_region_ids = env_int("QUERY_MAX_REGION_IDS", 25, minimum=1)
     reject_score = env_int("QUERY_REJECT_WORK_SCORE", 75, minimum=1)
+    bounded_small_source = (
+        no_region and not no_time and span is not None and span <= max_region_years
+        and 0 <= (source_rows if source_rows is not None else -1) <= 50_000
+        and 1 <= int(scope.get("limit") or 0) <= 100
+    )
 
     if int(scope.get("region_count") or 0) > max_region_ids:
         reason = f"region_ids is limited to {max_region_ids} entries for live dataset queries."
@@ -249,6 +252,8 @@ def query_scope_rejection(scope: dict[str, Any]) -> dict[str, Any] | None:
         reason = "Event row queries must include a time filter or region_ids."
     elif no_time and no_region and bool(scope.get("user_sort_count")):
         reason = "Sorting a full event dataset without time or geography filters is too broad for live API access."
+    elif bounded_small_source:
+        return None
     elif no_region and span is not None and span > (max_aggregate_unscoped_years if is_event_count else max_unscoped_years):
         reason = "This time window is too broad without region_ids for live API access."
     elif scope.get("has_region_filter") and span is not None and span > max_region_years and not is_event_count:
@@ -259,7 +264,7 @@ def query_scope_rejection(scope: dict[str, Any]) -> dict[str, Any] | None:
         return None
 
     display_warning = _build_query_scope_warning(scope, reason)
-    cap_info = _build_query_scope_cap_info(scope)
+    cap_info = _build_query_scope_cap_info()
     return {
         "code": "query_too_broad",
         "message": reason,

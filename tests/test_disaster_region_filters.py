@@ -10,6 +10,103 @@ from mapmover import dataset_query_service as query_service
 from mapmover.runtime import external_reference_adapters as bridge_api
 
 
+def test_shared_count_metric_discovery_selects_the_exact_aggregate_source():
+    from contracts.mcp_discovery import mcp_pack_source_detail
+    from contracts.mcp_surface import build_tool_definitions
+    from mapmover.routes.mcp import _get_data_input_error
+
+    sources = [
+        {"source_id": sid, "catalog_surfaces": ["mcp"], "metrics": {"event_count": {"name": "Count"}}}
+        for sid in ("tsunamis_events", "tsunami_aggregates")
+    ]
+    detail = mcp_pack_source_detail({"pack_id": "tsunamis", "sources": sources}, source_id="tsunami_aggregates")
+    step = detail["next_step"]
+    assert step["tool"] == "get_data"
+    assert step["arguments"]["source_id"] == "tsunami_aggregates"
+    assert _get_data_input_error(step["arguments"]) is None
+    assert _get_data_input_error({**step["arguments"], "source_id": []})
+    tool = next(item for item in build_tool_definitions() if item["name"] == "get_data")
+    assert "source_id" in tool["inputSchema"]["properties"]
+
+
+def test_long_global_ranking_requires_a_bounded_source():
+    from mapmover.api_query_scope import build_query_scope, query_scope_rejection
+
+    spec = api.ApiSourceSpec("events", "sample", "events.parquet", "single_source_events",
+                             "loc_id", "year", "yearly", {}, set(), set())
+    scope = build_query_scope(
+        spec, normalized_region_ids=[], normalized_time={"start": 2020, "end": 2026},
+        raw_compare_filters=[], normalized_sort=[{"field": "value", "direction": "desc"}],
+        requested_sort_count=1, metrics=["value"], limit=10, output_format="rows",
+    )
+    error = query_scope_rejection(scope)
+    assert error["code"] == "query_too_broad"
+    assert "available_rows" not in error["details"]["cap_info"]
+    assert query_scope_rejection(scope, source_rows=11_109) is None
+    assert query_scope_rejection(scope, source_rows=1_000_000)
+    assert query_scope_rejection({**scope, "limit": 101}, source_rows=11_109)
+
+
+def test_volcanic_country_attribution_matches_offshore_without_rewriting_anchor(tmp_path, monkeypatch):
+    events = tmp_path / "events.parquet"
+    pd.DataFrame([
+        ("MARINE-XOP", "Tonga", 2021, "offshore"),
+        ("MARINE-XOA", "Fiji", 2021, "other-country"),
+        ("TON-G1", "Tonga", 2021, "onshore"),
+        ("FJI-G1", "Tonga", 2021, "mismatched-land"),
+    ], columns=["loc_id", "source_country", "year", "event_id"]).to_parquet(events, index=False)
+    monkeypatch.setattr(api, "get_source_parquet_path", lambda _spec: events)
+    spec = api.ApiSourceSpec("volcanoes_events", "volcanoes", "events.parquet", "single_source_events",
+                             "loc_id", "year", "yearly", {}, set(), set())
+    rows = api.execute_dataset_query(
+        spec, select_columns=["event_id", "loc_id"], hierarchical_prefix_filters={"loc_id": ["TON"]},
+    )
+    assert {row["event_id"]: row["loc_id"] for row in rows} == {"offshore": "MARINE-XOP", "onshore": "TON-G1"}
+
+
+def test_disaster_event_count_keeps_stored_location_and_physical_counts_filter(tmp_path, monkeypatch):
+    from dataclasses import replace
+
+    path = tmp_path / "events.parquet"
+    aggregate_path = tmp_path / "yearly.parquet"
+    monkeypatch.setattr(api, "get_source_parquet_path", lambda source: (
+        path if source.query_mode == "single_source_events" else aggregate_path
+    ))
+    spec = api.ApiSourceSpec(
+        "tsunamis_events", "tsunamis", "events.parquet", "single_source_events",
+        "loc_id", "year", "yearly", {"event_count": api.ApiMetricSpec("event_count", "event_count", "")},
+        set(), set(),
+    )
+    pd.DataFrame([("NZL-G1", 2011, "event-a")], columns=["loc_id", "year", "event_id"]).to_parquet(path, index=False)
+    columns = ["loc_id", "year", "event_id", "event_count"]
+    unfiltered = api.execute_dataset_query(spec, select_columns=columns)
+    assert unfiltered[0]["loc_id"] == "NZL-G1"
+    assert api.execute_dataset_query(
+        spec, select_columns=columns, hierarchical_prefix_filters={"loc_id": ["NZL"]},
+    ) == unfiltered
+
+    pd.DataFrame([("NZL-G1", 2011, 4), ("NZL-G2", 2011, 2)],
+                 columns=["loc_id", "year", "event_count"]).to_parquet(aggregate_path, index=False)
+    aggregate = replace(spec, source_id="tsunami_aggregates", query_mode="single_source")
+    assert api.execute_dataset_query(
+        aggregate, select_columns=["loc_id", "event_count"], compare_filters=[("event_count", ">", 2)],
+    ) == [{"loc_id": "NZL-G1", "event_count": 4}]
+
+
+def test_exact_event_reads_release_affected_places(tmp_path, monkeypatch):
+    from mapmover.runtime import event_payload_service as detail
+
+    event_path = tmp_path / "data" / "sources" / "hurricanes" / "events.parquet"
+    area_path = api.release_affected_area_path(event_path, "hurricanes")
+    area_path.parent.mkdir(parents=True)
+    pd.DataFrame([("ian", "USA-G1", "wind"), ("ian", "USA-G2", "wind")],
+                 columns=["event_id", "affected_loc_id", "impact_type"]).to_parquet(area_path, index=False)
+    monkeypatch.setattr(detail, "_resolve_exact_event_parquet_for_candidate", lambda _: (event_path, None))
+    result = detail._event_affected_places({"pack_id": "hurricanes", "source_id": "hurricanes"}, "ian", limit=10)
+    assert result["available"]
+    assert {row["affected_loc_id"] for row in result["places"]} == {"USA-G1", "USA-G2"}
+
+
 def test_disaster_state_and_county_filters_use_pinned_global_crosswalk(tmp_path, monkeypatch):
     lookup = tmp_path / "geometry" / "preferred_lookup.parquet"
     lookup.parent.mkdir(parents=True)

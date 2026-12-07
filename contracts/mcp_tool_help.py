@@ -190,7 +190,7 @@ TOOL_GUIDANCE: dict[str, dict[str, Any]] = {
             "You selected a published data pack and need its canonical rows or supported aggregate metrics.",
             "For a multi-source pack, get_pack first and pass source_id with the same pack_id to select a specific published event or aggregate source. This is required when sources share event_count.",
             "event_count cannot be combined with other metrics; request it alone for counts, or request source metrics alone for event rows and rankings.",
-            "Event rows over a long window: add region_ids or an exact filters.equals value (such as a name field from get_pack); without either, event row windows are short. A query whose matching rows fit its limit is admitted after a row count, and a query_too_broad error lists the passing shapes in details.passing_shapes.",
+            "For long event queries, narrow the time window or add region_ids. Bounded top-N queries can use longer time windows when the source itself is small.",
             "Event rows come back in time order unless you send sort, and carry the source's descriptive text fields (listed in label_fields). To rank, send sort with the metric and direction desc.",
         ],
         ["Calling geometry tool families", "Passing a source_id that was not returned by get_pack for the selected pack", "Passing direct filter fields outside filters.equals or filters.compare", "Guessing metrics without get_pack", "Unbounded event scans"],

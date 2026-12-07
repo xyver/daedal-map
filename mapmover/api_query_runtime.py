@@ -900,6 +900,13 @@ def _build_metric_specs_from_metadata(metadata: dict[str, Any] | None) -> dict[s
     return built
 
 
+def release_affected_area_path(parquet_path: Path, pack_id: str) -> Path | None:
+    source_dir = parquet_path.parent
+    if source_dir.parent.name == "sources" and source_dir.parent.parent.name == "data":
+        return source_dir.parent.parent / "packs" / pack_id / "data" / "locations" / "event_areas.parquet"
+    return None
+
+
 def _build_dynamic_source_spec(
     source_id: str, *, catalog_source: dict[str, Any] | None = None,
     metadata_override: dict[str, Any] | None = None,
@@ -1060,9 +1067,9 @@ def _build_dynamic_source_spec(
         # locations directory.  Discover that already-packaged sidecar so all
         # event packs receive the same origin-or-affected region semantics;
         # an absent sidecar remains an ordinary origin-only source.
-        candidates.append(
-            Path(parquet_path).parents[2] / "packs" / str(source_defaults["pack_id"]) / "data" / "locations" / "event_areas.parquet"
-        )
+        release_area = release_affected_area_path(Path(parquet_path), pack_id)
+        if release_area is not None:
+            candidates.append(release_area)
         affected_area_path = next((path for path in candidates if path.exists() or parquet_available(path)), None)
 
     spec = ApiSourceSpec(
@@ -1830,6 +1837,22 @@ def execute_dataset_query(
                         params=params,
                     )
                 )
+        if spec.source_id == "volcanoes_events" and col == spec.location_field and "source_country" in available_cols:
+            # GVP publishes a country attribution independently of the eruption
+            # anchor. Use it only for country queries and marine-anchored rows.
+            from .runtime.geography_reference import load_country_name_to_iso3_map
+
+            countries = {value.upper() for value in normalized_prefixes if re.fullmatch(r"[A-Za-z]{3}", value)}
+            names = sorted({
+                name.upper() for name, iso3 in load_country_name_to_iso3_map().items() if iso3 in countries
+            }) if countries else []
+            if names:
+                anchor = quote_ident(col)
+                exact_or_descendant_parts.append(
+                    f"(starts_with(upper({anchor}), 'MARINE-') AND "
+                    f"upper(trim(source_country)) IN ({', '.join('?' for _ in names)}))"
+                )
+                params.extend(names)
         if (
             spec.query_mode == "single_source_events"
             and col == spec.location_field
@@ -1861,7 +1884,7 @@ def execute_dataset_query(
             continue
         if op not in {"=", "!=", ">", ">=", "<", "<="}:
             continue
-        if col == "event_count":
+        if col == "event_count" and synthetic_event_count:
             having_parts.append(f"COUNT(*) {op} ?")
             having_params.append(value)
         elif col == spec.time_field and col in available_cols and is_temporal_time_field(spec):
@@ -1904,7 +1927,12 @@ def execute_dataset_query(
             if col in available_cols and col not in group_by_columns
         ]
         rollup_prefixes: list[str] = []
-        if spec.location_field in group_by_columns:
+        from contracts.pack_registry import pack_profile
+
+        # Disaster filters select stored event locations, including offshore
+        # anchors matched through an affected place. Keep their identities.
+        is_disaster_pack = "get_event" in (pack_profile(spec.pack_id).get("mcp_tool_allowlist") or ())
+        if spec.location_field in group_by_columns and not is_disaster_pack:
             rollup_prefixes = [
                 str(value).strip().upper()
                 for value in (hierarchical_prefix_filters or {}).get(spec.location_field, [])

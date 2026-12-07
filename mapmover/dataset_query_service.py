@@ -1178,6 +1178,17 @@ class _DatasetQueryRun:
             access_lane=self.current_access_lane(pack_id_hint=spec.pack_id),
         )
         scope_rejection = query_scope_rejection(self.query_scope)
+        if (scope_rejection and not self.normalized_region_ids and self.normalized_time
+                and self.limit <= 100 and self.query_scope.get("time_span_years") is not None):
+            from duckdb import Error as DuckDBError
+            from mapmover.api_query_runtime import get_source_parquet_path
+            from mapmover.queries.geometry import parquet_row_count
+
+            try:
+                source_rows = parquet_row_count(get_source_parquet_path(spec))
+            except (DuckDBError, OSError, RuntimeError, ValueError, IndexError):
+                source_rows = None
+            scope_rejection = query_scope_rejection(self.query_scope, source_rows=source_rows)
         if scope_rejection:
             return self.spec_error(
                 str(scope_rejection["code"]),
