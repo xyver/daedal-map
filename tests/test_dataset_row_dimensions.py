@@ -45,3 +45,44 @@ def test_ordinary_source_response_is_unchanged(monkeypatch):
     rows, omitted = run.shape_rows([{"loc_id": "AGO", "year": 2018, "ind_1_3_1": 4.0}])
     assert omitted == 0
     assert rows == [{"loc_id": "AGO", "year": 2018, "ind_1_3_1": 4.0}]
+
+
+def test_volcano_name_and_conditional_eez_annotation_are_returned(monkeypatch):
+    run = _query_run(monkeypatch, {"row_annotations": {"eez_attribution": "VLIZ", "other": "Source note"}})
+    run.spec.source_id = "volcanoes_events"
+    run.spec.query_mode = "single_source_events"
+    run.available_columns.update({"event_id", "volcano_name"})
+    run.plan_select_columns()
+    assert "volcano_name" in run.select_columns
+    rows, _ = run.shape_rows([
+        {"loc_id": "USA-G1", "year": 1980, "event_id": "a", "volcano_name": "St. Helens",
+         "matched_via": "origin", "ind_1_3_1": 5},
+        {"loc_id": "MARINE-XOP", "year": 2021, "event_id": "b", "volcano_name": "Hunga Tonga",
+         "matched_via": "eez", "ind_1_3_1": 5},
+    ])
+    assert rows[0]["volcano_name"] == "St. Helens"
+    assert rows[0]["row_annotations"] == {"other": "Source note"}
+    assert rows[1]["row_annotations"]["eez_attribution"] == "VLIZ"
+
+
+def test_disaster_aggregate_uses_requested_admin_grain_unless_explicitly_overridden(monkeypatch):
+    run = _query_run(monkeypatch, {})
+    run.spec.source_id = "earthquake_aggregates"
+    run.available_columns.add("admin_level")
+    run.normalized_region_ids = ["JPN", "TON"]
+    run.exact_filters = {}
+    run.in_filters = {}
+    run.compare_filters = []
+    run._apply_disaster_admin_grain()
+    assert run.exact_filters == {"admin_level": 0}
+    run.normalized_region_ids = ["USA-LA"]
+    run.exact_filters = {}
+    run._apply_disaster_admin_grain()
+    assert run.exact_filters == {"admin_level": 1}
+    run.exact_filters = {"admin_level": 2}
+    run._apply_disaster_admin_grain()
+    assert run.exact_filters == {"admin_level": 2}
+    run.normalized_region_ids = ["JPN", "USA-LA"]
+    run.exact_filters = {}
+    run._apply_disaster_admin_grain()
+    assert run.exact_filters == {}

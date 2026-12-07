@@ -65,6 +65,7 @@ from mapmover.api_query_runtime import (
 )
 from mapmover.geography import get_country_names_from_codes
 from mapmover.logging_analytics import hash_ip_for_analytics, log_api_query_event
+from mapmover.runtime.admin_hierarchy import infer_admin_level_from_loc_id
 from mapmover.runtime.filter_primitives import resolve_exact_id_filter_field
 from mapmover.runtime.geography_reference import classify_loc_id_family
 from mapmover.runtime.source_response_semantics import (
@@ -75,6 +76,11 @@ from mapmover.security import get_client_ip, is_local_loopback_request, rate_lim
 
 
 EXACT_ID_ALIAS_FIELDS = {"event_id", "storm_id", "fire_id", "id"}
+EVENT_LABEL_FIELDS = {
+    "volcanoes_events": ("volcano_name",),
+    "wildfires_events": ("reported_fire_name", "cnfdb_cause_code", "time_precision"),
+}
+DISASTER_ADMIN_AGGREGATES = {"earthquake_aggregates", "hurricane_aggregates", "volcano_aggregates"}
 
 
 def _source_access_facts(metadata: dict[str, Any]) -> tuple[set[str], bool]:
@@ -233,7 +239,9 @@ class _DatasetQueryRun:
         self.amount_charged_usdc_base_units: int | None = None
         self.select_columns: list[str] = []
         self.event_identity_columns: list[str] = []
+        self.event_label_columns: list[str] = []
         self.row_dimension_columns: list[str] = []
+        self.default_admin_level: int | None = None
 
         if self.artifact_token is not None:
             self.payment_rail = "trusted_artifact"
@@ -901,7 +909,28 @@ class _DatasetQueryRun:
             rejection = stage()
             if rejection is not None:
                 return rejection
+        self._apply_disaster_admin_grain()
         return None
+
+    def _apply_disaster_admin_grain(self) -> None:
+        if (
+            self.spec.source_id not in DISASTER_ADMIN_AGGREGATES
+            or "admin_level" not in self.available_columns
+            or not self.normalized_region_ids
+            or "admin_level" in self.exact_filters
+            or "admin_level" in self.in_filters
+            or self.spec.location_field in self.exact_filters
+            or self.spec.location_field in self.in_filters
+            or any(column == "admin_level" for column, _, _ in self.compare_filters)
+        ):
+            return
+        if any(classify_loc_id_family(loc_id) not in {"admin_0", "admin_local", "admin_geometry"}
+               for loc_id in self.normalized_region_ids):
+            return
+        levels = {infer_admin_level_from_loc_id(loc_id) for loc_id in self.normalized_region_ids}
+        if len(levels) == 1 and (level := next(iter(levels))) in {0, 1, 2}:
+            self.default_admin_level = level
+            self.exact_filters["admin_level"] = level
 
     # ------------------------------------------------------------------
     # Stage: aggregation, limit, sort
@@ -1376,6 +1405,7 @@ class _DatasetQueryRun:
         if spec.time_field and not selected_dimensions:
             select_columns.insert(1, spec.time_field)
         event_identity_columns: list[str] = []
+        event_label_columns: list[str] = []
         if spec.query_mode == "single_source_events" and not selected_dimensions:
             event_identity_columns = [
                 column for column in ("event_id", "source_event_id")
@@ -1384,6 +1414,9 @@ class _DatasetQueryRun:
             for identity_column in reversed(event_identity_columns):
                 if identity_column not in select_columns:
                     select_columns.insert(0, identity_column)
+            event_label_columns = [column for column in EVENT_LABEL_FIELDS.get(spec.source_id, ())
+                                   if column in self.available_columns]
+            select_columns.extend(column for column in event_label_columns if column not in select_columns)
         row_dimension_columns: list[str] = []
         if not selected_dimensions:
             metadata = load_source_metadata(spec.metadata_source_id or spec.source_id) or {}
@@ -1408,6 +1441,7 @@ class _DatasetQueryRun:
                 select_columns.append(sort_field)
         self.select_columns = select_columns
         self.event_identity_columns = event_identity_columns
+        self.event_label_columns = event_label_columns
         self.row_dimension_columns = row_dimension_columns
 
     async def run_query(self) -> list[dict[str, Any]] | JSONResponse:
@@ -1470,6 +1504,7 @@ class _DatasetQueryRun:
         source_metadata = load_source_metadata(spec.metadata_source_id or spec.source_id) or {}
         declared_row_dimensions = source_metadata.get("dimensions") or {}
         row_annotations = source_metadata.get("row_annotations") or {}
+        is_annotated = isinstance(row_annotations, dict) and bool(row_annotations)
         metric_units = {
             metric: (source_metadata.get("metrics") or {}).get(metric, {}).get("unit")
             for metric in self.metrics
@@ -1489,6 +1524,9 @@ class _DatasetQueryRun:
                 shaped["loc_id"] = json_safe(row.get(spec.location_field))
                 for identity_column in self.event_identity_columns:
                     shaped[identity_column] = json_safe(row.get(identity_column))
+                for label_column in self.event_label_columns:
+                    if row.get(label_column) is not None:
+                        shaped[label_column] = json_safe(row[label_column])
                 if row.get("matched_via"):
                     shaped["matched_via"] = row["matched_via"]
             if spec.time_field and not selected_dimensions:
@@ -1503,8 +1541,11 @@ class _DatasetQueryRun:
                     if definition.get("value_type") == "integer" and isinstance(value, float) and value.is_integer():
                         value = int(value)
                     shaped["row_dimensions"][column] = value
-            if isinstance(row_annotations, dict) and row_annotations:
-                shaped["row_annotations"] = dict(row_annotations)
+            if is_annotated:
+                annotations = {name: value for name, value in row_annotations.items()
+                               if name != "eez_attribution" or row.get("matched_via") == "eez"}
+                if annotations:
+                    shaped["row_annotations"] = annotations
             non_null_metric_count = 0
             for metric in self.metrics:
                 metric_column = spec.metrics[metric].column
@@ -1534,6 +1575,8 @@ class _DatasetQueryRun:
             filters_applied["time"] = self.normalized_time
         if self.equals_filters:
             filters_applied["equals"] = self.equals_filters
+        if spec.source_id in DISASTER_ADMIN_AGGREGATES and self.default_admin_level is not None:
+            filters_applied["equals"] = {**self.equals_filters, "admin_level": self.default_admin_level}
         if self.raw_compare_filters:
             filters_applied["compare"] = self.raw_compare_filters
 
@@ -1549,6 +1592,13 @@ class _DatasetQueryRun:
             warnings.append({"code": "no_rows_matched",
                              "message": "No rows matched these metrics and filters; this does not mean the measured value is zero. Inspect get_pack coverage and the requested geography level.",
                              **({"region_ids": self.normalized_region_ids} if self.normalized_region_ids else {})})
+            if (spec.source_id == "floods" and self.resolved_from_pack
+                    and any(region == "USA" or region.startswith("USA-") for region in self.normalized_region_ids)):
+                warnings.append({
+                    "code": "alternate_flood_source",
+                    "message": "The DFO source returned no matching rows. For U.S. Storm Events flood reports, try source_id=noaa_storm_events_floods.",
+                    "source_id": "noaa_storm_events_floods",
+                })
         if self.truncated:
             warnings.append({"code": "result_limit_reached",
                              "message": ("More rows match. Pass next_offset with the same filters and sort to continue."
@@ -1612,17 +1662,38 @@ class _DatasetQueryRun:
         }
         from contracts.material_policy import query_result_citation
 
+        source_material = _source_material_record(spec.metadata_source_id or spec.source_id)
+        eez = source_metadata.get("eez_geography_derivation") or {}
+        if any(row.get("matched_via") == "eez" for row in response_rows) and eez.get("license") and eez.get("source_url"):
+            attribution = (source_metadata.get("row_annotations") or {}).get("eez_attribution")
+            lines = source_material.get("attribution_lines") or ([source_material["attribution_text"]]
+                    if source_material.get("attribution_text") else [])
+            citation = source_material.get("citation") or {}
+            entries = citation.get("entries") or ([{"text": citation["text"]}] if citation.get("text") else [])
+            source_material = {
+                **source_material,
+                "attribution_lines": [*lines, *([attribution] if attribution else [])],
+                "citation": {**citation, "entries": [*entries, {
+                    "role": "reference",
+                    "parts": {"agency": "Flanders Marine Institute", "title": "World EEZ v12",
+                              "license": eez["license"], "url": eez["source_url"], "vintage": "2023"},
+                }]},
+            }
         result_citation = query_result_citation(
-            _source_material_record(spec.metadata_source_id or spec.source_id),
+            source_material,
             _pack_material_record(str(spec.pack_id or "")),
             accessed=datetime.now(timezone.utc).date().isoformat(),
         )
         if result_citation:
             payload_out["citation"] = result_citation
+        if spec.source_id in EVENT_LABEL_FIELDS and self.event_label_columns:
+            payload_out["label_fields"] = self.event_label_columns
         if self.include_provenance:
             payload_out["provenance"] = {
                 "pack_id": spec.pack_id,
                 "source_ids": [spec.source_id],
+                "licenses": sorted({entry["license"] for entry in (result_citation or {}).get("sources", [])
+                                    if entry.get("license")}),
             }
         return payload_out, warnings
 
