@@ -1905,7 +1905,7 @@ def relationships_for_loc_id(
     loc_id: str, *, direction: str = "both", limit: int = 100, stable_order: bool = False,
     counterpart_families: set[str] | None = None,
     counterpart_prefixes: tuple[str, ...] = (),
-    counterpart_edition: str | None = None,
+    counterpart_edition: str | tuple[str, ...] | None = None,
     rank_overlap: bool = False,
     min_overlap_share: float | None = None,
     strict_parent_only: bool = False,
@@ -1924,6 +1924,8 @@ def relationships_for_loc_id(
     connection = _connection()
     try:
         requested_limit = max(1, int(limit))
+        editions = (counterpart_edition,) if isinstance(counterpart_edition, str) else counterpart_edition
+        owner = re.match(r"^(USA-[A-Z]{2})(?:-|$)", loc_id)
         def selected_rows(column: str, *, exclude_self: bool = False) -> list[dict[str, Any]]:
             endpoint = "source_family" if column == "source_loc_id" else "target_family"
             other = "target_loc_id" if column == "source_loc_id" else "source_loc_id"
@@ -1934,6 +1936,10 @@ def relationships_for_loc_id(
                     if strict_parent_only and route.get("evidence_class") == "exact_measured_polygon_area":
                         continue
                     path = route["resolved_path"]
+                    if (owner and route.get("evidence_class") == "admin_spine_parent_column"
+                            and path.parent.name == "deep" and re.fullmatch(r"USA-[A-Z]{2}", path.stem)
+                            and path.stem != owner[1]):
+                        continue
                     columns = set(parquet_columns(path))
                     source = f"['{_sql_path(path)}']"
                     spine_parent = route.get("strict_parent") is True and route.get("evidence_class") == "admin_spine_parent_column"
@@ -1953,12 +1959,13 @@ def relationships_for_loc_id(
                         if counterpart_prefixes:
                             filters.append("(" + " OR ".join(f"starts_with({other}, ?)" for _ in counterpart_prefixes) + ")")
                             parameters.extend(counterpart_prefixes)
-                        if counterpart_edition:
+                        if editions:
                             if "relationship_vintage" not in columns:
                                 continue
                             edition_position = 2 if column == "source_loc_id" else 1
-                            filters.append(f"split_part(relationship_vintage, '@', {edition_position}) = ?")
-                            parameters.append(counterpart_edition)
+                            placeholders = ", ".join("?" for _ in editions)
+                            filters.append(f"split_part(relationship_vintage, '@', {edition_position}) IN ({placeholders})")
+                            parameters.extend(editions)
                         order = ""
                         qualify = ""
                         if rank_overlap:

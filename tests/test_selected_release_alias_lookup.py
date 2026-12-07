@@ -228,3 +228,23 @@ def test_ranked_relationship_read_limits_distinct_zctas_after_filtering(tmp_path
     ]
     assert rows[0]["relationship_vintage"] == "zcta@2026"
     assert [row["source_loc_id"] for row in edition_rows] == ["TST-ZCTA-400"]
+
+
+def test_owner_partitioned_admin_parent_lookup_skips_other_states(tmp_path):
+    partition_dir = tmp_path / "serving_layout" / "deep"
+    ct = partition_dir / "USA-CT.parquet"
+    ma = partition_dir / "USA-MA.parquet"
+    routes = [{"resolved_path": path, "evidence_class": "admin_spine_parent_column"}
+              for path in (ma, ct)]
+    with (
+        patch.object(reference_graph, "reference_graph_available", return_value=True),
+        patch.object(reference_graph, "graph_roots_for_loc_id", return_value=[tmp_path]),
+        patch.object(reference_graph, "identity", return_value={"family": "admin_3"}),
+        patch.object(reference_graph, "_relationship_route_records", return_value=routes),
+        patch.object(reference_graph, "parquet_columns", return_value=[]) as opened,
+    ):
+        try:
+            reference_graph.relationships_for_loc_id("USA-CT-001-071400", direction="incoming")
+        except reference_graph.ReferenceRouteUnavailable:
+            pass
+    opened.assert_called_once_with(ct)

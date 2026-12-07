@@ -3596,6 +3596,12 @@ def _normalize_tool_error(value: Any, *, default_code: str, default_message: str
         systems = value.get("available_target_systems")
         if error["code"] == "unsupported_target_system" and isinstance(systems, list):
             error["available_target_systems"] = [system for system in systems if isinstance(system, str)]
+            compatibility = value.get("compatibility_target_systems")
+            if isinstance(compatibility, dict):
+                error["compatibility_target_systems"] = compatibility
+        historical = value.get("historical_candidates")
+        if error["code"] == "historical_reference_requires_as_of" and isinstance(historical, list):
+            error["historical_candidates"] = historical
         return error
     if value:
         return {"code": default_code, "message": str(value)}

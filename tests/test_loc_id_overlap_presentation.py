@@ -26,7 +26,7 @@ def test_admin_parent_group_skips_unrelated_relationship_routes(monkeypatch):
     county = "USA-CT-001"
     captured = {}
     monkeypatch.setattr(geometry_catalog, "load_geometry_catalog", lambda: {})
-    monkeypatch.setattr(detail_temporal_mcp, "coverage", lambda *_: None)
+    monkeypatch.setattr(detail_temporal_mcp, "coverage", lambda *_, **__: None)
     monkeypatch.setattr(loc_id_graph_info, "indexed_public_alias_candidates", lambda _: {})
     monkeypatch.setattr(loc_id_graph_info, "identities", lambda *_args, **_kwargs: [{
         "loc_id": county, "name": "Fairfield County", "geography_family": "admin_2",
@@ -70,7 +70,7 @@ def test_place_paging_groups_editions_and_preserves_measured_county(monkeypatch)
         edge(SCHOOL, "school_district", "places@school_2026", target_share=0.6866979180379761),
     ])
     monkeypatch.setattr(geometry_catalog, "load_geometry_catalog", lambda: {})
-    monkeypatch.setattr(detail_temporal_mcp, "coverage", lambda *_: None)
+    monkeypatch.setattr(detail_temporal_mcp, "coverage", lambda *_, **__: None)
     monkeypatch.setattr(loc_id_graph_info, "indexed_public_alias_candidates", lambda _: {})
     monkeypatch.setattr(loc_id_graph_info, "identities", lambda *_args, **_kwargs: [{
         "loc_id": PLACE, "name": "Springfield", "geography_family": "place_or_municipality",

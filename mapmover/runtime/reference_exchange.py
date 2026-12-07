@@ -2468,6 +2468,38 @@ def _admin_text_result(value: str, *, country_hint: str | None, admin_level_hint
     }
 
 
+def _historical_us_county_name(text: str) -> list[dict[str, Any]]:
+    name, separator, region = text.partition(",")
+    if not separator or not name.strip().lower().endswith(" county"):
+        return []
+    from .detail_temporal_mcp import selected as selected_detail
+    from .detail_temporal_release import find_admin_name
+    from .graph_name_lookup import spine_candidates
+
+    state = spine_candidates("USA", region.strip(), levels=[1])
+    detail = selected_detail("USA")
+    if detail is None or state.get("status") != "matched":
+        return []
+    prefix = state["match"]["loc_id"] + "-"
+    editions = detail[0]["records"].get(2) or []
+    candidates: dict[str, dict[str, Any]] = {}
+    for edition in editions:
+        when = edition["selection_start"]
+        rows = find_admin_name(detail[0], name.strip(), as_of=when, levels=(2,))
+        if not rows:
+            rows = find_admin_name(detail[0], name.strip()[:-7].rstrip(), as_of=when, levels=(2,))
+        for row in rows:
+            if not row["loc_id"].startswith(prefix):
+                continue
+            if edition["selection_end_exclusive"] is None:
+                return []
+            candidate = candidates.setdefault(row["loc_id"], {
+                "loc_id": row["loc_id"], "name": row["name"], "source_years": [], "suggested_as_of": when,
+            })
+            candidate["source_years"].append(edition["source_year"])
+    return list(candidates.values())
+
+
 def _global_admin0_identity_result(
     value: str,
     identity: Any | None,
@@ -2675,7 +2707,16 @@ def resolve_reference(
                                         "message": "Administrative name is ambiguous in the selected source editions."
                                                    if matches else "Administrative name is absent from the selected source editions."},
                                     "candidate_loc_ids": sorted({row["loc_id"] for row in matches})})
-        return _clean_json(_admin_text_result(text, country_hint=country_hint or iso3, admin_level_hint=admin_level_hint, request_system=system))
+        current = _admin_text_result(text, country_hint=country_hint or iso3,
+                                     admin_level_hint=admin_level_hint, request_system=system)
+        if (as_of is None and country == "USA" and admin_level_hint in {None, 2}
+                and not current.get("resolved_loc_id") and not current.get("candidates")):
+            history = _historical_us_county_name(text)
+            if history:
+                current["error"] = {"code": "historical_reference_requires_as_of",
+                                    "message": "This county name is present in historical source editions. Supply as_of to select one.",
+                                    "historical_candidates": history}
+        return _clean_json(current)
     if system == "historical_country":
         historical = resolve_historical_country_reference(text, as_of=as_of)
         if historical:
@@ -3267,11 +3308,17 @@ def loc_id_references(
         and row.get("graph_family_id") == "postal_area"
         and row.get("graph_loc_id_prefixes")
     ), None) if requested == {"overlay_zcta"} else None
-    # The current USA catalog exposes this published system but does not
-    # yet declare its exact graph-edition binding.
-    congressional_edition = ("census_tiger_2025_congressional_districts_119"
-                             if country == "USA" and requested == {"congressional_district_119"}
-                             else None)
+    # Several published systems share the electoral graph family. Bind the
+    # requested chamber or Congress before ranking and limiting amendments.
+    electoral_editions = {
+        "congressional_district_119": ("census_tiger_2025_congressional_districts_119",),
+        "state_leg_lower_2024": ("census_tiger_2025_state_legislative_lower",
+                                 "census_tiger_geopackage_2026_lower_districts"),
+        "state_leg_upper_2024": ("census_tiger_2025_state_legislative_upper",
+                                 "census_tiger_geopackage_2026_upper_districts"),
+    }
+    electoral_edition = (electoral_editions.get(next(iter(requested)))
+                         if country == "USA" and len(requested) == 1 else None)
     for adapter in admitted_external_adapters():
         if requested and adapter.system not in requested:
             continue
@@ -3362,7 +3409,7 @@ def loc_id_references(
 
         # A measured place/Admin-to-ZCTA conversion uses the relationship
         # index directly. ZCTA identities can still have exact postal aliases.
-        alias_rows = [] if (selected_postal_system and family != "postal_area") or congressional_edition else aliases_for_loc_id(
+        alias_rows = [] if (selected_postal_system and family != "postal_area") or electoral_edition else aliases_for_loc_id(
             canonical, limit=limit_per_system or 10, systems=requested if requested else None,
         )
         for alias in alias_rows:
@@ -3380,11 +3427,11 @@ def loc_id_references(
             })
         graph_limit = max(1, min(int(limit_per_system or 10) * 10, 100))
         ranked_read = {}
-        if selected_postal_system or congressional_edition:
+        if selected_postal_system or electoral_edition:
             graph_limit = max(1, int(limit_per_system or 10))
             ranked_read = {
                 "counterpart_prefixes": tuple((selected_postal_system or {}).get("graph_loc_id_prefixes") or ()),
-                "counterpart_edition": congressional_edition,
+                "counterpart_edition": electoral_edition,
                 "rank_overlap": True,
                 "min_overlap_share": min_share,
             }
@@ -3396,7 +3443,7 @@ def loc_id_references(
         for edge in relationships_for_loc_id(
             canonical, limit=graph_limit,
             counterpart_families=({"postal_area"} if selected_postal_system else
-                                  {"electoral_district"} if congressional_edition else
+                                  {"electoral_district"} if electoral_edition else
                                   set(graph_family_to_system) if requested else None),
             **ranked_read,
         ):
@@ -3541,10 +3588,19 @@ def convert_reference(
             if isinstance(item, dict) and item.get("callable") is True and item.get("publication_status") == "published":
                 known_targets.update(_normalize_system(item.get(key)) for key in ("source_system", "target_system"))
         if target not in known_targets:
+            compatibility = {
+                system: ("external_code_system" if system == "geoboundaries.code" else
+                         "legacy_name" if system.startswith("state_leg_") else "edition_specific")
+                for system in known_targets
+                if system == "geoboundaries.code" or re.fullmatch(
+                    r"(?:state_leg_(?:lower|upper)|cbsa|admin_[0-9]+)_[0-9]{4}", system
+                )
+            }
             return _clean_json({"ok": False, "from_system": source, "input": value,
                 "to_system": target, "results": [], "error": {"code": "unsupported_target_system",
                 "message": f"{target} is not a published target system in {iso3}. Choose a system from available_target_systems.",
-                "available_target_systems": sorted(known_targets - {""})}})
+                "available_target_systems": sorted(known_targets - {""}),
+                "compatibility_target_systems": compatibility}})
     postal_resolved = None
     if requested_source in PUBLIC_ZIP_ALIASES and str(iso3 or "").upper() == "USA" and not crosswalk_id:
         postal_resolved = resolve_reference(

@@ -67,7 +67,7 @@ def _level(value, family=None) -> int | None:
     return None
 
 
-def coverage(loc_id: str, level: int | str | None) -> dict | None:
+def coverage(loc_id: str, level: int | str | None, *, valid_to: str | None = None) -> dict | None:
     match = selected(loc_id)
     number = _level(level)
     if match is None or number is None:
@@ -75,6 +75,12 @@ def coverage(loc_id: str, level: int | str | None) -> dict | None:
     if match[0].get("route_based") and number in (0, 1, 2):
         from .detail_temporal_routes import identity_coverage
         return identity_coverage(match[0], number, loc_id)
+    if valid_to:
+        # Deep coverage is level-wide. Exclude editions starting after the
+        # known identity ended, without treating level coverage as membership.
+        rows = [row for row in match[0]["records"].get(number, [])
+                if row["selection_start"] < str(valid_to)]
+        return edition_coverage({"records": {number: rows}}).get(number) if rows else None
     return edition_coverage(match[0]).get(number)
 
 

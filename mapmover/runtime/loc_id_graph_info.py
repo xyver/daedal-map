@@ -141,7 +141,7 @@ def _collapse_temporal_parent_edges(edges: list[dict[str, Any]]) -> list[dict[st
 
 
 def _collapse_matching_overlap_editions(edges: list[dict[str, Any]]) -> list[dict[str, Any]]:
-    """Group identical measured overlaps and retain each distinct edition's evidence."""
+    """Group repeated overlaps and retain each distinct edition's measurements."""
     groups: dict[tuple[Any, ...], list[list[dict[str, Any]]]] = {}
     for edge in edges:
         kind = edge.get("relationship_type") or edge.get("relationship")
@@ -155,7 +155,8 @@ def _collapse_matching_overlap_editions(edges: list[dict[str, Any]]) -> list[dic
         )) + (kind,)
         groups.setdefault(key, [])
         for rows in groups[key]:
-            if all(_same_measurement(rows[0].get(field), edge.get(field)) for field in OVERLAP_NUMERIC_FIELDS):
+            electoral = "electoral_district" in (edge.get("source_family"), edge.get("target_family"))
+            if electoral or all(_same_measurement(rows[0].get(field), edge.get(field)) for field in OVERLAP_NUMERIC_FIELDS):
                 rows.append(edge)
                 break
         else:
@@ -169,7 +170,7 @@ def _collapse_matching_overlap_editions(edges: list[dict[str, Any]]) -> list[dic
             continue
         editions = [
             {**{field: row.get(field) for field in (
-                "relationship_id", "relationship_vintage", "valid_from", "valid_to",
+                "relationship_id", "relationship_vintage", "valid_from", "valid_to", *OVERLAP_NUMERIC_FIELDS,
             )}, **_overlap_edition_pair(row.get("relationship_vintage"))}
             for row in rows
         ]
@@ -521,6 +522,7 @@ def graph_info_items(loc_ids: list[str], *, connection_offset: int = 0,
             }
             continue
         family = identity.get("geography_family") or identity.get("family")
+        parent_id = identity.get("parent_loc_id") or identity.get("parent_id")
         prioritize_overlays = family in SIDECHAIN_FAMILIES and connection_group == "all"
         try:
             # Annual parent edges collapse to one connection. Read a modest
@@ -540,6 +542,16 @@ def graph_info_items(loc_ids: list[str], *, connection_offset: int = 0,
                     canonical,
                 )
                 edges = _collapse_matching_overlap_editions(edges)
+                if (family == "admin_3" and identity.get("valid_to")
+                        and re.fullmatch(r"USA-[A-Z]{2}-[0-9]{3}", str(parent_id))
+                        and connection_group in {"all", "parent"}
+                        and not any(edge.get("relationship_type") == "strict_parent"
+                                    and edge.get("source_loc_id") == canonical
+                                    and edge.get("target_loc_id") == parent_id for edge in edges)):
+                    edges.append({"source_loc_id": canonical, "target_loc_id": parent_id,
+                                  "source_family": family, "target_family": "admin_2",
+                                  "relationship_type": "strict_parent", "authority": "selected_graph_identity",
+                                  "valid_from": identity.get("valid_from"), "valid_to": identity.get("valid_to")})
                 if connection_family:
                     edges = [
                         edge for edge in edges
@@ -577,7 +589,8 @@ def graph_info_items(loc_ids: list[str], *, connection_offset: int = 0,
         from .detail_temporal_mcp import coverage as temporal_detail_coverage
         source_year_coverage = temporal_detail_coverage(
             canonical, identity.get("admin_level") if identity.get("admin_level") is not None
-            else identity.get("geography_family") or identity.get("family")
+            else identity.get("geography_family") or identity.get("family"),
+            valid_to=identity.get("valid_to"),
         )
         from .marine_name_presentation import present_marine_name
         name, source_name = present_marine_name(
@@ -590,7 +603,7 @@ def graph_info_items(loc_ids: list[str], *, connection_offset: int = 0,
             **({"source_name": source_name} if source_name is not None else {}),
             "family": family,
             "admin_level": identity.get("admin_level"),
-            "parent_id": identity.get("parent_loc_id") or identity.get("parent_id"),
+            "parent_id": parent_id,
             **({"contained_in": contained_in} if contained_in else {}),
             "valid_from": identity.get("valid_from"),
             "valid_to": identity.get("valid_to"),
