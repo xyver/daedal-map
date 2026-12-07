@@ -1897,6 +1897,7 @@ def relationships_for_loc_id(
     counterpart_edition: str | None = None,
     rank_overlap: bool = False,
     min_overlap_share: float | None = None,
+    strict_parent_only: bool = False,
 ) -> list[dict[str, Any]]:
     if not reference_graph_available():
         return []
@@ -1919,6 +1920,8 @@ def relationships_for_loc_id(
             rows: list[dict[str, Any]] = []
             for root in roots:
                 for route in _relationship_route_records(root, family, endpoint, counterpart_families):
+                    if strict_parent_only and route.get("evidence_class") == "exact_measured_polygon_area":
+                        continue
                     path = route["resolved_path"]
                     columns = set(parquet_columns(path))
                     source = f"['{_sql_path(path)}']"
@@ -1926,6 +1929,13 @@ def relationships_for_loc_id(
                     if not spine_parent and {"source_loc_id", "target_loc_id"} <= columns:
                         filters = [f"{column} = ?"]
                         parameters = [str(loc_id)]
+                        if strict_parent_only:
+                            type_columns = [name for name in ("relationship_type", "relationship") if name in columns]
+                            if not type_columns:
+                                continue
+                            relationship_type = ("coalesce(nullif(relationship_type, ''), relationship)"
+                                                 if len(type_columns) == 2 else type_columns[0])
+                            filters.append(f"{relationship_type} = 'strict_parent'")
                         if exclude_self:
                             filters.append("source_loc_id IS DISTINCT FROM ?")
                             parameters.append(str(loc_id))

@@ -528,10 +528,13 @@ def graph_info_items(loc_ids: list[str], *, connection_offset: int = 0,
             # same remote partition scan for each doubled limit.
             raw_limit = max(connection_offset + CONNECTION_LIMIT + 1,
                             1024 if connection_group == "overlaps" or prioritize_overlays else 256)
+            relationship_route = {"counterpart_families": {connection_family}} if connection_family else {}
+            if str(family or "").startswith("admin_") and connection_group in {"parent", "children"}:
+                relationship_route.update(strict_parent_only=True,
+                                          direction="outgoing" if connection_group == "parent" else "incoming")
             while True:
-                family_route = {"counterpart_families": {connection_family}} if connection_family else {}
                 raw_edges = relationships_for_loc_id(canonical, limit=raw_limit, stable_order=True,
-                                                    **family_route)
+                                                    **relationship_route)
                 edges = _collapse_seasonal_time_zone_edges(
                     _filter_overlap_slivers(_collapse_temporal_parent_edges(raw_edges), canonical, min_overlap_share),
                     canonical,

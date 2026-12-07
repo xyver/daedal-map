@@ -6,6 +6,30 @@ COUNTY = "USA-IL-167"
 SCHOOL = "USA-IL-UNSD-37080"
 
 
+def test_admin_parent_group_skips_unrelated_relationship_routes(monkeypatch):
+    county = "USA-CT-001"
+    captured = {}
+    monkeypatch.setattr(geometry_catalog, "load_geometry_catalog", lambda: {})
+    monkeypatch.setattr(detail_temporal_mcp, "coverage", lambda *_: None)
+    monkeypatch.setattr(loc_id_graph_info, "indexed_public_alias_candidates", lambda _: {})
+    monkeypatch.setattr(loc_id_graph_info, "identities", lambda *_args, **_kwargs: [{
+        "loc_id": county, "name": "Fairfield County", "geography_family": "admin_2",
+        "parent_loc_id": "USA-CT",
+    }])
+
+    def read_relationships(loc_id, **kwargs):
+        captured.update(kwargs)
+        return [{"source_loc_id": county, "target_loc_id": "USA-CT",
+                 "source_family": "admin_2", "target_family": "admin_1",
+                 "relationship_type": "strict_parent"}]
+
+    monkeypatch.setattr(loc_id_graph_info, "relationships_for_loc_id", read_relationships)
+    result = loc_id_graph_info.graph_info_items([county], connection_group="parent")[0]
+    assert captured["direction"] == "outgoing" and captured["strict_parent_only"] is True
+    assert result["parent_id"] == "USA-CT"
+    assert [row["loc_id"] for row in result["connections"]] == ["USA-CT"]
+
+
 def edge(target, family, vintage="2026", area=25.0, share=0.25, target_share=0.25):
     return {
         "source_loc_id": PLACE,
