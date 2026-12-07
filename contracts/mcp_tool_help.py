@@ -188,10 +188,12 @@ TOOL_GUIDANCE: dict[str, dict[str, Any]] = {
     "get_data": _g(
         [
             "You selected a published data pack and need its canonical rows or supported aggregate metrics.",
+            "For a multi-source pack, get_pack first and pass source_id with the same pack_id to select a specific published event or aggregate source. This is required when sources share event_count.",
+            "event_count cannot be combined with other metrics; request it alone for counts, or request source metrics alone for event rows and rankings.",
             "Event rows over a long window: add region_ids or an exact filters.equals value (such as a name field from get_pack); without either, event row windows are short. A query whose matching rows fit its limit is admitted after a row count, and a query_too_broad error lists the passing shapes in details.passing_shapes.",
             "Event rows come back in time order unless you send sort, and carry the source's descriptive text fields (listed in label_fields). To rank, send sort with the metric and direction desc.",
         ],
-        ["Calling geometry tool families", "Passing internal source_id values", "Passing direct filter fields outside filters.equals or filters.compare", "Guessing metrics without get_pack", "Unbounded event scans"],
+        ["Calling geometry tool families", "Passing a source_id that was not returned by get_pack for the selected pack", "Passing direct filter fields outside filters.equals or filters.compare", "Guessing metrics without get_pack", "Unbounded event scans"],
         {"pack_id": "world_bank_wdi", "metrics": ["gdp_current_usd"], "filters": {"region_ids": ["CAN"], "time": {"start": "2020-01-01", "end": "2020-12-31"}}, "limit": 3},
         ["rows", "row_count", "label_fields", "sort", "sort_defaulted", "warnings", "metric_availability", "source_id", "pack_id", "filters_applied", "provenance"], ["get_event", "get_pack"], ["source metadata", "release/freshness", "license"]
     ),

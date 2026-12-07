@@ -425,16 +425,6 @@ class _DatasetQueryRun:
         req.state.analytics_source_id = source_id or None
         req.state.analytics_pack_id = pack_id or None
 
-        if source_id and pack_id:
-            return self.error(
-                "invalid_request",
-                "Provide either source_id or pack_id, not both.",
-                400,
-                retry_hint="Choose a direct source_id or a pack_id-based query, but not both.",
-                pack_id=pack_id,
-                source_id=source_id,
-            )
-
         if not source_id and not pack_id:
             return self.error(
                 "unknown_source",
@@ -488,6 +478,23 @@ class _DatasetQueryRun:
                 )
             req.state.analytics_source_id = source_id
             self.resolved_from_pack = True
+
+        # An explicit source is essential for packs whose event and aggregate
+        # sources both publish event_count.  Keep pack_id as the public
+        # boundary, but verify that the selected source belongs to it before
+        # execution rather than silently routing by metric density.
+        if source_id and pack_id:
+            explicit_spec = get_api_source_spec(source_id)
+            if explicit_spec is None or explicit_spec.pack_id != pack_id:
+                return self.error(
+                    "source_not_in_pack",
+                    f"Source '{source_id}' is not published by pack '{pack_id}'.",
+                    400,
+                    details={"pack_id": pack_id, "source_id": source_id},
+                    retry_hint="Use a source_id returned by get_pack for this exact pack_id.",
+                    pack_id=pack_id,
+                    source_id=source_id,
+                )
 
         self.source_id = source_id
         self.pack_id = pack_id

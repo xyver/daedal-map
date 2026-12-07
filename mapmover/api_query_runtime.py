@@ -1051,6 +1051,20 @@ def _build_dynamic_source_spec(
     sortable_fields.update(metric.column for metric in metrics.values())
     analysis_dimensions = parse_analysis_dimensions(metadata, available_columns=available_cols)
 
+    affected_area_path = None
+    if parquet_path and str(source_defaults.get("query_mode") or "").strip() == "single_source_events":
+        explicit_area_file = str(metadata.get("affected_area_file") or "").strip()
+        candidates = [Path(parquet_path).parent / explicit_area_file] if explicit_area_file else []
+        # Disaster release envelopes store source rows under data/sources and
+        # the shared, deduplicated affected-place relation under the pack
+        # locations directory.  Discover that already-packaged sidecar so all
+        # event packs receive the same origin-or-affected region semantics;
+        # an absent sidecar remains an ordinary origin-only source.
+        candidates.append(
+            Path(parquet_path).parents[2] / "packs" / str(source_defaults["pack_id"]) / "data" / "locations" / "event_areas.parquet"
+        )
+        affected_area_path = next((path for path in candidates if path.exists() or parquet_available(path)), None)
+
     spec = ApiSourceSpec(
         source_id=source_id,
         pack_id=str(metadata.get("pack_id") or source_defaults["pack_id"]),
@@ -1086,11 +1100,7 @@ def _build_dynamic_source_spec(
         max_limit=int(metadata.get("max_limit") or source_defaults["max_limit"]),
         metadata_source_id=metadata_source_id,
         analysis_dimensions=analysis_dimensions,
-        affected_area_path=(
-            Path(parquet_path).parent / str(metadata["affected_area_file"])
-            if parquet_path and metadata.get("affected_area_file")
-            else None
-        ),
+        affected_area_path=affected_area_path,
     )
     if parquet_path_override is not None:
         object.__setattr__(spec, "local_parquet_path", str(parquet_path))
