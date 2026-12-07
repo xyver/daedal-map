@@ -84,6 +84,34 @@ def coverage(loc_id: str, level: int | str | None, *, valid_to: str | None = Non
     return edition_coverage(match[0]).get(number)
 
 
+def confirmed_historical_start(loc_id: str, level: int | str | None, *,
+                               valid_from: str | None, valid_to: str | None,
+                               source_coverage: dict | None) -> str | None:
+    """Check an inferred legacy Connecticut start against earlier source membership."""
+    year = (source_coverage or {}).get("earliest_source_year")
+    number = _level(level)
+    if (not loc_id.startswith("USA-CT-") or number not in (2, 3)
+            or not valid_from or not valid_to or not year or str(year) >= str(valid_from)[:4]):
+        return valid_from
+    match = selected(loc_id)
+    if match is None:
+        return valid_from
+    from .detail_temporal_release import read_identity_metadata
+
+    for edition in match[0]["records"].get(number, []):
+        when = edition["selection_start"]
+        if when >= str(valid_from):
+            break
+        try:
+            witness = read_identity_metadata(match[0], number, loc_id, as_of=when)
+        except (KeyError, ValueError):
+            continue
+        # The selection date proves the ID was already present. The source
+        # may leave the legal effective date unspecified.
+        return witness.get("valid_from")
+    return valid_from
+
+
 def _read(loc_id: str, source_year: int | None, as_of: str | None) -> tuple[dict, dict] | None:
     match = selected(loc_id)
     if match is None:

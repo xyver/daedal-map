@@ -523,6 +523,12 @@ def graph_info_items(loc_ids: list[str], *, connection_offset: int = 0,
             continue
         family = identity.get("geography_family") or identity.get("family")
         parent_id = identity.get("parent_loc_id") or identity.get("parent_id")
+        from .detail_temporal_mcp import confirmed_historical_start, coverage as temporal_detail_coverage
+
+        detail_level = identity.get("admin_level") if identity.get("admin_level") is not None else family
+        source_year_coverage = temporal_detail_coverage(canonical, detail_level, valid_to=identity.get("valid_to"))
+        valid_from = confirmed_historical_start(canonical, detail_level, valid_from=identity.get("valid_from"),
+                                                valid_to=identity.get("valid_to"), source_coverage=source_year_coverage)
         prioritize_overlays = family in SIDECHAIN_FAMILIES and connection_group == "all"
         try:
             # Annual parent edges collapse to one connection. Read a modest
@@ -551,7 +557,7 @@ def graph_info_items(loc_ids: list[str], *, connection_offset: int = 0,
                     edges.append({"source_loc_id": canonical, "target_loc_id": parent_id,
                                   "source_family": family, "target_family": "admin_2",
                                   "relationship_type": "strict_parent", "authority": "selected_graph_identity",
-                                  "valid_from": identity.get("valid_from"), "valid_to": identity.get("valid_to")})
+                                  "valid_from": valid_from, "valid_to": identity.get("valid_to")})
                 if connection_family:
                     edges = [
                         edge for edge in edges
@@ -586,12 +592,6 @@ def graph_info_items(loc_ids: list[str], *, connection_offset: int = 0,
         connections = [_connection(edge, canonical)
                        for edge in edges[connection_offset:connection_offset + CONNECTION_LIMIT]]
         shared_child_evidence = _share_repeated_child_edition_evidence(connections)
-        from .detail_temporal_mcp import coverage as temporal_detail_coverage
-        source_year_coverage = temporal_detail_coverage(
-            canonical, identity.get("admin_level") if identity.get("admin_level") is not None
-            else identity.get("geography_family") or identity.get("family"),
-            valid_to=identity.get("valid_to"),
-        )
         from .marine_name_presentation import present_marine_name
         name, source_name = present_marine_name(
             identity.get("name"),
@@ -605,7 +605,7 @@ def graph_info_items(loc_ids: list[str], *, connection_offset: int = 0,
             "admin_level": identity.get("admin_level"),
             "parent_id": parent_id,
             **({"contained_in": contained_in} if contained_in else {}),
-            "valid_from": identity.get("valid_from"),
+            "valid_from": valid_from,
             "valid_to": identity.get("valid_to"),
             "connections": connections,
             **({"connection_edition_evidence": shared_child_evidence} if shared_child_evidence else {}),
