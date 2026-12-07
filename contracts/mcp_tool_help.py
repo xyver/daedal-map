@@ -192,6 +192,7 @@ TOOL_GUIDANCE: dict[str, dict[str, Any]] = {
             "event_count cannot be combined with other metrics; request it alone for counts, or request source metrics alone for event rows and rankings.",
             "For long event queries, narrow the time window or add region_ids. Bounded top-N queries can use longer time windows when the source itself is small.",
             "Event rows come back in time order unless you send sort, and carry the source's descriptive text fields (listed in label_fields). To rank, send sort with the metric and direction desc.",
+            "Region-filtered disaster events can report matched_via as origin, affected_area, or source_country. loc_id remains the stored event location.",
         ],
         ["Calling geometry tool families", "Passing a source_id that was not returned by get_pack for the selected pack", "Passing direct filter fields outside filters.equals or filters.compare", "Guessing metrics without get_pack", "Unbounded event scans"],
         {"pack_id": "world_bank_wdi", "metrics": ["gdp_current_usd"], "filters": {"region_ids": ["CAN"], "time": {"start": "2020-01-01", "end": "2020-12-31"}}, "limit": 3},

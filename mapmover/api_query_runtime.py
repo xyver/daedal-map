@@ -1764,6 +1764,7 @@ def execute_dataset_query(
     aggregate_label_columns: list[str] | None = None,
     require_any_non_null_columns: list[str] | None = None,
     count_only: bool = False,
+    include_match_reason: bool = False,
 ) -> list[dict[str, Any]]:
     from .duckdb_helpers import _normalize_ts_for_duckdb
 
@@ -1788,6 +1789,8 @@ def execute_dataset_query(
     params: list[Any] = [path_to_uri(parquet_path)]
     having_parts: list[str] = []
     having_params: list[Any] = []
+    match_reason = None
+    match_params: list[Any] = []
 
     for col, value in (exact_filters or {}).items():
         if col not in available_cols:
@@ -1827,6 +1830,7 @@ def execute_dataset_query(
         prefix_fields = [col, *spec.hierarchical_filter_fields]
         delimited_fields = set(spec.delimited_hierarchical_filter_fields)
         exact_or_descendant_parts: list[str] = []
+        origin_param_start = len(params)
         for field in dict.fromkeys(prefix_fields):
             if field in available_cols:
                 exact_or_descendant_parts.extend(
@@ -1837,6 +1841,9 @@ def execute_dataset_query(
                         params=params,
                     )
                 )
+        origin_parts = exact_or_descendant_parts.copy()
+        origin_params = params[origin_param_start:]
+        source_country_match = False
         if spec.source_id == "volcanoes_events" and col == spec.location_field and "source_country" in available_cols:
             # GVP publishes a country attribution independently of the eruption
             # anchor. Use it only for country queries and marine-anchored rows.
@@ -1847,17 +1854,20 @@ def execute_dataset_query(
                 name.upper() for name, iso3 in load_country_name_to_iso3_map().items() if iso3 in countries
             }) if countries else []
             if names:
+                source_country_match = True
                 anchor = quote_ident(col)
                 exact_or_descendant_parts.append(
                     f"(starts_with(upper({anchor}), 'MARINE-') AND "
                     f"upper(trim(source_country)) IN ({', '.join('?' for _ in names)}))"
                 )
                 params.extend(names)
-        if (
+        affected_match = (
             spec.query_mode == "single_source_events"
             and col == spec.location_field
             and spec.affected_area_path is not None
-        ):
+        )
+        affected_param_start = len(params)
+        if affected_match:
             # Keep one physical event row. A storm can have many affected
             # places, so a join would duplicate it and inflate event_count.
             params.append(path_to_uri(spec.affected_area_path))
@@ -1878,6 +1888,23 @@ def execute_dataset_query(
             raise ValueError(
                 f"Hierarchical filter {col!r} has no physical column in source {spec.source_id!r}"
             )
+        if (include_match_reason and col == spec.location_field and "event_id" in selected
+                and spec.query_mode == "single_source_events" and origin_parts):
+            if source_country_match and affected_match:
+                # Parameter order follows the CASE branches. Prefer the
+                # anchor, then a linked affected place, then source attribution.
+                affected_params = params[affected_param_start:]
+                match_reason = (
+                    "CASE WHEN " + " OR ".join(origin_parts) + " THEN 'origin' WHEN "
+                    + exact_or_descendant_parts[-1] + " THEN 'affected_area' ELSE 'source_country' END"
+                )
+                match_params = [*origin_params, *affected_params]
+            elif source_country_match or affected_match:
+                alternate = "affected_area" if affected_match else "source_country"
+                match_reason = "CASE WHEN " + " OR ".join(origin_parts) + f" THEN 'origin' ELSE '{alternate}' END"
+                match_params = origin_params
+            else:
+                match_reason = "'origin'"
 
     for col, op, value in (compare_filters or []):
         if value is None:
@@ -1944,6 +1971,8 @@ def execute_dataset_query(
             prefix_rollup_column=spec.location_field if rollup_prefixes else None,
             prefix_rollup_values=rollup_prefixes,
             label_columns=label_columns,
+            match_reason=match_reason,
+            match_params=match_params,
             where_parts=where_parts,
             where_params=where_params,
             having_parts=having_parts,
@@ -1970,6 +1999,8 @@ def execute_dataset_query(
     df = dataset_queries.dataset_time_slice(
         parquet_path,
         columns=selected,
+        match_reason=match_reason,
+        match_params=match_params,
         where_parts=normal_where_parts,
         where_params=params[1:],
         order_parts=order_parts,

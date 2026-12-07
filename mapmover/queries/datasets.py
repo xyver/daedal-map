@@ -57,6 +57,8 @@ def grouped_event_count(
     prefix_rollup_column: str | None = None,
     prefix_rollup_values: Iterable[str] = (),
     label_columns: Iterable[str] = (),
+    match_reason: str | None = None,
+    match_params: Iterable[Any] = (),
     where_parts: Iterable[str] = (),
     where_params: Iterable[Any] = (),
     having_parts: Iterable[str] = (),
@@ -90,9 +92,11 @@ def grouped_event_count(
     for col in label_columns:
         select_parts.append(f"MIN({quote_ident(col)}) AS {quote_ident(col)}")
     select_parts.append("COUNT(*) AS event_count")
+    if match_reason:
+        select_parts.append(f"MIN({match_reason}) AS matched_via")
 
     sql = f"SELECT {', '.join(select_parts)} FROM read_parquet(?) AS event_rows"
-    params: list[Any] = [*case_params, path_to_uri(parquet_path), *where_params]
+    params: list[Any] = [*case_params, *match_params, path_to_uri(parquet_path), *where_params]
     where_parts = list(where_parts)
     having_parts = list(having_parts)
     order_parts = list(order_parts)
@@ -118,6 +122,8 @@ def dataset_time_slice(
     parquet_path: Path,
     *,
     columns: Iterable[str],
+    match_reason: str | None = None,
+    match_params: Iterable[Any] = (),
     where_parts: Iterable[str] = (),
     where_params: Iterable[Any] = (),
     order_parts: Iterable[str] = (),
@@ -126,8 +132,10 @@ def dataset_time_slice(
 ) -> pd.DataFrame:
     """Selected validated columns of a dataset parquet under pre-built filters."""
     select_expr = ", ".join(quote_ident(col) for col in columns)
+    if match_reason:
+        select_expr += f", {match_reason} AS matched_via"
     sql = f"SELECT {select_expr} FROM read_parquet(?) AS event_rows"
-    params: list[Any] = [path_to_uri(parquet_path), *where_params]
+    params: list[Any] = [*match_params, path_to_uri(parquet_path), *where_params]
     where_parts = list(where_parts)
     order_parts = list(order_parts)
     if where_parts:

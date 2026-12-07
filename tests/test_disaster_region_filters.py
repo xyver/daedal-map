@@ -60,8 +60,12 @@ def test_volcanic_country_attribution_matches_offshore_without_rewriting_anchor(
                              "loc_id", "year", "yearly", {}, set(), set())
     rows = api.execute_dataset_query(
         spec, select_columns=["event_id", "loc_id"], hierarchical_prefix_filters={"loc_id": ["TON"]},
+        include_match_reason=True,
     )
     assert {row["event_id"]: row["loc_id"] for row in rows} == {"offshore": "MARINE-XOP", "onshore": "TON-G1"}
+    assert {row["event_id"]: row["matched_via"] for row in rows} == {
+        "offshore": "source_country", "onshore": "origin",
+    }
 
 
 def test_disaster_event_count_keeps_stored_location_and_physical_counts_filter(tmp_path, monkeypatch):
@@ -235,6 +239,19 @@ def test_hurricane_affected_area_filter_keeps_one_row_per_storm(tmp_path, monkey
         )
         assert {row["event_id"] for row in rows} == {"2024216N20284", "2024268N17278"}
         assert len(rows) == 2
+        count_spec = api.ApiSourceSpec(
+            "hurricanes", "hurricanes", "events.parquet", "single_source_events",
+            "loc_id", "year", "yearly", {"event_count": api.ApiMetricSpec("event_count", "event_count", "")},
+            {"loc_id", "year"}, {"year"}, affected_area_path=areas,
+        )
+        counted = api.execute_dataset_query(
+            count_spec, select_columns=["event_id", "loc_id", "event_count"], exact_filters={"year": 2024},
+            hierarchical_prefix_filters={"loc_id": ["USA-FL"]}, include_match_reason=True,
+        )
+        assert {row["event_id"]: (row["matched_via"], row["event_count"]) for row in counted} == {
+            "2024216N20284": ("affected_area", 1),
+            "2024268N17278": ("origin", 1),
+        }
         assert api.execute_dataset_query(
             spec, select_columns=[], exact_filters={"year": 2024},
             hierarchical_prefix_filters={"loc_id": ["USA-FL"]}, count_only=True,

@@ -1435,6 +1435,7 @@ class _DatasetQueryRun:
                     aggregate_dimension_columns=[dimension.column for dimension in selected_dimensions] if selected_dimensions else None,
                     aggregate_label_columns=self.label_columns or None,
                     require_any_non_null_columns=self.metric_columns if not selected_dimensions else None,
+                    include_match_reason=not selected_dimensions,
                 )
         except QueryConcurrencyLimitError as exc:
             return self.spec_error(
@@ -1488,6 +1489,8 @@ class _DatasetQueryRun:
                 shaped["loc_id"] = json_safe(row.get(spec.location_field))
                 for identity_column in self.event_identity_columns:
                     shaped[identity_column] = json_safe(row.get(identity_column))
+                if row.get("matched_via"):
+                    shaped["matched_via"] = row["matched_via"]
             if spec.time_field and not selected_dimensions:
                 shaped[spec.time_field] = json_safe(format_query_time_value(row.get(spec.time_field)))
             if self.row_dimension_columns:
