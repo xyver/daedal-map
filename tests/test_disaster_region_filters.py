@@ -28,6 +28,7 @@ def test_shared_count_metric_discovery_selects_the_exact_aggregate_source():
     assert _get_data_input_error({**step["arguments"], "source_id": []})
     tool = next(item for item in build_tool_definitions() if item["name"] == "get_data")
     assert "source_id" in tool["inputSchema"]["properties"]
+    assert tool["inputSchema"]["properties"]["offset"]["maximum"] == 10000
 
 
 def test_long_global_ranking_requires_a_bounded_source():

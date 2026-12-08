@@ -88,3 +88,17 @@ def test_cloud_read_is_one_selection_and_never_swallows_errors(monkeypatch, mess
     with pytest.raises(RuntimeError, match=message):
         events.select_filtered_event_rows(["first.parquet", "second.parquet"], columns=["event_id"])
     assert calls == [('SELECT "event_id" FROM read_parquet(?)', [["s3://bucket/first.parquet", "s3://bucket/second.parquet"]])]
+
+
+
+def test_wildfire_reviewed_projection_cannot_shadow_unqualified_native_event():
+    from mapmover.runtime.event_catalog_search import _sort_exact_event_candidates
+
+    sources = [
+        {"pack_id": "wildfires", "source_id": source, "_normalized_path": f"data/sources/{source}"}
+        for source in ("wildfire_reviewed_events", "wildfires_events")
+    ]
+    for event_id in ("gfa:2023:3", "cnfdb_point_row:3994", "mtbs:HI2088015667520230808"):
+        assert [row["source_id"] for row in _sort_exact_event_candidates(sources, event_id)] == [
+            "wildfires_events", "wildfire_reviewed_events",
+        ]

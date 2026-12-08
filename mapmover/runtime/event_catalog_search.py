@@ -204,6 +204,8 @@ def _sort_exact_event_candidates(candidates: list[dict], identifier_value: str =
         if pack_id == "wildfires":
             return (
                 0,
+                # Unqualified exact lookups keep the native observation as the default.
+                source_id == "wildfire_reviewed_events",
                 _wildfire_exact_source_priority(normalized_identifier, source_id),
                 0 if "/sources/" in str(entry.get("_normalized_path") or "") else 1,
                 int(entry.get("_path_depth") or 999),

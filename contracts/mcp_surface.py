@@ -923,6 +923,7 @@ def build_tool_definitions(*, include_paused: bool = False) -> list[dict]:
                     "filters": _data_filters_schema(),
                     "sort": _data_sort_schema(),
                     "limit": {"type": "integer", "minimum": 1, "maximum": 500, "description": "Maximum number of rows to return for the requested source or pack."},
+                    "offset": {"type": "integer", "minimum": 0, "maximum": 10000, "description": "Start of the next page. Pass next_offset from the previous result with the same filters and sort."},
                     "output": {
                         "type": "object",
                         "properties": {

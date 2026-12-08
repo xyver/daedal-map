@@ -1128,6 +1128,13 @@ class _DatasetQueryRun:
                 )
             self.normalized_sort.append({"field": sort_field, "direction": sort_direction})
             self.sort_items.append((actual_sort_field, sort_direction))
+        if (
+            spec.query_mode == "single_source_events" and self.metrics != ["event_count"]
+            and not self.selected_dimensions and "event_id" in self.available_columns
+            and all(field != "event_id" for field, _ in self.sort_items)
+        ):
+            self.sort_items.append(("event_id", "asc"))
+            self.normalized_sort.append({"field": "event_id", "direction": "asc"})
         return None
 
     # ------------------------------------------------------------------
