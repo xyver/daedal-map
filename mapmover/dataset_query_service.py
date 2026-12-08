@@ -1233,7 +1233,6 @@ class _DatasetQueryRun:
                     and spec.pack_id in DISASTER_PACKS
                     and self.metrics != ["event_count"]
                     and not self.query_scope.get("time_span_estimated")
-                    and self.query_scope["time_span_years"] <= 25
                     and source_rows is not None and 0 <= source_rows <= 2_000_000
                     and any(column in self.metric_columns and op in {"=", ">", ">=", "<", "<="}
                             and type(value) in (float, int)
@@ -1562,6 +1561,9 @@ class _DatasetQueryRun:
                         shaped[label_column] = json_safe(row[label_column])
                 if row.get("matched_via"):
                     shaped["matched_via"] = row["matched_via"]
+                    if (row["matched_via"] == "affected_area" and spec.pack_id in DISASTER_PACKS
+                            and spec.query_mode == "single_source_events" and self.event_identity_columns):
+                        shaped["values_scope"] = "whole_event"
             if spec.time_field and not selected_dimensions:
                 shaped[spec.time_field] = json_safe(format_query_time_value(row.get(spec.time_field)))
             if self.row_dimension_columns:
@@ -1658,11 +1660,16 @@ class _DatasetQueryRun:
                     "count": null_only_rows_omitted,
                 }
             )
+        requested_basins = set()
+        if spec.source_id == "hurricanes":
+            basin_values = self.in_filters.get("basin") or [self.exact_filters.get("basin")]
+            requested_basins = {str(value).strip().upper() for value in basin_values if value}
         metric_response_contract = collect_metric_response_contract(
             spec.source_id,
             self.metrics,
             normalized_time=self.normalized_time,
             load_source_metadata_func=load_source_metadata,
+            requested_basins=requested_basins,
         )
         warnings.extend(metric_response_contract["warnings"])
 

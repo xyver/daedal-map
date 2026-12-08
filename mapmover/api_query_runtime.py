@@ -1036,6 +1036,8 @@ def _build_dynamic_source_spec(
                 filterable_fields.add(identity_field)
                 sortable_fields.add(identity_field)
     metadata_filterable = metadata.get("filterable_fields") if isinstance(metadata.get("filterable_fields"), list) else []
+    if source_id == "hurricanes" and "basin" in available_cols:
+        filterable_fields.add("basin")
     for field in metadata_filterable:
         field_name = str(field).strip()
         if field_name:

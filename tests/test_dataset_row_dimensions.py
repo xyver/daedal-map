@@ -65,6 +65,23 @@ def test_volcano_name_and_conditional_eez_annotation_are_returned(monkeypatch):
     assert rows[1]["row_annotations"]["eez_attribution"] == "VLIZ"
 
 
+def test_affected_place_query_labels_whole_event_values(monkeypatch):
+    run = _query_run(monkeypatch, {})
+    run.spec.source_id = "tsunamis_events"
+    run.spec.pack_id = "tsunamis"
+    run.spec.query_mode = "single_source_events"
+    run.available_columns.add("event_id")
+    run.plan_select_columns()
+    rows, _ = run.shape_rows([
+        {"loc_id": "MARINE-XOP", "event_id": "event-1", "year": 2011,
+         "matched_via": "affected_area", "ind_1_3_1": 5},
+        {"loc_id": "NZL", "event_id": "event-2", "year": 2011,
+         "matched_via": "origin", "ind_1_3_1": 2},
+    ])
+    assert rows[0]["values_scope"] == "whole_event"
+    assert "values_scope" not in rows[1]
+
+
 def test_disaster_aggregate_uses_requested_admin_grain_unless_explicitly_overridden(monkeypatch):
     run = _query_run(monkeypatch, {})
     run.spec.source_id = "earthquake_aggregates"

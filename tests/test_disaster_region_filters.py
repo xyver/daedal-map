@@ -81,16 +81,16 @@ def test_global_metric_ranking_checks_the_filtered_row_count(tmp_path, monkeypat
     run.current_access_lane = lambda **_kwargs: "free"
     run.spec_error = lambda code, message, status, **_kwargs: query_service.JSONResponse({"code": code}, status)
     run.normalized_region_ids = []
-    run.normalized_time = {"start": 2010, "end": 2023}
+    run.normalized_time = {"start": 2000, "end": 2026}
     run.raw_compare_filters = [{"field": "value", "op": ">=", "value": 100}]
     run.normalized_sort = [{"field": "value", "direction": "desc"}]
     run.requested_sort_count = 1
     run.metrics = run.metric_columns = ["value"]
     run.limit = 10
-    run.available_start = 2010
-    run.available_end = 2023
+    run.available_start = 2000
+    run.available_end = 2026
     run.equals_filters = run.exact_filters = run.in_filters = run.hierarchical_prefix_filters = {}
-    run.compare_filters = [("year", ">=", 2010), ("year", "<=", 2023), ("value", ">=", 100)]
+    run.compare_filters = [("year", ">=", 2000), ("year", "<=", 2026), ("value", ">=", 100)]
     run.selective_scope_rejection = None
     run.selected_dimensions = run.label_columns = []
     run.select_columns = ["value"]

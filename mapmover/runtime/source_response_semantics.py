@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from import_kit.time import year_of
+from contracts.metric_availability import metric_coverage_record
 
 
 def collect_metric_caveats(items: list[dict], *, load_source_metadata_func) -> list[str]:
@@ -122,6 +123,7 @@ def collect_metric_availability(
         metric = metrics.get(metric_key) or {}
         if not isinstance(metric, dict):
             continue
+        metric = metric_coverage_record(metric_key, metric, metadata)
         entry: dict = {}
         years = metric.get("years")
         if (
@@ -133,7 +135,7 @@ def collect_metric_availability(
             entry["start"] = years[0]
             entry["end"] = years[1]
             entry["years"] = [years[0], years[1]]
-        for key in ("countries", "density"):
+        for key in ("countries", "density", "basins"):
             if metric.get(key) is not None:
                 entry[key] = metric.get(key)
         if entry:
@@ -144,10 +146,12 @@ def collect_metric_availability(
 def collect_metric_availability_warnings(
     metric_availability: dict[str, dict],
     normalized_time: dict | None,
+    requested_basins: set[str] | None = None,
 ) -> list[dict]:
     """Warn when a requested time cannot contain non-null selected metrics."""
-    if not metric_availability or not isinstance(normalized_time, dict):
+    if not metric_availability:
         return []
+    normalized_time = normalized_time if isinstance(normalized_time, dict) else {}
 
     requested_start = year_of(normalized_time.get("start"))
     requested_end = year_of(normalized_time.get("end"))
@@ -155,19 +159,26 @@ def collect_metric_availability_warnings(
     if requested_value is not None:
         requested_start = requested_value
         requested_end = requested_value
-    if requested_start is None and requested_end is None:
-        return []
     if requested_start is None:
         requested_start = requested_end
     if requested_end is None:
         requested_end = requested_start
-    if requested_start is None or requested_end is None:
-        return []
-
     outside: list[dict] = []
+    outside_basin_metrics: list[dict] = []
     for metric_id, availability in metric_availability.items():
         available_start = year_of(availability.get("start"))
         available_end = year_of(availability.get("end"))
+        basins = set(availability.get("basins") or [])
+        if basins:
+            outside_years = (None not in (requested_start, requested_end, available_start, available_end)
+                             and (requested_end < available_start or requested_start > available_end))
+            outside_basins = requested_basins and basins.isdisjoint(requested_basins)
+            if outside_years or outside_basins:
+                outside_basin_metrics.append({"metric": metric_id, "available_years": availability.get("years"),
+                                              "available_basins": sorted(basins)})
+            continue
+        if requested_start is None or requested_end is None:
+            continue
         if available_start is None or available_end is None:
             continue
         if requested_end < available_start or requested_start > available_end:
@@ -180,9 +191,7 @@ def collect_metric_availability_warnings(
                     "available_end": available_end,
                 }
             )
-    if not outside:
-        return []
-    return [
+    warnings = [
         {
             "code": "requested_time_outside_metric_availability",
             "message": (
@@ -191,7 +200,12 @@ def collect_metric_availability_warnings(
             ),
             "metrics": outside,
         }
-    ]
+    ] if outside else []
+    if outside_basin_metrics:
+        warnings.append({"code": "metric_not_covered",
+                         "message": "The requested time range or basin is outside the published coverage of one or more selected metrics.",
+                         "metrics": outside_basin_metrics})
+    return warnings
 
 
 def collect_metric_response_contract(
@@ -200,6 +214,7 @@ def collect_metric_response_contract(
     *,
     normalized_time: dict | None,
     load_source_metadata_func,
+    requested_basins: set[str] | None = None,
 ) -> dict[str, object]:
     """Return all source-owned metric response metadata for a query result."""
     response_obligations = collect_metric_response_obligations(
@@ -215,6 +230,7 @@ def collect_metric_response_contract(
     availability_warnings = collect_metric_availability_warnings(
         metric_availability,
         normalized_time,
+        requested_basins,
     )
     return {
         "metric_availability": metric_availability,

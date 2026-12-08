@@ -14,6 +14,7 @@ from contracts.catalog_coverage import (
     normalize_time_range,
     resolve_pack_coverage_match,
 )
+from contracts.metric_availability import metric_coverage_record
 
 
 APP_ORIGIN = "https://app.daedalmap.com"
@@ -570,7 +571,7 @@ def _source_metric_records(source: dict[str, Any], metadata: dict[str, Any]) -> 
                 merged.update(layer)
             elif isinstance(layer, str) and layer.strip():
                 merged.setdefault("description", layer)
-        records[str(metric_id)] = merged
+        records[str(metric_id)] = metric_coverage_record(str(metric_id), merged, metadata or source)
     return records
 
 
@@ -595,6 +596,8 @@ def _compact_metric_line(metric_id: str, record: dict[str, Any], source_id: str,
     years = _years_range(record.get("years"))
     if years:
         line["years"] = years
+    if record.get("basins"):
+        line["basins"] = record["basins"]
     if record.get("countries") is not None:
         line["country_count"] = record["countries"]
     line.update(_source_code(record))
@@ -666,6 +669,8 @@ def _source_summary(entry: dict[str, Any], pack_id: str) -> dict[str, Any]:
             filterable.append(time_field)
     if isinstance(filterable, list):
         physical = {str(field) for field in filterable if str(field).strip()}
+        if entry["source_id"] == "hurricanes":
+            physical.add("basin")
         public_aliases = {metric_id for metric_id, record in entry["metrics"].items()
                           if isinstance(record, dict) and record.get("column") in physical}
         summary["filterable_fields"] = sorted(physical | public_aliases)
@@ -744,6 +749,13 @@ def mcp_full_pack_detail(payload: Any, *, catalog: str, source_metadata: SourceM
     index = _pack_metric_index(payload, source_metadata)
     if index:
         result["sources"] = [_source_summary(entry, pack_id) for entry in index]
+        coverage = {
+            metric: {"source_id": entry["source_id"], "years": record["years"], "basins": record["basins"]}
+            for entry in index for metric, record in entry["metrics"].items()
+            if record.get("years") and record.get("basins")
+        }
+        if coverage:
+            result["metric_availability"] = coverage
         result["source_count"] = len(index)
         result["metric_count"] = len(_metric_locations(index))
         if result.get("next_step", {}).get("tool") != "get_data":

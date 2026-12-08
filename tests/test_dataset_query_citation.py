@@ -86,3 +86,21 @@ def test_eez_citation_and_us_flood_alternate_source(monkeypatch):
     _, warnings = service._DatasetQueryRun.build_response_payload(run, [], 0)
     assert not any(w["code"] == "alternate_flood_source" for w in warnings)
 
+
+def test_nhc_metric_coverage_is_shared_by_discovery_and_query():
+    from contracts.mcp_discovery import mcp_full_pack_detail
+    from mapmover.runtime.source_response_semantics import collect_metric_response_contract
+
+    metric = "nhc_reported_direct_deaths"
+    source = {"source_id": "hurricanes", "metrics": {metric: {"name": "Direct deaths"}},
+              "upstream_sources": [{"source_id": "nhc_atlantic_2024_season_summary"}]}
+    pack = mcp_full_pack_detail({"pack_id": "hurricanes", "sources": [source]}, catalog="data",
+                                source_metadata=lambda _: source)
+    assert pack["metric_availability"][metric]["years"] == [2024, 2024]
+    assert pack["metric_availability"][metric]["basins"] == ["NA"]
+    for year, basins, expected in ((2005, set(), True), (2024, {"EP"}, True), (2024, {"NA", "EP"}, False)):
+        query = collect_metric_response_contract("hurricanes", [metric], normalized_time={"value": year},
+                                                 load_source_metadata_func=lambda _: source, requested_basins=basins)
+        assert query["metric_availability"][metric]["basins"] == ["NA"]
+        assert any(w["code"] == "metric_not_covered" for w in query["warnings"]) is expected
+
