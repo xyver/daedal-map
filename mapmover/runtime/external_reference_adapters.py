@@ -755,6 +755,8 @@ def external_primary_loc_ids(
 
 
 def adapter_public_entry(adapter: ExternalReferenceAdapter) -> dict[str, Any]:
+    from contracts.material_policy import public_source_license
+
     bridge = admitted_bridge(adapter)
     if bridge is None:
         return {}
@@ -769,7 +771,7 @@ def adapter_public_entry(adapter: ExternalReferenceAdapter) -> dict[str, Any]:
         "internal_releases": sorted({partition.internal_release for partition in bridge.partitions}),
         "countries": sorted({partition.country for partition in bridge.partitions}),
         "partition_count": len(bridge.partitions),
-        "license": bridge.source_license,
+        "license": public_source_license(bridge.source_license),
         "level_note": "External subtypes and observed levels are metadata, not a join key for target admin levels.",
     }
 

@@ -99,7 +99,39 @@ _CITATION_PART_FIELDS = ("agency", "title", "vintage", "url", "license")
 
 
 def _text(value: Any) -> str:
-    return str(value or "").strip()
+    return value.strip() if isinstance(value, str) else str(value) if isinstance(value, (int, float)) else ""
+
+
+def _record(value: Any) -> dict[str, Any]:
+    return value if isinstance(value, dict) else {}
+
+
+def _text_lines(value: Any) -> list[str]:
+    values = [value] if isinstance(value, str) else value if isinstance(value, (list, tuple)) else []
+    return [line.strip() for line in values if isinstance(line, str) and line.strip()]
+
+
+def public_source_license(value: Any) -> dict[str, str]:
+    """Project source credits and licence facts from an internal review record."""
+    source = _record(value)
+    public_fields = (
+        "attribution", "citation_url", "license", "license_review_status", "license_url",
+        "permission", "source_id", "source_license_schema_version", "source_product",
+        "source_system", "source_url", "source_vintage",
+    )
+    return {key: source[key] for key in public_fields
+            if isinstance(source.get(key), str) and source[key].strip()}
+
+
+def source_citation_inputs(source: dict[str, Any]) -> tuple[list[str], dict[str, Any]]:
+    """Read generated attribution and citation from either published catalog projection."""
+    policy = _record(source.get("material_policy"))
+    attribution = _record(policy.get("attribution"))
+    lines = (_text_lines(source.get("attribution_lines"))
+             or _text_lines(source.get("attribution_text"))
+             or _text_lines(attribution.get("lines"))
+             or _text_lines(attribution.get("text")))
+    return lines, _record(source.get("citation")) or _record(policy.get("citation"))
 
 
 def citation_reference(author: str, title: str, url: str = "", *, year: str = "", accessed: str = "", role: str = "data") -> str:
@@ -145,16 +177,15 @@ def query_result_citation(
     """
     source = source_record if isinstance(source_record, dict) else {}
     pack = pack_record if isinstance(pack_record, dict) else {}
-    attribution = [_text(line) for line in source.get("attribution_lines") or [] if _text(line)]
-    if not attribution and _text(source.get("attribution_text")):
-        attribution = [_text(source.get("attribution_text"))]
-    citation = source.get("citation") if isinstance(source.get("citation"), dict) else {}
+    attribution, citation = source_citation_inputs(source)
+    license_names = set(_text_lines(_record(source.get("material_policy")).get("licenses")))
     entries = []
     seen_references: set[str] = set()
     for entry in citation.get("entries") or []:
         if not isinstance(entry, dict):
             continue
         parts = entry.get("parts") if isinstance(entry.get("parts"), dict) else {}
+        license_names.update(_text_lines(parts.get("license")))
         # Same rule as the pack page: build from structured parts; fall back to
         # the generated text only when the entry has no agency or title.
         if _text(parts.get("agency")) or _text(parts.get("title")):
@@ -173,9 +204,11 @@ def query_result_citation(
         entries.append(item)
     if not entries and _text(citation.get("text")):
         entries.append({"text": _text(citation.get("text"))})
-    if not attribution and not entries:
+    if not attribution and not entries and not license_names:
         return None
     result: dict[str, Any] = {"guidance": CITATION_GUIDANCE, "attribution": attribution, "sources": entries}
+    if license_names:
+        result["licenses"] = sorted(license_names)
     pack_id = _text(pack.get("pack_id") or source.get("pack_id"))
     if pack_id:
         version = _text(pack.get("pack_version") or source.get("pack_version"))

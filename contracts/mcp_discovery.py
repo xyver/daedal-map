@@ -784,6 +784,8 @@ def mcp_full_pack_detail(payload: Any, *, catalog: str, source_metadata: SourceM
 
 def mcp_pack_source_detail(payload: Any, *, source_id: str, source_metadata: SourceMetadataLoader = None) -> Any:
     """get_pack(source_id): every metric in one source plus its query contract."""
+    from contracts.material_policy import query_result_citation
+
     if not isinstance(payload, dict):
         return payload
     result = _pack_base(payload, "data")
@@ -799,6 +801,9 @@ def mcp_pack_source_detail(payload: Any, *, source_id: str, source_metadata: Sou
     result["detail"] = "source_metrics"
     result["source"] = _source_summary(entry, pack_id)
     result["source"].pop("metrics_call", None)
+    source_citation = query_result_citation(entry["source"], payload)
+    if source_citation:
+        result["source"]["citation"] = source_citation
     result["query_contract"] = _query_contract(entry)
     result["metrics"] = [
         _compact_metric_line(metric_id, record, source_id, [s for s in locations[metric_id] if s != source_id])

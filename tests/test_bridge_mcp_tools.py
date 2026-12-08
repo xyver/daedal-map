@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import unittest
 from unittest import mock
+from types import SimpleNamespace
 from jsonschema import Draft202012Validator
 from contracts.mcp_surface import build_tool_definitions
 from fastapi import FastAPI
@@ -61,6 +62,36 @@ class BridgeMcpToolsTests(unittest.TestCase):
             Draft202012Validator(schema).validate({'ok': False,
                 'error': {'code': 'bridge_artifact_unavailable', 'message': 'missing'}})
 
+    def test_bridge_provenance_uses_plain_licence_and_preserves_attribution(self):
+        from mapmover.runtime import bridge_mcp
+
+        policy_path = "build/catalog/license_permission_crosswalk.csv"
+        credits = "(c) OpenStreetMap contributors, Overture Maps Foundation"
+        source_license = {
+            "license": "ODbL 1.0", "attribution": credits, "permission": "free",
+            "license_url": "https://opendatacommons.org/licenses/odbl/1-0/",
+            "license_policy": {"license": "ODbL 1.0", "policy_source": policy_path},
+        }
+        adapter = SimpleNamespace(system="overture_gers", label="Overture GERS", aliases=())
+        bridge = SimpleNamespace(source_release="2026-07-22.0", source_license=source_license,
+                                 release_fingerprint="pinned", runtime_sha256="a" * 64, partitions=())
+        with (mock.patch.object(bridge_mcp, 'get_external_adapter', return_value=adapter),
+              mock.patch.object(bridge_mcp, 'admitted_external_adapters', return_value=[adapter]),
+              mock.patch.object(bridge_mcp, 'admitted_bridge', return_value=bridge),
+              mock.patch.object(bridge_mcp, 'adapter_available', return_value=True),
+              mock.patch.object(bridge_mcp, '_record', return_value={})):
+            detail = self.call("tools/call", {"name": "get_bridge", "arguments": {"system": adapter.system}})
+            listing = self.call("tools/call", {"name": "list_bridges", "arguments": {}})
+        self.assertNotIn(policy_path, str(detail))
+        self.assertNotIn(policy_path, str(listing))
+        detail = detail["result"]["structuredContent"]
+        listing = listing["result"]["structuredContent"]
+        self.assertEqual(detail["provenance"]["licenses"], ["ODbL 1.0"])
+        self.assertEqual(listing["provenance"]["licenses"], ["ODbL 1.0"])
+        self.assertEqual(detail["bridge"]["source_license"]["attribution"], credits)
+        self.assertEqual(detail["bridge"]["source_license"]["permission"], "free")
+        self.assertEqual(source_license["license_policy"]["policy_source"], policy_path)
+
     def test_bridge_discovery_metadata_and_help_handoff(self):
         from mapmover.runtime import reference_exchange
         from contracts.mcp_tool_help import topic_help_payload
@@ -83,7 +114,6 @@ class BridgeMcpToolsTests(unittest.TestCase):
         self.assertEqual(overview['available_tools'], ['get_tool_help'])
 
     def test_cloud_country_coverage_reads_pinned_release_manifest(self):
-        from types import SimpleNamespace
         from mapmover.runtime import bridge_mcp
         from mapmover.runtime.external_reference_adapters import _release_fingerprint
         manifest = {"profile": "external_reference_bridge", "external_system": "overture_gers",
@@ -108,7 +138,6 @@ class BridgeMcpToolsTests(unittest.TestCase):
         bridge_mcp._published_partition_metadata.cache_clear()
 
     def test_bridge_owned_translation_uses_one_normalized_reverse_query(self):
-        from types import SimpleNamespace
         from mapmover.runtime import external_reference_adapters as adapters
 
         edge = SimpleNamespace(loc_id='CAN-G182249235B24619009834807',

@@ -15,6 +15,8 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
+from contracts.material_policy import public_source_license
+
 from ..duckdb_helpers import is_cloud_mode, path_to_uri, quote_ident, run_df, select_rows
 from ..geometry_handlers import get_location_info, get_selection_geometries, get_selection_geometry_metadata
 from ..paths import DATA_ROOT
@@ -1190,6 +1192,7 @@ def list_reference_systems(
                 "role": "reference_system",
             })
         if include_crosswalks:
+            source_license = artifact.get("source_license")
             crosswalks.append({
                 "source_system": source,
                 "target_system": LOC_ID_SYSTEM,
@@ -1200,7 +1203,8 @@ def list_reference_systems(
                 "source_count": artifact.get("source_count"),
                 "target_count": artifact.get("target_count"),
                 "artifact_path": artifact.get("artifact_path"),
-                "license": artifact.get("source_license"),
+                "license": (public_source_license(source_license) if isinstance(source_license, dict)
+                            else source_license),
             })
 
     for system in systems.values():

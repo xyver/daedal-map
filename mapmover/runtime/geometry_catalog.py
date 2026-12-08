@@ -479,6 +479,25 @@ def geometry_bank_ids_for_metadata(rows: list[dict[str, Any]]) -> set[str]:
     return set(geometry_bank_id_map_for_metadata(rows).values())
 
 
+def geometry_bank_citations(bank_ids: set[str]) -> list[dict[str, Any]]:
+    """Project credits for exact selected banks, once per bank."""
+    from contracts.material_policy import query_result_citation
+
+    if not bank_ids:
+        return []
+    banks = load_geometry_catalog().get("geometry_banks") or []
+    if isinstance(banks, dict):
+        banks = banks.values()
+    credits = []
+    for bank in banks:
+        if not isinstance(bank, dict) or bank.get("bank_id") not in bank_ids:
+            continue
+        citation = query_result_citation(bank)
+        if citation:
+            credits.append({"bank_id": bank["bank_id"], "citation": citation})
+    return credits
+
+
 def geometry_bank_lineage(bank_reference: str | None) -> dict[str, Any]:
     """Resolve a runtime bank id/path to catalog source/material lineage."""
     requested = str(bank_reference or "").replace("\\", "/").strip("/")

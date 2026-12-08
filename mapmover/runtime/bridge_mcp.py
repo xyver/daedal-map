@@ -4,6 +4,7 @@ from dataclasses import asdict
 from functools import lru_cache
 from typing import Any
 from bridge_tools_shared import bridge_query_result
+from contracts.material_policy import public_source_license
 from .external_reference_adapters import (
     ExternalReferenceUnavailable, adapter_available, admitted_bridge, admitted_external_adapters,
     country_loc_id_aliases, get_external_adapter, identifier_matches, lookup_external_edges_batch, lookup_loc_id_edges_batch,
@@ -98,7 +99,7 @@ def _summary(adapter: Any) -> dict[str, Any]:
         "country_coverage_status": "catalogued" if countries else "unavailable",
         "bidirectional": True, "relationship_types": ["equivalent_identity", "overlaps", "contained_by"],
         "identity_rule": "Only equivalent_identity edges bind external IDs to loc_ids.",
-        "source_license": bridge.source_license,
+        "source_license": public_source_license(bridge.source_license),
         "runtime_artifact_sha256": bridge.runtime_sha256 or runtime.get("sha256"),
         "execution_status": "not_yet_verified" if is_cloud_mode() else "artifact_verified" if adapter_available(adapter) else "artifact_unavailable",
         "execution_status_note": "Admission and a catalog pointer do not prove that the runtime artifact can be read. Use query_bridge to verify execution.",

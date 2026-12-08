@@ -1412,6 +1412,7 @@ def _provenance_summary(payload: dict[str, Any]) -> dict[str, Any]:
         "license": "licenses",
         "license_id": "licenses",
         "source_license": "licenses",
+        "licenses": "licenses",
         "crosswalk_artifact": "artifacts",
         "artifact_id": "artifacts",
         "artifact_path": "artifacts",
@@ -1419,11 +1420,11 @@ def _provenance_summary(payload: dict[str, Any]) -> dict[str, Any]:
     found: dict[str, set[str]] = {target: set() for target in set(aliases.values())}
 
     def usable(entry: Any) -> bool:
-        if entry in (None, ""):
-            return False
-        if isinstance(entry, numbers.Real) and not isinstance(entry, (int, bool)):
+        if isinstance(entry, int):
+            return not isinstance(entry, bool)
+        if isinstance(entry, numbers.Real):
             return math.isfinite(float(entry))
-        return str(entry).strip().lower() not in {"nan", "nat", "<na>", "none", "null"}
+        return isinstance(entry, str) and entry.strip().lower() not in {"", "nan", "nat", "<na>", "none", "null"}
 
     stack: list[Any] = [payload]
     while stack:
@@ -1435,7 +1436,9 @@ def _provenance_summary(payload: dict[str, Any]) -> dict[str, Any]:
                 target = aliases.get(str(key))
                 if target and item not in (None, "", [], {}):
                     values = item if isinstance(item, (list, tuple, set)) else [item]
-                    found[target].update(str(entry) for entry in values if usable(entry))
+                    if target == "licenses":
+                        values = [entry for entry in values if isinstance(entry, str)]
+                    found[target].update(str(entry).strip() for entry in values if usable(entry))
                 if isinstance(item, (dict, list, tuple)):
                     stack.append(item)
         elif isinstance(value, (list, tuple)):
@@ -4518,7 +4521,7 @@ async def _execute_get_geometry_tool(request: Request, arguments: dict[str, Any]
                 return _jsonrpc_response(
                     _tool_result(error_payload, is_error=True), rpc_request_id,
                 )
-    from mapmover.runtime.geometry_catalog import geometry_bank_id_map_for_metadata
+    from mapmover.runtime.geometry_catalog import geometry_bank_citations, geometry_bank_id_map_for_metadata
 
     access_bank_by_loc_id = geometry_bank_id_map_for_metadata(access_rows or [])
     access_bank_ids = set(access_bank_by_loc_id.values())
@@ -4609,6 +4612,12 @@ async def _execute_get_geometry_tool(request: Request, arguments: dict[str, Any]
         "missing": max(0, requested_count - available_count),
         "items": items,
     }
+    citations = geometry_bank_citations({
+        access_bank_by_loc_id.get(str(item.get("loc_id") or "").strip().upper())
+        for item in items if item.get("has_shape") or item.get("ok")
+    } & access_bank_ids)
+    if citations:
+        result_payload["geometry_bank_citations"] = citations
     is_error = available_count == 0
     if is_error:
         result_payload["error"] = {

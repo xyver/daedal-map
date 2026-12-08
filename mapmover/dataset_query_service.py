@@ -1710,15 +1710,13 @@ class _DatasetQueryRun:
             "metric_availability": metric_response_contract["metric_availability"],
             "response_obligations": metric_response_contract["response_obligations"],
         }
-        from contracts.material_policy import query_result_citation
+        from contracts.material_policy import query_result_citation, source_citation_inputs
 
         source_material = _source_material_record(spec.metadata_source_id or spec.source_id)
         eez = source_metadata.get("eez_geography_derivation") or {}
         if any(row.get("matched_via") == "eez" for row in response_rows) and eez.get("license") and eez.get("source_url"):
             attribution = (source_metadata.get("row_annotations") or {}).get("eez_attribution")
-            lines = source_material.get("attribution_lines") or ([source_material["attribution_text"]]
-                    if source_material.get("attribution_text") else [])
-            citation = source_material.get("citation") or {}
+            lines, citation = source_citation_inputs(source_material)
             entries = citation.get("entries") or ([{"text": citation["text"]}] if citation.get("text") else [])
             source_material = {
                 **source_material,
@@ -1742,8 +1740,7 @@ class _DatasetQueryRun:
             payload_out["provenance"] = {
                 "pack_id": spec.pack_id,
                 "source_ids": [spec.source_id],
-                "licenses": sorted({entry["license"] for entry in (result_citation or {}).get("sources", [])
-                                    if entry.get("license")}),
+                "licenses": (result_citation or {}).get("licenses", []),
             }
         return payload_out, warnings
 

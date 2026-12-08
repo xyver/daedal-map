@@ -262,7 +262,7 @@ def _compact_material_policy(value: Any) -> dict[str, Any] | None:
     return {
         key: item
         for key, item in value.items()
-        if key not in {"provenance", "object_license_policy"}
+        if key not in {"provenance", "object_license_policy", "policy_source"}
     }
 
 
@@ -283,6 +283,10 @@ def _compact_public_record(key: str, record: dict[str, Any]) -> dict[str, Any]:
         result = _without_fields(result, _PUBLIC_PRODUCT_DETAIL_FIELDS)
     elif key == "crosswalk_artifacts":
         result = _without_fields(result, _PUBLIC_CROSSWALK_ARTIFACT_DETAIL_FIELDS)
+    elif key == "external_reference_bridges" and isinstance(result.get("source_license"), dict):
+        from contracts.material_policy import public_source_license
+
+        result["source_license"] = public_source_license(result["source_license"])
     elif key in {"country_profiles", "domain_profiles"}:
         result["family_coverage"] = _compact_family_rows(result.get("family_coverage"))
         if key == "country_profiles" and isinstance(result.get("active_release"), dict):

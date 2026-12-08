@@ -56,7 +56,12 @@ def test_catalog_citation_reaches_query_and_mcp_provenance(monkeypatch, source_i
 
 
 def test_eez_citation_and_us_flood_alternate_source(monkeypatch):
-    monkeypatch.setattr(service, "_source_material_record", lambda sid: {})
+    monkeypatch.setattr(service, "_source_material_record", lambda sid: {
+        "material_policy": {
+            "attribution": {"lines": ["Source: USGS."]},
+            "citation": {"entries": [{"role": "primary", "parts": {"agency": "USGS", "title": "Earthquakes"}}]},
+        }
+    } if sid == "earthquakes_events" else {})
     monkeypatch.setattr(service, "_pack_material_record", lambda pid: {})
     monkeypatch.setattr(service, "load_source_metadata", lambda sid: {
         "eez_geography_derivation": {"license": "CC BY 4.0", "source_url": "https://doi.org/10.14284/632"},
@@ -75,6 +80,8 @@ def test_eez_citation_and_us_flood_alternate_source(monkeypatch):
     )
     payload, _ = service._DatasetQueryRun.build_response_payload(run, [{"matched_via": "eez"}], 0)
     assert payload["provenance"]["licenses"] == ["CC BY 4.0"]
+    assert [entry["agency"] for entry in payload["citation"]["sources"]] == ["USGS", "Flanders Marine Institute"]
+    assert "Source: USGS." in payload["citation"]["attribution"]
     assert "CC BY 4.0" in _tool_result(payload)["structuredContent"]["provenance"]["licenses"]
     payload, _ = service._DatasetQueryRun.build_response_payload(run, [{"matched_via": "origin"}], 0)
     assert "CC BY 4.0" not in payload["provenance"]["licenses"]
@@ -85,6 +92,36 @@ def test_eez_citation_and_us_flood_alternate_source(monkeypatch):
     run.resolved_from_pack = False
     _, warnings = service._DatasetQueryRun.build_response_payload(run, [], 0)
     assert not any(w["code"] == "alternate_flood_source" for w in warnings)
+
+
+def test_selected_sources_and_geometry_banks_expose_material_policy_credits(monkeypatch):
+    from contracts.mcp_discovery import mcp_pack_source_detail
+    from mapmover.runtime import geometry_catalog
+
+    policy = {
+        "licenses": ["Public Domain"],
+        "attribution": {"lines": ["Source: U.S. Census Bureau."]},
+        "citation": {"entries": [{"role": "primary", "parts": {
+            "agency": "U.S. Census Bureau", "title": "Selected release",
+        }}]},
+        "policy_source": "build/catalog/license_permission_crosswalk.csv",
+    }
+    pack = {"pack_id": "usa_cbp", "pack_version": "1.0.0",
+            "sources": [{"source_id": "cbp", "material_policy": policy}]}
+    source = mcp_pack_source_detail(pack, source_id="cbp")["source"]
+    assert source["citation"]["attribution"] == policy["attribution"]["lines"]
+    assert source["citation"]["licenses"] == ["Public Domain"]
+    assert source["citation"]["daedalmap"]["version"] == "1.0.0"
+
+    monkeypatch.setattr(geometry_catalog, "load_geometry_catalog", lambda: {"geometry_banks": [
+        {"bank_id": "selected", "material_policy": policy},
+        {"bank_id": "other", "material_policy": {"licenses": ["CC BY 4.0"]}},
+    ]})
+    credits = geometry_catalog.geometry_bank_citations({"selected", "unknown"})
+    assert [item["bank_id"] for item in credits] == ["selected"]
+    result = _tool_result({"geometry_bank_citations": credits})["structuredContent"]
+    assert result["provenance"]["licenses"] == ["Public Domain"]
+    assert "policy_source" not in str(result)
 
 
 def test_nhc_metric_coverage_is_shared_by_discovery_and_query():
