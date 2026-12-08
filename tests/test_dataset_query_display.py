@@ -190,3 +190,20 @@ def test_event_count_synthetic_display_and_physical_aggregate(tmp_path, monkeypa
         displayed = display.query_display_rows(events, event_path, columns=["loc_id", "year", "event_count"],
                                                exact_filters={"year": 2024})
         assert displayed.iloc[0]["event_count"] == 2
+
+def test_source_time_bounds_preserve_pre_epoch_and_year_columns(source):
+    from dataclasses import replace
+
+    spec, path, _ = source
+    assert api.get_api_source_time_bounds(spec) == (2023, 2024)
+    with duckdb.connect() as connection:
+        connection.execute(
+            "COPY (SELECT TIMESTAMPTZ '55500-01-01 (BC) 00:00:00+00' AS timestamp "
+            "UNION ALL SELECT TIMESTAMPTZ '1919-05-19 00:00:00+00' "
+            "UNION ALL SELECT TIMESTAMPTZ '2026-11-13 00:00:00+00') TO ? (FORMAT PARQUET)",
+            [str(path)],
+        )
+    temporal = replace(spec, time_field="timestamp", time_granularity="timestamp")
+    start, end = api.get_api_source_time_bounds(temporal)
+    assert start == "0001-01-01T00:00:00"
+    assert end == "2026-11-13T00:00:00+00:00"

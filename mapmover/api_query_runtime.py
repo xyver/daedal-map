@@ -1728,17 +1728,13 @@ def get_api_source_time_bounds(spec: ApiSourceSpec) -> tuple[Any | None, Any | N
     if spec.time_field not in available_cols:
         return None, None
 
-    df = dataset_queries.source_time_bounds(parquet_path, spec.time_field)
-    if df.empty:
-        return None, None
-
-    row = df.iloc[0]
-    min_value = row.get("min_value")
-    max_value = row.get("max_value")
+    min_value, max_value = dataset_queries.source_time_bounds(parquet_path, spec.time_field)
     if is_temporal_time_field(spec):
-        return (
-            format_query_time_value(min_value),
-            format_query_time_value(max_value),
+        return tuple(
+            # DuckDB returns BCE timestamps as strings. Request dates use Python's CE range.
+            datetime.min.isoformat() if isinstance(value, str) and "(BC)" in value
+            else format_query_time_value(value)
+            for value in (min_value, max_value)
         )
     return (
         int(min_value) if min_value is not None else None,

@@ -12,7 +12,7 @@ from typing import Any, Iterable
 
 import pandas as pd
 
-from ..duckdb_helpers import path_to_uri, quote_ident, run_df
+from ..duckdb_helpers import path_to_uri, quote_ident, run_df, run_rows
 
 
 def time_coverage_by_year(parquet_path: Path) -> pd.DataFrame:
@@ -41,13 +41,13 @@ def usa_admin1_by_loc_id(geometry_path: Path, loc_id: str) -> pd.DataFrame:
     )
 
 
-def source_time_bounds(parquet_path: Path, time_column: str) -> pd.DataFrame:
-    """One row with min_value and max_value of a validated time column."""
+def source_time_bounds(parquet_path: Path, time_column: str) -> tuple[Any, Any]:
+    """Return native bounds without pandas timestamp coercion."""
     time_col = quote_ident(time_column)
-    return run_df(
-        f"SELECT MIN({time_col}) AS min_value, MAX({time_col}) AS max_value FROM read_parquet(?)",
+    return run_rows(
+        f"SELECT MIN({time_col}), MAX({time_col}) FROM read_parquet(?)",
         [path_to_uri(parquet_path)],
-    )
+    )[0]
 
 
 def grouped_event_count(
