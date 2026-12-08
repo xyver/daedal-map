@@ -115,8 +115,11 @@ class NameStandardizer:
                 'high income', 'upper middle income', 'lower middle income', 'low income',
             })
 
-            # Add common aliases
-            self._add_common_aliases()
+            # Human-facing country spellings belong in the checked reference
+            # asset, rather than in this runtime module.  That makes the same
+            # vocabulary available to every consumer and lets data review,
+            # rather than a code edit, add a newly observed convention.
+            self._add_reference_name_aliases(code_aliases)
 
         # Load current runtime country geometry inventory.
         df = load_global_country_names()
@@ -140,156 +143,11 @@ class NameStandardizer:
         print(f"[NameStandardizer] Loaded {len(self._country_names)} countries, "
               f"{len(self._aliases)} aliases")
 
-    def _add_common_aliases(self):
-        """Add common name variants that map to canonical names."""
-        # These are common variations found in datasets
-        common_aliases = {
-            # United States variants
-            "united states of america": "United States",
-            "usa": "United States",
-            "u.s.": "United States",
-            "u.s.a.": "United States",
-            "us": "United States",
-            "america": "United States",
-
-            # United Kingdom variants
-            "united kingdom of great britain and northern ireland": "United Kingdom",
-            "uk": "United Kingdom",
-            "u.k.": "United Kingdom",
-            "great britain": "United Kingdom",
-            "britain": "United Kingdom",
-            "england": "United Kingdom",  # Often used interchangeably in datasets
-
-            # United Arab Emirates variants
-            # "uae" is what people actually write; the bare ISO3 code "are" is
-            # deliberately not a natural-language match (see _SPAN_STOP_WORDS
-            # in preprocessor_locations.py).
-            "uae": "United Arab Emirates",
-            "u.a.e.": "United Arab Emirates",
-            "emirates": "United Arab Emirates",
-
-            # Russia variants
-            "russian federation": "Russia",
-
-            # South Korea variants
-            "republic of korea": "South Korea",
-            "korea, south": "South Korea",
-            "korea, republic of": "South Korea",
-            "korea": "South Korea",  # Usually means South Korea in data
-
-            # North Korea variants
-            "democratic people's republic of korea": "North Korea",
-            "korea, north": "North Korea",
-            "korea, dem. people's rep.": "North Korea",
-
-            # Iran variants
-            "iran, islamic republic of": "Iran",
-            "islamic republic of iran": "Iran",
-
-            # Vietnam variants
-            "viet nam": "Vietnam",
-
-            # Ivory Coast variants
-            "cote d'ivoire": "Ivory Coast",
-            "cote divoire": "Ivory Coast",
-
-            # DR Congo variants
-            "congo, democratic republic of the": "Democratic Republic of the Congo",
-            "congo, dem. rep.": "Democratic Republic of the Congo",
-            "dem. rep. congo": "Democratic Republic of the Congo",
-            "drc": "Democratic Republic of the Congo",
-            "zaire": "Democratic Republic of the Congo",
-
-            # Congo variants
-            "congo, republic of the": "Congo",
-            "republic of the congo": "Congo",
-            "congo-brazzaville": "Congo",
-
-            # Tanzania variants
-            "tanzania, united republic of": "Tanzania",
-
-            # Venezuela variants
-            "venezuela, bolivarian republic of": "Venezuela",
-            "venezuela (bolivarian republic of)": "Venezuela",
-
-            # Bolivia variants
-            "bolivia, plurinational state of": "Bolivia",
-            "bolivia (plurinational state of)": "Bolivia",
-
-            # Syria variants
-            "syrian arab republic": "Syria",
-
-            # Laos variants
-            "lao people's democratic republic": "Laos",
-            "lao pdr": "Laos",
-
-            # Moldova variants
-            "moldova, republic of": "Moldova",
-
-            # Czechia variants
-            "czech republic": "Czechia",
-
-            # Eswatini variants
-            "swaziland": "Eswatini",
-
-            # North Macedonia variants
-            "macedonia": "North Macedonia",
-            "former yugoslav republic of macedonia": "North Macedonia",
-            "fyrom": "North Macedonia",
-
-            # Myanmar variants
-            "burma": "Myanmar",
-
-            # Cabo Verde variants
-            "cape verde": "Cabo Verde",
-
-            # Timor-Leste variants
-            "east timor": "Timor-Leste",
-
-            # Micronesia variants
-            "micronesia, federated states of": "Micronesia",
-            "micronesia (federated states of)": "Micronesia",
-            "federated states of micronesia": "Micronesia",
-
-            # Palestine variants
-            "palestinian territories": "Palestine",
-            "west bank and gaza": "Palestine",
-            "occupied palestinian territory": "Palestine",
-
-            # Taiwan variants
-            "taiwan, province of china": "Taiwan",
-            "chinese taipei": "Taiwan",
-
-            # Hong Kong variants
-            "hong kong sar": "Hong Kong",
-            "hong kong, china": "Hong Kong",
-
-            # Macau variants
-            "macao": "Macau",
-            "macau sar": "Macau",
-            "macao, china": "Macau",
-
-            # Vatican variants
-            "holy see": "Vatican City",
-            "vatican": "Vatican City",
-
-            # Brunei variants
-            "brunei darussalam": "Brunei",
-
-            # WHO-specific naming conventions
-            "iran (islamic republic of)": "Iran",
-            "netherlands (kingdom of the)": "Netherlands",
-            "republic of moldova": "Moldova",
-            "united republic of tanzania": "Tanzania",
-            "china, hong kong sar": "Hong Kong",
-            "china, macao sar": "Macau",
-            "occupied palestinian territory, including east jerusalem": "Palestine",
-            "turkiye": "Turkey",
-            "t\u00fcrkiye": "Turkey",  # Turkish spelling with umlaut
-        }
-
-        for alias, canonical in common_aliases.items():
-            self._aliases[self._normalize_lookup_text(alias)] = canonical
+    def _add_reference_name_aliases(self, payload: dict) -> None:
+        """Load reviewed human-facing country spellings from one reference asset."""
+        for alias, canonical in (payload.get("name_aliases") or {}).items():
+            if isinstance(alias, str) and isinstance(canonical, str) and alias.strip() and canonical.strip():
+                self._aliases[self._normalize_lookup_text(alias)] = canonical
 
     @staticmethod
     def _normalize_lookup_text(value: str) -> str:

@@ -122,7 +122,20 @@ def resolve_country_name(query: str) -> dict[str, Any] | None:
     for code, label in iso_names.items():
         if code in known_loc_ids:
             known_names.setdefault(_normalize_admin_text(label), code)
-    target = (aliases.get("aliases") or {}).get(normalized_query, normalized_query)
+    # The baseline is a data asset, not a second resolver implementation.
+    # `aliases` retains geometry-catalog spellings, while `name_aliases`
+    # carries user-facing names whose canonical spelling is the ISO reference.
+    # A selected country's own graph aliases are considered earlier in the
+    # resolver; this is only the Admin-0 fallback.
+    baseline_names = {
+        _normalize_admin_text(alias): target
+        for alias, target in (aliases.get("name_aliases") or {}).items()
+        if isinstance(alias, str) and isinstance(target, str)
+    }
+    target = baseline_names.get(
+        normalized_query,
+        (aliases.get("aliases") or {}).get(normalized_query, normalized_query),
+    )
     code = query.strip().upper()
     alias_iso3 = (aliases.get("code_aliases") or {}).get(code, code)
     if alias_iso3 not in known_loc_ids:

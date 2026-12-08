@@ -1,0 +1,43 @@
+import json
+from pathlib import Path
+
+from mapmover.name_standardizer import NameStandardizer
+from mapmover.runtime import loc_id_resolution
+
+
+REFERENCE_ROOT = Path(__file__).resolve().parents[1] / "mapmover" / "reference"
+
+
+def test_country_name_aliases_are_reference_data_and_resolve_to_known_iso_names():
+    aliases = json.loads((REFERENCE_ROOT / "country_aliases.json").read_text(encoding="utf-8"))
+    iso_names = json.loads((REFERENCE_ROOT / "iso_codes.json").read_text(encoding="utf-8"))["iso3_to_name"]
+    standardizer = NameStandardizer()
+    standardizer._loaded = True
+    standardizer._country_codes = dict(iso_names)
+    standardizer._name_to_code = {
+        standardizer._normalize_lookup_text(name): code for code, name in iso_names.items()
+    }
+    standardizer._add_reference_name_aliases(aliases)
+
+    assert aliases["name_aliases"]
+    for alias, canonical in aliases["name_aliases"].items():
+        assert canonical in iso_names.values(), (alias, canonical)
+        assert standardizer.get_country_code(alias) == next(
+            code for code, name in iso_names.items() if name == canonical
+        )
+
+
+def test_global_country_baseline_is_used_by_the_runtime(monkeypatch):
+    aliases = json.loads((REFERENCE_ROOT / "country_aliases.json").read_text(encoding="utf-8"))
+    iso_names = json.loads((REFERENCE_ROOT / "iso_codes.json").read_text(encoding="utf-8"))["iso3_to_name"]
+    rows = [
+        {"country_code": code, "label": name, "geometry_status": "available"}
+        for code, name in iso_names.items()
+    ]
+    monkeypatch.setattr("mapmover.runtime.geometry_catalog.load_geometry_catalog", lambda: {
+        "global_admin_baseline": rows,
+    })
+
+    for alias, canonical in aliases["name_aliases"].items():
+        expected = next(code for code, name in iso_names.items() if name == canonical)
+        assert loc_id_resolution.resolve_country_name(alias)["loc_id"] == expected
