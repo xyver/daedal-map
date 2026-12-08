@@ -616,14 +616,42 @@ def global_spine_names(identity_paths: list[Path], country: str, max_level: int)
     )
 
 
-def place_name_alias_rows(paths: list[Path], keys: list[str]) -> list[tuple[Any, Any]]:
-    """Distinct (loc_id, name) place-name aliases whose name matches one of ``keys``."""
+def place_name_alias_rows(
+    paths: list[Path], keys: list[str], *, parent_loc_id: str | None = None,
+    name_forms: dict[str, str],
+) -> list[tuple[str, str, int]]:
+    """Rank published aliases ahead of short forms and qualified alternatives."""
+    parent_filter = "AND (loc_id = ? OR starts_with(loc_id, ? || '-'))" if parent_loc_id else ""
+    parent_params = [parent_loc_id, parent_loc_id] if parent_loc_id else []
+    checks = [
+        f"(list_contains(keys, {name_key_sql(name)}) "
+        f"OR list_contains(keys, {name_key_sql(name, transliterate=True)}))"
+        for name in ("external_id", "short_name", "qualified_name")
+    ]
     with lease_query_connection() as connection:
         return connection.execute(
-            f"""SELECT DISTINCT loc_id, external_id
-                FROM read_parquet({_path_list(paths)}, union_by_name=True)
-                WHERE lower(alias_type) LIKE '%name%' AND lower(alias_type) NOT LIKE '%\\_id' ESCAPE '\\'
-                  AND (list_contains(?, {name_key_sql('external_id')})
-                       OR list_contains(?, {name_key_sql('external_id', transliterate=True)}))""",
-            [list(keys), list(keys)],
+            f"""WITH rules AS (
+                    SELECT ? AS keys, ? AS qualifier, ? AS compound, ? AS suffix, ? AS prefix
+                ), aliases AS (
+                    SELECT DISTINCT loc_id, external_id
+                    FROM read_parquet({_path_list(paths)}, union_by_name=True)
+                    WHERE lower(alias_type) LIKE '%name%'
+                      AND lower(alias_type) NOT LIKE '%\\_id' ESCAPE '\\'
+                      {parent_filter}
+                ), short_names AS (
+                    SELECT *, regexp_replace(
+                        regexp_replace(regexp_replace(trim(external_id), qualifier, '', 'i'), compound, '\\1', 'i'),
+                        suffix, '', 'i'
+                    ) AS short_name
+                    FROM aliases CROSS JOIN rules
+                ), ranked AS (
+                    SELECT loc_id, external_id,
+                           CASE WHEN {checks[0]} THEN 0 WHEN {checks[1]} THEN 1
+                                WHEN {checks[2]} THEN 2 END AS match_rank
+                    FROM (
+                        SELECT *, regexp_extract(short_name, prefix, 1, 'i') AS qualified_name FROM short_names
+                    )
+                )
+                SELECT loc_id, external_id, match_rank FROM ranked WHERE match_rank IS NOT NULL""",
+            [list(keys), *(name_forms[key] for key in ("qualifier", "compound", "suffix", "prefix")), *parent_params],
         ).fetchall()

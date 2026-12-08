@@ -14,6 +14,15 @@
     "6": ["blocks", "units", "sixth-level divisions"]
   },
 
+  "_place_name_forms": {
+    "_default": {"suffix": "(\\s+(city|town|village|borough|municipality|commune))+$"},
+    "USA": {
+      "qualifier": "\\s*\\(balance\\)\\s*$",
+      "compound": "^(.+?)[/-].+\\s+(metropolitan|metro|unified|consolidated)\\s+government$",
+      "prefix": "^urban\\s+(.+)$"
+    }
+  },
+
   "_comment_north_america": "North America",
 
   "USA": {

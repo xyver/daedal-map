@@ -2468,6 +2468,8 @@ def _admin_text_result(value: str, *, country_hint: str | None, admin_level_hint
         "matches": raw.get("matches") or {},
         "error": raw.get("error"),
         **({"source_year": raw["source_year"]} if raw.get("source_year") is not None else {}),
+        **({"place": raw["place"]} if raw.get("place") else {}),
+        **({"related_place": raw["related_place"]} if raw.get("related_place") else {}),
         **({"related_county_equivalent": raw["related_county_equivalent"]} if raw.get("related_county_equivalent") else {}),
         **({"parent_loc_id": raw["parent_loc_id"]} if raw.get("parent_loc_id") else {}),
         **({"candidates": raw["candidates"], "candidate_count": raw.get("candidate_count"),

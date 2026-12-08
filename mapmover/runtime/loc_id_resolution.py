@@ -20,7 +20,7 @@ from .geography_reference import (
     translate_geometry_id_to_local_id,
 )
 from .marine_point_resolution import resolve_point_to_marine_stack
-from .graph_name_lookup import place_candidates, spine_candidates
+from .graph_name_lookup import name_keys, place_candidates, spine_candidates
 
 _LOC_ID_RE = re.compile(r"^[A-Z]{3}(?:-[A-Z0-9]+)+$|^[A-Z]{3}$")
 _USA_ZIP_RE = re.compile(r"^\d{5}$")
@@ -303,6 +303,31 @@ def _iter_parent_chain(loc_id: str, stop_level_inclusive: int) -> list[tuple[int
     return out
 
 
+def _related_place(county: dict[str, Any], candidate: dict[str, Any]) -> dict[str, Any] | None:
+    """Offer a named place only when the selected graph confirms containment."""
+    from .reference_graph import relationships_for_loc_id
+
+    area_id, place_id = str(county["loc_id"]), str(candidate["loc_id"])
+    try:
+        edges = relationships_for_loc_id(
+            place_id, counterpart_families={f"admin_{county['admin_level']}"},
+            counterpart_prefixes=(area_id,), limit=16,
+        )
+    except Exception:
+        # Supporting evidence must not block the independently matched administrative name.
+        return None
+    for edge in edges:
+        if edge.get("source_loc_id") == place_id and edge.get("target_loc_id") == area_id:
+            share = edge.get("source_area_share")
+            if edge.get("relationship_type") == "strict_parent" or (
+                edge.get("relationship_type") in {"overlap", "spatial_overlap"}
+                and isinstance(share, (int, float)) and share >= 0.999
+            ):
+                return {"loc_id": place_id, "name": candidate["name"], "family": candidate["family"],
+                        "basis": "selected_graph_containment"}
+    return None
+
+
 def resolve_admin_text_to_loc_id(
     query: str,
     *,
@@ -379,9 +404,9 @@ def resolve_admin_text_to_loc_id(
     explicit_text_level = _explicit_admin_level_from_text(value)
     effective_level_hint = admin_level_hint if admin_level_hint is not None else explicit_text_level
 
-    def place_result() -> dict[str, Any] | None:
+    def place_result(lookup_name: str = value) -> dict[str, Any] | None:
         try:
-            place = place_candidates(country, value, parent_loc_id=parent_scope)
+            place = place_candidates(country, lookup_name, parent_loc_id=parent_scope)
         except Exception as exc:
             # A broken published graph is reported on this item, not hidden
             # and not allowed to fail the caller's whole batch.
@@ -411,6 +436,7 @@ def resolve_admin_text_to_loc_id(
                     "name": match.get("name"),
                     "family": match.get("family"),
                     "anchor_loc_id": match.get("anchor_loc_id"),
+                    "name_match_strength": match.get("name_match_strength"),
                 },
             }
         if place.get("status") == "ambiguous":
@@ -469,9 +495,16 @@ def resolve_admin_text_to_loc_id(
             from .admin_spine_query import _layout_manifest, layout_available
 
             years = (_layout_manifest(country).get("source_years_by_level") or {}) if layout_available(country) else {}
-            if effective_level_hint is None and spine.get("strength") == "stripped":
-                placed = place_result()
-                if placed and not placed.get("error"):
+            row = spine["match"]
+            related_place = None
+            if int(row["admin_level"]) >= 2:
+                prior_candidates = len(ambiguous)
+                short_keys = name_keys(value)["stripped"]
+                lookup_name = short_keys[0] if effective_level_hint is not None and short_keys else value
+                placed = place_result(lookup_name)
+                if (effective_level_hint is None and spine.get("strength") == "stripped"
+                        and placed and not placed.get("error")
+                        and placed["place"].get("name_match_strength") in {"exact", "short_form"}):
                     place_name = placed["place"].get("name")
                     alternative = spine_candidates(country, f"{place_name} city", levels=[2],
                                                    parent_loc_id=parent_scope) if place_name else {}
@@ -483,7 +516,18 @@ def resolve_admin_text_to_loc_id(
                             **({"source_year": years["2"]} if type(years.get("2")) is int else {}),
                         }
                     return placed
-            row = spine["match"]
+                if placed and not placed.get("error"):
+                    related_place = _related_place(row, {
+                        **placed["place"], "loc_id": placed["deepest_resolved_loc_id"],
+                    })
+                if (effective_level_hint is None and spine.get("strength") == "stripped"
+                        and len(ambiguous) > prior_candidates):
+                    candidates = [{"loc_id": row["loc_id"], "name": row.get("name"),
+                                   "family": f"admin_{row['admin_level']}"}, *ambiguous[prior_candidates:]]
+                    return {"query": value, "match_type": "direct_admin_name", "matches": {},
+                            "error": "The name matches multiple places or an administrative area.",
+                            "candidates": candidates[:25], "candidate_count": len(candidates),
+                            "candidates_truncated": len(candidates) > 25}
             entry = _build_match_entry(
                 str(row["loc_id"]),
                 admin_level=int(row["admin_level"]),
@@ -500,6 +544,7 @@ def resolve_admin_text_to_loc_id(
                 "deepest_resolved_loc_id": entry["loc_id"],
                 "deepest_resolved_admin_level": key,
                 **({"source_year": source_year} if type(source_year) is int else {}),
+                **({"related_place": related_place} if related_place else {}),
                 "should_persist_deepest_loc_id": True,
             }
         if spine.get("status") == "ambiguous":
@@ -522,7 +567,7 @@ def resolve_admin_text_to_loc_id(
                 ),
                 "error_code": "release_names_missing",
             }
-        elif effective_level_hint is None:
+        elif effective_level_hint is None and (parent_scope or "," not in value):
             placed = place_result()
             if placed:
                 return placed

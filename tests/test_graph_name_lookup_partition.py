@@ -1,6 +1,9 @@
 ﻿from pathlib import Path
 from unittest.mock import patch
 
+import pyarrow as pa
+import pyarrow.parquet as pq
+
 from mapmover.runtime import graph_name_lookup, reference_graph
 
 
@@ -17,8 +20,30 @@ def test_place_name_alias_partition_resolves_published_path():
         patch.object(graph_name_lookup.queries, "partition_index_rows", return_value=[row]),
         patch.object(reference_graph, "_published_partition_path", return_value=expected) as resolve,
     ):
-        assert graph_name_lookup._place_alias_partitions(str(root)) == (
-            (expected, "place_or_municipality"),
-        )
+        assert graph_name_lookup._place_alias_partitions(str(root)) == ((expected, "place_or_municipality"),)
     resolve.assert_called_once_with(root, row["path"], row["sha256"])
     graph_name_lookup._place_alias_partitions.cache_clear()
+
+
+def test_shared_place_alias_ranking_keeps_country_names_and_scope(tmp_path, monkeypatch):
+    aliases = tmp_path / "names.parquet"
+    rows = [
+        {"loc_id": "USA-TN-PLACE-52006", "external_id": "Nashville-Davidson metropolitan government (balance)"},
+        {"loc_id": "USA-GA-PLACE-54264", "external_id": "Nashville"},
+        {"loc_id": "USA-HI-PLACE-71550", "external_id": "Urban Honolulu"},
+        {"loc_id": "FRA-01-PLACE-020", "external_id": "Val-Rivière commune"},
+        {"loc_id": "FRA-01-PLACE-021", "external_id": "Val-Rivière-Est"},
+    ]
+    pq.write_table(pa.Table.from_pylist([dict(row, alias_type="official_name") for row in rows]), aliases)
+    monkeypatch.setattr(reference_graph, "reference_graph_roots", lambda: {"USA": aliases.parent, "FRA": aliases.parent})
+    monkeypatch.setattr(graph_name_lookup, "_place_alias_partitions", lambda _: ((aliases, "place_or_municipality"),))
+
+    nashville = graph_name_lookup.place_candidates("USA", "Nashville", parent_loc_id="USA-TN")["match"]
+    assert nashville["loc_id"] == "USA-TN-PLACE-52006"
+    assert nashville["name"].endswith("(balance)")
+    assert nashville["name_match_strength"] == "short_form"
+    assert graph_name_lookup.place_candidates("USA", "Nashville")["match"]["loc_id"] == "USA-GA-PLACE-54264"
+    assert graph_name_lookup.place_candidates("USA", "Honolulu")["match"]["name_match_strength"] == "qualified"
+    france = graph_name_lookup.place_candidates("FRA", "Val-Riviere", parent_loc_id="FRA-01")["match"]
+    assert france["loc_id"] == "FRA-01-PLACE-020"
+    assert france["name"] == "Val-Rivière commune"

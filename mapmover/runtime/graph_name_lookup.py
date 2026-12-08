@@ -28,6 +28,7 @@ import pyarrow as pa
 import pyarrow.compute as pc
 
 from ..queries import reference as queries
+from ..foundation_helpers import load_reference_json
 from . import reference_graph as graph
 from .admin_spine_query import layout_available, layout_root
 from .geography_reference import translate_geometry_id_to_local_id
@@ -214,30 +215,38 @@ def _place_anchor(loc_id: str) -> str | None:
 def place_candidates(country: str, query: str, *, parent_loc_id: str | None = None) -> dict[str, Any]:
     """Match a name against one country graph's city and urban-area names.
 
-    Only exact keys are used; suffix stripping is an admin-spine convention.
-    City names rank above urban areas; equal-ranked matches are ambiguous.
+    Use the published aliases and the name conventions in the shared reference
+    data. Exact names rank before short forms and qualified alternatives.
     """
-    root = graph.reference_graph_roots().get(str(country or "").strip().upper())
+    country = str(country or "").strip().upper()
+    root = graph.reference_graph_roots().get(country)
     partitions = _place_alias_partitions(str(root)) if root else ()
     if not partitions:
         return {"status": "no_source"}
     keys = name_keys(query)["exact"]
     if not keys:
         return {"status": "not_found"}
+    parent = str(parent_loc_id or "").strip().upper() or None
+    rules = (load_reference_json("admin_levels.json") or {}).get("_place_name_forms") or {}
+    name_forms = {"qualifier": "^$", "compound": "^()$", "suffix": "^$", "prefix": "^()$",
+                  **rules.get("_default", {}), **rules.get(country, {})}
     alias_rows = []
     for family in PLACE_FAMILIES:
         paths = [path for path, partition_family in partitions if partition_family == family]
         if not paths:
             continue
         alias_rows.extend(
-            (str(loc_id), str(name), family)
-            for loc_id, name in queries.place_name_alias_rows(paths, list(keys))
+            (int(rank), str(loc_id), str(name), family)
+            for loc_id, name, rank in queries.place_name_alias_rows(
+                paths, list(keys), parent_loc_id=parent, name_forms=name_forms,
+            )
         )
     if not alias_rows:
         return {"status": "not_found"}
-    parent = str(parent_loc_id or "").strip().upper() or None
     candidates_by_id: dict[str, dict[str, Any]] = {}
-    for loc_id, name, family in sorted(alias_rows):
+    for rank, loc_id, name, family in sorted(alias_rows, key=lambda row: (
+        row[0], PLACE_FAMILY_RANK[row[3]], row[1], row[2],
+    )):
         anchor = _place_anchor(loc_id)
         if not _in_scope(loc_id, parent, anchor):
             continue
@@ -246,15 +255,15 @@ def place_candidates(country: str, query: str, *, parent_loc_id: str | None = No
             "name": name,
             "family": family,
             "anchor_loc_id": anchor,
+            "name_match_strength": ("exact", "short_form", "qualified")[rank],
         }
-        previous = candidates_by_id.get(loc_id)
-        if previous is None or PLACE_FAMILY_RANK[family] < PLACE_FAMILY_RANK[previous["family"]]:
-            candidates_by_id[loc_id] = candidate
+        candidates_by_id.setdefault(loc_id, candidate)
     candidates = list(candidates_by_id.values())
     if not candidates:
         return {"status": "not_found"}
-    best_rank = min(PLACE_FAMILY_RANK[c["family"]] for c in candidates)
-    best = sorted((c for c in candidates if PLACE_FAMILY_RANK[c["family"]] == best_rank), key=lambda c: c["loc_id"])
+    first = candidates[0]
+    best = [c for c in candidates if (c["name_match_strength"], c["family"]) ==
+            (first["name_match_strength"], first["family"])]
     if len(best) == 1:
         return {"status": "matched", "match": best[0]}
     return {"status": "ambiguous", "candidates": best}
