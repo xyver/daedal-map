@@ -432,51 +432,20 @@ def load_country_name_to_iso3_map() -> dict[str, str]:
     mapping: dict[str, str] = {}
     for iso3, name in (iso_data.get("iso3_to_name") or {}).items():
         clean_iso3 = str(iso3 or "").strip().upper()
-        clean_name = str(name or "").strip().lower()
+        clean_name = str(name or "").strip().casefold()
         if not clean_iso3 or not clean_name:
             continue
         mapping[clean_name] = clean_iso3
-        for suffix in (" islands", " island", " republic", " federation"):
-            if clean_name.endswith(suffix):
-                mapping.setdefault(clean_name[: -len(suffix)].strip(), clean_iso3)
-
-    mapping.update({source.lower(): target for source, target in load_country_code_aliases().items()})
-    mapping.update(
-        {
-            "usa": "USA",
-            "us": "USA",
-            "united states": "USA",
-            "america": "USA",
-            "uk": "GBR",
-            "britain": "GBR",
-            "england": "GBR",
-            "russia": "RUS",
-            "ussr": "RUS",
-            "korea": "KOR",
-            "south korea": "KOR",
-            "north korea": "PRK",
-            "dprk": "PRK",
-            "taiwan": "TWN",
-            "republic of china": "TWN",
-            "iran": "IRN",
-            "persia": "IRN",
-            "syria": "SYR",
-            "uae": "ARE",
-            "emirates": "ARE",
-            "vietnam": "VNM",
-            "viet nam": "VNM",
-            "congo": "COD",
-            "drc": "COD",
-            "ivory coast": "CIV",
-            "cote d'ivoire": "CIV",
-            "turkey": "TUR",
-            "turkiye": "TUR",
-            "holland": "NLD",
-            "netherlands": "NLD",
-            "czech republic": "CZE",
-            "czechia": "CZE",
-        }
-    )
+    # The reviewed reference asset owns user-facing country spellings. Do not
+    # add convenience cases here: this map is consumed by several independent
+    # runtime seams and used to drift from the Admin-0 resolver (notably Congo).
+    aliases = load_reference_json("country_aliases.json") or {}
+    for source, target_name in (aliases.get("name_aliases") or {}).items():
+        target_iso3 = mapping.get(str(target_name or "").strip().casefold())
+        source_name = str(source or "").strip().casefold()
+        if source_name and target_iso3:
+            mapping[source_name] = target_iso3
+    mapping.update({source.casefold(): target for source, target in load_country_code_aliases().items()})
     _COUNTRY_NAME_TO_ISO3_CACHE = mapping
     return _COUNTRY_NAME_TO_ISO3_CACHE
 

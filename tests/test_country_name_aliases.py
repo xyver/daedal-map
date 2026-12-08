@@ -2,6 +2,7 @@ import json
 from pathlib import Path
 
 from mapmover.name_standardizer import NameStandardizer
+from mapmover.runtime import geography_reference
 from mapmover.runtime import loc_id_resolution
 
 
@@ -41,3 +42,19 @@ def test_global_country_baseline_is_used_by_the_runtime(monkeypatch):
     for alias, canonical in aliases["name_aliases"].items():
         expected = next(code for code, name in iso_names.items() if name == canonical)
         assert loc_id_resolution.resolve_country_name(alias)["loc_id"] == expected
+
+
+def test_shared_runtime_country_map_uses_the_reviewed_baseline(monkeypatch):
+    aliases = json.loads((REFERENCE_ROOT / "country_aliases.json").read_text(encoding="utf-8"))
+    iso_names = json.loads((REFERENCE_ROOT / "iso_codes.json").read_text(encoding="utf-8"))["iso3_to_name"]
+    geography_reference._COUNTRY_NAME_TO_ISO3_CACHE = None
+    monkeypatch.setattr(geography_reference, "load_iso_codes", lambda: {"iso3_to_name": iso_names})
+    monkeypatch.setattr(
+        geography_reference, "load_reference_json",
+        lambda name: aliases if name == "country_aliases.json" else {},
+    )
+    resolved = geography_reference.load_country_name_to_iso3_map()
+    for alias, canonical in aliases["name_aliases"].items():
+        expected = next(code for code, name in iso_names.items() if name == canonical)
+        assert resolved[alias.casefold()] == expected
+    assert resolved["congo"] == "COG"
