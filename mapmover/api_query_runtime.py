@@ -1906,7 +1906,7 @@ def execute_dataset_query(
             normalized = _volcano_name_key("name")
             where_parts.append(
                 f"{_volcano_name_key(quote_ident(col))} IN "
-                f"(SELECT unnest(list_transform(CAST(? AS VARCHAR[]), name -> {normalized})))"
+                f"(SELECT {normalized} FROM unnest(CAST(? AS VARCHAR[])) AS names(name))"
             )
             params.append(normalized_values)
             continue
@@ -1945,7 +1945,7 @@ def execute_dataset_query(
                     branches.append("CASE WHEN " + " OR ".join(condition for _, condition, _ in individual) + " THEN ? END")
                     matched_region_params.extend(binding for _, _, bindings in individual for binding in bindings)
                 matched_region_params.append(prefix)
-            matched_regions = "list_filter([" + ", ".join(branches) + "], region -> region IS NOT NULL)"
+            matched_regions = "list_filter([" + ", ".join(branches) + "], lambda region: region IS NOT NULL)"
 
     for col, op, value in (compare_filters or []):
         if value is None:
