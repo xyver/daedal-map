@@ -1594,7 +1594,7 @@ class _DatasetQueryRun:
                     if row.get(label_column) is not None:
                         shaped[label_column] = json_safe(row[label_column])
                 if "matched_region_ids" in row:
-                    shaped["matched_region_ids"] = json_safe(row["matched_region_ids"])
+                    shaped["matched_region_ids"] = [str(region) for region in row["matched_region_ids"]]
                 if row.get("matched_via"):
                     shaped["matched_via"] = row["matched_via"]
                     if (row["matched_via"] == "affected_area" and spec.pack_id in DISASTER_PACKS

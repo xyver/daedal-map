@@ -113,3 +113,15 @@ def test_disaster_aggregate_uses_requested_admin_grain_unless_explicitly_overrid
     run.exact_filters = {}
     run._apply_disaster_admin_grain()
     assert run.exact_filters == {}
+
+
+
+def test_matched_region_ids_keep_single_matches_as_lists(monkeypatch):
+    import numpy as np
+
+    run = _query_run(monkeypatch, {})
+    rows, _ = run.shape_rows([
+        {"loc_id": "MARINE-XOI", "event_id": "event", "year": 2021,
+         "matched_via": "eez", "matched_region_ids": np.array(["JPN"]), "ind_1_3_1": 5},
+    ])
+    assert rows[0]["matched_region_ids"] == ["JPN"]
