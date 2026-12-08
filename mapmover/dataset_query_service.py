@@ -14,6 +14,7 @@ from typing import Any
 from fastapi import Request
 from fastapi.responses import JSONResponse, Response
 
+from contracts.hurricane_impacts import IMPACT_SCOPE_CODEBOOKS, STORM_LABEL_COLUMNS
 from contracts.metric_availability import DFO_EVENT_IMPACT_SCOPE, is_dfo_v090
 from mapmover.caller_identity import resolve_caller_identity
 from mapmover.runtime_config import cloud_internal_api_token
@@ -1466,7 +1467,8 @@ class _DatasetQueryRun:
             select_columns.insert(1, spec.time_field)
         event_identity_columns: list[str] = []
         event_label_columns: list[str] = []
-        if spec.query_mode == "single_source_events" and not selected_dimensions:
+        hurricane_impact_source = spec.source_id in IMPACT_SCOPE_CODEBOOKS
+        if not selected_dimensions and (spec.query_mode == "single_source_events" or hurricane_impact_source):
             event_identity_columns = [
                 column for column in ("event_id", "source_event_id")
                 if column in self.available_columns
@@ -1474,7 +1476,8 @@ class _DatasetQueryRun:
             for identity_column in reversed(event_identity_columns):
                 if identity_column not in select_columns:
                     select_columns.insert(0, identity_column)
-            event_label_columns = [column for column in EVENT_LABEL_FIELDS.get(spec.source_id, ())
+            label_fields = STORM_LABEL_COLUMNS if hurricane_impact_source else EVENT_LABEL_FIELDS.get(spec.source_id, ())
+            event_label_columns = [column for column in label_fields
                                    if column in self.available_columns]
             select_columns.extend(column for column in event_label_columns if column not in select_columns)
         row_dimension_columns: list[str] = []
@@ -1619,6 +1622,7 @@ class _DatasetQueryRun:
             from .runtime.geography_reference import tsunami_source_country_codes
 
             origin_country_codes = tsunami_source_country_codes()
+        label_aliases = STORM_LABEL_COLUMNS if spec.source_id in IMPACT_SCOPE_CODEBOOKS else {}
         for row in rows:
             shaped: dict[str, Any] = {}
             if selected_dimensions:
@@ -1634,7 +1638,7 @@ class _DatasetQueryRun:
                     shaped[identity_column] = json_safe(row.get(identity_column))
                 for label_column in self.event_label_columns:
                     if row.get(label_column) is not None:
-                        shaped[label_column] = json_safe(row[label_column])
+                        shaped[label_aliases.get(label_column, label_column)] = json_safe(row[label_column])
                 if not shaped["loc_id"] and "source_country" in shaped:
                     source_region = origin_country_codes.get(str(shaped["source_country"]).strip().upper())
                     if source_region:

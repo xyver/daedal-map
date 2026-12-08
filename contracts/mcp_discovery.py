@@ -14,6 +14,7 @@ from contracts.catalog_coverage import (
     normalize_time_range,
     resolve_pack_coverage_match,
 )
+from contracts.hurricane_impacts import IMPACT_SCOPE_CODEBOOKS
 from contracts.metric_availability import (
     DFO_EVENT_IMPACT_SCOPE, DFO_V090_LATEST_EVENT_START, is_dfo_v090, metric_coverage_record,
 )
@@ -651,6 +652,15 @@ def _temporal_bounds(value: Any) -> dict[str, Any] | None:
 def _source_summary(entry: dict[str, Any], pack_id: str) -> dict[str, Any]:
     source, metadata = entry["source"], entry["metadata"]
     summary = _copy_present(source, ("source_id", "source_name", "data_type", "time_granularity", "geographic_level"))
+    if entry["source_id"] in IMPACT_SCOPE_CODEBOOKS:
+        summary["scope_codebook"] = deepcopy(IMPACT_SCOPE_CODEBOOKS[entry["source_id"]])
+        summary["row_identity"] = {
+            "event_id": "NHC impact observation ID",
+            "ibtracs_event_id": "Event ID in the hurricanes track source",
+            "source_event_id": "ATCF storm ID",
+            "storm_name": "Storm name",
+        }
+        summary["impact_scope"] = "Scope codes apply to the reported values and can overlap. The loc_id represents the track anchor."
     description = str(metadata.get("description") or source.get("llm_summary") or "").strip()
     if description:
         if len(description) > PACK_SOURCE_DESCRIPTION_CHARS:

@@ -169,3 +169,20 @@ def test_disaster_discovery_has_source_dates_and_tornado_damage_codebook():
     legend = mcp_full_pack_detail(tornadoes, catalog="data")["metric_codebooks"][category]
     assert len(legend["category_ranges_usd"]) == 9
     assert legend["category_ranges_usd"]["8"] == {"lower_usd": 50_000_000, "upper_usd": 500_000_000}
+
+
+def test_hurricane_discovery_explains_scope_codes_and_track_identity():
+    from contracts.mcp_discovery import mcp_full_pack_detail, mcp_pack_source_detail
+
+    pack = {"pack_id": "hurricanes", "sources": [
+        {"source_id": "hurricanes"}, {"source_id": "nhc_season_pdf_impacts"},
+        {"source_id": "nhc_tcr_reported_impacts"},
+    ]}
+    sources = {source["source_id"]: source for source in mcp_full_pack_detail(pack, catalog="data")["sources"]}
+    assert "scope_codebook" not in sources["hurricanes"]
+    assert sources["nhc_season_pdf_impacts"]["scope_codebook"]["measure_scope"]["US"] == "United States"
+    detail = mcp_pack_source_detail(pack, source_id="nhc_tcr_reported_impacts")["source"]
+    assert detail == sources["nhc_tcr_reported_impacts"]
+    assert detail["scope_codebook"]["reported_scope"]["CA"] == "Canada"
+    assert detail["scope_codebook"]["reported_scope"]["VE-R"] == "Sucre, Venezuela"
+    assert "ibtracs_event_id" in detail["row_identity"]

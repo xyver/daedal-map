@@ -1,6 +1,8 @@
 """Declared source row dimensions survive public dataset query projection."""
 from types import SimpleNamespace
 
+import pytest
+
 from mapmover import dataset_query_service as service
 
 
@@ -45,6 +47,33 @@ def test_ordinary_source_response_is_unchanged(monkeypatch):
     rows, omitted = run.shape_rows([{"loc_id": "AGO", "year": 2018, "ind_1_3_1": 4.0}])
     assert omitted == 0
     assert rows == [{"loc_id": "AGO", "year": 2018, "ind_1_3_1": 4.0}]
+
+
+@pytest.mark.parametrize("source_id, scope_field", [
+    ("nhc_season_pdf_impacts", "measure_scope"),
+    ("nhc_tcr_reported_impacts", "reported_scope"),
+])
+def test_hurricane_impact_rows_publish_storm_and_observation_identity(monkeypatch, source_id, scope_field):
+    run = _query_run(monkeypatch, {"dimensions": {scope_field: {"return_in_rows": True}}})
+    run.spec.source_id = source_id
+    run.spec.filterable_fields.add(scope_field)
+    run.available_columns.update({"event_id", "source_event_id", "parent_event_id", "name", scope_field})
+    run.plan_select_columns()
+    assert {"event_id", "source_event_id", "parent_event_id", "name", scope_field} <= set(run.select_columns)
+    rows, omitted = run.shape_rows([
+        {"event_id": "observation-1", "parent_event_id": "track-1", "source_event_id": "AL012000",
+         "name": "Storm One", "loc_id": "BRB", "year": 2000, scope_field: "US", "ind_1_3_1": 7},
+        {"event_id": "observation-2", "parent_event_id": "track-1", "source_event_id": "AL012000",
+         "name": "Storm One", "loc_id": "BRB", "year": 2000, scope_field: "US", "ind_1_3_1": 5},
+    ])
+    assert omitted == 0
+    assert [row["event_id"] for row in rows] == ["observation-1", "observation-2"]
+    assert all(row["ibtracs_event_id"] == "track-1" and row["storm_name"] == "Storm One" for row in rows)
+    assert all(row["source_event_id"] == "AL012000" and row["row_dimensions"] == {scope_field: "US"} for row in rows)
+
+    run.selected_dimensions = [SimpleNamespace(dimension_id=scope_field, column=scope_field)]
+    run.plan_select_columns()
+    assert not {"event_id", "name", "parent_event_id"} & set(run.select_columns)
 
 
 def test_volcano_name_and_conditional_eez_annotation_are_returned(monkeypatch):
