@@ -1770,22 +1770,22 @@ def _hierarchical_region_matches(
         value.upper() for value in normalized_prefixes if re.fullmatch(r"[A-Za-z]{3}", value)
     })
     if (
-        spec.source_id in {"earthquakes_events", "volcanoes_events"}
+        spec.source_id in {"earthquakes_events", "tsunamis_events", "volcanoes_events"}
         and col == spec.location_field and "source_country" in available_cols
     ):
-        # Source attribution is independent of the anchor. Use it only
-        # for country queries and marine-anchored rows.
-        from .runtime.geography_reference import load_country_name_to_iso3_map
+        from .runtime.geography_reference import load_country_name_to_iso3_map, tsunami_source_country_codes
 
-        names = sorted({
-            name.upper() for name, iso3 in load_country_name_to_iso3_map().items() if iso3 in country_prefixes
-        }) if country_prefixes else []
-        if names:
-            anchor = quote_ident(col)
-            alternate_matches.append(
-                ("source_country", f"(starts_with(upper({anchor}), 'MARINE-') AND "
-                 f"upper(trim(source_country)) IN ({', '.join('?' for _ in names)}))", names)
-            )
+        if country_prefixes:
+            is_tsunami = spec.source_id == "tsunamis_events"
+            mapping = tsunami_source_country_codes() if is_tsunami else load_country_name_to_iso3_map()
+            names = sorted({name.upper() for name, iso3 in mapping.items() if iso3 in country_prefixes})
+            if names:
+                anchor = quote_ident(col)
+                condition = f"nullif(trim({anchor}), '') IS NULL" if is_tsunami else f"starts_with(upper({anchor}), 'MARINE-')"
+                alternate_matches.append(
+                    ("source_country", f"({condition} AND "
+                     f"upper(trim(source_country)) IN ({', '.join('?' for _ in names)}))", names)
+                )
     if (
         spec.query_mode == "single_source_events" and col == spec.location_field
         and "eez_country_loc_id" in available_cols and country_prefixes
@@ -1825,7 +1825,9 @@ def _volcano_name_key(column: str) -> str:
     name = f"trim(lower(strip_accents({column})))"
     reordered = rf"regexp_replace({name}, '^([^,]+),[ ]*(.+)$', '\2 \1')"
     without_title = f"regexp_replace({reordered}, '^(mount|mt)[.]? +', '')"
-    return f"trim(regexp_replace({without_title}, '[^a-z0-9]+', ' ', 'g'))"
+    plain = f"trim(regexp_replace({without_title}, '[^a-z0-9]+', ' ', 'g'))"
+    without_suffix = f"regexp_replace({plain}, ' volcano$', '')"
+    return f"NULLIF(regexp_replace({without_suffix}, '^el chichon$', 'chichon'), '')"
 
 
 def execute_dataset_query(

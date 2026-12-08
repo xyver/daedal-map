@@ -14,6 +14,7 @@ from typing import Any
 from fastapi import Request
 from fastapi.responses import JSONResponse, Response
 
+from contracts.metric_availability import DFO_EVENT_IMPACT_SCOPE, is_dfo_v090
 from mapmover.caller_identity import resolve_caller_identity
 from mapmover.runtime_config import cloud_internal_api_token
 from mapmover.api_query_commercial import (
@@ -77,6 +78,7 @@ from mapmover.security import get_client_ip, is_local_loopback_request, rate_lim
 
 EXACT_ID_ALIAS_FIELDS = {"event_id", "storm_id", "fire_id", "id"}
 EVENT_LABEL_FIELDS = {
+    "tsunamis_events": ("source_country",),
     "volcanoes_events": ("volcano_name",),
     "wildfires_events": ("reported_fire_name", "cnfdb_cause_code", "time_precision"),
 }
@@ -1495,6 +1497,27 @@ class _DatasetQueryRun:
         self.event_label_columns = event_label_columns
         self.row_dimension_columns = row_dimension_columns
 
+    def _requested_basins(self) -> set[str]:
+        if self.spec.source_id != "hurricanes":
+            return set()
+        basin_values = self.in_filters.get("basin") or [self.exact_filters.get("basin")]
+        return {str(value).strip().upper() for value in basin_values if value}
+
+    def _retain_null_event_rows(self) -> bool:
+        if self.selected_dimensions or self.spec.query_mode != "single_source_events":
+            return False
+        if self.spec.source_id != "hurricanes":
+            return True
+        contract = collect_metric_response_contract(
+            self.spec.source_id, self.metrics, normalized_time=self.normalized_time,
+            load_source_metadata_func=load_source_metadata, requested_basins=self._requested_basins(),
+        )
+        outside_coverage = {
+            metric["metric"] for warning in contract["warnings"] if warning["code"] == "metric_not_covered"
+            for metric in warning["metrics"]
+        }
+        return not set(self.metrics).issubset(outside_coverage)
+
     async def run_query(self) -> list[dict[str, Any]] | JSONResponse:
         spec = self.spec
         selected_dimensions = self.selected_dimensions
@@ -1530,7 +1553,9 @@ class _DatasetQueryRun:
                     offset=self.offset,
                     aggregate_dimension_columns=[dimension.column for dimension in selected_dimensions] if selected_dimensions else None,
                     aggregate_label_columns=self.label_columns or None,
-                    require_any_non_null_columns=self.metric_columns if not selected_dimensions else None,
+                    require_any_non_null_columns=(
+                        self.metric_columns if not selected_dimensions and not self._retain_null_event_rows() else None
+                    ),
                     include_match_reason=not selected_dimensions,
                     include_matched_region_ids=not selected_dimensions and spec.pack_id in DISASTER_PACKS,
                 )
@@ -1567,6 +1592,8 @@ class _DatasetQueryRun:
         source_metadata = load_source_metadata(spec.metadata_source_id or spec.source_id) or {}
         declared_row_dimensions = source_metadata.get("dimensions") or {}
         row_annotations = source_metadata.get("row_annotations") or {}
+        if is_dfo_v090(source_metadata):
+            row_annotations = {**row_annotations, "impact_scope": DFO_EVENT_IMPACT_SCOPE}
         is_annotated = isinstance(row_annotations, dict) and bool(row_annotations)
         metric_units = {
             metric: (source_metadata.get("metrics") or {}).get(metric, {}).get("unit")
@@ -1577,6 +1604,14 @@ class _DatasetQueryRun:
         has_specific_value_scopes = any(scope != "whole_event" for scope in metric_value_scopes.values())
         response_rows: list[dict[str, Any]] = []
         null_only_rows_omitted = 0
+        retain_nulls = self._retain_null_event_rows()
+        origin_country_codes = {}
+        if spec.source_id == "tsunamis_events" and any(
+            row.get("source_country") and not row.get(spec.location_field) for row in rows
+        ):
+            from .runtime.geography_reference import tsunami_source_country_codes
+
+            origin_country_codes = tsunami_source_country_codes()
         for row in rows:
             shaped: dict[str, Any] = {}
             if selected_dimensions:
@@ -1593,6 +1628,10 @@ class _DatasetQueryRun:
                 for label_column in self.event_label_columns:
                     if row.get(label_column) is not None:
                         shaped[label_column] = json_safe(row[label_column])
+                if not shaped["loc_id"] and "source_country" in shaped:
+                    source_region = origin_country_codes.get(str(shaped["source_country"]).strip().upper())
+                    if source_region:
+                        shaped["source_origin_country_id"] = source_region
                 if "matched_region_ids" in row:
                     shaped["matched_region_ids"] = [str(region) for region in row["matched_region_ids"]]
                 if row.get("matched_via"):
@@ -1627,7 +1666,7 @@ class _DatasetQueryRun:
                 shaped[metric] = metric_value
                 if metric_value is not None:
                     non_null_metric_count += 1
-            if non_null_metric_count == 0:
+            if non_null_metric_count == 0 and not retain_nulls:
                 null_only_rows_omitted += 1
                 continue
             stated_units = {metric: unit for metric, unit in metric_units.items() if unit}
@@ -1699,16 +1738,12 @@ class _DatasetQueryRun:
                     "count": null_only_rows_omitted,
                 }
             )
-        requested_basins = set()
-        if spec.source_id == "hurricanes":
-            basin_values = self.in_filters.get("basin") or [self.exact_filters.get("basin")]
-            requested_basins = {str(value).strip().upper() for value in basin_values if value}
         metric_response_contract = collect_metric_response_contract(
             spec.source_id,
             self.metrics,
             normalized_time=self.normalized_time,
             load_source_metadata_func=load_source_metadata,
-            requested_basins=requested_basins,
+            requested_basins=self._requested_basins() if spec.source_id == "hurricanes" else None,
         )
         warnings.extend(metric_response_contract["warnings"])
 

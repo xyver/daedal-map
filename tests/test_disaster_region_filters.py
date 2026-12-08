@@ -224,7 +224,7 @@ def test_event_regions_report_every_match_without_repeating_events(tmp_path, mon
 def test_volcano_lookup_accepts_standard_name_order_and_diacritics(tmp_path, monkeypatch):
     events = tmp_path / "volcanoes.parquet"
     pd.DataFrame([
-        ("1", "Chichon, El"), ("2", "Ruiz, Nevado del"), ("3", "St. Helens"), ("4", "Ruiz del Norte"),
+        ("1", "Chichon, El"), ("2", "Ruiz, Nevado del"), ("3", "St. Helens"), ("4", "Ruiz del Norte"), ("5", "Taal"),
     ], columns=["event_id", "volcano_name"]).to_parquet(events, index=False)
     monkeypatch.setattr(api, "get_source_parquet_path", lambda _spec: events)
     spec = api.ApiSourceSpec(
@@ -236,9 +236,9 @@ def test_volcano_lookup_accepts_standard_name_order_and_diacritics(tmp_path, mon
     )
     assert rows == [{"event_id": "1", "volcano_name": "Chichon, El"}]
     selected = api.execute_dataset_query(
-        spec, select_columns=["event_id"], in_filters={"volcano_name": ["Nevado del Ruiz", "Mount St Helens"]},
+        spec, select_columns=["event_id"], in_filters={"volcano_name": ["Nevado del Ruiz", "Mount St Helens", "Taal Volcano", "Chichon"]},
     )
-    assert {row["event_id"] for row in selected} == {"2", "3"}
+    assert {row["event_id"] for row in selected} == {"1", "2", "3", "5"}
 
 
 def test_compare_can_use_a_published_metric_omitted_from_the_response():

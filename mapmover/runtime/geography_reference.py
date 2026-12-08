@@ -409,6 +409,19 @@ def load_un_m49_to_iso3() -> dict[str, str]:
     return mapping
 
 
+def tsunami_source_country_codes() -> dict[str, str]:
+    """Map NOAA tsunami source-country tags that identify a specific country or territory."""
+    countries = {name.strip().upper(): code for name, code in load_country_name_to_iso3_map().items()
+                 if name.strip().upper() not in {"KOREA", "ANTARCTICA"}}
+    countries.update({
+        "SCOTLAND": "GBR",
+        "MARSHALL ISLANDS, REP. OF": "MHL",
+        "MICRONESIA, FED. STATES OF": "FSM",
+        "GUADELOUPE (FRENCH TERRITORY)": "GLP",
+    })
+    return countries
+
+
 def load_country_name_to_iso3_map() -> dict[str, str]:
     """Return the shared country-name alias map used by runtime location adapters."""
     global _COUNTRY_NAME_TO_ISO3_CACHE

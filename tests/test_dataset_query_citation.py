@@ -145,3 +145,27 @@ def test_nhc_metric_coverage_is_shared_by_discovery_and_query():
                 "metric": metric, "available_start": 2024, "available_end": 2024, "available_basins": ["NA"],
             }]
 
+
+
+
+def test_disaster_discovery_has_source_dates_and_tornado_damage_codebook():
+    from contracts.mcp_discovery import mcp_full_pack_detail, mcp_pack_source_detail
+
+    dfo = {"source_id": "floods", "temporal_coverage": {"end": 2024, "granularity": "yearly"},
+           "upstream_sources": [{"source_id": "dfo_v090"}]}
+    pack = {"pack_id": "floods", "canonical_available_through": 2026,
+            "sources": [dfo, {"source_id": "noaa_storm_events_floods"}]}
+    details = mcp_full_pack_detail(pack, catalog="data")
+    assert details["canonical_available_through"] == "2024-01-06"
+    assert details["supplemental_available_through"] == 2026
+    source = mcp_pack_source_detail(pack, source_id="floods")
+    assert source["source"]["temporal_coverage"]["latest_event_start"] == "2024-01-06"
+    assert source["query_contract"]["temporal_coverage"]["latest_event_start"] == "2024-01-06"
+
+    category = "spc_historical_property_damage_category"
+    tornadoes = {"pack_id": "tornadoes", "sources": [
+        {"source_id": "tornadoes", "metrics": {category: {"name": "Historical damage category"}}}
+    ]}
+    legend = mcp_full_pack_detail(tornadoes, catalog="data")["metric_codebooks"][category]
+    assert len(legend["category_ranges_usd"]) == 9
+    assert legend["category_ranges_usd"]["8"] == {"lower_usd": 50_000_000, "upper_usd": 500_000_000}

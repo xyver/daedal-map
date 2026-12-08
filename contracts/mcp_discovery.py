@@ -14,7 +14,9 @@ from contracts.catalog_coverage import (
     normalize_time_range,
     resolve_pack_coverage_match,
 )
-from contracts.metric_availability import metric_coverage_record
+from contracts.metric_availability import (
+    DFO_EVENT_IMPACT_SCOPE, DFO_V090_LATEST_EVENT_START, is_dfo_v090, metric_coverage_record,
+)
 
 
 APP_ORIGIN = "https://app.daedalmap.com"
@@ -523,7 +525,8 @@ PACK_SEARCH_MAX_CHARS = 100
 # Source-native indicator code fields, mapped to one public field name.
 _METRIC_SOURCE_CODE_FIELDS = ("wdi_code", "indicator_code", "source_code", "series_code")
 # Fields copied into every compact metric line; full detail adds the rest.
-_COMPACT_METRIC_FIELDS = ("name", "unit", "aggregation")
+_CODEBOOK_FIELDS = ("category_ranges_usd", "category_source_url", "category_unknown")
+_COMPACT_METRIC_FIELDS = ("name", "unit", "aggregation", *_CODEBOOK_FIELDS)
 _QUERY_CONTRACT_FIELDS = (
     "time_field", "time_granularity", "location_field", "geographic_level",
     "filterable_fields", "sortable_fields", "default_limit",
@@ -654,6 +657,9 @@ def _source_summary(entry: dict[str, Any], pack_id: str) -> dict[str, Any]:
             description = description[:PACK_SOURCE_DESCRIPTION_CHARS].rsplit(" ", 1)[0] + "..."
         summary["description"] = description
     temporal = _temporal_bounds(metadata.get("temporal_coverage") or source.get("temporal_coverage"))
+    if is_dfo_v090(metadata or source):
+        temporal = {**(temporal or {}), "latest_event_start": DFO_V090_LATEST_EVENT_START}
+        summary["impact_scope"] = DFO_EVENT_IMPACT_SCOPE
     if temporal:
         summary["temporal_coverage"] = temporal
     summary["metric_count"] = len(entry["metrics"])
@@ -699,18 +705,27 @@ def _query_contract(entry: dict[str, Any]) -> dict[str, Any]:
             value = entry["source"].get(field)
         if value is not None:
             contract[field] = deepcopy(value)
-    temporal = _temporal_bounds(entry["metadata"].get("temporal_coverage") or entry["source"].get("temporal_coverage"))
-    if temporal:
-        contract["temporal_coverage"] = temporal
     summary = _source_summary(entry, "")
+    if summary.get("temporal_coverage"):
+        contract["temporal_coverage"] = summary["temporal_coverage"]
     contract["filterable_fields"] = summary.get("filterable_fields", [])
     contract["sortable_fields"] = summary.get("sortable_fields", [])
     return contract
 
 
-def _pack_base(payload: dict[str, Any], catalog: str) -> dict[str, Any]:
+def _pack_base(payload: dict[str, Any], catalog: str, source_metadata: SourceMetadataLoader = None) -> dict[str, Any]:
     result = compact_pack_detail(payload, catalog=catalog)
     sources = [source for source in payload.get("sources") or [] if isinstance(source, dict)]
+    if payload.get("pack_id") == "floods":
+        dfo = _source_metadata("floods", source_metadata) or next(
+            (source for source in sources if source.get("source_id") == "floods"), {}
+        )
+        if is_dfo_v090(dfo):
+            if result.get("canonical_available_through") and any(
+                source.get("source_id") == "noaa_storm_events_floods" for source in sources
+            ):
+                result["supplemental_available_through"] = result["canonical_available_through"]
+            result["canonical_available_through"] = DFO_V090_LATEST_EVENT_START
     timed_sources = [
         source for source in sources
         if (source.get("temporal_coverage") or source.get("time_granularity"))
@@ -743,12 +758,18 @@ def mcp_full_pack_detail(payload: Any, *, catalog: str, source_metadata: SourceM
     """Shallow get_pack: what sources are in this pack and how to inspect each."""
     if not isinstance(payload, dict):
         return payload
-    result = _pack_base(payload, catalog)
+    result = _pack_base(payload, catalog, source_metadata)
     pack_id = str(result.get("pack_id") or "").strip()
     result["detail"] = "sources"
     index = _pack_metric_index(payload, source_metadata)
     if index:
         result["sources"] = [_source_summary(entry, pack_id) for entry in index]
+        codebooks = {
+            metric: {"source_id": entry["source_id"], **_copy_present(record, _CODEBOOK_FIELDS)}
+            for entry in index for metric, record in entry["metrics"].items() if record.get("category_ranges_usd")
+        }
+        if codebooks:
+            result["metric_codebooks"] = codebooks
         coverage = {
             metric: {"source_id": entry["source_id"], "years": record["years"], "basins": record["basins"]}
             for entry in index for metric, record in entry["metrics"].items()
@@ -788,7 +809,7 @@ def mcp_pack_source_detail(payload: Any, *, source_id: str, source_metadata: Sou
 
     if not isinstance(payload, dict):
         return payload
-    result = _pack_base(payload, "data")
+    result = _pack_base(payload, "data", source_metadata)
     pack_id = str(result.get("pack_id") or "").strip()
     index = _pack_metric_index(payload, source_metadata)
     entry = next((item for item in index if item["source_id"] == source_id), None)
@@ -832,7 +853,7 @@ def mcp_pack_metric_detail(payload: Any, *, metric_ids: list[str], source_metada
     """get_pack(metrics): full stored detail for a few exact metric ids."""
     if not isinstance(payload, dict):
         return payload
-    result = _pack_base(payload, "data")
+    result = _pack_base(payload, "data", source_metadata)
     pack_id = str(result.get("pack_id") or "").strip()
     index = _pack_metric_index(payload, source_metadata)
     details: list[dict[str, Any]] = []
@@ -876,7 +897,7 @@ def mcp_pack_metric_search(payload: Any, *, query: str, source_metadata: SourceM
     """get_pack(search): compact metric lines whose id, name, description, or keywords match every term."""
     if not isinstance(payload, dict):
         return payload
-    result = _pack_base(payload, "data")
+    result = _pack_base(payload, "data", source_metadata)
     tokens = _search_tokens(query)
     index = _pack_metric_index(payload, source_metadata)
     locations = _metric_locations(index)

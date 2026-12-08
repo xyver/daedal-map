@@ -125,3 +125,42 @@ def test_matched_region_ids_keep_single_matches_as_lists(monkeypatch):
          "matched_via": "eez", "matched_region_ids": np.array(["JPN"]), "ind_1_3_1": 5},
     ])
     assert rows[0]["matched_region_ids"] == ["JPN"]
+
+
+
+def test_event_rows_with_no_requested_measurements_keep_their_identity(monkeypatch):
+    run = _query_run(monkeypatch, {})
+    run.spec.source_id = "volcanoes_events"
+    run.spec.query_mode = "single_source_events"
+    run.available_columns.update({"event_id", "volcano_name"})
+    run.plan_select_columns()
+    rows, omitted = run.shape_rows([
+        {"loc_id": "ITA-G1", "event_id": "older", "volcano_name": "Vesuvius", "year": 1850,
+         "ind_1_3_1": None},
+        {"loc_id": "ITA-G1", "event_id": "known", "volcano_name": "Vesuvius", "year": 1913,
+         "ind_1_3_1": 0},
+    ])
+    assert omitted == 0
+    assert [(row["event_id"], row["ind_1_3_1"]) for row in rows] == [("older", None), ("known", 0)]
+
+
+def test_tsunami_country_attribution_keeps_unknown_geometry(monkeypatch):
+    from mapmover.runtime import geography_reference
+
+    monkeypatch.setattr(geography_reference, "load_country_name_to_iso3_map",
+                        lambda: {"Indonesia": "IDN", "Korea": "KOR"})
+    run = _query_run(monkeypatch, {})
+    run.spec.source_id = "tsunamis_events"
+    run.spec.query_mode = "single_source_events"
+    run.available_columns.update({"event_id", "source_country"})
+    run.plan_select_columns()
+    rows, omitted = run.shape_rows([
+        {"event_id": "5699", "loc_id": None, "source_country": "INDONESIA", "year": 2018,
+         "ind_1_3_1": 437, "matched_region_ids": ["IDN"], "matched_via": "source_country"},
+        {"event_id": "unresolved", "loc_id": None, "source_country": "KOREA", "year": 1800},
+    ])
+    assert omitted == 0
+    assert rows[0]["loc_id"] is None
+    assert rows[0]["source_origin_country_id"] == "IDN"
+    assert rows[0]["matched_region_ids"] == ["IDN"]
+    assert "source_origin_country_id" not in rows[1]
