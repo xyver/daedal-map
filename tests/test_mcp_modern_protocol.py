@@ -91,6 +91,10 @@ class ModernProtocolTests(unittest.TestCase):
         result = response.json()["result"]
         self.assertEqual(result["resultType"], "complete")
         self.assertGreater(len(result["tools"]), 0)
+        shape = next(tool for tool in result["tools"] if tool["name"] == "get_shape")
+        self.assertEqual(shape["_meta"]["com.daedalmap/access"]["pricing"], "free")
+        self.assertEqual(result["ttlMs"], 60_000)
+        self.assertEqual(result["_meta"][META_SERVER_INFO]["version"], "1.0.2")
         self.assertGreater(result["ttlMs"], 0)
         self.assertEqual(result["cacheScope"], "public")
         self.assertIn(META_SERVER_INFO, result["_meta"])

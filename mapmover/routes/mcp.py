@@ -1526,6 +1526,15 @@ def _geography_tool_result(payload: dict[str, Any], *, is_error: bool = False) -
         citations = geography_source_citations(payload)
         if citations:
             payload = {**payload, "source_citations": citations}
+            provenance = _provenance_summary(payload)
+            authorities = sorted({item["source_system"] for item in citations if item.get("source_system")})
+            editions = sorted({str(item.get("edition") or item.get("source_year")) for item in citations
+                               if item.get("edition") or item.get("source_year")})
+            if authorities:
+                provenance["source_systems"] = authorities
+            if editions:
+                provenance["source_vintages"] = editions
+            payload["provenance"] = provenance
     return _tool_result(payload, is_error=is_error)
 
 
@@ -2919,7 +2928,7 @@ async def _execute_point_lookup_batch(
                 family_result = (family_results[position] or {}).get(requested_family) or {}
                 shaped = {
                     "point": {"lat": point["lat"], "lon": point["lon"]},
-                    "shallow_loc_id": shallow_loc_id,
+                    "shallow_loc_id": shallow_loc_id or None,
                     "family": requested_family,
                     "family_result": family_result,
                 }
@@ -3247,7 +3256,7 @@ async def _execute_point_lookup_tool(
         result = {
             "request_id": request_id,
             "point": {"lat": lat, "lon": lon},
-            "shallow_loc_id": shallow_loc_id,
+            "shallow_loc_id": shallow_loc_id or None,
             "family": requested_family,
             "family_result": family_result,
         }
@@ -3298,8 +3307,8 @@ async def _execute_resolve_bbox_tool(request: Request, arguments: dict[str, Any]
         rectangle_bounds, resolve_country_shallow_bbox, resolve_global_admin_bbox,
     )
 
-    payload = dict(arguments or {})
-    request_id = str(payload.get("request_id") or rpc_request_id or "")
+    payload = _ensure_request_id(arguments or {}, "resolve_bbox")
+    request_id = payload["request_id"]
     unexpected = sorted(set(payload) - {"corners", "scope_id", "family", "as_of", "request_id"})
     if unexpected:
         return _point_tool_contract_error(request_id, rpc_request_id,
@@ -3365,8 +3374,8 @@ async def _execute_resolve_deep_bbox_tool(request: Request, arguments: dict[str,
     """Compare one viewport with one selected country's deep admin partition."""
     from mapmover.runtime.global_admin_bbox_query import rectangle_bounds, resolve_country_admin_bbox
 
-    payload = dict(arguments or {})
-    request_id = str(payload.get("request_id") or rpc_request_id or "")
+    payload = _ensure_request_id(arguments or {}, "resolve_deep_bbox")
+    request_id = payload["request_id"]
     unexpected = sorted(set(payload) - {"corners", "shallow_loc_id", "as_of", "request_id"})
     if unexpected:
         return _point_tool_contract_error(request_id, rpc_request_id,
@@ -5608,7 +5617,8 @@ def _modernize_response(request: Request, response: Response) -> Response:
         meta.setdefault(META_SERVER_INFO, get_server_info(getattr(request.state, "mcp_facade_pack_id", None)))
         result["_meta"] = meta
         if method in MODERN_CACHEABLE_METHODS:
-            result.setdefault("ttlMs", MODERN_LIST_TTL_MS)
+            ttl = 60_000 if method == "tools/list" and request.state.mcp_facade_pack_id == "free" else MODERN_LIST_TTL_MS
+            result.setdefault("ttlMs", ttl)
             result.setdefault("cacheScope", "public")
         body["result"] = result
     shaped = JSONResponse(body, status_code=status_code)
@@ -6010,8 +6020,9 @@ async def _mcp_endpoint_impl(request: Request, pack_id: str | None = None):
             )
         if normalized_pack_id == "free":
             payload["access"].update({
-                "pricing": "free_facade",
-                "pricing_scope": "this facade enforces free execution only",
+                "pricing": "free" if target_name == "get_shape" else "free_facade",
+                "pricing_scope": ("geometry banks cleared for free testing" if target_name == "get_shape"
+                                  else "this facade enforces free execution only"),
                 "above_free_limit": "free_facade_limit_exceeded",
                 "payment_required": False,
             })

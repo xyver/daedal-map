@@ -169,6 +169,8 @@ def query_bridge(*, system: str, country_scope: str, external_id: str | None = N
     bridge = admitted_bridge(adapter)
     result["bridge_release_fingerprint"] = bridge.release_fingerprint if bridge else None
     result["runtime_artifact_sha256"] = bridge.runtime_sha256 if bridge else None
+    if bridge:
+        result["source_license"] = public_source_license(bridge.source_license)
     result["source_release_filter"] = source_release
     result["internal_release_filter"] = internal_release
     if external_id:

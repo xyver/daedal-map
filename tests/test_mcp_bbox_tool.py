@@ -28,6 +28,7 @@ def test_bbox_mcp_validates_then_dispatches_one_rectangle():
                             "best_match": None, "matches_by_admin_level": {"0": [], "1": [], "2": []}}
         success = _call(client, {"corners": corners})
         assert success["result"]["structuredContent"]["bbox"]["east"] == 1
+        assert success["result"]["structuredContent"]["request_id"].startswith("mcp-resolve_bbox-")
         assert run.await_count == 1
         failure = _call(client, {"corners": corners[:2]})
         assert failure["result"]["structuredContent"]["error"]["code"] == "invalid_bbox"

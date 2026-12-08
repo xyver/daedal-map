@@ -108,7 +108,7 @@ def _country_bbox_match_rows(rows: Any, viewport: Any, area: float) -> list[dict
 
 def resolve_country_shallow_bbox(corners: list[dict[str, Any]], country: str) -> dict[str, Any]:
     """Compare one viewport with one country's selected Admin 0-3 bank."""
-    from .admin_spine_query import layout_available, layout_root
+    from .admin_spine_query import _layout_manifest, layout_available, layout_root
 
     west, south, east, north = rectangle_bounds(corners)
     country = str(country or "").strip().upper()
@@ -140,6 +140,11 @@ def resolve_country_shallow_bbox(corners: list[dict[str, Any]], country: str) ->
                           "message": "Viewport intersects too many country admin candidates; zoom in"},
                 "candidate_limit": _MAX_CANDIDATES}
     matches = _country_bbox_match_rows(rows, viewport, area)
+    years = _layout_manifest(country).get("source_years_by_level") or {}
+    for match in matches:
+        year = years.get(str(match["admin_level"]))
+        if type(year) is int:
+            match["source_year"] = year
     matches.sort(key=lambda row: (-row["intersection_over_union_pct"],
                                   -row["view_coverage_pct"], row["loc_id"]))
     return {"bbox": {"west": west, "south": south, "east": east, "north": north},

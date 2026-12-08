@@ -46,7 +46,7 @@ PRODUCT_FACADE_PROFILES = {
     "free": {
         "name": "com.daedalmap/free",
         "title": "DaedalMap Free Geography and Data",
-        "version": "1.0.1",
+        "version": "1.0.2",
         "description": "Free discovery, bounded geographic reference conversion through loc_id, point and identity lookup, and rows from free data packs. This endpoint never charges account credit.",
         "registry_meta": {
             "categories": ["geospatial", "data"],
@@ -174,6 +174,11 @@ def _facade_tools_cached(pack_id: str | None, _epoch: int, free_limits: tuple[in
                 "Disaster event rows include stable event_id values for get_event drill-down. ",
                 "",
             )
+        if name == "get_shape":
+            definition["description"] = (
+                "Free test access to shape metadata and optional polygons for known loc_ids on banks "
+                "cleared for free use. Use USA-ZCTA-80202 with include_polygon=false to check ZIP shape metadata."
+            )
         if name in {"resolve_point", "convert_reference", "get_data"}:
             definition["description"] = (
                 f"{definition.get('description', '').rstrip()} On this free endpoint, "
@@ -203,6 +208,9 @@ def _facade_tools_cached(pack_id: str | None, _epoch: int, free_limits: tuple[in
             })
             for key in ("meter", "pricing_version", "price_micro_usd", "pricing_authority"):
                 access.pop(key, None)
+            if name == "get_shape":
+                access["pricing"] = "free"
+                access["pricing_scope"] = "geometry banks cleared for free testing"
         guidance = (definition.get("_meta") or {}).get("com.daedalmap/blind-caller")
         if isinstance(guidance, dict):
             guidance["next_tools"] = [value for value in guidance.get("next_tools") or [] if value in allowed]
