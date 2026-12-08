@@ -4,7 +4,9 @@ import asyncio
 from pathlib import Path
 from types import SimpleNamespace
 
+import duckdb
 import pandas as pd
+import pytest
 
 from mapmover import api_query_runtime as api
 from mapmover import dataset_query_service as query_service
@@ -309,6 +311,19 @@ def test_disaster_event_count_keeps_stored_location_and_physical_counts_filter(t
     assert api.execute_dataset_query(
         spec, select_columns=columns, hierarchical_prefix_filters={"loc_id": ["NZL"]},
     ) == unfiltered
+    affected = tmp_path / "affected.parquet"
+    pd.DataFrame([("event-a", "AUS-G1")], columns=["event_id", "affected_loc_id"]).to_parquet(
+        affected, index=False
+    )
+    attributed = api.execute_dataset_query(
+        replace(spec, affected_area_path=affected), select_columns=columns,
+        hierarchical_prefix_filters={"loc_id": ["NZL", "AUS", "JPN"]},
+        include_match_reason=True, include_matched_region_ids=True,
+    )
+    assert len(attributed) == 1
+    assert attributed[0]["loc_id"] == "NZL-G1"
+    assert attributed[0]["event_count"] == 1
+    assert list(attributed[0]["matched_region_ids"]) == ["AUS", "NZL"]
 
     pd.DataFrame([("NZL-G1", 2011, 4), ("NZL-G2", 2011, 2)],
                  columns=["loc_id", "year", "event_count"]).to_parquet(aggregate_path, index=False)
@@ -318,7 +333,8 @@ def test_disaster_event_count_keeps_stored_location_and_physical_counts_filter(t
     ) == [{"loc_id": "NZL-G1", "event_count": 4}]
 
 
-def test_exact_event_reads_release_affected_places(tmp_path, monkeypatch):
+@pytest.mark.parametrize("remote_optional_missing", [False, True])
+def test_exact_event_reads_release_affected_places(tmp_path, monkeypatch, remote_optional_missing):
     from mapmover.runtime import event_payload_service as detail
 
     event_path = tmp_path / "data" / "sources" / "hurricanes" / "events.parquet"
@@ -327,6 +343,15 @@ def test_exact_event_reads_release_affected_places(tmp_path, monkeypatch):
     pd.DataFrame([("ian", "USA-G1", "wind"), ("ian", "USA-G2", "wind")],
                  columns=["event_id", "affected_loc_id", "impact_type"]).to_parquet(area_path, index=False)
     monkeypatch.setattr(detail, "_resolve_exact_event_parquet_for_candidate", lambda _: (event_path, None))
+    if remote_optional_missing:
+        read_rows = detail.select_rows
+        def read_cloud_rows(path, **kwargs):
+            if path == event_path.parent / "event_areas.parquet":
+                raise duckdb.HTTPException("HTTP HEAD error (HTTP 404 Not Found)")
+            return read_rows(path, **kwargs)
+
+        monkeypatch.setattr(detail, "parquet_available", lambda _: True)
+        monkeypatch.setattr(detail, "select_rows", read_cloud_rows)
     result = detail._event_affected_places({"pack_id": "hurricanes", "source_id": "hurricanes"}, "ian", limit=10)
     assert result["available"]
     assert {row["affected_loc_id"] for row in result["places"]} == {"USA-G1", "USA-G2"}

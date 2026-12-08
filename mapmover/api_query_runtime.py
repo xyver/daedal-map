@@ -2016,6 +2016,8 @@ def execute_dataset_query(
             label_columns=label_columns,
             match_reason=match_reason,
             match_params=match_params,
+            matched_regions=matched_regions,
+            matched_region_params=matched_region_params,
             where_parts=where_parts,
             where_params=where_params,
             having_parts=having_parts,

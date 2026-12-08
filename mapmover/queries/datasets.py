@@ -59,6 +59,8 @@ def grouped_event_count(
     label_columns: Iterable[str] = (),
     match_reason: str | None = None,
     match_params: Iterable[Any] = (),
+    matched_regions: str | None = None,
+    matched_region_params: Iterable[Any] = (),
     where_parts: Iterable[str] = (),
     where_params: Iterable[Any] = (),
     having_parts: Iterable[str] = (),
@@ -94,9 +96,13 @@ def grouped_event_count(
     select_parts.append("COUNT(*) AS event_count")
     if match_reason:
         select_parts.append(f"MIN({match_reason}) AS matched_via")
+    if matched_regions:
+        select_parts.append(
+            f"list_sort(list_distinct(flatten(list({matched_regions})))) AS matched_region_ids"
+        )
 
     sql = f"SELECT {', '.join(select_parts)} FROM read_parquet(?) AS event_rows"
-    params: list[Any] = [*case_params, *match_params, path_to_uri(parquet_path), *where_params]
+    params: list[Any] = [*case_params, *match_params, *matched_region_params, path_to_uri(parquet_path), *where_params]
     where_parts = list(where_parts)
     having_parts = list(having_parts)
     order_parts = list(order_parts)

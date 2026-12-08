@@ -6,6 +6,7 @@ import json
 import re
 from pathlib import Path
 
+import duckdb
 import pandas as pd
 
 from mapmover.api_query_shared import json_safe
@@ -415,15 +416,22 @@ def _event_affected_places(candidate: dict, event_id: str, *, limit: int, offset
     for path in candidate_paths:
         if not parquet_available(path):
             continue
+        try:
+            rows = select_rows(
+                path,
+                columns=columns,
+                exact_filters={"event_id": event_id},
+                order_by=columns,
+                limit=effective_limit + 1,
+                offset=offset,
+            )
+        except duckdb.HTTPException as error:
+            # Cloud parquet availability allows a remote probe. An absent
+            # optional source companion must leave the release fallback usable.
+            if getattr(error, "status_code", None) == 404 or "(HTTP 404 Not Found)" in str(error):
+                continue
+            raise
         available = True
-        rows = select_rows(
-            path,
-            columns=columns,
-            exact_filters={"event_id": event_id},
-            order_by=columns,
-            limit=effective_limit + 1,
-            offset=offset,
-        )
         if not rows.empty or (offset and not select_rows(
             path, columns=["event_id"], exact_filters={"event_id": event_id}, limit=1,
         ).empty):
