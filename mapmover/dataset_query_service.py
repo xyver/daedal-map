@@ -82,6 +82,10 @@ EVENT_LABEL_FIELDS = {
 }
 DISASTER_ADMIN_AGGREGATES = {"earthquake_aggregates", "hurricane_aggregates", "noaa_flood_aggregates", "volcano_aggregates"}
 DISASTER_PACKS = {"earthquakes", "floods", "hurricanes", "tornadoes", "tsunamis", "volcanoes", "wildfires"}
+EVENT_METRIC_VALUE_SCOPES = {
+    "hurricanes": {"nhc_reported_us_damage_usd": "us_storm_total"},
+    "tornadoes": {"reported_property_damage_usd": "source_segment", "reported_crop_damage_usd": "source_segment"},
+}
 
 
 def _source_access_facts(metadata: dict[str, Any]) -> tuple[set[str], bool]:
@@ -1541,6 +1545,9 @@ class _DatasetQueryRun:
             metric: (source_metadata.get("metrics") or {}).get(metric, {}).get("unit")
             for metric in self.metrics
         }
+        source_value_scopes = EVENT_METRIC_VALUE_SCOPES.get(spec.source_id, {})
+        metric_value_scopes = {metric: source_value_scopes.get(metric, "whole_event") for metric in self.metrics}
+        has_specific_value_scopes = any(scope != "whole_event" for scope in metric_value_scopes.values())
         response_rows: list[dict[str, Any]] = []
         null_only_rows_omitted = 0
         for row in rows:
@@ -1563,7 +1570,10 @@ class _DatasetQueryRun:
                     shaped["matched_via"] = row["matched_via"]
                     if (row["matched_via"] == "affected_area" and spec.pack_id in DISASTER_PACKS
                             and spec.query_mode == "single_source_events" and self.event_identity_columns):
-                        shaped["values_scope"] = "whole_event"
+                        if has_specific_value_scopes:
+                            shaped["metric_values_scope"] = metric_value_scopes
+                        else:
+                            shaped["values_scope"] = "whole_event"
             if spec.time_field and not selected_dimensions:
                 shaped[spec.time_field] = json_safe(format_query_time_value(row.get(spec.time_field)))
             if self.row_dimension_columns:

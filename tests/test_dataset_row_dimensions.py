@@ -81,6 +81,16 @@ def test_affected_place_query_labels_whole_event_values(monkeypatch):
     assert rows[0]["values_scope"] == "whole_event"
     assert "values_scope" not in rows[1]
 
+    run.spec.source_id = run.spec.pack_id = "tornadoes"
+    run.metrics = ["reported_property_damage_usd"]
+    run.spec.metrics[run.metrics[0]] = SimpleNamespace(column=run.metrics[0])
+    rows, _ = run.shape_rows([
+        {"loc_id": "USA-G1", "event_id": "event-3", "year": 2011,
+         "matched_via": "affected_area", "reported_property_damage_usd": 2000},
+    ])
+    assert rows[0]["metric_values_scope"] == {"reported_property_damage_usd": "source_segment"}
+    assert "values_scope" not in rows[0]
+
 
 def test_disaster_aggregate_uses_requested_admin_grain_unless_explicitly_overridden(monkeypatch):
     run = _query_run(monkeypatch, {})
