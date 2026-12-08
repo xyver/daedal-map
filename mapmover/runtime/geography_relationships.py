@@ -473,13 +473,18 @@ def compare_geographies(
     right_alias = _comparison_country_alias(right_requested)
     left_resolution = resolution_fetcher(left_alias)
     right_resolution = resolution_fetcher(right_alias)
-    failed = [item for item in (left_resolution, right_resolution) if not item.get("ok")]
+    failed = [(side, loc_id, item) for side, loc_id, item in (
+        ("left", left_requested, left_resolution), ("right", right_requested, right_resolution),
+    ) if not item.get("ok")]
     if failed:
+        error = failed[0][2].get("error") or {}
+        labels = ", ".join(f"{side} ({loc_id})" for side, loc_id, _ in failed)
         return {
             "ok": False,
-            "error": failed[0].get("error") or {
-                "code": "public_loc_id_resolution_failed",
-                "message": "preferred public loc_id could not be resolved safely",
+            "error": {
+                **error,
+                "code": error.get("code") or "public_loc_id_resolution_failed",
+                "message": f"{labels}: {error.get('message') or 'preferred public loc_id could not be resolved safely'}",
             },
             "left_resolution": left_resolution,
             "right_resolution": right_resolution,
@@ -493,17 +498,24 @@ def compare_geographies(
     right_when = _parse_date(right_as_of, field="right_as_of") or common_when
     left_identity = dict(identity_fetcher(left_id, left_when))
     right_identity = dict(identity_fetcher(right_id, right_when))
+    admin_relationship = _admin_spine_relationship(left_id, right_id, left_identity, right_identity)
     for identity, requested, alias in ((left_identity, left_requested, left_alias),
                                        (right_identity, right_requested, right_alias)):
         identity.pop("geometry_bank", None)
+        if identity.get("source_system") == "source_series":
+            identity.pop("source_system")
         if requested != alias:
             identity["requested_loc_id"] = requested
             identity["resolved_from_country_geometry_alias"] = True
             identity["country_geometry_alias_source"] = "bridge_bundled_global_to_preferred_lookup"
-    if any(item.get("lifecycle_status") == "unversioned" for item in (left_identity, right_identity)):
+    missing = [f"{side} ({loc_id})" for side, loc_id, item in (
+        ("left", left_requested, left_identity), ("right", right_requested, right_identity),
+    ) if item.get("lifecycle_status") == "unversioned"]
+    if missing:
         return {
             "ok": False,
-            "error": {"code": "loc_id_not_found", "message": "both loc_ids must have selected graph or admitted historical identities"},
+            "error": {"code": "loc_id_not_found",
+                      "message": f"No selected graph or admitted historical identity for {', '.join(missing)}."},
             "left": left_identity, "right": right_identity,
         }
     if left_resolution.get("resolved_from_public_alias"):
@@ -552,7 +564,6 @@ def compare_geographies(
             "intersects": True,
         }
 
-    admin_relationship = _admin_spine_relationship(left_id, right_id, left_identity, right_identity)
     if admin_relationship and admin_relationship.get("decisive"):
         return {
             "ok": True,

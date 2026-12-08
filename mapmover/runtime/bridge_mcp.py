@@ -2,6 +2,7 @@
 from __future__ import annotations
 from dataclasses import asdict
 from functools import lru_cache
+from time import monotonic
 from typing import Any
 from bridge_tools_shared import bridge_query_result
 from contracts.material_policy import public_source_license
@@ -13,6 +14,9 @@ from .external_reference_adapters import (
 from .geometry_catalog import load_geometry_catalog
 from .published_artifacts import read_artifact_json
 from ..duckdb_helpers import is_cloud_mode
+
+
+_RECENT_BRIDGE_QUERIES: dict[str, tuple[str, float]] = {}
 
 
 def _error(code: str, message: str) -> dict[str, Any]:
@@ -60,12 +64,13 @@ def country_bridge_coverage(country_scope: str) -> list[dict[str, Any]]:
                          "internal_release": part.internal_release, "row_count": None}
                         for part in bridge.partitions if part.country == scope]
         if selected:
+            releases = sorted({str(part["internal_release"]) for part in selected if part["internal_release"]})
             result.append({"system": adapter.system, "source_release": bridge.source_release,
                            "partition_count": len(selected),
                            "source_families": sorted({str(part["source_family"]) for part in selected
                                                       if part["source_family"]}),
-                           "internal_releases": sorted({str(part["internal_release"]) for part in selected
-                                                        if part["internal_release"]}),
+                           "internal_releases": releases,
+                           **({"internal_release": releases[0]} if len(releases) == 1 else {}),
                            "internal_releases_meaning": "Geometry releases used to build these frozen bridge partitions; these are provenance, not the current selected country release.",
                            "row_count": sum(int(part["row_count"] or 0) for part in selected)
                                         if all(part["row_count"] is not None for part in selected) else None,
@@ -89,6 +94,12 @@ def _summary(adapter: Any) -> dict[str, Any]:
             countries = []
     else:
         countries = sorted({part.country for part in bridge.partitions})
+    if is_cloud_mode():
+        verified_fingerprint, verified_at = _RECENT_BRIDGE_QUERIES.get(adapter.system, ("", 0.0))
+        execution_status = ("recent_query_verified" if verified_fingerprint == bridge.release_fingerprint
+                            and monotonic() - verified_at < 300 else "admitted")
+    else:
+        execution_status = "artifact_verified" if adapter_available(adapter) else "artifact_unavailable"
     return {
         "bridge_id": record.get("bridge_id") or adapter.system,
         "system": adapter.system, "label": adapter.label, "aliases": list(adapter.aliases),
@@ -101,8 +112,11 @@ def _summary(adapter: Any) -> dict[str, Any]:
         "identity_rule": "Only equivalent_identity edges bind external IDs to loc_ids.",
         "source_license": public_source_license(bridge.source_license),
         "runtime_artifact_sha256": bridge.runtime_sha256 or runtime.get("sha256"),
-        "execution_status": "not_yet_verified" if is_cloud_mode() else "artifact_verified" if adapter_available(adapter) else "artifact_unavailable",
-        "execution_status_note": "Admission and a catalog pointer do not prove that the runtime artifact can be read. Use query_bridge to verify execution.",
+        "execution_status": execution_status,
+        "execution_status_note": (
+            "Hosted status records admission or a recent successful query on this worker."
+            if is_cloud_mode() else "Local status reflects verification of the selected artifact bytes."
+        ),
         "has_shapes": False,
         "supported_external_id_kind": "division_id",
         "division_area_id_status": "not_published_in_selected_release",
@@ -171,6 +185,16 @@ def query_bridge(*, system: str, country_scope: str, external_id: str | None = N
     result["runtime_artifact_sha256"] = bridge.runtime_sha256 if bridge else None
     if bridge:
         result["source_license"] = public_source_license(bridge.source_license)
+        if result["edges"]:
+            _RECENT_BRIDGE_QUERIES[adapter.system] = (bridge.release_fingerprint, monotonic())
+        releases = sorted({edge["internal_release"] for edge in result["edges"] if edge.get("internal_release")})
+        if not releases:
+            coverage = next((row for row in country_bridge_coverage(scope) if row["system"] == adapter.system), {})
+            releases = coverage.get("internal_releases", [])
+        if releases:
+            result["internal_releases"] = releases
+        if len(releases) == 1:
+            result["internal_release"] = releases[0]
     result["source_release_filter"] = source_release
     result["internal_release_filter"] = internal_release
     if external_id:

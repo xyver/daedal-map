@@ -115,6 +115,23 @@ def resolve_selected_family_bbox(paths: tuple[Path, Path], country: str, family:
         overlap = overlap_percentages(exact[(row["loc_id"], row["source_edition"])], viewport)
         if overlap is not None:
             matches.append({**row, **overlap})
+    if family == "weather_zone":
+        by_zone: dict[str, list[dict]] = {}
+        for match in matches:
+            by_zone.setdefault(match["loc_id"], []).append(match)
+        matches = []
+        for editions in by_zone.values():
+            editions.sort(key=lambda row: (
+                re.findall(r"\d{4}_\d{2}_\d{2}$", row["source_edition"]),
+                row["view_coverage_pct"], row["source_edition"],
+            ), reverse=True)
+            latest = dict(editions[0])
+            if len(editions) > 1:
+                latest["overlap_editions"] = [
+                    {key: value for key, value in edition.items() if key not in {"loc_id", "name"}}
+                    for edition in editions
+                ]
+            matches.append(latest)
     matches.sort(key=lambda row: (-row["view_coverage_pct"], row["loc_id"], row["source_edition"]))
     return {"scope_id": country, "family": family, "status": "matched" if matches else "no_bbox_overlap",
             "matches": matches}

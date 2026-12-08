@@ -28,7 +28,8 @@ def _catalog_sources(epoch):
             selected = []
             for ref in refs:
                 credit = {
-                    "edition": edition, "source_system": ref.get("source_system") or row.get("authority"),
+                    "edition": edition, "source_year": row.get("edition_year"),
+                    "source_system": ref.get("source_system") or row.get("authority"),
                     "title": ref.get("source_product") or row.get("source_product"),
                     "url": ref.get("source_url") or row.get("source_reference_url"),
                     "license": ref.get("license"), "attribution": ref.get("attribution"),
@@ -105,7 +106,11 @@ def geography_source_citations(payload: dict) -> list[dict]:
         pending.extend((value, scope, family, global_route) for key, value in node.items()
                        if key not in {"provenance", "source_edition", "geometry", "coordinates"}
                        and isinstance(value, (dict, list)))
-    return sorted((credits[key] for key in selected), key=lambda row: (
+    rows = [credits[key] for key in selected]
+    dated = {(row.get("source_system"), row.get("title"), row.get("license")) for row in rows
+             if row.get("source_year") or row.get("edition")}
+    return sorted((row for row in rows if row.get("source_year") or row.get("edition") or
+                   (row.get("source_system"), row.get("title"), row.get("license")) not in dated), key=lambda row: (
         row.get("source_system") or "", row.get("title") or "", str(row.get("source_year") or row.get("edition") or ""),
         row.get("license") or "",
     ))

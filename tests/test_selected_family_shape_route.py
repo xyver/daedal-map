@@ -55,3 +55,24 @@ def test_selected_family_bank_cannot_escape_release():
             assert "path differs" in str(exc)
         else:
             raise AssertionError("unselected bank path was admitted")
+
+
+def test_weather_viewport_groups_the_measured_editions(monkeypatch):
+    import pandas as pd
+    from shapely.geometry import box
+    from mapmover.runtime import selected_family_query as query
+
+    zone = "USA-NWSZ-MEZ024"
+    older, newer = "nws_public_zones_2025_03_18", "nws_public_zones_2026_04_16"
+    candidates = pd.DataFrame([{"loc_id": zone, "name": "Coastal Cumberland", "source_edition": key}
+                               for key in (older, newer)])
+    monkeypatch.setattr(query, "run_df", lambda *_: candidates)
+    monkeypatch.setattr(query, "_exact_shapes", lambda *_: {
+        (zone, older): box(-71, 43, -70, 44), (zone, newer): box(-70.35, 43, -70, 44),
+    })
+    corners = [{"lon": lon, "lat": lat} for lon in (-70.4, -70.25) for lat in (43.6, 43.72)]
+    result = query.resolve_selected_family_bbox((Path("bounds"), Path("shapes")), "USA", "weather_zone", corners)
+    match, = result["matches"]
+    assert match["source_edition"] == newer
+    assert [row["source_edition"] for row in match["overlap_editions"]] == [newer, older]
+    assert match["overlap_editions"][1]["view_coverage_pct"] > match["view_coverage_pct"]

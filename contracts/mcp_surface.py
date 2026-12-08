@@ -632,7 +632,7 @@ def build_tool_definitions(*, include_paused: bool = False) -> list[dict]:
             "inputSchema": {
                 "type": "object",
                 "properties": {
-                    "loc_id": {"type": "string", "description": "DaedalMap loc_id, such as USA-CA-037, USA-Z-00601, USA-NWSFZ-AKZ317, EEZ-USA, or IHO1953-240001002."},
+                    "loc_id": {"type": "string", "description": "DaedalMap loc_id, such as USA-CA-037, USA-ZCTA-00601, USA-NWSFZ-AKZ317, EEZ-USA, or IHO1953-240001002."},
                     "loc_ids": {"type": "array", "minItems": 1, "uniqueItems": True, "items": {"type": "string"}, "description": "Exact DaedalMap loc_ids to fetch in one call. Default public cap is deployment-configurable and lower when include_polygon is true."},
                     "source_year": {"type": "integer", "description": "Optional exact publisher source edition year for a selected temporal Detail release."},
                     "as_of": {"type": "string", "description": "Optional ISO date YYYY-MM-DD selecting the latest held publisher source edition at or before that date, not a verified legal change date; cannot be combined with source_year."},

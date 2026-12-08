@@ -466,9 +466,22 @@ def resolve_admin_text_to_loc_id(
                 "error_code": "name_source_unavailable",
             }
         if spine.get("status") == "matched":
+            from .admin_spine_query import _layout_manifest, layout_available
+
+            years = (_layout_manifest(country).get("source_years_by_level") or {}) if layout_available(country) else {}
             if effective_level_hint is None and spine.get("strength") == "stripped":
                 placed = place_result()
                 if placed and not placed.get("error"):
+                    place_name = placed["place"].get("name")
+                    alternative = spine_candidates(country, f"{place_name} city", levels=[2],
+                                                   parent_loc_id=parent_scope) if place_name else {}
+                    alternate = alternative.get("match") or {}
+                    if alternative.get("strength") == "exact" and str(alternate.get("name") or "").lower().endswith(" city"):
+                        placed["related_county_equivalent"] = {
+                            "loc_id": alternate["loc_id"], "name": alternate["name"],
+                            "family": "admin_2", "basis": "same_name_independent_city",
+                            **({"source_year": years["2"]} if type(years.get("2")) is int else {}),
+                        }
                     return placed
             row = spine["match"]
             entry = _build_match_entry(
@@ -479,12 +492,14 @@ def resolve_admin_text_to_loc_id(
                 source_loc_id=str(row["loc_id"]),
             )
             key = _level_key(entry["admin_level"])
+            source_year = years.get(str(entry["admin_level"]))
             return {
                 "query": value,
                 "match_type": "direct_admin_name",
                 "matches": {key: entry} if key else {},
                 "deepest_resolved_loc_id": entry["loc_id"],
                 "deepest_resolved_admin_level": key,
+                **({"source_year": source_year} if type(source_year) is int else {}),
                 "should_persist_deepest_loc_id": True,
             }
         if spine.get("status") == "ambiguous":

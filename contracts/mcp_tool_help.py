@@ -171,10 +171,11 @@ TOOL_GUIDANCE: dict[str, dict[str, Any]] = {
         ["graph relationship type", "relationship vintage", "identity validity", "no_overlap only for an explicit negative edge", "unknown when unpublished"]
     ),
     "get_shape": _g(
-        ["You have exact loc_ids and need shape availability, bbox, centroid, or opt-in polygons."],
-        ["Identifying unknown geography", "Resolving names", "Selecting a historical edition by year (not yet supported)", "Inferring independent families from admin ancestry", "Bulk export packaging"],
-        {"loc_id": "USA-TX", "include_polygon": False},
-        ["selection", "requested", "available", "missing", "items"],
+        ["You have exact loc_ids and need shape availability, bbox, centroid, or opt-in polygons.",
+         "Use source_year or as_of for a published historical administrative edition."],
+        ["Identifying unknown geography", "Resolving names", "Inferring independent families from admin ancestry", "Bulk export packaging"],
+        {"loc_id": "USA-ZCTA-00601", "include_polygon": False},
+        ["selection", "requested", "available", "missing", "items", "geometry_bank_citations"],
         ["get_loc_id_info"],
         ["bank_id", "geometry_vintage", "source", "license", "release_id"]
     ),
