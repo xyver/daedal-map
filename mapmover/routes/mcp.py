@@ -798,10 +798,12 @@ def _geometry_material_effective_access(
     from mapmover.runtime.geometry_catalog import geometry_bank_access_facts
 
     caller, trusted, local = _material_caller_context(request)
+    free_only = getattr(request.state, "mcp_facade_pack_id", None) == "free"
     if bank_ids:
         permissions, publication_cleared = geometry_bank_access_facts(
             bank_ids=bank_ids,
             surface="client_geometry" if include_polygon else "hosted_results",
+            free_only=free_only,
         )
     else:
         permissions, publication_cleared = set(), False
@@ -813,8 +815,8 @@ def _geometry_material_effective_access(
         publication_cleared=publication_cleared,
         caller_authenticated=bool(caller.auth_user_id),
         caller_entitled=caller.can_use_included_bulk,
-        local_installed=local,
-        trusted_artifact=trusted,
+        local_installed=local and not free_only,
+        trusted_artifact=trusted and not free_only,
     )
 
 
@@ -1515,6 +1517,16 @@ def _tool_result(payload: Any, *, is_error: bool = False, structured_only: bool 
     if is_error:
         result["isError"] = True
     return result
+
+
+def _geography_tool_result(payload: dict[str, Any], *, is_error: bool = False) -> dict[str, Any]:
+    from mapmover.runtime.geography_source_credits import geography_source_citations
+
+    if not is_error:
+        citations = geography_source_citations(payload)
+        if citations:
+            payload = {**payload, "source_citations": citations}
+    return _tool_result(payload, is_error=is_error)
 
 
 def _resource_text_result(uri: str, text: str, *, mime_type: str = "text/markdown") -> dict[str, Any]:
@@ -3038,7 +3050,7 @@ async def _execute_point_lookup_batch(
         payment_rail=_request_access_lane(request, trusted_token, paid=bool(settlement_id)),
         artifact_token_id=trusted_token_id,
     )
-    response = _jsonrpc_response(_tool_result(result_payload), rpc_request_id)
+    response = _jsonrpc_response(_geography_tool_result(result_payload), rpc_request_id)
     if settlement_id:
         for key, value in settlement_headers(settlement_payload).items():
             response.headers[key] = value
@@ -3267,7 +3279,7 @@ async def _execute_point_lookup_tool(
             **_compute_metadata(response_payload=result, stages=stages, input_count=1, output_count=1 if resolved else 0),
         },
     )
-    return _jsonrpc_response(_tool_result(result), rpc_request_id)
+    return _jsonrpc_response(_geography_tool_result(result), rpc_request_id)
 
 
 def _published_country_scopes() -> list[str]:
@@ -3345,7 +3357,7 @@ async def _execute_resolve_bbox_tool(request: Request, arguments: dict[str, Any]
         result = await run_mcp_blocking("resolve_bbox", resolve_country_shallow_bbox,
                                         payload["corners"], scope, diagnostic_id=request_id)
     result["request_id"] = request_id
-    return _jsonrpc_response(_tool_result(result, is_error=bool(result.get("error"))), rpc_request_id)
+    return _jsonrpc_response(_geography_tool_result(result, is_error=bool(result.get("error"))), rpc_request_id)
 
 
 @_guard_mcp_execution("resolve_deep_bbox")
@@ -3395,7 +3407,7 @@ async def _execute_resolve_deep_bbox_tool(request: Request, arguments: dict[str,
         result = await run_mcp_blocking("resolve_deep_bbox", resolve_country_admin_bbox,
                                         payload["corners"], shallow.strip().upper(), diagnostic_id=request_id)
     result["request_id"] = request_id
-    return _jsonrpc_response(_tool_result(result, is_error=bool(result.get("error"))), rpc_request_id)
+    return _jsonrpc_response(_geography_tool_result(result, is_error=bool(result.get("error"))), rpc_request_id)
 
 
 @_guard_mcp_execution("get_loc_id_info")
@@ -3535,7 +3547,7 @@ async def _execute_get_loc_id_info_tool(request: Request, arguments: dict[str, A
             },
         )
         return _jsonrpc_response(
-            _tool_result(result_payload),
+            _geography_tool_result(result_payload),
             rpc_request_id,
         )
     loc_id = str(payload.get("loc_id") or "").strip()
@@ -3604,7 +3616,7 @@ async def _execute_get_loc_id_info_tool(request: Request, arguments: dict[str, A
             **_compute_metadata(response_payload=result, stages=stages, input_count=1, output_count=1),
         },
     )
-    return _jsonrpc_response(_tool_result(result), rpc_request_id)
+    return _jsonrpc_response(_geography_tool_result(result), rpc_request_id)
 
 
 def _get_loc_id_info_items(loc_ids: list[str], payload: dict[str, Any]) -> list[dict[str, Any]]:
@@ -3935,7 +3947,7 @@ async def _execute_convert_reference_tool(request: Request, arguments: dict[str,
             payment_rail=_request_access_lane(request, trusted_token, paid=commercial_context is not None),
             artifact_token_id=trusted_token_id,
         )
-        response = _jsonrpc_response(_tool_result(result_payload), rpc_request_id)
+        response = _jsonrpc_response(_geography_tool_result(result_payload), rpc_request_id)
         if commercial_context is not None:
             for key, value in settlement_headers(settlement_payload).items():
                 response.headers[key] = value
@@ -3988,7 +4000,7 @@ async def _execute_convert_reference_tool(request: Request, arguments: dict[str,
             **_compute_metadata(response_payload=result, stages=stages, input_count=1, output_count=1),
         },
     )
-    return _jsonrpc_response(_tool_result(result), rpc_request_id)
+    return _jsonrpc_response(_geography_tool_result(result), rpc_request_id)
 
 
 def _convert_reference_scope_error(payload: dict[str, Any]) -> dict[str, str] | None:
@@ -4306,7 +4318,7 @@ async def _execute_compare_geographies_tool(request: Request, arguments: dict[st
                 ),
             },
         )
-        return _jsonrpc_response(_tool_result(result_payload), rpc_request_id)
+        return _jsonrpc_response(_geography_tool_result(result_payload), rpc_request_id)
 
     runtime_started = time.perf_counter()
     item = await run_mcp_blocking("compare_geographies", _compare_geographies_item, payload)
@@ -4336,7 +4348,7 @@ async def _execute_compare_geographies_tool(request: Request, arguments: dict[st
             ),
         },
     )
-    return _jsonrpc_response(_tool_result(result, is_error=not ok), rpc_request_id)
+    return _jsonrpc_response(_geography_tool_result(result, is_error=not ok), rpc_request_id)
 
 
 @_guard_mcp_execution("get_shape")
@@ -4592,6 +4604,14 @@ async def _execute_get_geometry_tool(request: Request, arguments: dict[str, Any]
                 default_message=f"no geometry found for loc_id '{item.get('loc_id') or ''}'",
             )
     available_count = sum(1 for item in items if item.get("has_shape") or item.get("ok"))
+    if getattr(request.state, "mcp_facade_pack_id", None) == "free" and any(
+        not access_bank_by_loc_id.get(str(item.get("loc_id") or "").strip().upper())
+        for item in items if item.get("has_shape") or item.get("ok")
+    ):
+        error_payload = {"request_id": request_id, "ok": False, "error": {
+            "code": "free_material_required", "message": "A returned shape lacks a bank cleared for free testing.",
+        }}
+        return _jsonrpc_response(_tool_result(error_payload, is_error=True), rpc_request_id)
     scope_summary = None
     if scope_result:
         scope_summary = {

@@ -46,7 +46,7 @@ PRODUCT_FACADE_PROFILES = {
     "free": {
         "name": "com.daedalmap/free",
         "title": "DaedalMap Free Geography and Data",
-        "version": "1.0.0",
+        "version": "1.0.1",
         "description": "Free discovery, bounded geographic reference conversion through loc_id, point and identity lookup, and rows from free data packs. This endpoint never charges account credit.",
         "registry_meta": {
             "categories": ["geospatial", "data"],
@@ -77,7 +77,7 @@ PRODUCT_FACADE_TOOL_NAMES = {
     "free": frozenset({
         "get_tool_help", "get_catalog", "get_pack", "get_geography", "resolve_point", "resolve_bbox", "resolve_deep_bbox", "list_bridges", "get_bridge", "query_bridge",
         "get_loc_id_info", "identify_reference_system", "identify_dataset_geography",
-        "convert_reference", "compare_geographies", "get_data",
+        "convert_reference", "compare_geographies", "get_data", "get_shape",
     }),
     "data": frozenset({"get_tool_help", "get_catalog", "get_pack", "get_data", "get_event"}),
     "bridges": frozenset({"get_tool_help", "list_bridges", "get_bridge", "query_bridge"}),

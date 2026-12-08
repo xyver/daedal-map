@@ -334,6 +334,7 @@ def geometry_bank_access_facts(
     families: set[str] | None = None,
     bank_ids: set[str] | None = None,
     surface: str = "hosted_results",
+    free_only: bool = False,
 ) -> tuple[set[str], bool]:
     """Return commercial-use permissions and hosted publication clearance.
 
@@ -402,6 +403,12 @@ def geometry_bank_access_facts(
             continue
         matched_banks.append(bank)
     combined = combine_material_access(matched_banks)
+    if free_only:
+        cleared = (bool(normalized_bank_ids)
+                   and normalized_bank_ids <= {bank.get("bank_id") for bank in matched_banks}
+                   and bool(combined.get("free_hosted_allowed"))
+                   and bool((combined.get("surface_access") or {}).get(surface)))
+        return ({"free"}, True) if cleared else (set(), False)
     if partition_surface_decisions:
         permissions = partition_permissions or set(combined.get("permissions") or set())
         return permissions, all(partition_surface_decisions)

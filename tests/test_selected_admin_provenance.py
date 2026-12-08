@@ -39,3 +39,31 @@ def test_conflicting_admin_provenance_is_not_reported():
     }
     with patch('mapmover.runtime.geometry_catalog.load_geometry_catalog', return_value=catalog):
         assert selected_admin_provenance(release) == {}
+
+
+def test_lookup_citations_match_both_edition_endpoints():
+    from mapmover.routes.mcp import _geography_tool_result
+    from mapmover.runtime import geography_source_credits as credits
+
+    def edition(scope, key, family, title):
+        return {"scope_id": scope, "source_release_id": key, "family_id": family,
+                "publication_status": "published", "source_licenses": [{
+                    "source_product": title, "license": "Public Domain", "attribution": title,
+                    "license_policy": {"policy_source": "build/catalog/internal.csv"},
+                }]}
+
+    catalog = {"family_edition_index": [
+        edition("USA", "zcta", "postal_area", "ZIP source"),
+        edition("CAN", "metro", "urban_or_metro_area", "Metro source"),
+        edition("CAN", "zcta", "postal_area", "Wrong scope"),
+        edition("CAN", "alternate", "urban_or_metro_area", "Unused edition"),
+    ]}
+    credits._catalog_sources.cache_clear()
+    with patch.object(credits, "load_geometry_catalog", return_value=catalog):
+        result = _geography_tool_result({"loc_id": "USA-ZCTA-80202", "family": "postal_area",
+            "connections": [{"loc_id": "CAN-METRO-1", "direction": "outgoing",
+                             "source_edition": "zcta", "target_edition": "metro"}]})["structuredContent"]
+    credits._catalog_sources.cache_clear()
+    assert {item["title"] for item in result["source_citations"]} == {"ZIP source", "Metro source"}
+    assert result["provenance"]["licenses"] == ["Public Domain"]
+    assert "build/catalog/internal.csv" not in str(result)
