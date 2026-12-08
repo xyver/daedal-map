@@ -222,7 +222,9 @@ def build_query_scope(
     }
 
 
-def query_scope_rejection(scope: dict[str, Any], *, source_rows: int | None = None) -> dict[str, Any] | None:
+def query_scope_rejection(
+    scope: dict[str, Any], *, source_rows: int | None = None, allow_count_probe: bool = False,
+) -> dict[str, Any] | None:
     if str(scope.get("query_mode") or "") != "single_source_events":
         return None
 
@@ -248,6 +250,8 @@ def query_scope_rejection(scope: dict[str, Any], *, source_rows: int | None = No
 
     if int(scope.get("region_count") or 0) > max_region_ids:
         reason = f"region_ids is limited to {max_region_ids} entries for live dataset queries."
+    elif allow_count_probe:
+        return None
     elif no_time and no_region and not is_event_count:
         reason = "Event row queries must include a time filter or region_ids."
     elif no_time and no_region and bool(scope.get("user_sort_count")):

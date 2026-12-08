@@ -65,7 +65,10 @@ def test_metric_sort_places_missing_values_after_ranked_values(tmp_path, monkeyp
 
 def test_global_metric_ranking_checks_the_filtered_row_count(tmp_path, monkeypatch):
     events = tmp_path / "events.parquet"
-    pd.DataFrame({"year": [2022] * 50_001, "value": [1] * 50_000 + [100]}).to_parquet(events, index=False)
+    pd.DataFrame({
+        "year": [2022] * 50_001, "value": [1] * 50_000 + [100],
+        "name": ["Common"] * 50_000 + ["Rare"], "loc_id": ["JPN-G1"] * 50_001,
+    }).to_parquet(events, index=False)
     monkeypatch.setattr(api, "get_source_parquet_path", lambda _spec: events)
     monkeypatch.setattr(query_service, "get_api_analytics_metadata", lambda *_args, **_kwargs: None)
 
@@ -106,6 +109,24 @@ def test_global_metric_ranking_checks_the_filtered_row_count(tmp_path, monkeypat
     response = asyncio.run(run.run_query())
     assert response.status_code == 400
     assert b"query_too_broad" in response.body
+
+    run.selective_scope_rejection = None
+    run.normalized_time = {"start": 1900, "end": 2026}
+    run.normalized_region_ids = ["JPN"]
+    run.hierarchical_prefix_filters = {"loc_id": ["JPN"]}
+    run.in_filters = {"name": ["Rare", "Unknown"]}
+    run.raw_compare_filters = []
+    run.compare_filters = [("year", ">=", 1900), ("year", "<=", 2026)]
+    assert run.build_scope() is None
+    assert asyncio.run(run.run_query()) == [{"value": 100}]
+
+    run.in_filters = {"name": ["Common", "Rare"]}
+    response = asyncio.run(run.run_query())
+    assert response.status_code == 400
+    assert b"query_too_broad" in response.body
+
+    run.normalized_region_ids = [f"R{number}" for number in range(26)]
+    assert run.build_scope().status_code == 400
 
 
 def test_volcanic_country_attribution_matches_offshore_without_rewriting_anchor(tmp_path, monkeypatch):

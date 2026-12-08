@@ -11,5 +11,8 @@ def metric_coverage_record(metric_id: str, metric: dict, metadata: dict) -> dict
     if (metadata.get("source_id") == "hurricanes" and metric_id in NHC_IMPACT_METRICS
             and any(item.get("source_id") == NHC_2024_SOURCE for item in metadata.get("upstream_sources") or []
                     if isinstance(item, dict))):
-        return {"years": [2024, 2024], "basins": ["NA"], **metric}
+        coverage = {"years": [2024], "basins": ["NA"], **metric}
+        if coverage["years"] == [2024, 2024]:
+            coverage["years"] = [2024]
+        return coverage
     return metric

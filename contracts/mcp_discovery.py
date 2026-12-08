@@ -576,8 +576,8 @@ def _source_metric_records(source: dict[str, Any], metadata: dict[str, Any]) -> 
 
 
 def _years_range(value: Any) -> list[Any] | None:
-    if isinstance(value, (list, tuple)) and len(value) == 2:
-        return [value[0], value[1]]
+    if isinstance(value, (list, tuple)) and len(value) in (1, 2):
+        return list(value)
     return None
 
 

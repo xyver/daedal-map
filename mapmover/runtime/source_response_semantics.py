@@ -126,15 +126,9 @@ def collect_metric_availability(
         metric = metric_coverage_record(metric_key, metric, metadata)
         entry: dict = {}
         years = metric.get("years")
-        if (
-            isinstance(years, list)
-            and len(years) >= 2
-            and years[0] is not None
-            and years[1] is not None
-        ):
-            entry["start"] = years[0]
-            entry["end"] = years[1]
-            entry["years"] = [years[0], years[1]]
+        if isinstance(years, list) and years and None not in years[:2]:
+            entry["years"] = years[:2]
+            entry["start"], entry["end"] = entry["years"][0], entry["years"][-1]
         for key in ("countries", "density", "basins"):
             if metric.get(key) is not None:
                 entry[key] = metric.get(key)

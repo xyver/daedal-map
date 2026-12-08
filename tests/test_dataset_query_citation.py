@@ -133,7 +133,7 @@ def test_nhc_metric_coverage_is_shared_by_discovery_and_query():
               "upstream_sources": [{"source_id": "nhc_atlantic_2024_season_summary"}]}
     pack = mcp_full_pack_detail({"pack_id": "hurricanes", "sources": [source]}, catalog="data",
                                 source_metadata=lambda _: source)
-    assert pack["metric_availability"][metric]["years"] == [2024, 2024]
+    assert pack["metric_availability"][metric]["years"] == [2024]
     assert pack["metric_availability"][metric]["basins"] == ["NA"]
     for year, basins, expected in ((2005, set(), True), (2024, {"EP"}, True), (2024, {"NA", "EP"}, False)):
         query = collect_metric_response_contract("hurricanes", [metric], normalized_time={"value": year},

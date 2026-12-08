@@ -1222,27 +1222,39 @@ class _DatasetQueryRun:
             access_lane=self.current_access_lane(pack_id_hint=spec.pack_id),
         )
         scope_rejection = query_scope_rejection(self.query_scope)
-        if (scope_rejection and not self.normalized_region_ids and self.normalized_time
-                and self.limit <= 100 and self.query_scope.get("time_span_years") is not None):
-            from duckdb import Error as DuckDBError
-            from mapmover.api_query_runtime import get_source_parquet_path
-            from mapmover.queries.geometry import parquet_row_count
+        if scope_rejection and self.limit <= 100:
+            excluded_fields = {spec.time_field, spec.location_field, "year"}
+            has_lookup_filter = any(
+                column not in excluded_fields and value is not None
+                for column, value in self.exact_filters.items()
+            ) or any(
+                column not in excluded_fields and 1 <= len(values) <= 25
+                for column, values in self.in_filters.items()
+            )
+            has_metric_threshold = any(
+                column in self.metric_columns and op in {"=", ">", ">=", "<", "<="}
+                and type(value) in (float, int)
+                for column, op, value in self.compare_filters
+            )
+            can_probe = (
+                spec.query_mode == "single_source_events" and spec.pack_id in DISASTER_PACKS
+                and self.metrics != ["event_count"] and (has_lookup_filter or has_metric_threshold)
+                and query_scope_rejection(self.query_scope, allow_count_probe=True) is None
+            )
+            can_check_small_source = not self.normalized_region_ids and bool(self.normalized_time)
+            if can_probe or can_check_small_source:
+                from duckdb import Error as DuckDBError
+                from mapmover.api_query_runtime import get_source_parquet_path
+                from mapmover.queries.geometry import parquet_row_count
 
-            try:
-                source_rows = parquet_row_count(get_source_parquet_path(spec))
-            except (DuckDBError, OSError, RuntimeError, ValueError, IndexError):
-                source_rows = None
-            scope_rejection = query_scope_rejection(self.query_scope, source_rows=source_rows)
-            if (scope_rejection and spec.query_mode == "single_source_events"
-                    and spec.pack_id in DISASTER_PACKS
-                    and self.metrics != ["event_count"]
-                    and not self.query_scope.get("time_span_estimated")
-                    and source_rows is not None and 0 <= source_rows <= 2_000_000
-                    and any(column in self.metric_columns and op in {"=", ">", ">=", "<", "<="}
-                            and type(value) in (float, int)
-                            for column, op, value in self.compare_filters)):
-                self.selective_scope_rejection = scope_rejection
-                scope_rejection = None
+                try:
+                    source_rows = parquet_row_count(get_source_parquet_path(spec))
+                except (DuckDBError, OSError, RuntimeError, ValueError, IndexError):
+                    source_rows = None
+                scope_rejection = query_scope_rejection(self.query_scope, source_rows=source_rows)
+                if scope_rejection and can_probe and source_rows is not None and 0 <= source_rows <= 2_000_000:
+                    self.selective_scope_rejection = scope_rejection
+                    scope_rejection = None
         if scope_rejection:
             return self.reject_scope(scope_rejection)
 
