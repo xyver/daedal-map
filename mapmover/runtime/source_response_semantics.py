@@ -174,8 +174,8 @@ def collect_metric_availability_warnings(
                              and (requested_end < available_start or requested_start > available_end))
             outside_basins = requested_basins and basins.isdisjoint(requested_basins)
             if outside_years or outside_basins:
-                outside_basin_metrics.append({"metric": metric_id, "available_years": availability.get("years"),
-                                              "available_basins": sorted(basins)})
+                outside_basin_metrics.append({"metric": metric_id, "available_start": available_start,
+                                              "available_end": available_end, "available_basins": sorted(basins)})
             continue
         if requested_start is None or requested_end is None:
             continue

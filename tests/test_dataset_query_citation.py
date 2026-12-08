@@ -103,4 +103,8 @@ def test_nhc_metric_coverage_is_shared_by_discovery_and_query():
                                                  load_source_metadata_func=lambda _: source, requested_basins=basins)
         assert query["metric_availability"][metric]["basins"] == ["NA"]
         assert any(w["code"] == "metric_not_covered" for w in query["warnings"]) is expected
+        if expected:
+            assert query["warnings"][0]["metrics"] == [{
+                "metric": metric, "available_start": 2024, "available_end": 2024, "available_basins": ["NA"],
+            }]
 
