@@ -78,7 +78,7 @@ def test_global_metric_ranking_checks_the_filtered_row_count(tmp_path, monkeypat
     monkeypatch.setattr(query_service, "run_mcp_blocking", call_blocking)
     run = object.__new__(query_service._DatasetQueryRun)
     run.spec = api.ApiSourceSpec("earthquakes_events", "earthquakes", "events.parquet", "single_source_events",
-                                 "loc_id", "year", "yearly", {}, set(), set())
+                                 "loc_id", "year", "yearly", {}, {"name"}, set())
     run.payload = {}
     run.req = None
     run.current_access_lane = lambda **_kwargs: "free"
@@ -92,7 +92,7 @@ def test_global_metric_ranking_checks_the_filtered_row_count(tmp_path, monkeypat
     run.limit = 10
     run.available_start = 2000
     run.available_end = 2026
-    run.equals_filters = run.exact_filters = run.in_filters = run.hierarchical_prefix_filters = {}
+    run.equals_filters, run.exact_filters, run.in_filters, run.hierarchical_prefix_filters = {}, {}, {}, {}
     run.compare_filters = [("year", ">=", 2000), ("year", "<=", 2026), ("value", ">=", 100)]
     run.selective_scope_rejection = None
     run.selected_dimensions = run.label_columns = []
@@ -114,7 +114,10 @@ def test_global_metric_ranking_checks_the_filtered_row_count(tmp_path, monkeypat
     run.normalized_time = {"start": 1900, "end": 2026}
     run.normalized_region_ids = ["JPN"]
     run.hierarchical_prefix_filters = {"loc_id": ["JPN"]}
-    run.in_filters = {"name": ["Rare", "Unknown"]}
+    run.available_columns = {"name", "loc_id", "year", "value"}
+    run.filters = {"equals": {"name": ["Rare", "Unknown"]}}
+    assert run._apply_equals_filters() is None
+    assert run.in_filters == {"name": ["Rare", "Unknown"]}
     run.raw_compare_filters = []
     run.compare_filters = [("year", ">=", 1900), ("year", "<=", 2026)]
     assert run.build_scope() is None

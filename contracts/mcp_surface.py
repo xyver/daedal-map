@@ -66,7 +66,7 @@ def _data_filters_schema() -> dict:
             "equals": {
                 "type": "object",
                 "additionalProperties": scalar_or_list,
-                "description": "Exact field/value filters using filterable fields published by get_pack.",
+                "description": "Match a field against one value or any value in a list. Use the filterable fields published by get_pack.",
             },
             "compare": {
                 "type": "array",

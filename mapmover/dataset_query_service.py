@@ -862,7 +862,15 @@ class _DatasetQueryRun:
                     field_name, spec.filterable_fields,
                     qualifier="Filterable fields", label="filterable fields",
                 )
-            self.exact_filters[resolved_field_name] = value
+            if isinstance(value, list):
+                if not value or any(type(item) not in (str, bool, int, float) or not str(item).strip() for item in value):
+                    return self.spec_error(
+                        "field_not_filterable", f"Filter '{field_name}' requires a nonempty list of scalar values.", 400,
+                        retry_hint="Send one value or a nonempty list in filters.equals.",
+                    )
+                self.in_filters[resolved_field_name] = value
+            else:
+                self.exact_filters[resolved_field_name] = value
         return None
 
     def _apply_compare_filters(self) -> JSONResponse | None:
