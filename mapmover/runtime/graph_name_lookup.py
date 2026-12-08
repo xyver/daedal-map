@@ -66,6 +66,25 @@ def _spine_source(country: str) -> tuple[str, Callable[[], pa.Table], int] | Non
     The names and their read locations are loaded only when the table is built,
     because hosted read locations point into an evictable hydration cache.
     """
+    root = graph.reference_graph_roots().get(country)
+    manifest = graph._graph_json(root / "manifest.json") if root else None
+    lookup = (manifest or {}).get("admin_name_lookup") or {}
+    lookup_name = str(lookup.get("path") or "")
+    lookup_hash = str((manifest or {}).get("output_hashes", {}).get(lookup_name) or "")
+    if root and lookup_name and lookup_hash:
+        source = root / lookup_name
+        try:
+            relative = source.relative_to(graph.DATA_ROOT).as_posix()
+        except ValueError:
+            relative = source.as_posix()
+        return (
+            f"{root}:{lookup_name}:{lookup_hash}",
+            lambda: queries.admin_name_lookup_names(
+                graph.published_partition_path(root, relative, lookup_hash),
+                SPINE_MAX_LEVEL_ADOPTED,
+            ),
+            SPINE_MAX_LEVEL_ADOPTED,
+        )
     if layout_available(country):
         bank = layout_root(country) / "admin_0_3.parquet"
         return (
@@ -73,17 +92,17 @@ def _spine_source(country: str) -> tuple[str, Callable[[], pa.Table], int] | Non
             lambda: queries.adopted_spine_names(bank, SPINE_MAX_LEVEL_ADOPTED),
             SPINE_MAX_LEVEL_ADOPTED,
         )
-    root = graph.global_reference_graph_root()
-    if not root:
+    global_root = graph.global_reference_graph_root()
+    if not global_root:
         return None
 
     def load_global() -> pa.Table:
-        paths = graph.table_paths_for_roots("identities", [root])
+        paths = graph.table_paths_for_roots("identities", [global_root])
         if not paths:
             raise LookupError(f"Global Baseline identity partitions could not be resolved for {country}")
         return queries.global_spine_names(paths, country, SPINE_MAX_LEVEL_GLOBAL)
 
-    return str(root), load_global, SPINE_MAX_LEVEL_GLOBAL
+    return str(global_root), load_global, SPINE_MAX_LEVEL_GLOBAL
 
 
 def spine_name_table(country: str) -> tuple[pa.Table, int, frozenset[int]] | None:

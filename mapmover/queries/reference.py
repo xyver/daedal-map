@@ -606,6 +606,15 @@ def adopted_spine_names(bank_path: Path, max_level: int) -> pa.Table:
     )
 
 
+def admin_name_lookup_names(lookup_path: Path, max_level: int) -> pa.Table:
+    """Key a graph-local, release-bound admin-name serving projection."""
+    return _spine_name_table(
+        "SELECT loc_id, CAST(admin_level AS INTEGER) AS admin_level, name "
+        "FROM read_parquet(?) WHERE admin_level BETWEEN 0 AND ?",
+        [path_to_uri(lookup_path), max_level],
+    )
+
+
 def global_spine_names(identity_paths: list[Path], country: str, max_level: int) -> pa.Table:
     """Keyed Admin 0..max_level names of one country from Global Baseline identities."""
     return _spine_name_table(

@@ -25,6 +25,28 @@ def test_place_name_alias_partition_resolves_published_path():
     graph_name_lookup._place_alias_partitions.cache_clear()
 
 
+def test_graph_local_admin_name_lookup_precedes_spine_bank(tmp_path, monkeypatch):
+    lookup = tmp_path / "admin_name_lookup.parquet"
+    pq.write_table(pa.Table.from_pylist([{
+        "loc_id": "CAN-QC-001", "admin_level": 2, "name": "Québec",
+    }]), lookup)
+    root = tmp_path / "reference_graph"
+    root.mkdir()
+    manifest = {
+        "admin_name_lookup": {"path": "admin_name_lookup.parquet"},
+        "output_hashes": {"admin_name_lookup.parquet": "b" * 64},
+    }
+    monkeypatch.setattr(reference_graph, "reference_graph_roots", lambda: {"CAN": root})
+    monkeypatch.setattr(reference_graph, "_graph_json", lambda _: manifest)
+    monkeypatch.setattr(reference_graph, "published_partition_path", lambda *_: lookup)
+    monkeypatch.setattr(graph_name_lookup, "layout_available", lambda _: False)
+    graph_name_lookup._SPINE_CACHE.clear()
+    result = graph_name_lookup.spine_candidates("CAN", "Quebec", levels=[2])
+    assert result["status"] == "matched"
+    assert result["match"]["loc_id"] == "CAN-QC-001"
+    graph_name_lookup._SPINE_CACHE.clear()
+
+
 def test_shared_place_alias_ranking_keeps_country_names_and_scope(tmp_path, monkeypatch):
     aliases = tmp_path / "names.parquet"
     rows = [
