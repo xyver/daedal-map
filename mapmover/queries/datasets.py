@@ -124,6 +124,8 @@ def dataset_time_slice(
     columns: Iterable[str],
     match_reason: str | None = None,
     match_params: Iterable[Any] = (),
+    matched_regions: str | None = None,
+    matched_region_params: Iterable[Any] = (),
     where_parts: Iterable[str] = (),
     where_params: Iterable[Any] = (),
     order_parts: Iterable[str] = (),
@@ -134,8 +136,10 @@ def dataset_time_slice(
     select_expr = ", ".join(quote_ident(col) for col in columns)
     if match_reason:
         select_expr += f", {match_reason} AS matched_via"
+    if matched_regions:
+        select_expr += f", {matched_regions} AS matched_region_ids"
     sql = f"SELECT {select_expr} FROM read_parquet(?) AS event_rows"
-    params: list[Any] = [*match_params, path_to_uri(parquet_path), *where_params]
+    params: list[Any] = [*match_params, *matched_region_params, path_to_uri(parquet_path), *where_params]
     where_parts = list(where_parts)
     order_parts = list(order_parts)
     if where_parts:

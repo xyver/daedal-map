@@ -1747,6 +1747,87 @@ def api_source_ready(spec: ApiSourceSpec) -> bool:
     return parquet_available(parquet_path)
 
 
+def _hierarchical_region_matches(
+    spec: ApiSourceSpec, col: str, normalized_prefixes: list[str], available_cols: set[str],
+) -> list[tuple[str, str, list[Any]]]:
+    expanded_prefixes = _expand_hierarchical_prefixes_for_spec(spec, normalized_prefixes)
+    prefix_fields = [col, *spec.hierarchical_filter_fields]
+    delimited_fields = set(spec.delimited_hierarchical_filter_fields)
+    exact_or_descendant_parts: list[str] = []
+    origin_params: list[Any] = []
+    for field in dict.fromkeys(prefix_fields):
+        if field in available_cols:
+            exact_or_descendant_parts.extend(
+                _append_hierarchical_prefix_where(
+                    col=field,
+                    prefixes=expanded_prefixes,
+                    delimited=field in delimited_fields,
+                    params=origin_params,
+                )
+            )
+    alternate_matches = []
+    country_prefixes = sorted({
+        value.upper() for value in normalized_prefixes if re.fullmatch(r"[A-Za-z]{3}", value)
+    })
+    if (
+        spec.source_id in {"earthquakes_events", "volcanoes_events"}
+        and col == spec.location_field and "source_country" in available_cols
+    ):
+        # Source attribution is independent of the anchor. Use it only
+        # for country queries and marine-anchored rows.
+        from .runtime.geography_reference import load_country_name_to_iso3_map
+
+        names = sorted({
+            name.upper() for name, iso3 in load_country_name_to_iso3_map().items() if iso3 in country_prefixes
+        }) if country_prefixes else []
+        if names:
+            anchor = quote_ident(col)
+            alternate_matches.append(
+                ("source_country", f"(starts_with(upper({anchor}), 'MARINE-') AND "
+                 f"upper(trim(source_country)) IN ({', '.join('?' for _ in names)}))", names)
+            )
+    if (
+        spec.query_mode == "single_source_events" and col == spec.location_field
+        and "eez_country_loc_id" in available_cols and country_prefixes
+    ):
+        anchor = quote_ident(col)
+        placeholders = ", ".join("?" for _ in country_prefixes)
+        alternate_matches.insert(
+            0, ("eez", f"(starts_with(upper({anchor}), 'MARINE-') AND "
+                f"eez_country_loc_id IN ({placeholders}))", country_prefixes)
+        )
+    affected_match = (
+        spec.query_mode == "single_source_events"
+        and col == spec.location_field
+        and spec.affected_area_path is not None
+    )
+    if affected_match:
+        # Keep one physical event row. A storm can have many affected
+        # places, so a join would duplicate it and inflate event_count.
+        affected_params = [path_to_uri(spec.affected_area_path)]
+        area_parts = _append_hierarchical_prefix_where(
+            col="affected.affected_loc_id",
+            prefixes=expanded_prefixes,
+            delimited=col in delimited_fields,
+            params=affected_params,
+        )
+        alternate_matches.insert(
+            0, ("affected_area", "EXISTS (SELECT 1 FROM read_parquet(?) AS affected "
+                "WHERE affected.event_id = event_rows.event_id AND ("
+                + " OR ".join(area_parts) + "))", affected_params)
+        )
+    if exact_or_descendant_parts:
+        alternate_matches.insert(0, ("origin", "(" + " OR ".join(exact_or_descendant_parts) + ")", origin_params))
+    return alternate_matches
+
+
+def _volcano_name_key(column: str) -> str:
+    name = f"trim(lower(strip_accents({column})))"
+    reordered = rf"regexp_replace({name}, '^([^,]+),[ ]*(.+)$', '\2 \1')"
+    without_title = f"regexp_replace({reordered}, '^(mount|mt)[.]? +', '')"
+    return f"trim(regexp_replace({without_title}, '[^a-z0-9]+', ' ', 'g'))"
+
+
 def execute_dataset_query(
     spec: ApiSourceSpec,
     *,
@@ -1763,6 +1844,7 @@ def execute_dataset_query(
     require_any_non_null_columns: list[str] | None = None,
     count_only: bool = False,
     include_match_reason: bool = False,
+    include_matched_region_ids: bool = False,
 ) -> list[dict[str, Any]]:
     from .duckdb_helpers import _normalize_ts_for_duckdb
 
@@ -1789,11 +1871,17 @@ def execute_dataset_query(
     having_params: list[Any] = []
     match_reason = None
     match_params: list[Any] = []
+    matched_regions = None
+    matched_region_params: list[Any] = []
 
     for col, value in (exact_filters or {}).items():
         if col not in available_cols:
             raise ValueError(f"Filter column {col!r} is absent from source {spec.source_id!r}")
         if value is not None:
+            if spec.source_id == "volcanoes_events" and col == "volcano_name":
+                where_parts.append(f"{_volcano_name_key(quote_ident(col))} = {_volcano_name_key('CAST(? AS VARCHAR)')}")
+                params.append(value)
+                continue
             alias_values = spec.filter_value_aliases.get(col, {}).get(str(value).strip().lower())
             if alias_values:
                 normalized_upper_values = [str(alias_value).upper() for alias_value in alias_values]
@@ -1814,6 +1902,14 @@ def execute_dataset_query(
             raise ValueError(f"Filter column {col!r} is absent from source {spec.source_id!r}")
         if not normalized_values:
             return [{"row_count": 0}] if count_only else []
+        if spec.source_id == "volcanoes_events" and col == "volcano_name":
+            normalized = _volcano_name_key("name")
+            where_parts.append(
+                f"{_volcano_name_key(quote_ident(col))} IN "
+                f"(SELECT unnest(list_transform(CAST(? AS VARCHAR[]), name -> {normalized})))"
+            )
+            params.append(normalized_values)
+            continue
         if normalized_values:
             normalized_upper_values = [str(value).upper() for value in normalized_values]
             placeholders = ", ".join("?" for _ in normalized_upper_values)
@@ -1824,94 +1920,32 @@ def execute_dataset_query(
         normalized_prefixes = [str(value).strip() for value in (prefixes or []) if str(value).strip()]
         if not normalized_prefixes:
             continue
-        expanded_prefixes = _expand_hierarchical_prefixes_for_spec(spec, normalized_prefixes)
-        prefix_fields = [col, *spec.hierarchical_filter_fields]
-        delimited_fields = set(spec.delimited_hierarchical_filter_fields)
-        exact_or_descendant_parts: list[str] = []
-        origin_param_start = len(params)
-        for field in dict.fromkeys(prefix_fields):
-            if field in available_cols:
-                exact_or_descendant_parts.extend(
-                    _append_hierarchical_prefix_where(
-                        col=field,
-                        prefixes=expanded_prefixes,
-                        delimited=field in delimited_fields,
-                        params=params,
-                    )
-                )
-        origin_parts = exact_or_descendant_parts.copy()
-        origin_params = params[origin_param_start:]
-        alternate_matches = []
-        country_prefixes = sorted({
-            value.upper() for value in normalized_prefixes if re.fullmatch(r"[A-Za-z]{3}", value)
-        })
-        if (
-            spec.source_id in {"earthquakes_events", "volcanoes_events"}
-            and col == spec.location_field and "source_country" in available_cols
-        ):
-            # Source attribution is independent of the anchor. Use it only
-            # for country queries and marine-anchored rows.
-            from .runtime.geography_reference import load_country_name_to_iso3_map
-
-            names = sorted({
-                name.upper() for name, iso3 in load_country_name_to_iso3_map().items() if iso3 in country_prefixes
-            }) if country_prefixes else []
-            if names:
-                anchor = quote_ident(col)
-                alternate_matches.append(
-                    ("source_country", f"(starts_with(upper({anchor}), 'MARINE-') AND "
-                     f"upper(trim(source_country)) IN ({', '.join('?' for _ in names)}))", names)
-                )
-        if (
-            spec.query_mode == "single_source_events" and col == spec.location_field
-            and "eez_country_loc_id" in available_cols and country_prefixes
-        ):
-            anchor = quote_ident(col)
-            placeholders = ", ".join("?" for _ in country_prefixes)
-            alternate_matches.insert(
-                0, ("eez", f"(starts_with(upper({anchor}), 'MARINE-') AND "
-                    f"eez_country_loc_id IN ({placeholders}))", country_prefixes)
-            )
-        affected_match = (
-            spec.query_mode == "single_source_events"
-            and col == spec.location_field
-            and spec.affected_area_path is not None
-        )
-        if affected_match:
-            # Keep one physical event row. A storm can have many affected
-            # places, so a join would duplicate it and inflate event_count.
-            affected_params = [path_to_uri(spec.affected_area_path)]
-            area_parts = _append_hierarchical_prefix_where(
-                col="affected.affected_loc_id",
-                prefixes=expanded_prefixes,
-                delimited=col in delimited_fields,
-                params=affected_params,
-            )
-            alternate_matches.insert(
-                0, ("affected_area", "EXISTS (SELECT 1 FROM read_parquet(?) AS affected "
-                    "WHERE affected.event_id = event_rows.event_id AND ("
-                    + " OR ".join(area_parts) + "))", affected_params)
-            )
-        for _, condition, bindings in alternate_matches:
-            exact_or_descendant_parts.append(condition)
+        conditions = _hierarchical_region_matches(spec, col, normalized_prefixes, available_cols)
+        if not conditions:
+            raise ValueError(f"Hierarchical filter {col!r} has no physical column in source {spec.source_id!r}")
+        where_parts.append("(" + " OR ".join(condition for _, condition, _ in conditions) + ")")
+        for _, _, bindings in conditions:
             params.extend(bindings)
-        if exact_or_descendant_parts:
-            where_parts.append("(" + " OR ".join(exact_or_descendant_parts) + ")")
-        else:
-            raise ValueError(
-                f"Hierarchical filter {col!r} has no physical column in source {spec.source_id!r}"
-            )
-        if (include_match_reason and col == spec.location_field and "event_id" in selected
-                and spec.query_mode == "single_source_events" and origin_parts):
-            if alternate_matches:
-                branches = [f"WHEN ({' OR '.join(origin_parts)}) THEN 'origin'"]
-                match_params = origin_params.copy()
-                for reason, condition, bindings in alternate_matches:
-                    branches.append(f"WHEN {condition} THEN '{reason}'")
-                    match_params.extend(bindings)
-                match_reason = "CASE " + " ".join(branches) + " END"
-            else:
-                match_reason = "'origin'"
+        is_event_region = (
+            include_match_reason and col == spec.location_field and "event_id" in selected
+            and spec.query_mode == "single_source_events"
+        )
+        if is_event_region:
+            match_reason = "CASE " + " ".join(
+                f"WHEN {condition} THEN '{reason}'" for reason, condition, _ in conditions
+            ) + " END"
+            match_params = [binding for _, _, bindings in conditions for binding in bindings]
+        if is_event_region and include_matched_region_ids:
+            branches = []
+            for prefix in dict.fromkeys(normalized_prefixes):
+                if len(normalized_prefixes) == 1:
+                    branches.append("?")
+                else:
+                    individual = _hierarchical_region_matches(spec, col, [prefix], available_cols)
+                    branches.append("CASE WHEN " + " OR ".join(condition for _, condition, _ in individual) + " THEN ? END")
+                    matched_region_params.extend(binding for _, _, bindings in individual for binding in bindings)
+                matched_region_params.append(prefix)
+            matched_regions = "list_filter([" + ", ".join(branches) + "], region -> region IS NOT NULL)"
 
     for col, op, value in (compare_filters or []):
         if value is None:
@@ -2008,6 +2042,8 @@ def execute_dataset_query(
         columns=selected,
         match_reason=match_reason,
         match_params=match_params,
+        matched_regions=matched_regions,
+        matched_region_params=matched_region_params,
         where_parts=normal_where_parts,
         where_params=params[1:],
         order_parts=order_parts,

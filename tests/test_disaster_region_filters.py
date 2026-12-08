@@ -192,6 +192,73 @@ def test_eez_country_filters_preserve_anchors_and_prefer_observed_matches(tmp_pa
     assert {row["matched_via"] for row in query(["MARINE"])} == {"origin"}
 
 
+def test_event_regions_report_every_match_without_repeating_events(tmp_path, monkeypatch):
+    events = tmp_path / "events.parquet"
+    areas = tmp_path / "areas.parquet"
+    pd.DataFrame([
+        ("cross-border", "MARINE-XOP", "TON"), ("domestic", "JPN-G2", None),
+        ("offshore", "MARINE-XOI", "TON"),
+    ], columns=["event_id", "loc_id", "eez_country_loc_id"]).to_parquet(events, index=False)
+    pd.DataFrame([
+        ("cross-border", "JPN-G1"), ("cross-border", "JPN-G2"), ("cross-border", "NZL-G1"),
+    ], columns=["event_id", "affected_loc_id"]).to_parquet(areas, index=False)
+    monkeypatch.setattr(api, "get_source_parquet_path", lambda _spec: events)
+    spec = api.ApiSourceSpec(
+        "earthquakes_events", "earthquakes", "events.parquet", "single_source_events",
+        "loc_id", "year", "yearly", {}, set(), set(), affected_area_path=areas,
+    )
+    rows = api.execute_dataset_query(
+        spec, select_columns=["event_id", "loc_id"],
+        hierarchical_prefix_filters={"loc_id": ["TON", "JPN", "NZL", "GBR"]},
+        include_match_reason=True, include_matched_region_ids=True,
+    )
+    by_id = {row["event_id"]: row for row in rows}
+    assert len(rows) == len(by_id) == 3
+    assert list(by_id["cross-border"]["matched_region_ids"]) == ["TON", "JPN", "NZL"]
+    assert list(by_id["offshore"]["matched_region_ids"]) == ["TON"]
+    assert list(by_id["domestic"]["matched_region_ids"]) == ["JPN"]
+    assert by_id["cross-border"]["loc_id"] == "MARINE-XOP"
+    assert by_id["cross-border"]["matched_via"] == "affected_area"
+
+
+def test_volcano_lookup_accepts_standard_name_order_and_diacritics(tmp_path, monkeypatch):
+    events = tmp_path / "volcanoes.parquet"
+    pd.DataFrame([
+        ("1", "Chichon, El"), ("2", "Ruiz, Nevado del"), ("3", "St. Helens"), ("4", "Ruiz del Norte"),
+    ], columns=["event_id", "volcano_name"]).to_parquet(events, index=False)
+    monkeypatch.setattr(api, "get_source_parquet_path", lambda _spec: events)
+    spec = api.ApiSourceSpec(
+        "volcanoes_events", "volcanoes", "events.parquet", "single_source_events",
+        "loc_id", "year", "yearly", {}, set(), set(),
+    )
+    rows = api.execute_dataset_query(
+        spec, select_columns=["event_id", "volcano_name"], exact_filters={"volcano_name": "El Chichón"},
+    )
+    assert rows == [{"event_id": "1", "volcano_name": "Chichon, El"}]
+    selected = api.execute_dataset_query(
+        spec, select_columns=["event_id"], in_filters={"volcano_name": ["Nevado del Ruiz", "Mount St Helens"]},
+    )
+    assert {row["event_id"] for row in selected} == {"2", "3"}
+
+
+def test_compare_can_use_a_published_metric_omitted_from_the_response():
+    run = object.__new__(query_service._DatasetQueryRun)
+    metrics = {
+        "vei_max": api.ApiMetricSpec("vei_max", "vei_max", "VEI"),
+        "deaths": api.ApiMetricSpec("deaths", "reported_deaths", "Deaths"),
+    }
+    run.spec = api.ApiSourceSpec(
+        "volcanoes_events", "volcanoes", "events.parquet", "single_source_events",
+        "loc_id", "year", "yearly", metrics, set(), set(),
+    )
+    run.available_columns = {"vei_max", "reported_deaths"}
+    run.metrics = ["vei_max"]
+    run.filters = {"compare": [{"field": "deaths", "op": ">=", "value": 1000}]}
+    run.compare_filters = []
+    assert run._apply_compare_filters() is None
+    assert run.compare_filters == [("reported_deaths", ">=", 1000)]
+
+
 def test_affected_places_have_stable_pages_and_keep_selected_source(tmp_path, monkeypatch):
     from mapmover.runtime import event_payload_service as service
 

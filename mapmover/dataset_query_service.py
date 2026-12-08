@@ -885,7 +885,11 @@ class _DatasetQueryRun:
                 400,
                 retry_hint="Send compare as a list of {field, op, value} objects.",
             )
-        available_compare_fields = spec.filterable_fields | {spec.metrics[metric].column for metric in self.metrics}
+        comparable_metrics = {
+            metric_id: metric.column for metric_id, metric in spec.metrics.items()
+            if metric.column in self.available_columns or metric_id in self.metrics
+        }
+        available_compare_fields = spec.filterable_fields | set(comparable_metrics.values())
         for entry in self.raw_compare_filters:
             if not isinstance(entry, dict):
                 return self.spec_error(
@@ -902,11 +906,12 @@ class _DatasetQueryRun:
                 field_name,
                 available_columns=self.available_columns,
             )
+            resolved_field_name = comparable_metrics.get(resolved_field_name, resolved_field_name)
             if resolved_field_name not in available_compare_fields:
                 return self._not_filterable_error(
                     field_name, available_compare_fields,
-                    qualifier="Filterable or selected metric fields",
-                    label="filterable or selected metric fields",
+                    qualifier="Filterable fields or published metrics",
+                    label="filterable fields or published metrics",
                 )
             if op not in _COMPARE_OPERATORS:
                 return self.spec_error(
@@ -1240,7 +1245,8 @@ class _DatasetQueryRun:
                 for column, values in self.in_filters.items()
             )
             has_metric_threshold = any(
-                column in self.metric_columns and op in {"=", ">", ">=", "<", "<="}
+                column in (set(self.metric_columns) | {metric.column for metric in spec.metrics.values()})
+                and op in {"=", ">", ">=", "<", "<="}
                 and type(value) in (float, int)
                 for column, op, value in self.compare_filters
             )
@@ -1526,6 +1532,7 @@ class _DatasetQueryRun:
                     aggregate_label_columns=self.label_columns or None,
                     require_any_non_null_columns=self.metric_columns if not selected_dimensions else None,
                     include_match_reason=not selected_dimensions,
+                    include_matched_region_ids=not selected_dimensions and spec.pack_id in DISASTER_PACKS,
                 )
         except QueryConcurrencyLimitError as exc:
             return self.spec_error(
@@ -1586,6 +1593,8 @@ class _DatasetQueryRun:
                 for label_column in self.event_label_columns:
                     if row.get(label_column) is not None:
                         shaped[label_column] = json_safe(row[label_column])
+                if "matched_region_ids" in row:
+                    shaped["matched_region_ids"] = json_safe(row["matched_region_ids"])
                 if row.get("matched_via"):
                     shaped["matched_via"] = row["matched_via"]
                     if (row["matched_via"] == "affected_area" and spec.pack_id in DISASTER_PACKS
