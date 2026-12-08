@@ -287,7 +287,7 @@ def build_tool_definitions(*, include_paused: bool = False) -> list[dict]:
         {
             "name": "resolve_point",
             "title": "Resolve Point(s) in One Scope",
-            "description": "Resolve WGS84 coordinates in exactly one selected scope and family. GLOBAL administrative finds Admin0; an ISO3 administrative scope finds its shallow country bank. MARINE requires one specific jurisdiction family (for example exclusive_economic_zone or high_seas), or water_body with water_kind=named or zone. The broad marine_jurisdiction category has no point route. No call crosses scopes or opens another family's bank. Discover families with get_catalog(catalog='geometry').",
+            "description": "Resolve WGS84 coordinates in exactly one selected scope and family. Use administrative for the country hierarchy. In USA, use indigenous_land_or_region for tribal boundaries, postal_area for ZIPs, electoral_district for districts, or weather_zone for weather zones. Explicit country family matches appear in family_result.matches. Get the supported country families from get_tool_help. GLOBAL administrative finds Admin 0. MARINE requires one jurisdiction family such as exclusive_economic_zone, or water_body with water_kind=named or zone.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
@@ -327,7 +327,7 @@ def build_tool_definitions(*, include_paused: bool = False) -> list[dict]:
         {
             "name": "resolve_bbox",
             "title": "Resolve Map Viewport",
-            "description": "Compare one non-wrapping rectangular WGS84 viewport in one scope. Omit scope_id for Global GeoBoundaries Admin 0-2, or supply one published ISO3 country for its own Admin 0-3 geometry and loc_ids. Country administrative releases with a temporal index accept optional as_of for selected historical Detail; omit it for the latest layout. Returns the best equal-area overlap plus nearby matches at each level and their shares of the viewport and loc_id. Large views may require zooming in. get_tool_help lists country scopes.",
+            "description": "Compare one non-wrapping rectangular WGS84 viewport in one scope. Omit scope_id for Global GeoBoundaries Admin 0-2, or choose one country for its Admin 0-3 geometry. Set family to one supported country family such as postal_area for USA ZIPs. Explicit family queries return matches ranked by viewport coverage. Administrative releases with a temporal index accept as_of. Large views may require zooming in. get_tool_help lists country scopes and available families.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
@@ -350,7 +350,7 @@ def build_tool_definitions(*, include_paused: bool = False) -> list[dict]:
         {
             "name": "resolve_deep_bbox",
             "title": "Resolve Map Viewport (Deep)",
-            "description": "Second-pass rectangle overlap after a country-scoped resolve_bbox call. Supply its deep_scope_loc_id as shallow_loc_id for a direct country-only read. Routes to that country's one Admin 1-owned exact partition and compares its Admin 1-6 spine. Optional as_of selects historical Admin Detail where a deep temporal index is published; omit it for the latest layout. Supply the original four WGS84 corners; broad views may require zooming in.",
+            "description": "Compare a viewport with one country administrative partition through Admin 6. Supply the deep_scope_loc_id from an administrative resolve_bbox as shallow_loc_id and reuse the four WGS84 corners. For a ZIP, district, weather zone or another non-admin family, call resolve_bbox with the desired family. Optional as_of selects historical Admin Detail where a deep temporal index is published. Broad views may require zooming in.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
@@ -414,7 +414,7 @@ def build_tool_definitions(*, include_paused: bool = False) -> list[dict]:
         {
             "name": "get_loc_id_info",
             "title": "Inspect Direct loc_id Connections",
-            "description": "Look up one known loc_id or up to 10 loc_ids within the same country or reference scope in the selected reference graph. Group international batches by owning scope. Each result includes identity and up to 50 directly recorded logical connections. Matching measured overlaps across editions share one connection with overlap_editions. For places and postal areas, the ranked all view shows overlays before deep Admin overlaps. A measured full county overlap may appear in contained_in separately from the strict parent_id. Matched standard/daylight variants retain both loc_ids in time_zone_variants; repeated child edition lists may use edition_evidence_ref. Choose connection_group=parent, children, or overlaps for a focused view. Continue with next_connection_offset and keep connection_group and min_overlap_share unchanged between pages. This tool reads recorded graph evidence and does not expand descendants or read shapes. No payment required.",
+            "description": "Look up one known loc_id or up to 10 loc_ids within the same country or reference scope in the selected reference graph. Group international batches by owning scope. Each result includes identity and up to 50 directly recorded logical connections. Matching measured overlaps across editions share one connection with overlap_editions. For places and postal areas, the ranked all view shows overlays before deep Admin overlaps. A measured full county overlap may appear in contained_in separately from the strict parent_id. Matched standard/daylight variants retain both loc_ids in time_zone_variants; repeated child edition lists may use edition_evidence_ref. Use connection_group to select parent, children, or overlaps, and set connection_family to filter the other endpoint, such as admin_2, postal_area, or weather_zone. Continue with next_connection_offset and keep both filters and min_overlap_share unchanged between pages. This tool reads recorded graph evidence and does not expand descendants or read shapes. No payment required.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
@@ -584,7 +584,7 @@ def build_tool_definitions(*, include_paused: bool = False) -> list[dict]:
         {
             "name": "compare_geographies",
             "title": "Compare Geographic Identities",
-            "description": "Compare two known loc_ids using selected reference-graph identity and direct relationship evidence. Verified Admin ancestry can prove containment; a typed graph edge can prove only the relation it declares. An explicit negative edge returns no_overlap; a missing edge returns unknown. This tool never reads polygons or computes shape intersections. Use an external identifier bridge before this call when the input is not a loc_id. No payment required.",
+            "description": "Compare two known loc_ids using selected reference-graph identity and direct relationship evidence. Verified Admin ancestry can prove containment; a typed graph edge can prove only the relation it declares. An explicit negative edge or a verified same-edition county partition can establish no_overlap. Partition results report positive-area intersection; they do not evaluate shared boundary contact. Insufficient evidence returns unknown. This tool never reads polygons or computes shape intersections. Use an external identifier bridge before this call when the input is not a loc_id. No payment required.",
             "inputSchema": {
                 "type": "object",
                 "properties": {

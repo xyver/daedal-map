@@ -377,7 +377,7 @@ PACK_REGISTRY: dict[str, dict] = {
             "get_loc_id_info",
         ),
         "mcp_name": "com.daedalmap/geography",
-        "mcp_version": "1.6.2",
+        "mcp_version": "1.6.3",
         "mcp_title": "DaedalMap Geography Tools (loc_id)",
         "mcp_description": "Geography utilities built on the DaedalMap loc_id spine. Identify dataset geography, recognize and convert external references, resolve shallow or deep coordinate batches, inspect loc_ids, compare places, and retrieve bounded shapes. Future estimate/create/status workflows remain private until durable job delivery is ready.",
         "registry_meta": {

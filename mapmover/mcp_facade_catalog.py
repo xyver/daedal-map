@@ -22,7 +22,7 @@ from mapmover.runtime_config import env_int
 SERVER_INFO = {
     "name": "com.daedalmap/county-map",
     "title": "DaedalMap Disaster and Geospatial Data",
-    "version": "0.4.0",
+    "version": "0.4.1",
 }
 
 

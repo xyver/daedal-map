@@ -1,4 +1,4 @@
-from mapmover.runtime import detail_temporal_mcp, geometry_catalog, loc_id_graph_info
+from mapmover.runtime import detail_temporal_mcp, geography_relationships, geometry_catalog, loc_id_graph_info
 
 
 PLACE = "USA-IL-PLACE-72000"
@@ -44,6 +44,36 @@ def test_admin_parent_group_skips_unrelated_relationship_routes(monkeypatch):
     assert captured["direction"] == "outgoing" and captured["strict_parent_only"] is True
     assert result["parent_id"] == "USA-CT"
     assert [row["loc_id"] for row in result["connections"]] == ["USA-CT"]
+
+
+def test_historical_county_parent_uses_selected_identity(monkeypatch):
+    county = "USA-CT-001"
+    monkeypatch.setattr(geometry_catalog, "load_geometry_catalog", lambda: {})
+    monkeypatch.setattr(detail_temporal_mcp, "coverage", lambda *_, **__: None)
+    monkeypatch.setattr(loc_id_graph_info, "indexed_public_alias_candidates", lambda _: {})
+    monkeypatch.setattr(loc_id_graph_info, "identities", lambda *_args, **_kwargs: [{
+        "loc_id": county, "geography_family": "admin_2", "parent_loc_id": "USA-CT",
+        "valid_to": "2022-01-01",
+    }])
+    monkeypatch.setattr(loc_id_graph_info, "relationships_for_loc_id", lambda *_args, **_kwargs: [])
+
+    result = loc_id_graph_info.graph_info_items([county], connection_group="parent", connection_family="admin_1")[0]
+    assert result["parent_id"] == "USA-CT"
+    parent, = result["connections"]
+    assert (parent["loc_id"], parent["relationship_type"], parent["authority"], parent["valid_to"]) == (
+        "USA-CT", "strict_parent", "selected_graph_identity", "2022-01-01",
+    )
+    assert not loc_id_graph_info.graph_info_items([county], connection_group="overlaps")[0]["connections"]
+    assert not loc_id_graph_info.graph_info_items([county], connection_group="parent",
+                                                 connection_family="admin_2")[0]["connections"]
+
+
+def test_same_edition_county_partition_reports_no_area_intersection():
+    county = {"geography_family": "admin_2", "source_system": "source_series", "source_vintage": "census_2026"}
+    result = geography_relationships._admin_spine_relationship("USA-CO-031", "USA-TX-201", county, county)
+    assert result["spatial_relation"] == "no_overlap"
+    assert result["intersects"] is False
+    assert result["intersection_basis"] == "positive_area"
 
 
 def edge(target, family, vintage="2026", area=25.0, share=0.25, target_share=0.25):

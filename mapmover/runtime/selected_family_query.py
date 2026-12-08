@@ -45,6 +45,15 @@ def selected_family_paths(country: str, family: str) -> tuple[Path, Path] | None
     return index, shapes
 
 
+def selected_country_family_routes() -> dict[str, list[str]]:
+    """List the currently admitted country families for direct spatial lookup."""
+    layouts = (load_geometry_catalog().get("runtime_query_layouts") or {}).get("family_bounds") or {}
+    return {
+        country: sorted(family for family in families if selected_family_paths(country, family))
+        for country, families in layouts.items()
+    }
+
+
 def _exact_shapes(shape_path: Path, candidates: list[dict]) -> dict:
     keys = {(row["loc_id"], row["source_edition"]) for row in candidates}
     if len(keys) > MAX_BBOX_CANDIDATES:

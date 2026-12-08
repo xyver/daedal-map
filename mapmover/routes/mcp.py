@@ -5971,10 +5971,13 @@ async def _mcp_endpoint_impl(request: Request, pack_id: str | None = None):
             local_installed=is_local_loopback_request(request),
         )
         if target_name in {"resolve_point", "resolve_bbox"}:
+            from mapmover.runtime.selected_family_query import selected_country_family_routes
+
             payload["country_scopes"] = _published_country_scopes()
+            payload["country_family_routes"] = selected_country_family_routes()
             payload["scope_guidance"] = (
-                "Choose GLOBAL for the Global baseline, or one listed ISO3 country for its selected geometry. "
-                "Use the country result's deep_scope_loc_id for deep lookups."
+                "Set family to one of the corresponding country_family_routes entries for a direct "
+                "point or viewport query. Administrative country results support deep lookups."
             )
         if normalized_pack_id == "free":
             payload["access"].update({

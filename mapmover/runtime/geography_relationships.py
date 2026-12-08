@@ -365,7 +365,8 @@ def _admin_spine_relationship(left_loc_id: str, right_loc_id: str,
             and left_identity.get("source_vintage") == right_identity.get("source_vintage")):
         return {**evidence, "decisive": True, "relationship_basis": "same_edition_county_partition",
                 "hierarchy_relation": "distinct_partition_members", "spatial_relation": "no_overlap",
-                "intersects": None, "left_inside_right": False, "right_inside_left": False}
+                "intersects": False, "intersection_basis": "positive_area",
+                "left_inside_right": False, "right_inside_left": False}
     return {
         **evidence,
         "decisive": False,

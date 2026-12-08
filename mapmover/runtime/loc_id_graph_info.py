@@ -24,6 +24,10 @@ OVERLAP_MEASUREMENT_FIELDS = (
 )
 OVERLAP_NUMERIC_FIELDS = ("intersection_area", "source_area_share", "target_area_share")
 SIDECHAIN_FAMILIES = {"place_or_municipality", "postal_area"}
+HISTORICAL_USA_PARENT_KEYS = {
+    "admin_2": ("admin_1", r"USA-[A-Z]{2}"),
+    "admin_3": ("admin_2", r"USA-[A-Z]{2}-[0-9]{3}"),
+}
 
 
 def _overlap_edition_pair(vintage: Any) -> dict[str, str]:
@@ -529,6 +533,7 @@ def graph_info_items(loc_ids: list[str], *, connection_offset: int = 0,
         source_year_coverage = temporal_detail_coverage(canonical, detail_level, valid_to=identity.get("valid_to"))
         valid_from = confirmed_historical_start(canonical, detail_level, valid_from=identity.get("valid_from"),
                                                 valid_to=identity.get("valid_to"), source_coverage=source_year_coverage)
+        historical_parent = HISTORICAL_USA_PARENT_KEYS.get(family)
         prioritize_overlays = family in SIDECHAIN_FAMILIES and connection_group == "all"
         try:
             # Annual parent edges collapse to one connection. Read a modest
@@ -548,14 +553,15 @@ def graph_info_items(loc_ids: list[str], *, connection_offset: int = 0,
                     canonical,
                 )
                 edges = _collapse_matching_overlap_editions(edges)
-                if (family == "admin_3" and identity.get("valid_to")
-                        and re.fullmatch(r"USA-[A-Z]{2}-[0-9]{3}", str(parent_id))
+                if (historical_parent and identity.get("valid_to")
+                        and parent_id == canonical.rsplit("-", 1)[0]
+                        and re.fullmatch(historical_parent[1], str(parent_id))
                         and connection_group in {"all", "parent"}
                         and not any(edge.get("relationship_type") == "strict_parent"
                                     and edge.get("source_loc_id") == canonical
                                     and edge.get("target_loc_id") == parent_id for edge in edges)):
                     edges.append({"source_loc_id": canonical, "target_loc_id": parent_id,
-                                  "source_family": family, "target_family": "admin_2",
+                                  "source_family": family, "target_family": historical_parent[0],
                                   "relationship_type": "strict_parent", "authority": "selected_graph_identity",
                                   "valid_from": valid_from, "valid_to": identity.get("valid_to")})
                 if connection_family:
