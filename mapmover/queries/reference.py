@@ -619,7 +619,7 @@ def global_spine_names(identity_paths: list[Path], country: str, max_level: int)
 def place_name_alias_rows(
     paths: list[Path], keys: list[str], *, parent_loc_id: str | None = None,
     name_forms: dict[str, str], allow_short_forms: bool = True,
-) -> list[tuple[str, str, int]]:
+) -> list[tuple[str, str, int, str | None]]:
     """Rank published aliases ahead of short forms and qualified alternatives."""
     parent_filter = "AND (loc_id = ? OR starts_with(loc_id, ? || '-'))" if parent_loc_id else ""
     parent_params = [parent_loc_id, parent_loc_id] if parent_loc_id else []
@@ -631,7 +631,7 @@ def place_name_alias_rows(
     with lease_query_connection() as connection:
         exact = connection.execute(
             f"""WITH rules AS (SELECT ? AS keys)
-                SELECT DISTINCT loc_id, external_id, 0 AS match_rank
+                SELECT DISTINCT loc_id, external_id, 0 AS match_rank, source_vintage
                 FROM read_parquet({_path_list(paths)}, union_by_name=True) CROSS JOIN rules
                 WHERE lower(alias_type) LIKE '%name%'
                   AND lower(alias_type) NOT LIKE '%\\_id' ESCAPE '\\'
@@ -644,7 +644,7 @@ def place_name_alias_rows(
             f"""WITH rules AS (
                     SELECT ? AS keys, ? AS qualifier, ? AS compound, ? AS suffix, ? AS prefix
                 ), aliases AS (
-                    SELECT DISTINCT loc_id, external_id
+                    SELECT DISTINCT loc_id, external_id, source_vintage
                     FROM read_parquet({_path_list(paths)}, union_by_name=True)
                     WHERE lower(alias_type) LIKE '%name%'
                       AND lower(alias_type) NOT LIKE '%\\_id' ESCAPE '\\'
@@ -656,13 +656,13 @@ def place_name_alias_rows(
                     ) AS short_name
                     FROM aliases CROSS JOIN rules
                 ), ranked AS (
-                    SELECT loc_id, external_id,
+                    SELECT loc_id, external_id, source_vintage,
                            CASE WHEN {checks[0]} THEN 0 WHEN {checks[1]} THEN 1
                                 WHEN {checks[2]} THEN 2 END AS match_rank
                     FROM (
                         SELECT *, regexp_extract(short_name, prefix, 1, 'i') AS qualified_name FROM short_names
                     )
                 )
-                SELECT loc_id, external_id, match_rank FROM ranked WHERE match_rank IS NOT NULL""",
+                SELECT loc_id, external_id, match_rank, source_vintage FROM ranked WHERE match_rank IS NOT NULL""",
             [list(keys), *(name_forms[key] for key in ("qualifier", "compound", "suffix", "prefix")), *parent_params],
         ).fetchall()

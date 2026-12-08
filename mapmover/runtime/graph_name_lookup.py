@@ -124,6 +124,26 @@ def _in_scope(loc_id: Any, parent: str | None, anchor: Any = None) -> bool:
     return False
 
 
+def _label_candidate(candidate: dict[str, Any], country: str, table: pa.Table | None) -> dict[str, Any]:
+    vocabulary = load_reference_json("admin_levels.json") or {}
+    level = candidate.get("admin_level")
+    labels = (vocabulary.get(country, {}).get(str(level))
+              or vocabulary.get("_default", {}).get(str(level)) or [])
+    types = (vocabulary.get("_geography_area_types") or {}).get(country) or {}
+    family_label = str(candidate.get("family") or "").replace("_", " ")
+    area_type = types.get(candidate["loc_id"]) or (labels[0] if labels else family_label)
+    if area_type:
+        candidate["area_type"] = area_type
+    parent_id = candidate.get("anchor_loc_id") if level is None else get_parent_loc_id(candidate["loc_id"])
+    if parent_id:
+        candidate["parent_loc_id"] = parent_id
+        if table is not None:
+            parent_rows = table.filter(pc.equal(table["loc_id"], parent_id)).select(["name"]).to_pylist()
+            if parent_rows:
+                candidate["parent_name"] = parent_rows[0]["name"]
+    return candidate
+
+
 def spine_candidates(
     country: str,
     query: str,
@@ -136,8 +156,8 @@ def spine_candidates(
 
     Exact keys (and Admin 1 codes such as ``OR`` or ``BC``) win over
     suffix-stripped keys, so "Orleans Parish" never ties with Orleans County.
-    Within the winning strength the shallowest level wins; several matches at
-    that level are returned as ``ambiguous`` candidates. Global Baseline
+    Within the winning strength callers can request candidates at every level.
+    The default restricts the result to the shallowest matching level. Global Baseline
     G-IDs are returned through the shared local-id crosswalk. A miss on a
     level that the source serves without names reports ``names_missing``.
     """
@@ -173,22 +193,10 @@ def spine_candidates(
         shallowest = min(int(row["admin_level"]) for row in unique)
         best = sorted((row for row in unique if include_all_levels or int(row["admin_level"]) == shallowest),
                       key=lambda row: (row["admin_level"], row["loc_id"]))
+        for row in best:
+            _label_candidate(row, country, table)
         if len(best) == 1:
             return {"status": "matched", "match": best[0], "strength": strength}
-        vocabulary = load_reference_json("admin_levels.json") or {}
-        for row in best:
-            level = int(row["admin_level"])
-            labels = (vocabulary.get(country, {}).get(str(level))
-                      or vocabulary.get("_default", {}).get(str(level)) or [])
-            types = (vocabulary.get("_geography_area_types") or {}).get(country) or {}
-            if area_type := types.get(row["loc_id"]) or (labels[0] if labels else None):
-                row["area_type"] = area_type
-            parent_id = get_parent_loc_id(row["loc_id"])
-            if parent_id:
-                row["parent_loc_id"] = parent_id
-                parent_rows = table.filter(pc.equal(table["loc_id"], parent_id)).select(["name"]).to_pylist()
-                if parent_rows:
-                    row["parent_name"] = parent_rows[0]["name"]
         return {"status": "ambiguous", "candidates": best, "strength": strength}
     if unnamed_levels.intersection(wanted_levels):
         return {"status": "names_missing", "levels": sorted(unnamed_levels.intersection(wanted_levels))}
@@ -256,8 +264,8 @@ def place_candidates(country: str, query: str, *, parent_loc_id: str | None = No
         if not paths:
             continue
         alias_rows.extend(
-            (int(rank), str(loc_id), str(name), family)
-            for loc_id, name, rank in queries.place_name_alias_rows(
+            (int(rank), str(loc_id), str(name), family, vintage)
+            for loc_id, name, rank, vintage in queries.place_name_alias_rows(
                 paths, list(keys), parent_loc_id=parent, name_forms=name_forms,
                 allow_short_forms=not re.fullmatch(r"[A-Z]{3}", query.strip()),
             )
@@ -265,8 +273,8 @@ def place_candidates(country: str, query: str, *, parent_loc_id: str | None = No
     if not alias_rows:
         return {"status": "not_found"}
     candidates_by_id: dict[str, dict[str, Any]] = {}
-    for rank, loc_id, name, family in sorted(alias_rows, key=lambda row: (
-        row[0], PLACE_FAMILY_RANK[row[3]], row[1], row[2],
+    for rank, loc_id, name, family, vintage in sorted(alias_rows, key=lambda row: (
+        row[0], PLACE_FAMILY_RANK[row[3]], row[1], row[2], row[4] or "",
     )):
         anchor = _place_anchor(loc_id)
         if not _in_scope(loc_id, parent, anchor):
@@ -276,6 +284,7 @@ def place_candidates(country: str, query: str, *, parent_loc_id: str | None = No
             "name": name,
             "family": family,
             "anchor_loc_id": anchor,
+            **({"source_vintage": vintage} if vintage else {}),
             "name_match_strength": ("exact", "short_form", "qualified")[rank],
         }
         candidates_by_id.setdefault(loc_id, candidate)
@@ -285,6 +294,9 @@ def place_candidates(country: str, query: str, *, parent_loc_id: str | None = No
     first = candidates[0]
     best = [c for c in candidates if (c["name_match_strength"], c["family"]) ==
             (first["name_match_strength"], first["family"])]
+    spine = spine_name_table(country)
+    for candidate in best:
+        _label_candidate(candidate, country, spine[0] if spine else None)
     if len(best) == 1:
         return {"status": "matched", "match": best[0]}
     return {"status": "ambiguous", "candidates": best}

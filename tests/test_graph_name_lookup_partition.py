@@ -34,7 +34,7 @@ def test_shared_place_alias_ranking_keeps_country_names_and_scope(tmp_path, monk
         {"loc_id": "FRA-01-PLACE-020", "external_id": "Val-Rivière commune"},
         {"loc_id": "FRA-01-PLACE-021", "external_id": "Val-Rivière-Est"},
     ]
-    pq.write_table(pa.Table.from_pylist([dict(row, alias_type="official_name") for row in rows]), aliases)
+    pq.write_table(pa.Table.from_pylist([dict(row, alias_type="official_name", source_vintage="test_edition") for row in rows]), aliases)
     monkeypatch.setattr(reference_graph, "reference_graph_roots", lambda: {"USA": aliases.parent, "FRA": aliases.parent})
     monkeypatch.setattr(graph_name_lookup, "_place_alias_partitions", lambda _: ((aliases, "place_or_municipality"),))
 
@@ -42,6 +42,7 @@ def test_shared_place_alias_ranking_keeps_country_names_and_scope(tmp_path, monk
     assert nashville["loc_id"] == "USA-TN-PLACE-52006"
     assert nashville["name"].endswith("(balance)")
     assert nashville["name_match_strength"] == "short_form"
+    assert nashville["source_vintage"] == "test_edition"
     assert graph_name_lookup.place_candidates("USA", "Nashville")["match"]["loc_id"] == "USA-GA-PLACE-54264"
     assert graph_name_lookup.place_candidates("USA", "Honolulu")["match"]["name_match_strength"] == "qualified"
     france = graph_name_lookup.place_candidates("FRA", "Val-Riviere", parent_loc_id="FRA-01")["match"]

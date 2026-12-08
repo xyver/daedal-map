@@ -435,29 +435,16 @@ def resolve_admin_text_to_loc_id(
                 "deepest_resolved_family": match.get("family"),
                 "should_persist_deepest_loc_id": True,
                 **({"parent_loc_id": lookup_parent, "parent_basis": "name_lookup_scope"} if lookup_parent else {}),
-                "place": {
-                    "name": match.get("name"),
-                    "family": match.get("family"),
-                    "anchor_loc_id": match.get("anchor_loc_id"),
-                    "name_match_strength": match.get("name_match_strength"),
-                },
+                **({"source_vintage": match["source_vintage"]} if match.get("source_vintage") else {}),
+                "place": {key: val for key, val in match.items() if key != "loc_id"},
             }
         if place.get("status") == "ambiguous":
-            ambiguous.extend(
-                {
-                    "loc_id": c.get("loc_id"),
-                    "name": c.get("name"),
-                    "family": c.get("family"),
-                    "anchor_loc_id": c.get("anchor_loc_id"),
-                }
-                for c in place["candidates"][:25]
-            )
+            ambiguous.extend(place["candidates"][:25])
         return None
 
     # Every country resolves names the same way: the catalog-selected spine,
-    # then the country graph's city and urban-area names. Top-down, the
-    # shallowest matching level wins, so "Oregon" is the state, not Oregon
-    # County, Missouri. A parent scope starts one level below the parent.
+    # then the country graph's city and urban-area names. An unqualified
+    # name can match several levels. A parent scope starts below the parent.
     # The graph is the only name source inside a country. A published spine
     # level without names fails explicitly instead of letting a same-named
     # city answer for it.
@@ -535,8 +522,7 @@ def resolve_admin_text_to_loc_id(
                     })
                 if (effective_level_hint is None and spine.get("strength") == "stripped"
                         and len(ambiguous) > prior_candidates):
-                    candidates = [{"loc_id": row["loc_id"], "name": row.get("name"),
-                                   "family": f"admin_{row['admin_level']}"}, *ambiguous[prior_candidates:]]
+                    candidates = [{**row, "family": f"admin_{row['admin_level']}"}, *ambiguous[prior_candidates:]]
                     return {"query": value, "match_type": "direct_admin_name", "matches": {},
                             "error": "The name matches multiple places or an administrative area.",
                             "candidates": candidates[:25], "candidate_count": len(candidates),
@@ -557,6 +543,7 @@ def resolve_admin_text_to_loc_id(
                 "deepest_resolved_loc_id": entry["loc_id"],
                 "deepest_resolved_admin_level": key,
                 **({"source_year": source_year} if type(source_year) is int else {}),
+                **({"parent_loc_id": row["parent_loc_id"]} if row.get("parent_loc_id") else {}),
                 **({"related_place": related_place} if related_place else {}),
                 "should_persist_deepest_loc_id": True,
             }

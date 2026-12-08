@@ -13,7 +13,7 @@ from .geometry_catalog import _catalog_cache_epoch, load_geometry_catalog
 def _catalog_sources(epoch):
     catalog = load_geometry_catalog()
     banks = {row["bank_id"]: row for row in catalog.get("geometry_banks") or [] if row.get("bank_id")}
-    by_edition = {}
+    by_edition = defaultdict(set)
     by_family = defaultdict(set)
     admin = defaultdict(set)
     default_admin = {}
@@ -65,13 +65,14 @@ def _catalog_sources(epoch):
                     "edition": edition, "source_year": row.get("edition_year"),
                     "source_system": ref.get("source_system") or row.get("authority"),
                     "title": ref.get("source_product") or row.get("source_product"),
-                    "url": ref.get("source_url") or row.get("source_reference_url"),
-                    "license": ref.get("license"), "attribution": ref.get("attribution"),
+                    "url": ref.get("citation_url") or ref.get("source_url") or row.get("source_reference_url"),
+                    "license": ref.get("license"), "license_url": ref.get("license_url"),
+                    "attribution": ref.get("attribution"),
                 }
                 key = tuple(credit.values())
                 credits[key] = {k: v for k, v in credit.items() if v}
                 selected.append(key)
-            by_edition[scope, edition] = tuple(selected)
+            by_edition[scope, edition].update(selected)
             by_family[scope, family].update(selected)
     return by_edition, by_family, admin, default_admin, credits
 

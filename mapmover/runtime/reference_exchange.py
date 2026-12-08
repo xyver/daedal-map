@@ -2468,6 +2468,7 @@ def _admin_text_result(value: str, *, country_hint: str | None, admin_level_hint
         "matches": raw.get("matches") or {},
         "error": raw.get("error"),
         **({"source_year": raw["source_year"]} if raw.get("source_year") is not None else {}),
+        **({"source_vintage": raw["source_vintage"]} if raw.get("source_vintage") else {}),
         **({"place": raw["place"]} if raw.get("place") else {}),
         **({"related_place": raw["related_place"]} if raw.get("related_place") else {}),
         **({"related_county_equivalent": raw["related_county_equivalent"]} if raw.get("related_county_equivalent") else {}),
