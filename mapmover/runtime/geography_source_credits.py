@@ -18,13 +18,47 @@ def _catalog_sources(epoch):
     admin = defaultdict(set)
     default_admin = {}
     credits = {}
-    for row in catalog.get("family_edition_index") or []:
+    editions = list(catalog.get("family_edition_index") or [])
+    edition_banks = {row.get("bank_id") for row in editions}
+    editions.extend({
+        **bank, "scope_id": bank.get("scope"), "edition_year": bank.get("source_year"),
+        "publication_status": "published",
+    } for bank in banks.values() if bank.get("bank_id") not in edition_banks
+        and bank.get("bank_role") == "selected_temporal_detail"
+        and (bank.get("material_policy") or {}).get("hosted_access", {}).get("publication_ready"))
+    for row in editions:
         scope, family, edition = (row.get(key) for key in ("scope_id", "family_id", "source_release_id"))
         if not scope or not family or row.get("publication_status") not in {"approved_for_publication", "published"}:
             continue
-        refs = [public_source_license(value) for value in row.get("source_licenses") or []]
+        bank = banks.get(row.get("bank_id")) or {}
+        refs = [public_source_license(value) for value in row.get("source_licenses") or bank.get("source_licenses") or []]
         refs = [value for value in refs if value]
-        if refs and isinstance(edition, str) and re.fullmatch(r"[A-Za-z0-9_.-]+", edition):
+        if family == "administrative":
+            rights = bank.get("source_rights") or {}
+            level = row.get("admin_level")
+            level = bank.get("admin_level") if level is None else level
+            year = row.get("edition_year")
+            for ref in refs or [{}]:
+                credit = {
+                    "source_system": ref.get("source_system") or row.get("authority"),
+                    "title": row.get("source_product") or bank.get("source_product") or ref.get("source_product"),
+                    "url": row.get("source_reference_url") or bank.get("source_reference_url") or ref.get("source_url"),
+                    "source_year": year,
+                    "license": ref.get("license") or str(rights.get("basis") or "").partition(";")[0],
+                    "attribution": ref.get("attribution") or rights.get("attribution") or bank.get("attribution_text"),
+                }
+                if not credit["source_system"] or not credit["title"]:
+                    continue
+                key = tuple(credit.values())
+                credits[key] = {k: v for k, v in credit.items() if v}
+                if level is not None:
+                    admin[scope, int(level), year].add(key)
+                    admin[scope, int(level), None].add(key)
+                if rights.get("attribution"):
+                    general = {k: v for k, v in credit.items() if k not in {"url", "source_year"} and v}
+                    default_admin[scope] = tuple(general.values())
+                    credits[default_admin[scope]] = general
+        elif refs and isinstance(edition, str) and re.fullmatch(r"[A-Za-z0-9_.-]+", edition):
             selected = []
             for ref in refs:
                 credit = {
@@ -39,21 +73,6 @@ def _catalog_sources(epoch):
                 selected.append(key)
             by_edition[scope, edition] = tuple(selected)
             by_family[scope, family].update(selected)
-        elif scope == "USA" and family == "administrative":
-            rights = (banks.get(row.get("bank_id")) or {}).get("source_rights") or {}
-            if not rights.get("attribution") or not rights.get("basis") or not row.get("source_reference_url"):
-                continue
-            credit = {
-                "source_system": row.get("authority"), "title": row.get("source_product"),
-                "url": row["source_reference_url"], "source_year": row.get("edition_year"),
-                "license": rights["basis"].partition(";")[0], "attribution": rights["attribution"],
-            }
-            key = tuple(credit.values())
-            credits[key] = {k: v for k, v in credit.items() if v}
-            admin[scope, row.get("admin_level"), row.get("edition_year")].add(key)
-            general = {k: v for k, v in credit.items() if k not in {"url", "source_year"} and v}
-            default_admin[scope] = tuple(general.values())
-            credits[default_admin[scope]] = general
     return by_edition, by_family, admin, default_admin, credits
 
 
@@ -96,7 +115,7 @@ def geography_source_citations(payload: dict) -> list[dict]:
                     or str(family or "").startswith("admin_")) and not global_route:
                 level = str(node.get("admin_level") if node.get("admin_level") is not None else family)
                 level = level.removeprefix("admin_")
-                dated = admin.get((scope, int(level), int(match[1])), set()) if match and level.isdigit() else set()
+                dated = admin.get((scope, int(level), int(match[1]) if match else None), set()) if level.isdigit() else set()
                 if len(dated) == 1:
                     selected.update(dated)
                 elif not match and scope in default_admin:

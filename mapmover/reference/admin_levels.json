@@ -15,12 +15,32 @@
   },
 
   "_place_name_forms": {
-    "_default": {"suffix": "(\\s+(city|town|village|borough|municipality|commune))+$"},
+    "_default": {
+      "suffix": "(\\s+(city|town|village|borough|municipality|commune))+$",
+      "abbreviations": {"St": "Saint", "Ft": "Fort", "Mt": "Mount"}
+    },
     "USA": {
       "qualifier": "\\s*\\(balance\\)\\s*$",
-      "compound": "^(.+?)[/-].+\\s+(metropolitan|metro|unified|consolidated)\\s+government$",
+      "compound": "^(.+?)[/-].+\\s+(?:(?:(?:metropolitan|metro|unified|consolidated)\\s+government|urban county)(?:\\s+\\(balance\\))?|\\(balance\\))$",
       "prefix": "^urban\\s+(.+)$"
     }
+  },
+
+  "_geography_name_aliases": {
+    "DEU": {
+      "Munich": "München", "Cologne": "Köln", "Nuremberg": "Nürnberg",
+      "Bavaria": "Bayern", "Hesse": "Hessen", "Lower Saxony": "Niedersachsen",
+      "North Rhine-Westphalia": "Nordrhein-Westfalen", "Rhineland-Palatinate": "Rheinland-Pfalz",
+      "Saxony": "Sachsen", "Saxony-Anhalt": "Sachsen-Anhalt", "Thuringia": "Thüringen",
+      "Württemberg": "Baden-Württemberg", "Mecklenburg-Western Pomerania": "Mecklenburg-Vorpommern"
+    },
+    "MEX": {"Mexico City": "Ciudad de México", "CDMX": "Ciudad de México"},
+    "CAN": {"Quebec City": {"name": "Québec", "admin_level": 3}, "Newfoundland": "Newfoundland and Labrador"},
+    "GBR": {"Hull": "Kingston upon Hull"}
+  },
+
+  "_geography_area_types": {
+    "DEU": {"DEU-09-1-62": "kreisfreie Stadt", "DEU-09-1-84": "Landkreis"}
   },
 
   "_comment_north_america": "North America",

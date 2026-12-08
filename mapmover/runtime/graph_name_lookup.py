@@ -31,6 +31,7 @@ from ..queries import reference as queries
 from ..foundation_helpers import load_reference_json
 from . import reference_graph as graph
 from .admin_spine_query import layout_available, layout_root
+from .admin_hierarchy import get_parent_loc_id
 from .geography_reference import translate_geometry_id_to_local_id
 
 PLACE_FAMILIES = ("place_or_municipality", "urban_or_metro_area")
@@ -46,9 +47,12 @@ _SPINE_CACHE: dict[tuple[str, str], pa.Table] = {}
 def name_keys(text: str) -> dict[str, tuple[str, ...]]:
     """Return the exact and suffix-stripped match keys for one query text."""
     rows = [queries.name_match_keys(text) or ("", "", "", "")]
-    saint = re.sub(r"^Saint\s+", "St. ", text, flags=re.IGNORECASE)
-    if saint != text:
-        rows.append(queries.name_match_keys(saint) or ("", "", "", ""))
+    forms = (load_reference_json("admin_levels.json") or {}).get("_place_name_forms", {})
+    for short, long in forms.get("_default", {}).get("abbreviations", {}).items():
+        for source, target in ((short, long), (long, short)):
+            variant = re.sub(rf"^{re.escape(source)}\.?\s+", target + " ", text, flags=re.IGNORECASE)
+            if variant != text:
+                rows.append(queries.name_match_keys(variant) or ("", "", "", ""))
     return {
         "exact": tuple(dict.fromkeys(key for row in rows for key in row[:2] if key)),
         "stripped": tuple(dict.fromkeys(key for row in rows for key in row[2:] if key)),
@@ -126,6 +130,7 @@ def spine_candidates(
     *,
     levels: list[int] | None = None,
     parent_loc_id: str | None = None,
+    include_all_levels: bool = False,
 ) -> dict[str, Any]:
     """Match a name against one country's shallow spine.
 
@@ -166,9 +171,24 @@ def spine_candidates(
             continue
         unique = list({row["loc_id"]: row for row in rows}.values())
         shallowest = min(int(row["admin_level"]) for row in unique)
-        best = sorted((row for row in unique if int(row["admin_level"]) == shallowest), key=lambda row: row["loc_id"])
+        best = sorted((row for row in unique if include_all_levels or int(row["admin_level"]) == shallowest),
+                      key=lambda row: (row["admin_level"], row["loc_id"]))
         if len(best) == 1:
             return {"status": "matched", "match": best[0], "strength": strength}
+        vocabulary = load_reference_json("admin_levels.json") or {}
+        for row in best:
+            level = int(row["admin_level"])
+            labels = (vocabulary.get(country, {}).get(str(level))
+                      or vocabulary.get("_default", {}).get(str(level)) or [])
+            types = (vocabulary.get("_geography_area_types") or {}).get(country) or {}
+            if area_type := types.get(row["loc_id"]) or (labels[0] if labels else None):
+                row["area_type"] = area_type
+            parent_id = get_parent_loc_id(row["loc_id"])
+            if parent_id:
+                row["parent_loc_id"] = parent_id
+                parent_rows = table.filter(pc.equal(table["loc_id"], parent_id)).select(["name"]).to_pylist()
+                if parent_rows:
+                    row["parent_name"] = parent_rows[0]["name"]
         return {"status": "ambiguous", "candidates": best, "strength": strength}
     if unnamed_levels.intersection(wanted_levels):
         return {"status": "names_missing", "levels": sorted(unnamed_levels.intersection(wanted_levels))}
@@ -239,6 +259,7 @@ def place_candidates(country: str, query: str, *, parent_loc_id: str | None = No
             (int(rank), str(loc_id), str(name), family)
             for loc_id, name, rank in queries.place_name_alias_rows(
                 paths, list(keys), parent_loc_id=parent, name_forms=name_forms,
+                allow_short_forms=not re.fullmatch(r"[A-Z]{3}", query.strip()),
             )
         )
     if not alias_rows:

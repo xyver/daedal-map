@@ -55,7 +55,7 @@ from .external_reference_adapters import (
     lookup_loc_id_edges_batch,
 )
 from .geography_relationships import resolve_historical_country_reference
-from .loc_id_resolution import resolve_admin_text_to_loc_id
+from .loc_id_resolution import resolve_admin_text_to_loc_id, resolve_country_name
 from .family_admin_crosswalk import (
     admin_level_name,
     resolve_admin_ids_to_family,
@@ -2472,6 +2472,7 @@ def _admin_text_result(value: str, *, country_hint: str | None, admin_level_hint
         **({"related_place": raw["related_place"]} if raw.get("related_place") else {}),
         **({"related_county_equivalent": raw["related_county_equivalent"]} if raw.get("related_county_equivalent") else {}),
         **({"parent_loc_id": raw["parent_loc_id"]} if raw.get("parent_loc_id") else {}),
+        **({"parent_basis": raw["parent_basis"]} if raw.get("parent_basis") else {}),
         **({"candidates": raw["candidates"], "candidate_count": raw.get("candidate_count"),
             "candidates_truncated": raw.get("candidates_truncated", False)} if raw.get("candidates") else {}),
     }
@@ -2700,6 +2701,16 @@ def resolve_reference(
         # postal text.  Only accept this interpretation when the maintained
         # geometry exists; otherwise preserve the general admin-text path.
         country = str(country_hint or iso3 or "").strip().upper()
+        if country == "GLOBAL":
+            match = resolve_country_name(text) if admin_level_hint in {None, 0} else None
+            if match:
+                return _clean_json({"ok": True, "from_system": system, "input": value,
+                                    "resolved_loc_id": match["loc_id"], "resolved_family": "admin_0",
+                                    "admin_level": "admin_0", "name": match.get("name"),
+                                    "match_type": match["method"], "query_layout": "global_admin0_catalog"})
+            return {"ok": False, "from_system": system, "input": value, "error": {
+                "code": "reference_not_found",
+                "message": "No published country name or synonym matched. Use an ISO3 country scope for subnational names."}}
         if country == "USA" and text.isdigit() and len(text) in {2, 5, 11, 12, 15}:
             census_result = resolve_reference(from_system="us_census_geoid", value=text, iso3="USA")
             if census_result.get("ok") and census_result.get("geometry_available"):

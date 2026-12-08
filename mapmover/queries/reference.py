@@ -618,7 +618,7 @@ def global_spine_names(identity_paths: list[Path], country: str, max_level: int)
 
 def place_name_alias_rows(
     paths: list[Path], keys: list[str], *, parent_loc_id: str | None = None,
-    name_forms: dict[str, str],
+    name_forms: dict[str, str], allow_short_forms: bool = True,
 ) -> list[tuple[str, str, int]]:
     """Rank published aliases ahead of short forms and qualified alternatives."""
     parent_filter = "AND (loc_id = ? OR starts_with(loc_id, ? || '-'))" if parent_loc_id else ""
@@ -629,6 +629,17 @@ def place_name_alias_rows(
         for name in ("external_id", "short_name", "qualified_name")
     ]
     with lease_query_connection() as connection:
+        exact = connection.execute(
+            f"""WITH rules AS (SELECT ? AS keys)
+                SELECT DISTINCT loc_id, external_id, 0 AS match_rank
+                FROM read_parquet({_path_list(paths)}, union_by_name=True) CROSS JOIN rules
+                WHERE lower(alias_type) LIKE '%name%'
+                  AND lower(alias_type) NOT LIKE '%\\_id' ESCAPE '\\'
+                  {parent_filter} AND {checks[0]}""",
+            [list(keys), *parent_params],
+        ).fetchall()
+        if exact or not allow_short_forms:
+            return exact
         return connection.execute(
             f"""WITH rules AS (
                     SELECT ? AS keys, ? AS qualifier, ? AS compound, ? AS suffix, ? AS prefix
@@ -640,7 +651,7 @@ def place_name_alias_rows(
                       {parent_filter}
                 ), short_names AS (
                     SELECT *, regexp_replace(
-                        regexp_replace(regexp_replace(trim(external_id), qualifier, '', 'i'), compound, '\\1', 'i'),
+                        regexp_replace(regexp_replace(trim(external_id), compound, '\\1', 'i'), qualifier, '', 'i'),
                         suffix, '', 'i'
                     ) AS short_name
                     FROM aliases CROSS JOIN rules

@@ -4056,7 +4056,8 @@ def _convert_reference_scope_error(payload: dict[str, Any]) -> dict[str, str] | 
                 return {"code": "scope_hint_mismatch", "message": f"country_hint is not allowed inside the {scope} pack."}
             allowed = ({"loc_id", "locid", "daedalmap.loc_id", "daedalmap_loc_id"} |
                        (global_systems if scope == "GLOBAL" else marine_systems))
-            if source not in allowed or target not in allowed:
+            country_name_source = scope == "GLOBAL" and source in {"admin_boundary", "admin_text"}
+            if (source not in allowed and not country_name_source) or target not in allowed:
                 return {"code": "scope_system_mismatch", "message": f"from_system and to_system must belong to the declared {scope} pack."}
             if source in loc_id_sources and value:
                 if scope == "GLOBAL" and not (len(value) == 3 and value.isalpha()):

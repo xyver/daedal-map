@@ -1,11 +1,12 @@
 from __future__ import annotations
 
 import re
+import unicodedata
 from typing import Any
 
 import pandas as pd
 
-from ..foundation_helpers import load_global_country_display_metadata
+from ..foundation_helpers import load_reference_json
 from ..geometry_handlers import (
     get_selection_geometries,
     load_subcounty_geometry,
@@ -30,22 +31,6 @@ _ADMIN_TEXT_SUFFIX_RE = re.compile(
     r"\b(county|parish|borough|municipality|municipio|district|region|province|state|prefecture|department|departement|oblast|county of)\b",
     re.IGNORECASE,
 )
-_ADMIN_TEXT_ALIASES = {
-    "bavaria": "bayern",
-    "hesse": "hessen",
-    "lower saxony": "niedersachsen",
-    "north rhine westphalia": "nordrhein westfalen",
-    "north rhine-westphalia": "nordrhein westfalen",
-    "rhineland palatinate": "rheinland pfalz",
-    "saxony": "sachsen",
-    "saxony anhalt": "sachsen anhalt",
-    "saxony-anhalt": "sachsen anhalt",
-    "thuringia": "thuringen",
-    "baden wurttemberg": "baden wurttemberg",
-    "baden-wurttemberg": "baden wurttemberg",
-    "mecklenburg western pomerania": "mecklenburg vorpommern",
-    "mecklenburg-western pomerania": "mecklenburg vorpommern",
-}
 
 
 def _explicit_admin_level_from_text(value: str) -> int | None:
@@ -97,29 +82,26 @@ def _normalize_admin_text(value: Any) -> str:
     text = text.replace("&", " and ")
     text = _ADMIN_TEXT_SUFFIX_RE.sub(" ", text)
     text = text.replace("ü", "u").replace("ö", "o").replace("ä", "a").replace("ß", "ss")
+    text = "".join(char for char in unicodedata.normalize("NFKD", text) if not unicodedata.combining(char))
     text = _TEXT_COLLAPSE_RE.sub(" ", text)
     text = " ".join(text.split())
-    return _ADMIN_TEXT_ALIASES.get(text, text)
+    return text
 
 
-def _resolve_country_name_from_global_geometry(query: str) -> dict[str, Any] | None:
-    # Name-to-loc_id matching reads the name column only. The Display bank
-    # carries every Admin0 name and costs ~5 MB against the exact bank's
-    # 400 MB+, which this path never needed.
-    df = load_global_country_display_metadata()
-    if df is None or df.empty:
-        return None
+def resolve_country_name(query: str) -> dict[str, Any] | None:
+    from .geometry_catalog import load_geometry_catalog
 
     normalized_query = _normalize_admin_text(query)
     if not normalized_query:
         return None
 
     known_loc_ids: dict[str, Any] = {}
-    for _, row in df.iterrows():
-        loc_id = str(row.get("loc_id") or "").strip()
-        if not loc_id:
+    known_names: dict[str, str] = {}
+    for row in load_geometry_catalog().get("global_admin_baseline") or []:
+        loc_id = str(row.get("country_code") or "").strip()
+        if not loc_id or row.get("geometry_status") != "available":
             continue
-        name = row.get("name")
+        name = row.get("label")
         if _normalize_admin_text(name) == normalized_query:
             return _build_match_entry(
                 loc_id,
@@ -129,12 +111,22 @@ def _resolve_country_name_from_global_geometry(query: str) -> dict[str, Any] | N
                 source_loc_id=loc_id,
             )
         known_loc_ids.setdefault(loc_id.upper(), name)
+        known_names.setdefault(_normalize_admin_text(name), loc_id.upper())
 
     # Fall back to the shared synonym crosswalk only after every formal
     # geometry name has failed, so an exact geometry match always wins. The
     # standardizer already indexes common names, abbreviations, and codes, so
     # country synonyms stay in one place instead of being duplicated here.
-    alias_iso3 = _get_name_standardizer().get_country_code(query)
+    aliases = load_reference_json("country_aliases.json") or {}
+    iso_names = (load_reference_json("iso_codes.json") or {}).get("iso3_to_name") or {}
+    for code, label in iso_names.items():
+        if code in known_loc_ids:
+            known_names.setdefault(_normalize_admin_text(label), code)
+    target = (aliases.get("aliases") or {}).get(normalized_query, normalized_query)
+    code = query.strip().upper()
+    alias_iso3 = (aliases.get("code_aliases") or {}).get(code, code)
+    if alias_iso3 not in known_loc_ids:
+        alias_iso3 = known_names.get(_normalize_admin_text(target)) or known_names.get(normalized_query)
     if alias_iso3 and alias_iso3 in known_loc_ids:
         return _build_match_entry(
             alias_iso3,
@@ -359,7 +351,7 @@ def resolve_admin_text_to_loc_id(
     if postal_match.get("match_type") == "postal_code":
         return postal_match
 
-    if _LOC_ID_RE.match(value):
+    if _LOC_ID_RE.match(value) and "-" in value:
         family = classify_loc_id_family(value)
         if family == "event_or_entity":
             return {
@@ -401,10 +393,18 @@ def resolve_admin_text_to_loc_id(
 
     country = str(country_hint or "").strip().upper() or None
 
+    rules = (load_reference_json("admin_levels.json") or {}).get("_geography_name_aliases") or {}
+    normalized = _normalize_admin_text(value)
+    matched_alias = next((target for alias, target in rules.get(country, {}).items()
+                          if normalized and _normalize_admin_text(alias) == normalized), None)
+    matched_name = (matched_alias.get("name") if isinstance(matched_alias, dict) else matched_alias) or value
+    alias_level = matched_alias.get("admin_level") if isinstance(matched_alias, dict) else None
     explicit_text_level = _explicit_admin_level_from_text(value)
-    effective_level_hint = admin_level_hint if admin_level_hint is not None else explicit_text_level
+    effective_level_hint = admin_level_hint if admin_level_hint is not None else (
+        explicit_text_level if explicit_text_level is not None else alias_level
+    )
 
-    def place_result(lookup_name: str = value) -> dict[str, Any] | None:
+    def place_result(lookup_name: str = matched_name) -> dict[str, Any] | None:
         try:
             place = place_candidates(country, lookup_name, parent_loc_id=parent_scope)
         except Exception as exc:
@@ -423,6 +423,8 @@ def resolve_admin_text_to_loc_id(
         if place.get("status") == "matched":
             match = place["match"]
             loc_id = str(match["loc_id"])
+            prefix = re.split(r"-(?:PLACE|URBAN)-", loc_id, maxsplit=1)[0]
+            lookup_parent = parent_scope or (prefix if prefix != loc_id and "-" in prefix else None)
             return {
                 "query": value,
                 "match_type": "populated_place",
@@ -432,6 +434,7 @@ def resolve_admin_text_to_loc_id(
                 "deepest_resolved_admin_level": None,
                 "deepest_resolved_family": match.get("family"),
                 "should_persist_deepest_loc_id": True,
+                **({"parent_loc_id": lookup_parent, "parent_basis": "name_lookup_scope"} if lookup_parent else {}),
                 "place": {
                     "name": match.get("name"),
                     "family": match.get("family"),
@@ -468,7 +471,8 @@ def resolve_admin_text_to_loc_id(
         else:
             spine_levels = None
         try:
-            spine = spine_candidates(country, value, levels=spine_levels, parent_loc_id=parent_scope)
+            spine = spine_candidates(country, matched_name, levels=spine_levels, parent_loc_id=parent_scope,
+                                     include_all_levels=effective_level_hint is None)
         except Exception as exc:
             return {
                 "query": value,
@@ -497,10 +501,19 @@ def resolve_admin_text_to_loc_id(
             years = (_layout_manifest(country).get("source_years_by_level") or {}) if layout_available(country) else {}
             row = spine["match"]
             related_place = None
+            if int(row["admin_level"]) == 1 and effective_level_hint is None:
+                placed = place_result()
+                if placed and not placed.get("error") and placed["place"].get("name_match_strength") == "exact":
+                    return {"query": value, "match_type": "direct_admin_name", "matches": {},
+                            "error": "The name matches an administrative area and a place.",
+                            "candidate_count": 2, "candidates": [
+                                {**row, "family": "admin_1"},
+                                {"loc_id": placed["deepest_resolved_loc_id"], **placed["place"]},
+                            ]}
             if int(row["admin_level"]) >= 2:
                 prior_candidates = len(ambiguous)
                 short_keys = name_keys(value)["stripped"]
-                lookup_name = short_keys[0] if effective_level_hint is not None and short_keys else value
+                lookup_name = short_keys[0] if effective_level_hint is not None and short_keys else matched_name
                 placed = place_result(lookup_name)
                 if (effective_level_hint is None and spine.get("strength") == "stripped"
                         and placed and not placed.get("error")
@@ -548,10 +561,11 @@ def resolve_admin_text_to_loc_id(
                 "should_persist_deepest_loc_id": True,
             }
         if spine.get("status") == "ambiguous":
-            ambiguous.extend(
-                {"loc_id": row["loc_id"], "name": row.get("name"), "admin_level": int(row["admin_level"])}
-                for row in spine["candidates"]
-            )
+            ambiguous.extend(spine["candidates"])
+            if effective_level_hint is None:
+                placed = place_result()
+                if placed and not placed.get("error"):
+                    ambiguous.append({"loc_id": placed["deepest_resolved_loc_id"], **placed["place"]})
         elif spine.get("status") == "names_missing":
             return {
                 "query": value,
@@ -583,7 +597,7 @@ def resolve_admin_text_to_loc_id(
                 source_loc_id=resolved,
             )
             if resolved
-            else _resolve_country_name_from_global_geometry(value)
+            else resolve_country_name(value)
         )
         if entry is not None:
             return {
@@ -623,6 +637,7 @@ def resolve_admin_text_to_loc_id(
             if scoped.get("deepest_resolved_loc_id") and not scoped.get("error"):
                 scoped["query"] = value
                 scoped["parent_loc_id"] = scope
+                scoped["parent_basis"] = "name_lookup_scope"
                 return scoped
             if scoped.get("candidates"):
                 ambiguous.extend(scoped["candidates"])
