@@ -134,3 +134,51 @@ def geography_source_citations(payload: dict) -> list[dict]:
         row.get("source_system") or "", row.get("title") or "", str(row.get("source_year") or row.get("edition") or ""),
         row.get("license") or "",
     ))
+
+
+def geography_source_license_summaries(payload: dict) -> list[dict]:
+    """Expose selected domain licence/attribution summaries without guessing rows.
+
+    Country banks normally produce row/family-specific citations above.  Global
+    and Marine releases already carry a reviewed release-level source summary,
+    but do not yet expose a per-identity citation join.  Return that exact
+    selected metadata under a distinct field rather than pretending that every
+    listed licence belongs to a particular identity.
+    """
+    scopes: set[str] = set()
+    pending = [payload]
+    while pending:
+        node = pending.pop()
+        if isinstance(node, list):
+            pending.extend(node)
+        elif isinstance(node, dict):
+            loc_id = node.get("loc_id") or node.get("resolved_loc_id") or node.get("value")
+            if isinstance(loc_id, str) and loc_id:
+                scopes.add(loc_id.split("-", 1)[0].upper())
+            scope = node.get("scope_id")
+            if isinstance(scope, str) and scope:
+                scopes.add(scope.upper())
+            pending.extend(value for key, value in node.items()
+                           if key not in {"geometry", "coordinates", "provenance"}
+                           and isinstance(value, (dict, list)))
+    summaries: list[dict] = []
+    for profile in load_geometry_catalog().get("domain_profiles") or []:
+        if not isinstance(profile, dict):
+            continue
+        scope = str(profile.get("release_unit_id") or "").upper()
+        summary = profile.get("package_license_summary")
+        if scope not in scopes or not isinstance(summary, dict):
+            continue
+        summaries.append({
+            "scope_id": scope,
+            "release_id": profile.get("release_id"),
+            "release_version": profile.get("release_version"),
+            "source_systems": list(summary.get("source_systems") or []),
+            "licenses": list(summary.get("licenses") or []),
+            "redistribution": summary.get("redistribution"),
+            "attribution_required": summary.get("attribution_required"),
+            "share_alike_present": summary.get("share_alike_present"),
+            "source_detail_location": summary.get("complete_source_details"),
+            "citation_scope": "selected_release_summary_not_per_identity",
+        })
+    return sorted(summaries, key=lambda item: item["scope_id"])

@@ -1520,7 +1520,9 @@ def _tool_result(payload: Any, *, is_error: bool = False, structured_only: bool 
 
 
 def _geography_tool_result(payload: dict[str, Any], *, is_error: bool = False) -> dict[str, Any]:
-    from mapmover.runtime.geography_source_credits import geography_source_citations
+    from mapmover.runtime.geography_source_credits import (
+        geography_source_citations, geography_source_license_summaries,
+    )
 
     if not is_error:
         citations = geography_source_citations(payload)
@@ -1535,6 +1537,9 @@ def _geography_tool_result(payload: dict[str, Any], *, is_error: bool = False) -
             if editions:
                 provenance["source_vintages"] = editions
             payload["provenance"] = provenance
+        summaries = geography_source_license_summaries(payload)
+        if summaries:
+            payload = {**payload, "source_license_summaries": summaries}
     return _tool_result(payload, is_error=is_error)
 
 

@@ -67,3 +67,32 @@ def test_lookup_citations_match_both_edition_endpoints():
     assert {item["title"] for item in result["source_citations"]} == {"ZIP source", "Metro source"}
     assert result["provenance"]["licenses"] == ["Public Domain"]
     assert "build/catalog/internal.csv" not in str(result)
+
+
+def test_domain_release_licence_summary_is_exposed_without_inventing_identity_citation():
+    from mapmover.routes.mcp import _geography_tool_result
+    from mapmover.runtime import geography_source_credits as credits
+
+    catalog = {"domain_profiles": [{
+        "release_unit_id": "MARINE", "release_id": "marine-r1", "release_version": "1.1.0",
+        "package_license_summary": {
+            "source_systems": ["BODC / Marine Regions"],
+            "licenses": [{"label": "CC BY 4.0", "url": "https://example.test/license"}],
+            "redistribution": "allowed", "attribution_required": True,
+            "share_alike_present": False, "complete_source_details": "geometry.json",
+        },
+    }]}
+    credits._catalog_sources.cache_clear()
+    with patch.object(credits, "load_geometry_catalog", return_value=catalog):
+        result = _geography_tool_result({"loc_id": "MARINE-MRZ-EXAMPLE", "family": "maritime_zone"})[
+            "structuredContent"
+        ]
+    assert "source_citations" not in result
+    assert result["source_license_summaries"] == [{
+        "scope_id": "MARINE", "release_id": "marine-r1", "release_version": "1.1.0",
+        "source_systems": ["BODC / Marine Regions"],
+        "licenses": [{"label": "CC BY 4.0", "url": "https://example.test/license"}],
+        "redistribution": "allowed", "attribution_required": True,
+        "share_alike_present": False, "source_detail_location": "geometry.json",
+        "citation_scope": "selected_release_summary_not_per_identity",
+    }]
