@@ -76,6 +76,45 @@ def test_same_edition_county_partition_reports_no_area_intersection():
     assert result["intersection_basis"] == "positive_area"
 
 
+def test_selected_admin_geometry_can_prove_disjointness_without_a_graph_edge(monkeypatch):
+    from pandas import DataFrame
+    from shapely.geometry import Polygon, box
+
+    from mapmover.runtime import admin_spine_query
+
+    left = "TST-01"
+    right = "TST-02"
+    shapes = {
+        left: Polygon([(0, 0), (2, 0), (0, 2)]),
+        right: Polygon([(2, 2), (2, 0), (0, 2)]),
+    }
+
+    def read_rows(_country, ids, columns):
+        bounds = ("bbox_min_lon", "bbox_min_lat", "bbox_max_lon", "bbox_max_lat")
+        return DataFrame([
+            {"loc_id": loc_id, **dict(zip(bounds, shapes[loc_id].bounds)), "geometry": shapes[loc_id].wkb}
+            for loc_id in ids
+        ])[["loc_id", *columns]]
+
+    monkeypatch.setattr(admin_spine_query, "layout_available", lambda _: True)
+    monkeypatch.setattr(admin_spine_query, "load_rows_by_loc_ids", read_rows)
+    assert geography_relationships._selected_admin_shape_relationship(left, right) == {
+        "relationship_basis": "selected_admin_geometry",
+        "geometry_loaded": True,
+        "spatial_relation": "no_overlap",
+        "intersection_basis": "positive_area",
+        "intersects": False,
+        "left_inside_right": False,
+        "right_inside_left": False,
+    }
+    shapes[right] = box(1, 1, 2, 2)
+    assert geography_relationships._selected_admin_shape_relationship(left, right)["spatial_relation"] == "no_overlap"
+    shapes[right] = box(0.5, 0.5, 2, 2)
+    assert geography_relationships._selected_admin_shape_relationship(left, right) is None
+    shapes[right] = box(3, 3, 4, 4)
+    assert geography_relationships._selected_admin_shape_relationship(left, right)["geometry_loaded"] is False
+
+
 def edge(target, family, vintage="2026", area=25.0, share=0.25, target_share=0.25):
     return {
         "source_loc_id": PLACE,

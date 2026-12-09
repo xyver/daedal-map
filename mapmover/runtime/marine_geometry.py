@@ -6,6 +6,8 @@ legacy-file fallback or second source of activation truth.
 """
 from __future__ import annotations
 
+import json
+import re
 import threading
 from functools import lru_cache
 from pathlib import Path
@@ -41,6 +43,10 @@ _MARINE_POINT_COLUMNS = _MARINE_COLUMNS + [
 _ACTIVE_DOMAIN_CACHE_LOCK = threading.Lock()
 _ACTIVE_DOMAIN_CACHE_SIGNATURE: tuple[str, str] | None = None
 _ACTIVE_DOMAIN_CACHE_VALUE: Optional[dict[str, Any]] = None
+
+_MARINE_REGIONS_SOURCE_KEY = re.compile(
+    r"^(?P<scope>[A-Z0-9]+)-(?P<zone_kind>[A-Z]+)-MRGID-(?P<mrgid>\d+)$"
+)
 
 
 def is_marine_loc_id(loc_id: str | None) -> bool:
@@ -340,6 +346,59 @@ def _marine_family_point_paths() -> Optional[dict[str, Any]]:
     return {"bbox": bbox, "banks": banks}
 
 
+def _marine_provider_zone_component(row: dict[str, Any]) -> dict[str, str] | None:
+    """Project a provider scope from the selected bank's pinned source key."""
+    source_manifest = str(row.get("source_manifest_sha256") or "")
+    edition = str(row.get("source_edition") or "")
+    if not re.fullmatch(r"[0-9a-f]{64}", source_manifest) or not edition:
+        return None
+    try:
+        source_keys = json.loads(str(row["source_keys_json"]))
+    except (KeyError, ValueError):
+        return None
+    if not isinstance(source_keys, list) or len(source_keys) != 1:
+        return None
+    match = _MARINE_REGIONS_SOURCE_KEY.fullmatch(str(source_keys[0]))
+    if match is None:
+        return None
+    mrgid = match["mrgid"]
+    return {
+        "provider": "Marine Regions",
+        "provider_zone_id": f"MRGID-{mrgid}",
+        "zone_kind": match["zone_kind"],
+        "source_edition": edition,
+        "source_manifest_sha256": source_manifest,
+        "group_id": f"{source_manifest}:{match['zone_kind']}:MRGID-{mrgid}:{edition}",
+        "scope_id": match["scope"],
+        "source_key": str(source_keys[0]),
+    }
+
+
+def _marine_provider_zone_groups(
+    matches: list[dict[str, Any]], rows_by_id: dict[str, dict[str, Any]],
+) -> list[dict[str, Any]]:
+    """Additive UX groups; individual exact components always remain matches."""
+    grouped: dict[str, dict[str, Any]] = {}
+    for match in matches:
+        component = _marine_provider_zone_component(rows_by_id.get(str(match["loc_id"]), {}))
+        if component is None:
+            continue
+        group = grouped.setdefault(component["group_id"], {
+            key: component[key]
+            for key in ("group_id", "provider", "provider_zone_id", "zone_kind",
+                        "source_edition", "source_manifest_sha256")
+        })
+        group.setdefault("components", []).append({
+            "loc_id": match["loc_id"], "scope_id": component["scope_id"],
+            "source_key": component["source_key"],
+        })
+    return [
+        {**group, "components": sorted(group["components"], key=lambda item: item["loc_id"])}
+        for _, group in sorted(grouped.items())
+        if len(group["components"]) > 1
+    ]
+
+
 def _resolve_marine_family_bank_points(
     point_items: list[dict[str, Any]], family: str, water_kind: str | None,
     layout: dict[str, Any],
@@ -369,7 +428,14 @@ def _resolve_marine_family_bank_points(
     if ids:
         record_mcp_file(bank)
         mark_mcp_stage("marine_family_exact_row_read")
-        rows = read_rows_by_ids(bank, ids, id_column="loc_id", columns=["name", "geometry"], raw_geoparquet=True)
+        columns = ["name", "geometry"]
+        if family == "maritime_zone":
+            columns += ["source_keys_json", "source_edition", "source_manifest_sha256"]
+        rows = read_rows_by_ids(
+            bank, ids, id_column="loc_id",
+            columns=columns,
+            raw_geoparquet=True,
+        )
         if len(rows) != len(ids):
             raise ValueError("family_point_exact_shapes_missing")
         shapes = {str(row["loc_id"]): wkb.loads(bytes(row["geometry"])) for row in rows.to_dict("records")}
@@ -404,9 +470,18 @@ def _resolve_marine_family_bank_points(
                     raise ValueError("Selected Marine water-body identity lacks a spine level")
                 match["admin_level"] = row["admin_level"]
                 match["parent_id"] = row.get("parent_loc_id")
-    return [{"family": family, "status": "matched" if matches else "no_point_overlap",
-             "matches": [matches[key] for key in sorted(matches)]}
-            for matches in found]
+    result = []
+    rows_by_id = {str(row["loc_id"]): row for row in rows.to_dict("records")} if ids else {}
+    for matches in found:
+        projected_matches = [matches[key] for key in sorted(matches)]
+        item = {"family": family, "status": "matched" if projected_matches else "no_point_overlap",
+                "matches": projected_matches}
+        if family == "maritime_zone" and projected_matches:
+            groups = _marine_provider_zone_groups(projected_matches, rows_by_id)
+            if groups:
+                item["provider_zone_groups"] = groups
+        result.append(item)
+    return result
 
 
 def resolve_marine_family_points(

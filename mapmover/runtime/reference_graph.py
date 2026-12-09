@@ -1110,7 +1110,9 @@ def _source_selection_bindings(root_text: str, cloud_mode: bool) -> dict[str, tu
     return selected
 
 
-def identity_at(loc_id: str, as_of: date | None = None) -> dict[str, Any] | None:
+def identity_at(
+    loc_id: str, as_of: date | None = None, *, include_scope: bool = False,
+) -> dict[str, Any] | None:
     """Return the graph identity state selected for a requested date.
 
     ``identity_versions`` may contain several releases for a durable loc_id.
@@ -1118,6 +1120,8 @@ def identity_at(loc_id: str, as_of: date | None = None) -> dict[str, Any] | None
     the date; an undated lookup retains the canonical ``identities`` behavior.
     """
     if as_of is None:
+        if include_scope:
+            return next(iter(identities([loc_id], include_scope=True)), None)
         return identity(loc_id)
     if not reference_graph_available():
         return None
@@ -1195,6 +1199,8 @@ def identity_at(loc_id: str, as_of: date | None = None) -> dict[str, Any] | None
                         row["valid_from"], row["valid_to"], row["source_release_id"] = selection
                         row["frame_selection_basis"] = "reviewed_source_release_metadata"
                 if _identity_row_covers_date(row, as_of):
+                    if include_scope:
+                        row["graph_scope"] = (_graph_json(root / "manifest.json") or {}).get("graph_scope")
                     return row
         return None
     finally:
@@ -1241,7 +1247,9 @@ def lifecycle_successors(loc_id: str, *, limit: int = 20) -> list[dict[str, Any]
     return result
 
 
-def identities(loc_ids: list[str], *, require_route: bool = False) -> list[dict[str, Any]]:
+def identities(
+    loc_ids: list[str], *, require_route: bool = False, include_scope: bool = False,
+) -> list[dict[str, Any]]:
     """Return graph identities in caller order with one predicate-pushed scan."""
     requested = list(dict.fromkeys(str(item).strip() for item in loc_ids if str(item).strip()))
     if not requested:
@@ -1291,6 +1299,8 @@ def identities(loc_ids: list[str], *, require_route: bool = False) -> list[dict[
             columns = [item[0] for item in cursor.description]
             for row in cursor.fetchall():
                 item = dict(zip(columns, row))
+                if include_scope:
+                    item["graph_scope"] = (_graph_json(root / "manifest.json") or {}).get("graph_scope")
                 found[str(item["loc_id"])] = item
         return [found[loc_id] for loc_id in requested if loc_id in found]
     finally:

@@ -9,6 +9,22 @@ from contracts.material_policy import public_source_license
 from .geometry_catalog import _catalog_cache_epoch, load_geometry_catalog
 
 
+def _is_global_route(node: dict) -> bool:
+    """Recognize the selected Global reader without inferring it from an ID.
+
+    Global identities retain their country prefix, so a ``CAN-G...`` loc_id
+    alone is not sufficient provenance.  The reader/graph route is the
+    declared scope signal.  Keep the legacy Admin0-2 layout names explicit
+    while also accepting the current Admin0 fallback and graph fallback.
+    """
+    layout = str(node.get("query_layout") or "")
+    return (
+        layout in {"global_admin0_2_baseline", "global_admin0_2_point", "global_admin0_point"}
+        or str(node.get("reference_route") or "") == "global_fallback"
+        or str(node.get("graph_scope") or "") == "global"
+    )
+
+
 @lru_cache(maxsize=2)
 def _catalog_sources(epoch):
     catalog = load_geometry_catalog()
@@ -100,7 +116,7 @@ def geography_source_citations(payload: dict) -> list[dict]:
             scope = node["scope_id"]
         own_family = node.get("geography_family") or node.get("family") or node.get("resolved_family")
         family = own_family if isinstance(own_family, str) else family
-        global_route = global_route or str(node.get("query_layout") or "").startswith("global")
+        global_route = global_route or _is_global_route(node)
         vintage = node.get("relationship_vintage")
         source, target = node.get("source_edition"), node.get("target_edition")
         if isinstance(vintage, str) and vintage.count("@") == 1 and not (source or target):
@@ -167,7 +183,7 @@ def geography_source_license_summaries(payload: dict) -> list[dict]:
             scope = node.get("scope_id")
             if isinstance(scope, str) and scope:
                 scopes.add(scope.upper())
-            if node.get("query_layout") in {"global_admin0_2_baseline", "global_admin0_2_point"}:
+            if _is_global_route(node):
                 scopes.add("GLOBAL")
             pending.extend(value for key, value in node.items()
                            if key not in {"geometry", "coordinates", "provenance"}

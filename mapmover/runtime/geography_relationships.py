@@ -9,6 +9,7 @@ from __future__ import annotations
 
 from copy import deepcopy
 from datetime import date
+import math
 import re
 from typing import Any, Callable
 
@@ -251,7 +252,7 @@ def _identity_state(loc_id: str, when: date | None) -> dict[str, Any]:
     canonical = canonicalize_loc_id(loc_id)
     from .reference_graph import identity_at, lifecycle_successors
 
-    graph_identity = identity_at(canonical, when)
+    graph_identity = identity_at(canonical, when, include_scope=True)
     successors = lifecycle_successors(canonical)
     if graph_identity:
         valid_at = _valid_on(graph_identity, when)
@@ -470,13 +471,27 @@ def _present_identity(identity: dict[str, Any], requested: str, alias: str) -> d
     """Expose a public family without replacing selected-graph provenance."""
     identity = dict(identity)
     identity.pop("geometry_bank", None)
-    if identity.get("source_system") == "source_series":
+    source_system = str(identity.get("source_system") or "")
+    scope = str(identity.get("graph_scope") or "").lower()
+    if source_system == "source_series" or source_system.startswith(("published_", "derived_from_")):
         identity.pop("source_system")
+    if scope in {"global", "marine"}:
+        from .geometry_catalog import load_geometry_catalog
+
+        profile = next(
+            (row for row in load_geometry_catalog().get("domain_profiles", [])
+             if row.get("release_unit_id") == scope.upper()), {},
+        )
+        if profile.get("release_version"):
+            identity["selected_geometry_release"] = profile["release_version"]
+        if identity.get("geometry_status") == "unpublished_candidate":
+            identity.pop("geometry_status")
     if requested != alias:
         identity["requested_loc_id"] = requested
         identity["resolved_from_country_geometry_alias"] = True
         identity["country_geometry_alias_source"] = "bridge_bundled_global_to_preferred_lookup"
-    raw_family = identity.get("geography_family") or identity.get("family")
+    source_family = identity.get("source_family") or identity.get("family")
+    raw_family = identity.get("geography_family") or source_family
     raw_text = str(raw_family) if raw_family is not None else ""
     family = public_geometry_family_id(raw_text, identity.get("subtype"))
     # A source-specific administrative label (for example Canada's census
@@ -486,9 +501,83 @@ def _present_identity(identity: dict[str, Any], requested: str, alias: str) -> d
         family = "administrative"
     if family is not None:
         identity["family"] = family
-    if raw_text:
-        identity["source_family"] = raw_text
+    if source_family or raw_text:
+        identity["source_family"] = source_family or raw_text
     return identity
+
+
+def _selected_admin_shape_relationship(left_id: str, right_id: str) -> dict[str, Any] | None:
+    """Use selected current admin geometry when the graph has no pair evidence."""
+    from duckdb import Error as DuckDBError
+    from shapely import from_wkb
+    from shapely.errors import GEOSException
+
+    from .admin_spine_query import layout_available, load_rows_by_loc_ids
+    from .global_admin0_query import load_global_admin0_bounds
+
+    bounds_columns = ("bbox_min_lon", "bbox_min_lat", "bbox_max_lon", "bbox_max_lat")
+    groups: dict[str, list[str]] = {}
+    for loc_id in (left_id, right_id):
+        groups.setdefault(loc_id.split("-", 1)[0], []).append(loc_id)
+    rows = {}
+    try:
+        for country, ids in groups.items():
+            if layout_available(country):
+                metadata = load_rows_by_loc_ids(country, ids, columns=list(bounds_columns))
+            elif ids == [country]:
+                metadata = load_global_admin0_bounds(ids)
+            else:
+                return None
+            if metadata is None or len(metadata) != len(ids):
+                return None
+            rows.update({row["loc_id"]: row for row in metadata.to_dict("records")})
+
+        left_bounds, right_bounds = [
+            tuple(float(rows[loc_id][column]) for column in bounds_columns)
+            for loc_id in (left_id, right_id)
+        ]
+        if not all(
+            all(math.isfinite(value) for value in bounds)
+            and -180 <= bounds[0] < bounds[2] <= 180
+            and -90 <= bounds[1] < bounds[3] <= 90
+            for bounds in (left_bounds, right_bounds)
+        ):
+            return None
+        if any(
+            left_bounds[axis + 2] <= right_bounds[axis] or right_bounds[axis + 2] <= left_bounds[axis]
+            for axis in (0, 1)
+        ):
+            basis = "selected_admin_bounds"
+            loaded = False
+        elif len(groups) == 1 and all(1 <= loc_id.count("-") <= 3 for loc_id in (left_id, right_id)):
+            country, ids = next(iter(groups.items()))
+            shape_rows = load_rows_by_loc_ids(country, ids, columns=["geometry"]).to_dict("records")
+            shapes = {}
+            for row in shape_rows:
+                wkb = row.get("geometry")
+                if not isinstance(wkb, (bytes, bytearray, memoryview)) or len(wkb) > 16 * 1024 * 1024:
+                    return None
+                shapes[row["loc_id"]] = from_wkb(bytes(wkb))
+            left_shape, right_shape = shapes[left_id], shapes[right_id]
+            if not all(geometry.is_valid and not geometry.is_empty
+                       for geometry in (left_shape, right_shape)):
+                return None
+            if left_shape.relate_pattern(right_shape, "T********"):
+                return None
+            basis, loaded = "selected_admin_geometry", True
+        else:
+            return None
+    except (KeyError, TypeError, ValueError, LookupError, OSError, DuckDBError, GEOSException):
+        return None
+    return {
+        "relationship_basis": basis,
+        "geometry_loaded": loaded,
+        "spatial_relation": "no_overlap",
+        "intersection_basis": "positive_area",
+        "intersects": False,
+        "left_inside_right": False,
+        "right_inside_left": False,
+    }
 
 
 def compare_geographies(
@@ -629,6 +718,16 @@ def compare_geographies(
                 "common_ancestor_loc_id": admin_relationship.get("common_ancestor_loc_id"),
             } if admin_relationship else {}),
         }
+    if admin_relationship and left_when is None:
+        spatial_evidence = _selected_admin_shape_relationship(left_id, right_id)
+        if spatial_evidence:
+            return {
+                "ok": True, "left": left_response, "right": right_response,
+                "temporal_relation": temporal_relation,
+                "hierarchy_relation": admin_relationship["hierarchy_relation"],
+                "common_ancestor_loc_id": admin_relationship["common_ancestor_loc_id"],
+                **spatial_evidence,
+            }
     return {
         "ok": True,
         "left": left_response,

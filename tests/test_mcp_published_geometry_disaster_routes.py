@@ -118,6 +118,43 @@ class PublishedDisasterGeometryRoutes(unittest.TestCase):
         self.assertEqual(result[0]["matches"][0]["admin_level"], 0)
         self.assertEqual(result[0]["matches"][0]["parent_id"], "MARINE")
 
+    def test_marine_provider_zone_group_preserves_distinct_components(self) -> None:
+        rows = {
+            "MARINE-MRZ-XOPEEZMRGID8323": {
+                "source_keys_json": '["XOP-EEZ-MRGID-8323"]',
+                "source_manifest_sha256": "a" * 64,
+                "source_edition": "12 (2023-10-25)",
+            },
+            "MARINE-MRZ-XSREEZMRGID8323": {
+                "source_keys_json": '["XSR-EEZ-MRGID-8323"]',
+                "source_manifest_sha256": "a" * 64,
+                "source_edition": "12 (2023-10-25)",
+            },
+        }
+        matches = [{"loc_id": value, "name": "Australian Exclusive Economic Zone",
+                    "family": "maritime_zone"} for value in rows]
+        groups = marine_geometry._marine_provider_zone_groups(matches, rows)
+        self.assertEqual(len(groups), 1)
+        self.assertEqual(groups[0]["provider_zone_id"], "MRGID-8323")
+        self.assertEqual([item["loc_id"] for item in groups[0]["components"]], sorted(rows))
+        self.assertEqual({item["scope_id"] for item in groups[0]["components"]}, {"XOP", "XSR"})
+        self.assertEqual({item["source_key"] for item in groups[0]["components"]}, {
+            "XOP-EEZ-MRGID-8323",
+            "XSR-EEZ-MRGID-8323",
+        })
+        rows[matches[1]["loc_id"]]["source_manifest_sha256"] = "b" * 64
+        self.assertEqual(marine_geometry._marine_provider_zone_groups(matches, rows), [])
+
+    def test_marine_provider_zone_group_requires_pinned_source(self) -> None:
+        row = {
+            "source_keys_json": '["XOP-EEZ-MRGID-8323"]',
+            "source_edition": "12 (2023-10-25)",
+        }
+        self.assertIsNone(marine_geometry._marine_provider_zone_component(row))
+        self.assertIsNone(marine_geometry._marine_provider_zone_component(
+            {**row, "source_manifest_sha256": "a" * 64, "source_keys_json": '["XOP-UNKNOWN"]'},
+        ))
+
 
 if __name__ == "__main__":
     unittest.main()

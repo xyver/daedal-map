@@ -114,3 +114,19 @@ def test_global_route_with_country_loc_id_reports_global_release_summary():
         })
     assert [row["release_id"] for row in summaries] == ["global-r1"]
     assert failed == []
+
+
+def test_global_fallback_comparison_reports_global_release_summary():
+    from mapmover.runtime import geography_source_credits as credits
+
+    catalog = {"domain_profiles": [{
+        "release_unit_id": "GLOBAL", "release_id": "global-r1",
+        "package_license_summary": {"source_systems": ["Global publisher"]},
+    }]}
+    with patch.object(credits, "load_geometry_catalog", return_value=catalog):
+        summaries = credits.geography_source_license_summaries({
+            "left": {"loc_id": "CAN-G123", "graph_scope": "global",
+                     "reference_route": "global_fallback"},
+            "right": {"loc_id": "CAN-AB"},
+        })
+    assert [row["release_id"] for row in summaries] == ["global-r1"]

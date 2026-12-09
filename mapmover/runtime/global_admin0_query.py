@@ -301,3 +301,22 @@ def load_global_admin0_geometries(loc_ids: Iterable[str]) -> pd.DataFrame | None
     selected["admin_level"] = 0
     selected["has_polygon"] = True
     return selected.reset_index(drop=True)
+
+
+def load_global_admin0_bounds(loc_ids: Iterable[str]) -> pd.DataFrame | None:
+    """Return conservative bounds covering every selected candidate per ID."""
+    layout = _active_layout()
+    if layout is None:
+        return None
+    columns = ["bbox_min_lon", "bbox_min_lat", "bbox_max_lon", "bbox_max_lat"]
+    rows = read_rows_by_ids(
+        layout.get("point_bank") or layout["bbox_index"], loc_ids,
+        id_column="loc_id", columns=columns,
+    )
+    if rows.empty:
+        return rows
+    if rows[columns].isna().any().any():
+        return None
+    return rows.groupby("loc_id", as_index=False).agg(
+        {column: "min" if offset < 2 else "max" for offset, column in enumerate(columns)},
+    )
