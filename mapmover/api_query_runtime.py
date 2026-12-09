@@ -1458,6 +1458,8 @@ def resolve_pack_sources_for_metrics(pack_id: str, metrics: list[str]) -> dict[s
         # event archive).  When the canonical source id equals the pack id,
         # keep that pack-default promise ahead of supplemental event lanes.
         event_source_priority = 2 if is_event_source and source_id == normalized_pack_id else int(is_event_source)
+        if metadata.get("preferred_for_pack_queries") is True:
+            event_source_priority = 3
         source_scores.append((event_source_priority, score, source_id))
 
     if source_scores:
@@ -1576,6 +1578,12 @@ def _resolve_default_pack_source(
             "single_source": 30,
             "single_source_static": 20,
         }.get(str(spec.query_mode or "").strip(), 0)
+        try:
+            metadata = load_source_metadata(source_id) or {}
+        except Exception:
+            metadata = {}
+        if metadata.get("preferred_for_pack_queries") is True:
+            score = 50
         ranked_sources.append((score, source_id))
 
     ranked_sources.sort(key=lambda item: (-item[0], item[1]))

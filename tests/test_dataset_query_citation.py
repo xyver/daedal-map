@@ -186,3 +186,15 @@ def test_hurricane_discovery_explains_scope_codes_and_track_identity():
     assert detail["scope_codebook"]["reported_scope"]["CA"] == "Canada"
     assert detail["scope_codebook"]["reported_scope"]["VE-R"] == "Sucre, Venezuela"
     assert "ibtracs_event_id" in detail["row_identity"]
+
+
+def test_hurricane_discovery_supplements_scope_vocabulary_from_release_metadata():
+    from contracts.mcp_discovery import mcp_pack_source_detail
+
+    source = "nhc_tcr_reported_impacts"
+    detail = mcp_pack_source_detail(
+        {"pack_id": "hurricanes", "sources": [{"source_id": source}]}, source_id=source,
+        source_metadata=lambda _source: {"scope_codebook": {"reported_scope": {"DM": "Dominica"}}},
+    )
+    codes = detail["source"]["scope_codebook"]["reported_scope"]
+    assert codes["DM"] == "Dominica" and codes["CA"] == "Canada"

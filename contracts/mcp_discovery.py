@@ -439,6 +439,8 @@ def compact_pack_detail(payload: Any, *, catalog: str = "data") -> Any:
         result.pop("pricing", None)
     material = payload.get("material_policy") or {}
     if isinstance(material, dict):
+        if material.get("commercial_use"):
+            result["commercial_use"] = material["commercial_use"]
         citation = material.get("citation") or {}
         attribution = material.get("attribution") or {}
         if isinstance(citation, dict) and citation.get("text"):
@@ -654,6 +656,9 @@ def _source_summary(entry: dict[str, Any], pack_id: str) -> dict[str, Any]:
     summary = _copy_present(source, ("source_id", "source_name", "data_type", "time_granularity", "geographic_level"))
     if entry["source_id"] in IMPACT_SCOPE_CODEBOOKS:
         summary["scope_codebook"] = deepcopy(IMPACT_SCOPE_CODEBOOKS[entry["source_id"]])
+        for field, vocabulary in (metadata.get("scope_codebook") or {}).items():
+            if field in summary["scope_codebook"] and isinstance(vocabulary, dict):
+                summary["scope_codebook"][field].update(vocabulary)
         summary["row_identity"] = {
             "event_id": "NHC impact observation ID",
             "ibtracs_event_id": "Event ID in the hurricanes track source",

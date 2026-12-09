@@ -13,6 +13,22 @@ from mapmover import dataset_query_service as query_service
 from mapmover.runtime import external_reference_adapters as bridge_api
 
 
+def test_evidence_matched_event_view_becomes_preferred_when_published(monkeypatch):
+    pack = "wildfires"
+    native, reviewed = "wildfires_events", "wildfire_reviewed_events"
+    metrics = {"event_count": object(), "reported_area_hectares": object()}
+    monkeypatch.setattr(api, "_get_mcp_pack_source_ids", lambda _pack: [native, reviewed])
+    monkeypatch.setattr(api, "get_api_source_spec", lambda _source: SimpleNamespace(
+        query_mode="single_source_events", metrics=metrics,
+    ))
+    monkeypatch.setattr(api, "load_source_metadata", lambda source: {
+        "preferred_for_pack_queries": source == reviewed,
+    })
+    assert api.resolve_pack_sources_for_metrics(pack, ["event_count"])["selected_source_id"] == reviewed
+    assert api.resolve_pack_sources_for_metrics(pack, ["reported_area_hectares"])["selected_source_id"] == reviewed
+    assert api.resolve_pack_source_for_query(pack, [])["selected_source_id"] == reviewed
+
+
 def test_shared_count_metric_discovery_selects_the_exact_aggregate_source():
     from contracts.mcp_discovery import mcp_pack_source_detail
     from contracts.mcp_surface import build_tool_definitions
