@@ -340,7 +340,7 @@ def _collect_graph_rows(
     def read_file_bank(path: Path, ids: list[str]) -> pd.DataFrame:
         if with_geometry:
             return _read_single_file_bank(path, ids)
-        return read_shape_attributes(path, ids)
+        return _add_selected_family_bounds(path, ids, read_shape_attributes(path, ids))
 
     def read_partition(path: Path, ids: list[str]) -> pd.DataFrame:
         if with_geometry:
@@ -410,6 +410,49 @@ def _collect_graph_rows(
     return normalized
 
 
+def _add_selected_family_bounds(path: Path, ids: list[str], rows: pd.DataFrame) -> pd.DataFrame:
+    """Supplement attributes using the exact selected bank and edition."""
+    from ..duckdb_helpers import parquet_columns
+    from .geometry_predicate_query import read_rows_by_ids
+    from .selected_family_query import selected_family_paths
+
+    keys = ["loc_id", "source_edition"]
+    fields = ["bbox_min_lon", "bbox_min_lat", "bbox_max_lon", "bbox_max_lat",
+              "centroid_lon", "centroid_lat"]
+    if rows.empty or any(key not in rows for key in keys):
+        return rows
+    missing = [field for field in fields if field not in rows or rows[field].isna().any()]
+    if not missing:
+        return rows
+    layouts = (load_geometry_catalog().get("runtime_query_layouts") or {}).get("family_bounds") or {}
+    try:
+        relative = path.resolve().relative_to(DATA_ROOT.resolve()).as_posix()
+    except ValueError:
+        return rows
+    for scope, families in layouts.items():
+        for family, route in families.items():
+            if route.get("shape_path") != relative:
+                continue
+            selected = selected_family_paths(scope, family)
+            if not selected or selected[1].resolve() != path.resolve() or not parquet_available(selected[0]):
+                return rows
+            columns = parquet_columns(selected[0])
+            if not set(keys).issubset(columns):
+                return rows
+            bounds = read_rows_by_ids(selected[0], ids, id_column="loc_id",
+                                      columns=["source_edition", *(field for field in missing if field in columns)])
+            if bounds.empty or any(key not in bounds for key in keys):
+                return rows
+            bounds = bounds.dropna(subset=keys).drop_duplicates(subset=keys, keep=False).set_index(keys)
+            supplement = bounds.reindex(pd.MultiIndex.from_frame(rows[keys]))
+            for field in missing:
+                if field in supplement:
+                    values = pd.Series(supplement[field].to_numpy(), index=rows.index)
+                    rows[field] = rows[field].fillna(values) if field in rows else values
+            return rows
+    return rows
+
+
 def _finish_graph_frame(
     normalized: list[dict[str, Any]], columns: list[str] | None,
 ) -> pd.DataFrame:
@@ -453,9 +496,8 @@ def load_reference_graph_metadata(
     """Load the same graph-identity rows as the geometry read, without shapes.
 
     No polygon column is selected or decoded. Rows carry the identity and
-    shape-partition attributes; bbox values come from banks that store them,
-    and ``centroid_lon``/``centroid_lat`` are None because a centroid exists
-    only in the polygon.
+    shape-partition attributes, with bounds and centroids when the selected
+    shape bank or its edition-matched index publishes them.
     """
     requested = list(dict.fromkeys(str(item).strip() for item in loc_ids if str(item).strip()))
     if not requested:

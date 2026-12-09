@@ -113,7 +113,7 @@ IDENTITY_VERSION_COLUMNS = ["loc_id", "geometry_partition", "shape_storage"]
 #: store per-row bboxes supply them; no polygon is selected or decoded.
 SHAPE_ATTRIBUTE_COLUMNS = (
     "loc_id", "name", "name_en", "name_fr", "family", "subtype",
-    "source_id", "source_release", "frame_id", "frame_part_id",
+    "source_id", "source_release", "source_edition", "frame_id", "frame_part_id",
     "valid_from", "valid_to", "validity_status",
     "bbox_min_lon", "bbox_min_lat", "bbox_max_lon", "bbox_max_lat",
     "centroid_lon", "centroid_lat",

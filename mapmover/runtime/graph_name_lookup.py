@@ -71,6 +71,7 @@ def _spine_source(country: str) -> tuple[str, Callable[[], pa.Table], int] | Non
     lookup = (manifest or {}).get("admin_name_lookup") or {}
     lookup_name = str(lookup.get("path") or "")
     lookup_hash = str((manifest or {}).get("output_hashes", {}).get(lookup_name) or "")
+    bank = layout_root(country) / "admin_0_3.parquet" if layout_available(country) else None
     if root and lookup_name and lookup_hash:
         source = root / lookup_name
         try:
@@ -78,15 +79,15 @@ def _spine_source(country: str) -> tuple[str, Callable[[], pa.Table], int] | Non
         except ValueError:
             relative = source.as_posix()
         return (
-            f"{root}:{lookup_name}:{lookup_hash}",
+            f"{root}:{lookup_name}:{lookup_hash}:{bank}",
             lambda: queries.admin_name_lookup_names(
                 graph.published_partition_path(root, relative, lookup_hash),
                 SPINE_MAX_LEVEL_ADOPTED,
+                bank_path=bank,
             ),
             SPINE_MAX_LEVEL_ADOPTED,
         )
-    if layout_available(country):
-        bank = layout_root(country) / "admin_0_3.parquet"
+    if bank is not None:
         return (
             str(bank),
             lambda: queries.adopted_spine_names(bank, SPINE_MAX_LEVEL_ADOPTED),

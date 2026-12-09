@@ -71,6 +71,27 @@ def test_shape_attributes_keep_stored_centroid_without_reading_polygon(tmp_path)
     assert (item["centroid_lon"], item["centroid_lat"], item["bbox_min_lon"]) == (-60.5, 45.25, -61.0)
 
 
+def test_metadata_bounds_match_selected_bank_and_exact_edition(tmp_path, monkeypatch):
+    import pandas as pd
+    from mapmover.runtime import selected_family_query
+
+    path = tmp_path / "shapes.parquet"
+    index = tmp_path / "bounds.parquet"
+    pd.DataFrame([{"loc_id": "TST-1", "source_edition": "current", "bbox_min_lon": -60.0},
+                  {"loc_id": "TST-1", "source_edition": "old", "bbox_min_lon": -65.0},
+                  {"loc_id": "TST-2", "source_edition": "old", "bbox_min_lon": -70.0}]).to_parquet(index)
+    rows = pd.DataFrame([{"loc_id": loc_id, "source_edition": "current"} for loc_id in ("TST-1", "TST-2")])
+    monkeypatch.setattr(reference_geometry_bank, "DATA_ROOT", tmp_path)
+    monkeypatch.setattr(reference_geometry_bank, "load_geometry_catalog", lambda: {
+        "runtime_query_layouts": {"family_bounds": {"TST": {"postal_area": {"shape_path": path.name}}}}
+    })
+    monkeypatch.setattr(selected_family_query, "selected_family_paths", lambda *_: (index, path))
+    enriched = reference_geometry_bank._add_selected_family_bounds(path, ["TST-1", "TST-2"], rows)
+    assert enriched.loc[0, "bbox_min_lon"] == -60.0
+    assert pd.isna(enriched.loc[1, "bbox_min_lon"])
+    assert "centroid_lon" not in enriched
+
+
 def test_weather_viewport_groups_the_measured_editions(monkeypatch):
     import pandas as pd
     from shapely.geometry import box

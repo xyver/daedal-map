@@ -5,6 +5,7 @@ import pyarrow as pa
 import pyarrow.parquet as pq
 
 from mapmover.runtime import graph_name_lookup, reference_graph
+from mapmover.queries import reference
 
 
 def test_place_name_alias_partition_resolves_published_path():
@@ -45,6 +46,29 @@ def test_graph_local_admin_name_lookup_precedes_spine_bank(tmp_path, monkeypatch
     assert result["status"] == "matched"
     assert result["match"]["loc_id"] == "CAN-QC-001"
     graph_name_lookup._SPINE_CACHE.clear()
+
+
+def test_admin_aliases_extend_the_selected_spine_and_keep_its_canonical_labels(tmp_path):
+    spine = tmp_path / "spine.parquet"
+    aliases = tmp_path / "aliases.parquet"
+    pq.write_table(pa.Table.from_pylist([
+        {"loc_id": "TST-01", "admin_level": 1, "name": "Kyiv"},
+        {"loc_id": "TST-02", "admin_level": 1, "name": "Lviv"},
+    ]), spine)
+    pq.write_table(pa.Table.from_pylist([
+        {"loc_id": "TST-01", "admin_level": 1, "name": "Київ"},
+        {"loc_id": "TST-03", "admin_level": 1, "name": "Unknown"},
+    ]), aliases)
+
+    names = reference.admin_name_lookup_names(aliases, 3, bank_path=spine)
+    keyed = {row["k_plain"]: (row["loc_id"], row["name"]) for row in names.to_pylist()}
+    assert keyed == {
+        reference.name_match_keys("Київ")[0]: ("TST-01", "Kyiv"),
+        "kyiv": ("TST-01", "Kyiv"),
+        "lviv": ("TST-02", "Lviv"),
+    }
+    assert reference.name_match_keys("Київ")[0]
+    assert reference.name_match_keys("東京")[0] == "東京"
 
 
 def test_shared_place_alias_ranking_keeps_country_names_and_scope(tmp_path, monkeypatch):

@@ -566,7 +566,7 @@ def name_key_sql(column: str, *, transliterate: bool = False, strip_suffixes: bo
     expression = f"strip_accents({expression})"
     if strip_suffixes:
         expression = f"regexp_replace({expression}, '{_ADMIN_SUFFIX_PATTERN}', ' ', 'g')"
-    return f"trim(regexp_replace({expression}, '[^a-z0-9]+', ' ', 'g'))"
+    return rf"trim(regexp_replace({expression}, '[^\p{{L}}\p{{M}}\p{{N}}]+', ' ', 'g'))"
 
 
 def _key_select(column: str) -> str:
@@ -606,8 +606,27 @@ def adopted_spine_names(bank_path: Path, max_level: int) -> pa.Table:
     )
 
 
-def admin_name_lookup_names(lookup_path: Path, max_level: int) -> pa.Table:
-    """Key a graph-local, release-bound admin-name serving projection."""
+def admin_name_lookup_names(
+    lookup_path: Path, max_level: int, *, bank_path: Path | None = None,
+) -> pa.Table:
+    """Key admitted aliases and retain the selected bank's full name roster."""
+    if bank_path is not None:
+        with lease_query_connection() as connection:
+            return connection.execute(
+                f"""WITH spine AS (
+                       SELECT loc_id, CAST(admin_level AS INTEGER) AS admin_level, name
+                       FROM read_parquet(?) WHERE admin_level BETWEEN 0 AND ?
+                   ), names AS (
+                       SELECT loc_id, admin_level, name, name AS match_name FROM spine
+                       UNION
+                       SELECT spine.loc_id, spine.admin_level, spine.name, alias.name
+                       FROM spine JOIN read_parquet(?) AS alias USING (loc_id, admin_level)
+                   )
+                   SELECT loc_id, admin_level, name, {_key_select('match_name')},
+                          CASE WHEN admin_level = 1 THEN lower(split_part(loc_id, '-', 2)) END AS k_code
+                   FROM names""",
+                [path_to_uri(bank_path), max_level, path_to_uri(lookup_path)],
+            ).to_arrow_table()
     return _spine_name_table(
         "SELECT loc_id, CAST(admin_level AS INTEGER) AS admin_level, name "
         "FROM read_parquet(?) WHERE admin_level BETWEEN 0 AND ?",
