@@ -3721,6 +3721,8 @@ def _public_shape_item(value: Any) -> Any:
             "/" in item or "\\" in item
         ):
             continue
+        if normalized == "bbox" and isinstance(item, dict) and {"xmin", "ymin", "xmax", "ymax"} <= item.keys():
+            item = [item["xmin"], item["ymin"], item["xmax"], item["ymax"]]
         result[key] = _public_shape_item(item)
     error = result.get("error")
     if isinstance(error, dict):

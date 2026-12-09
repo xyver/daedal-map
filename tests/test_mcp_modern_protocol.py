@@ -13,10 +13,17 @@ from mapmover.routes.mcp import (
     ADVERTISED_PROTOCOL_VERSIONS,
     MCP_MODERN_PROTOCOL_VERSION,
     META_SERVER_INFO,
+    _public_shape_item,
     router as mcp_router,
 )
 
 MODERN = MCP_MODERN_PROTOCOL_VERSION
+
+
+def test_shape_bbox_has_a_consistent_coordinate_order():
+    canonical = [-63.8, 44.5, -63.5, 44.8]
+    for bounds in (canonical, dict(zip(("xmin", "ymin", "xmax", "ymax"), canonical))):
+        assert _public_shape_item({"bbox": bounds}) == {"bbox": canonical}
 
 
 def _modern_meta(version: str = MODERN, *, capabilities: bool = True) -> dict:
