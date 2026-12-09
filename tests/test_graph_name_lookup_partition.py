@@ -106,17 +106,20 @@ def test_abbreviated_place_prefix_matches_hyphenated_native_name():
     assert set(abbreviated) & set(expanded)
 
 
-def test_coextensive_admin_names_require_identical_selected_edition_shapes(monkeypatch):
-    from mapmover.runtime import detail_temporal_mcp, detail_temporal_release
+def test_coextensive_admin_names_require_equal_selected_polygons(monkeypatch):
+    import pandas as pd
+    from shapely.geometry import box
+    from mapmover.queries import points
 
     rows = [{"loc_id": "TST-01-01", "admin_level": 2},
             {"loc_id": "TST-01-01-01", "admin_level": 3, "parent_loc_id": "TST-01-01"}]
-    shapes = [{"source_year": 2025, "geometry_hash": "same"},
-              {"source_year": 2025, "geometry_hash": "same"}]
-    monkeypatch.setattr(detail_temporal_mcp, "selected", lambda _: ({}, {}))
-    monkeypatch.setattr(detail_temporal_release, "read_shape_metadata", lambda _, level, loc_id: shapes[level - 2])
+    shapes = [box(0, 0, 1, 1).wkb, box(0, 0, 1, 1).wkb]
+    monkeypatch.setattr(graph_name_lookup, "layout_available", lambda _: True)
+    monkeypatch.setattr(graph_name_lookup, "layout_root", lambda _: Path("selected"))
+    monkeypatch.setattr(points, "read_rows_by_ids", lambda *_, **__: pd.DataFrame({"geometry": shapes}))
     assert graph_name_lookup.coextensive_admin_name_pair("TST", rows) == tuple(rows)
-    shapes[1]["geometry_hash"] = "different"
+    shapes[1] = box(0, 0, 2, 1).wkb
     assert graph_name_lookup.coextensive_admin_name_pair("TST", rows) is None
-    shapes[1].update(geometry_hash="same", source_year=2024)
+    shapes[1] = box(0, 0, 1, 1).wkb
+    rows[1]["parent_loc_id"] = "TST-01"
     assert graph_name_lookup.coextensive_admin_name_pair("TST", rows) is None

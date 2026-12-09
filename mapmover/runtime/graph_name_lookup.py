@@ -231,26 +231,16 @@ def coextensive_admin_name_pair(country: str, candidates: list[dict[str, Any]]) 
     if len(admin) != 2:
         return None
     parent, child = admin
-    if child.get("parent_loc_id") != parent.get("loc_id"):
+    if child["admin_level"] > SPINE_MAX_LEVEL_ADOPTED or child.get("parent_loc_id") != parent.get("loc_id"):
         return None
-    ids = [parent["loc_id"], child["loc_id"]]
-
-    from .detail_temporal_mcp import selected
-    from .detail_temporal_release import read_shape_metadata
-
-    detail = selected(country)
-    if detail:
-        rows = [read_shape_metadata(detail[0], row["admin_level"], row["loc_id"]) for row in admin]
-        keys = {(row.get("source_year"), row.get("geometry_hash")) for row in rows}
-        identical = (len(rows) == 2 and len(keys) == 1
-                     and all(row.get("source_year") and row.get("geometry_hash") for row in rows))
-        return (parent, child) if identical else None
     if not layout_available(country):
         return None
 
-    from .admin_spine_query import load_rows_by_loc_ids
+    from ..queries.points import read_rows_by_ids
 
-    rows = load_rows_by_loc_ids(country, ids, columns=["geometry"])
+    ids = [parent["loc_id"], child["loc_id"]]
+    rows = read_rows_by_ids(layout_root(country) / "admin_0_3.parquet", ids, id_column="loc_id",
+                            columns=["geometry"], raw_geoparquet=True)
     if rows is None or len(rows) != 2:
         return None
     left, right = rows["geometry"].tolist()
