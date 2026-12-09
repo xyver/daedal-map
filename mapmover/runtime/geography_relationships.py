@@ -11,6 +11,7 @@ from copy import deepcopy
 from datetime import date
 import math
 import re
+from functools import partial
 from typing import Any, Callable
 
 from contracts.mcp_surface import public_geometry_family_id
@@ -245,7 +246,7 @@ def resolve_historical_country_reference(value: str, *, as_of: str | date | None
     return result
 
 
-def _identity_state(loc_id: str, when: date | None) -> dict[str, Any]:
+def _identity_state(loc_id: str, when: date | None, *, include_successors: bool = True) -> dict[str, Any]:
     historical = historical_entity_info(loc_id, as_of=when)
     if historical:
         return historical
@@ -253,7 +254,7 @@ def _identity_state(loc_id: str, when: date | None) -> dict[str, Any]:
     from .reference_graph import identity_at, lifecycle_successors
 
     graph_identity = identity_at(canonical, when, include_scope=True)
-    successors = lifecycle_successors(canonical)
+    successors = lifecycle_successors(canonical) if include_successors else []
     if graph_identity:
         valid_at = _valid_on(graph_identity, when)
         metadata = dict(graph_identity)
@@ -635,7 +636,7 @@ def compare_geographies(
     from .reference_exchange import resolve_loc_id_input
 
     resolution_fetcher = resolution_fetcher or resolve_loc_id_input
-    identity_fetcher = identity_fetcher or _identity_state
+    identity_fetcher = identity_fetcher or partial(_identity_state, include_successors=include_successors)
     left_requested = canonicalize_loc_id(left_loc_id)
     right_requested = canonicalize_loc_id(right_loc_id)
     left_alias = _comparison_country_alias(left_requested)
@@ -802,7 +803,7 @@ def compare_geographies_batch(items: list[dict[str, Any]]) -> list[dict[str, Any
                 requested_ids.append(requested)
 
     resolutions = {requested: resolve_loc_id_input(requested) for requested in requested_ids}
-    identity_cache: dict[tuple[str, date | None], dict[str, Any]] = {}
+    identity_cache: dict[tuple[str, date | None, bool], dict[str, Any]] = {}
     graph_cache: dict[tuple[str, str], list[dict[str, Any]]] = {}
 
     def cached_resolution(loc_id: str) -> dict[str, Any]:
@@ -817,10 +818,10 @@ def compare_geographies_batch(items: list[dict[str, Any]]) -> list[dict[str, Any
             graph_cache[key] = relationships_between_loc_ids(left, right)
         return graph_cache[key]
 
-    def cached_identity(loc_id: str, when: date | None) -> dict[str, Any]:
-        key = (canonicalize_loc_id(loc_id), when)
+    def cached_identity(loc_id: str, when: date | None, *, include_successors: bool) -> dict[str, Any]:
+        key = (canonicalize_loc_id(loc_id), when, include_successors)
         if key not in identity_cache:
-            identity_cache[key] = _identity_state(key[0], when)
+            identity_cache[key] = _identity_state(key[0], when, include_successors=include_successors)
         return deepcopy(identity_cache[key])
 
     results: list[dict[str, Any]] = []
@@ -837,15 +838,16 @@ def compare_geographies_batch(items: list[dict[str, Any]]) -> list[dict[str, Any
             })
             continue
         try:
+            include_successors = bool(item.get("include_successors", True))
             results.append(compare_geographies(
                 left_loc_id,
                 right_loc_id,
                 as_of=item.get("as_of"),
                 left_as_of=item.get("left_as_of"),
                 right_as_of=item.get("right_as_of"),
-                include_successors=bool(item.get("include_successors", True)),
+                include_successors=include_successors,
                 resolution_fetcher=cached_resolution,
-                identity_fetcher=cached_identity,
+                identity_fetcher=partial(cached_identity, include_successors=include_successors),
                 graph_fetcher=cached_graph,
             ))
         except ReferenceRouteUnavailable as exc:

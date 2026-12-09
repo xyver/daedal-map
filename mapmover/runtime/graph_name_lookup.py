@@ -224,6 +224,46 @@ def spine_candidates(
     return {"status": "not_found"}
 
 
+def coextensive_admin_name_pair(country: str, candidates: list[dict[str, Any]]) -> tuple[dict, dict] | None:
+    """Group adjacent Admin levels only when their selected polygons are identical."""
+    admin = sorted((row for row in candidates if isinstance(row.get("admin_level"), int)),
+                   key=lambda row: row["admin_level"])
+    if len(admin) != 2:
+        return None
+    parent, child = admin
+    if child.get("parent_loc_id") != parent.get("loc_id"):
+        return None
+    ids = [parent["loc_id"], child["loc_id"]]
+
+    from .detail_temporal_mcp import access_rows, declaration
+
+    if declaration(country):
+        rows = access_rows(ids, legacy_reader=lambda _: [])
+        keys = {(row.get("source_year"), row.get("geometry_hash")) for row in rows}
+        identical = (len(rows) == 2 and len(keys) == 1
+                     and all(row.get("source_year") and row.get("geometry_hash") for row in rows))
+        return (parent, child) if identical else None
+    if not layout_available(country):
+        return None
+
+    from .admin_spine_query import load_rows_by_loc_ids
+
+    rows = load_rows_by_loc_ids(country, ids, columns=["geometry"])
+    if rows is None or len(rows) != 2:
+        return None
+    left, right = rows["geometry"].tolist()
+    if not all(isinstance(value, (bytes, bytearray, memoryview)) and 0 < len(value) <= 2 * 1024 * 1024
+               for value in (left, right)):
+        return None
+    from shapely import from_wkb
+
+    left_shape, right_shape = from_wkb(bytes(left)), from_wkb(bytes(right))
+    if (left_shape.is_empty or right_shape.is_empty or left_shape.area <= 0 or right_shape.area <= 0
+            or not left_shape.is_valid or not right_shape.is_valid):
+        return None
+    return (parent, child) if left_shape.equals(right_shape) else None
+
+
 @lru_cache(maxsize=32)
 def _place_alias_partitions(root_text: str) -> tuple[tuple[Path, str], ...]:
     """Published alias partitions holding city and urban-area names for one graph.

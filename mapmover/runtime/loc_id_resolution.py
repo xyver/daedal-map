@@ -21,7 +21,7 @@ from .geography_reference import (
     translate_geometry_id_to_local_id,
 )
 from .marine_point_resolution import resolve_point_to_marine_stack
-from .graph_name_lookup import name_keys, place_candidates, spine_candidates
+from .graph_name_lookup import coextensive_admin_name_pair, name_keys, place_candidates, spine_candidates
 
 _LOC_ID_RE = re.compile(r"^[A-Z]{3}(?:-[A-Z0-9]+)+$|^[A-Z]{3}$")
 _USA_ZIP_RE = re.compile(r"^\d{5}$")
@@ -670,6 +670,21 @@ def resolve_admin_text_to_loc_id(
             if loc_id and loc_id not in seen:
                 seen.add(loc_id)
                 candidates.append(candidate)
+        try:
+            coextensive = coextensive_admin_name_pair(country, candidates) if country else None
+        except Exception:
+            coextensive = None
+        if coextensive:
+            parent, child = coextensive
+            if len(candidates) == 2:
+                level = child["admin_level"]
+                entry = _build_match_entry(child["loc_id"], admin_level=level, name=child.get("name"),
+                                           method="same_area", source_loc_id=child["loc_id"])
+                return {"query": value, "match_type": "same_area", "matches": {_level_key(level): entry},
+                        "deepest_resolved_loc_id": child["loc_id"], "deepest_resolved_admin_level": _level_key(level),
+                        "same_area": [parent], "should_persist_deepest_loc_id": True}
+            candidates = [({**row, "same_area": [parent]} if row is child else row)
+                          for row in candidates if row is not parent]
         result["candidates"] = candidates[:25]
         result["candidate_count"] = len(candidates)
         result["candidates_truncated"] = len(candidates) > len(result["candidates"])

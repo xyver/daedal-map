@@ -1912,7 +1912,9 @@ def geography_detail(*, family_id: str | None = None, scope_id: str | None = Non
                 {"scope": bank["electoral_authority_scope"], "bank_id": bank["bank_id"],
                  "label": bank.get("label"), "shape_count": bank.get("feature_count"),
                  "native_subtypes": bank.get("native_subtypes") or [],
-                 "source_editions": bank.get("source_editions") or []}
+                 "source_editions": bank.get("source_editions") or [],
+                 "source_jurisdictions": sorted({ref["jurisdiction"] for ref in bank.get("source_licenses") or []
+                                                 if ref.get("jurisdiction")})}
                 for bank in banks if bank.get("electoral_authority_scope")
             ]
             if authority_scopes:
@@ -2506,6 +2508,7 @@ def _admin_text_result(value: str, *, country_hint: str | None, admin_level_hint
         **({"source_vintage": raw["source_vintage"]} if raw.get("source_vintage") else {}),
         **({"place": raw["place"]} if raw.get("place") else {}),
         **({"related_place": raw["related_place"]} if raw.get("related_place") else {}),
+        **({"same_area": raw["same_area"]} if raw.get("same_area") else {}),
         **({"related_county_equivalent": raw["related_county_equivalent"]} if raw.get("related_county_equivalent") else {}),
         **({"parent_loc_id": raw["parent_loc_id"]} if raw.get("parent_loc_id") else {}),
         **({"parent_basis": raw["parent_basis"]} if raw.get("parent_basis") else {}),

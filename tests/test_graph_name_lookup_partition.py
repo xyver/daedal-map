@@ -104,3 +104,19 @@ def test_abbreviated_place_prefix_matches_hyphenated_native_name():
     abbreviated = graph_name_lookup.name_keys("St-Étienne")["exact"]
     expanded = graph_name_lookup.name_keys("Saint-Étienne")["exact"]
     assert set(abbreviated) & set(expanded)
+
+
+def test_coextensive_admin_names_require_identical_selected_edition_shapes(monkeypatch):
+    from mapmover.runtime import detail_temporal_mcp
+
+    rows = [{"loc_id": "TST-01-01", "admin_level": 2},
+            {"loc_id": "TST-01-01-01", "admin_level": 3, "parent_loc_id": "TST-01-01"}]
+    shapes = [{"source_year": 2025, "geometry_hash": "same"},
+              {"source_year": 2025, "geometry_hash": "same"}]
+    monkeypatch.setattr(detail_temporal_mcp, "declaration", lambda _: True)
+    monkeypatch.setattr(detail_temporal_mcp, "access_rows", lambda *_, **__: shapes)
+    assert graph_name_lookup.coextensive_admin_name_pair("TST", rows) == tuple(rows)
+    shapes[1]["geometry_hash"] = "different"
+    assert graph_name_lookup.coextensive_admin_name_pair("TST", rows) is None
+    shapes[1].update(geometry_hash="same", source_year=2024)
+    assert graph_name_lookup.coextensive_admin_name_pair("TST", rows) is None
