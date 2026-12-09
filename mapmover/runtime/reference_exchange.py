@@ -1915,6 +1915,12 @@ def geography_detail(*, family_id: str | None = None, scope_id: str | None = Non
             if domain_profile:
                 row["source_editions"] = family_coverage.get("source_editions") or []
                 row["release_version"] = domain_profile.get("release_version")
+                associations = active_artifacts.get("country_associations")
+                if fid == "maritime_zone" and isinstance(associations, dict) and associations.get("sha256"):
+                    row["country_associations"] = {
+                        "basis": associations.get("basis"), "component_count": associations.get("row_count"),
+                        "roles": associations.get("roles"), "sha256": associations["sha256"],
+                    }
                 node_counts = [item.get("node_count") for item in row["source_editions"]
                                if type(item.get("node_count")) is int]
                 if node_counts:
