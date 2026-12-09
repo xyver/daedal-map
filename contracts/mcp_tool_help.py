@@ -77,7 +77,8 @@ TOOL_GUIDANCE: dict[str, dict[str, Any]] = {
         ["get_pack", "get_data"], ["source metadata", "release/freshness fields"]
     ),
     "get_geography": _g(
-        ["Supply exactly one of family_id or scope_id, never both, to inspect published coverage and known edition years. An optional year selects an edition."],
+        ["Supply exactly one of family_id or scope_id to inspect published coverage and known edition years. An optional year selects an edition.",
+         "Check point_route_available before direct point lookup and free_shape_access for free-facade metadata and polygon coverage."],
         ["Fetching shapes", "Treating a vintage label as proven effective coverage"],
         [{"scope_id": "CAN"}, {"family_id": "administrative", "year": 2014}],
         ["family_id", "scope_id", "coverage", "admin_spine", "edition_years", "selected_year", "double_check"],
@@ -172,7 +173,8 @@ TOOL_GUIDANCE: dict[str, dict[str, Any]] = {
     ),
     "get_shape": _g(
         ["You have exact loc_ids and need shape availability, bbox, centroid, or opt-in polygons.",
-         "Use source_year or as_of for a published historical administrative edition."],
+         "Use source_year or as_of for a published historical administrative edition.",
+         "For the free facade, check free_shape_access in get_geography. A family can have mixed coverage across banks, editions, and IDs."],
         ["Identifying unknown geography", "Resolving names", "Inferring independent families from admin ancestry", "Bulk export packaging"],
         {"loc_id": "USA-ZCTA-00601", "include_polygon": False},
         ["selection", "requested", "available", "missing", "items", "geometry_bank_citations"],

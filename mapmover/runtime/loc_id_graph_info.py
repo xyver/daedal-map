@@ -12,6 +12,7 @@ from .reference_graph import (
     ReferenceRouteUnavailable,
     identities,
     indexed_public_alias_candidates,
+    relationship_identifier,
     relationships_for_loc_id,
 )
 
@@ -112,7 +113,7 @@ def _connection(edge: dict[str, Any], canonical: str,
         "relationship_type": relationship_type,
         "relationship_kind": kind,
         "relationship_subtype": edge.get("relationship_subtype"),
-        "relationship_id": edge.get("relationship_id"),
+        **relationship_identifier(edge),
         "relationship_vintage": edge.get("relationship_vintage"),
         "valid_from": edge.get("valid_from"),
         "valid_to": edge.get("valid_to"),
@@ -233,8 +234,8 @@ def _collapse_matching_overlap_editions(edges: list[dict[str, Any]]) -> list[dic
             continue
         editions = [
             {**{field: row.get(field) for field in (
-                "relationship_id", "relationship_vintage", "valid_from", "valid_to", *OVERLAP_NUMERIC_FIELDS,
-            )}, **_overlap_edition_pair(row.get("relationship_vintage"))}
+                "relationship_vintage", "valid_from", "valid_to", *OVERLAP_NUMERIC_FIELDS,
+            )}, **relationship_identifier(row), **_overlap_edition_pair(row.get("relationship_vintage"))}
             for row in rows
         ]
         grouped[id(rows[0])] = {

@@ -225,6 +225,31 @@ class ModernProtocolTests(unittest.TestCase):
             "postal_area": True,
         })
 
+    def test_geography_and_point_help_agree_on_selected_marine_routes(self) -> None:
+        from mapmover.routes.mcp import _annotate_geography_point_routes, _marine_point_routes
+
+        coverage = {"coverage": [{"scope_id": "MARINE", "family_id": family}
+                                 for family in ("maritime_zone", "water_body", "named_feature")]}
+        catalog = {"domain_profiles": [{"release_unit_id": "MARINE", "active_release": {
+            "publication_status": "published", "runtime_artifacts": {"bbox_index": "bounds",
+                "reference_graph": "graph", "family_shape_banks": {"water_body": {}, "maritime_zone": {}}},
+        }}]}
+        with mock.patch("mapmover.routes.mcp.load_geometry_catalog", return_value=catalog):
+            self.assertEqual(_marine_point_routes(), ({"maritime_zone", "water_body"}, True))
+            _annotate_geography_point_routes(coverage)
+        self.assertEqual([row["point_route_available"] for row in coverage["coverage"]], [True, True, False])
+
+    def test_free_shape_discovery_distinguishes_metadata_from_polygon_access(self) -> None:
+        from mapmover.runtime.geometry_catalog import free_shape_access_summary
+
+        banks = [{"material_policy": {"hosted_access": {"free_allowed": True},
+                    "surface_access": {"hosted_results": True, "client_geometry": False}}},
+                 {"material_policy": {"hosted_access": {"free_allowed": False},
+                    "surface_access": {"hosted_results": True, "client_geometry": True}}}]
+        self.assertEqual(free_shape_access_summary(banks), {
+            "bank_count": 2, "basis": "selected_geometry_bank_policy", "metadata": "some", "polygon": "none",
+        })
+
     def test_conversion_labels_ranked_rows_using_one_exact_identity_read(self) -> None:
         from mapmover.routes.mcp import _add_conversion_result_names
 

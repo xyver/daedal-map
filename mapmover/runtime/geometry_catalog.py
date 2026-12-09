@@ -328,6 +328,19 @@ def is_known_geometry_loc_id(value: str | None) -> bool:
     return bool(entry and entry.get("loc_id") == str(value or "").strip().upper() and entry.get("resolvable", True))
 
 
+def free_shape_access_summary(banks: list[dict[str, Any]]) -> dict[str, Any]:
+    """Summarize generated free-facade policy for selected banks in one family."""
+    from contracts.material_policy import material_access_facts
+
+    facts = [material_access_facts(bank) for bank in banks]
+    result: dict[str, Any] = {"bank_count": len(facts), "basis": "selected_geometry_bank_policy"}
+    for mode, surface in (("metadata", "hosted_results"), ("polygon", "client_geometry")):
+        cleared = sum(fact["free_hosted_allowed"] and fact["surface_access"][surface] for fact in facts)
+        result[mode] = ("not_reported" if not facts else "none" if not cleared
+                        else "all" if cleared == len(facts) else "some")
+    return result
+
+
 def geometry_bank_access_facts(
     *,
     scopes: set[str] | None = None,

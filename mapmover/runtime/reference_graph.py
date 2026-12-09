@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import json
 import hashlib
+import math
 import os
 import re
 from datetime import date
@@ -1937,6 +1938,26 @@ def identify_aliases(
         return rows[:maximum]
     finally:
         connection.close()
+
+
+def relationship_identifier(edge: dict[str, Any]) -> dict[str, str | None]:
+    """Expose a stable identifier for an individual, edition-labelled legacy measurement."""
+    identifier = edge.get("relationship_id")
+    if identifier:
+        return {"relationship_id": str(identifier)}
+    kind = edge.get("relationship_type") or edge.get("relationship")
+    keys = tuple(edge.get(field) for field in ("source_loc_id", "target_loc_id", "relationship_vintage"))
+    area = edge.get("intersection_area")
+    if (kind not in {"spatial_overlap", "overlap"} or not all(keys)
+            or not isinstance(area, (int, float)) or not math.isfinite(area) or area <= 0):
+        return {"relationship_id": None}
+    measurements = tuple(float(value).hex() if isinstance(value, (int, float)) else None
+                         for value in (area, edge.get("source_area_share"), edge.get("target_area_share")))
+    qualifiers = tuple(edge.get(field) for field in ("source_family", "target_family", "relationship_subtype",
+                                                     "valid_from", "valid_to", "authority", "method"))
+    payload = json.dumps(("legacy_overlap_v1", kind, keys, qualifiers, measurements), default=str, separators=(",", ":"))
+    return {"relationship_id": "legacy-edge-" + hashlib.sha256(payload.encode()).hexdigest(),
+            "relationship_id_basis": "selected_graph_measurement"}
 
 
 def relationships_for_loc_id(

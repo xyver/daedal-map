@@ -6,6 +6,30 @@ COUNTY = "USA-IL-167"
 SCHOOL = "USA-IL-UNSD-37080"
 
 
+def test_legacy_measured_edge_has_the_same_id_in_lookup_and_comparison():
+    edge = {"source_loc_id": SCHOOL, "target_loc_id": COUNTY, "source_family": "school_district",
+            "target_family": "admin_2", "relationship_type": "spatial_overlap",
+            "relationship_vintage": "approved_older_edition", "intersection_area": 15.5,
+            "source_area_share": 0.5, "target_area_share": 0.1}
+    link = loc_id_graph_info._connection(edge, COUNTY)
+    comparison = geography_relationships._direct_graph_relationship(SCHOOL, COUNTY, [edge])
+    assert link["relationship_id"].startswith("legacy-edge-")
+    assert link["relationship_id"] == comparison["graph_evidence"][0]["relationship_id"]
+    assert link["relationship_id_basis"] == "selected_graph_measurement"
+    assert loc_id_graph_info._connection({**edge, "relationship_id": "authority-edge"}, COUNTY)["relationship_id"] == "authority-edge"
+    assert loc_id_graph_info._connection({**edge, "relationship_vintage": None}, COUNTY)["relationship_id"] is None
+
+
+def test_comparison_uses_declared_admin_level_without_inventing_native_id():
+    presented = geography_relationships._present_identity(
+        {"loc_id": "ABC-01", "family": "admin_1", "admin_level": 1, "native_id": None}, "ABC-01", "ABC-01",
+    )
+    assert presented["family"] == "administrative"
+    assert presented["geography_family"] == "admin_1"
+    assert presented["native_id"] is None
+    assert presented["native_id_status"] == "not_recorded"
+
+
 def test_direct_reference_reuses_graph_identity_confirmation(monkeypatch):
     from mapmover.runtime import reference_exchange
 

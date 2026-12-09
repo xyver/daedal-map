@@ -391,6 +391,8 @@ def _direct_graph_relationship(left_loc_id: str, right_loc_id: str,
     """Describe only the relation asserted by direct selected-graph edges."""
     if not edges:
         return None
+    from .reference_graph import relationship_identifier
+
     left = canonicalize_loc_id(left_loc_id)
     right = canonicalize_loc_id(right_loc_id)
     claims: set[str] = set()
@@ -428,7 +430,7 @@ def _direct_graph_relationship(left_loc_id: str, right_loc_id: str,
                 generic_overlap = True
         item = {
             "source_loc_id": source, "target_loc_id": target,
-            "relationship_id": edge.get("relationship_id"),
+            **relationship_identifier(edge),
             "relationship_type": edge.get("relationship_type"),
             "relationship_subtype": edge.get("relationship_subtype"),
             "relationship_vintage": edge.get("relationship_vintage"),
@@ -488,6 +490,9 @@ def _present_identity(identity: dict[str, Any], requested: str, alias: str) -> d
         )
         if profile.get("release_version"):
             identity["selected_geometry_release"] = profile["release_version"]
+        vintage = identity.get("source_vintage")
+        if isinstance(vintage, str) and re.fullmatch(r"\d+\.\d+\.\d+", vintage):
+            identity["source_vintage_kind"] = "source_geometry_release"
         if identity.get("geometry_status") == "unpublished_candidate":
             identity.pop("geometry_status")
     if requested != alias:
@@ -505,6 +510,10 @@ def _present_identity(identity: dict[str, Any], requested: str, alias: str) -> d
         family = "administrative"
     if family is not None:
         identity["family"] = family
+    if not identity.get("geography_family") and isinstance(identity.get("admin_level"), int) and family == "administrative":
+        identity["geography_family"] = f"admin_{identity['admin_level']}"
+    if not identity.get("native_id"):
+        identity["native_id_status"] = "not_recorded"
     if source_family or raw_text:
         identity["source_family"] = source_family or raw_text
     return identity

@@ -287,13 +287,13 @@ def build_tool_definitions(*, include_paused: bool = False) -> list[dict]:
         {
             "name": "resolve_point",
             "title": "Resolve Point(s) in One Scope",
-            "description": "Resolve WGS84 coordinates in one selected scope and family. Use administrative for the country hierarchy. Explicit family matches appear in family_result.matches. Check get_tool_help for supported point routes. GLOBAL administrative can return shallow administrative levels with a country-scope handoff. For MARINE use maritime_zone for maritime jurisdictions, or water_body with water_kind=named or zone.",
+            "description": "Resolve WGS84 coordinates in one scope and family. Use administrative for the country hierarchy, maritime_zone for Marine jurisdictions, or water_body for Marine named waters. Check the selected routes in get_tool_help or get_geography. GLOBAL administrative can return a country-scope handoff. Family matches appear in family_result.matches.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
                     "scope_id": {"type": "string", "minLength": 3, "description": "GLOBAL, MARINE, or one published ISO3 country. No automatic fallback into another scope."},
                     "family": {"type": "string", "pattern": "^[a-z][a-z0-9_]*$", "description": "One family with a selected point route in the requested scope."},
-                    "water_kind": {"type": "string", "enum": ["named", "zone"], "description": "Required only for MARINE water_body: named seas or water zones."},
+                    "water_kind": {"type": "string", "enum": ["named", "zone"], "description": "Use only when get_tool_help reports a Marine split water-body layout that requires it."},
                     "lat": {"type": "number", "minimum": -90, "maximum": 90, "description": "Latitude in WGS84 decimal degrees."},
                     "lon": {"type": "number", "minimum": -180, "maximum": 180, "description": "Longitude in WGS84 decimal degrees."},
                     "points": {

@@ -2215,20 +2215,7 @@ async def _execute_resolve_point_tool(request: Request, arguments: dict[str, Any
             request_id, rpc_request_id, code="invalid_point_scope",
             message="resolve_point accepts one scope_id: GLOBAL, MARINE, or a published ISO3 country.",
         )
-    marine_profile = next((row for row in load_geometry_catalog().get("domain_profiles") or []
-                           if isinstance(row, dict) and row.get("release_unit_id") == "MARINE"), {})
-    marine_active = marine_profile.get("active_release") or {}
-    marine_artifacts = marine_active.get("runtime_artifacts") or {}
-    marine_family_banks = marine_artifacts.get("family_shape_banks")
-    marine_unified_spine = (
-        marine_active.get("publication_status") in {"approved_for_publication", "published"}
-        and isinstance(marine_family_banks, dict) and bool(marine_family_banks)
-        and bool(marine_artifacts.get("bbox_index"))
-        and bool(marine_artifacts.get("reference_graph"))
-    )
-    marine_families = (
-        set(marine_family_banks) if marine_unified_spine else set(MARINE_POINT_FAMILIES)
-    )
+    marine_families, marine_unified_spine = _marine_point_routes()
     allowed_families = {"GLOBAL": {"administrative"}, "MARINE": marine_families}
     if not family:
         return _point_tool_contract_error(
@@ -2241,7 +2228,7 @@ async def _execute_resolve_point_tool(request: Request, arguments: dict[str, Any
             and (scope in allowed_families or selected_family_paths(scope, family) is None)):
         return _point_tool_contract_error(
             request_id, rpc_request_id, code="invalid_point_family",
-            message=f"family {family} has no point route in {scope}; select one published family for that scope.",
+            message=f"family {family} has no direct point route in {scope}. Use get_geography with scope_id={scope} and check point_route_available.",
         )
     if family == "water_body" and scope == "MARINE" and not marine_unified_spine and water_kind not in {"named", "zone"}:
         return _point_tool_contract_error(
@@ -3315,6 +3302,19 @@ def _published_country_scopes() -> list[str]:
                    and re.fullmatch(r"[A-Z]{3}", str(profile.get("country_code") or "").upper())})
 
 
+def _marine_point_routes() -> tuple[set[str], bool]:
+    profile = next((row for row in load_geometry_catalog().get("domain_profiles") or []
+                    if isinstance(row, dict) and row.get("release_unit_id") == "MARINE"), {})
+    active = profile.get("active_release") or {}
+    artifacts = active.get("runtime_artifacts") or {}
+    banks = artifacts.get("family_shape_banks")
+    if (active.get("publication_status") in {"approved_for_publication", "published"}
+            and isinstance(banks, dict) and banks and artifacts.get("bbox_index")
+            and artifacts.get("reference_graph")):
+        return set(banks), True
+    return set(MARINE_POINT_FAMILIES), False
+
+
 def _annotate_geography_point_routes(payload: dict[str, Any]) -> dict[str, Any]:
     """Expose point availability only when the execution router admits it.
 
@@ -3327,18 +3327,21 @@ def _annotate_geography_point_routes(payload: dict[str, Any]) -> dict[str, Any]:
         return payload
     from mapmover.runtime.selected_family_query import selected_family_paths
 
+    marine_families = (_marine_point_routes()[0] if any(isinstance(row, dict) and row.get("scope_id") == "MARINE"
+                                                       for row in coverage) else set())
     for row in coverage:
         if not isinstance(row, dict):
             continue
         scope = str(row.get("scope_id") or "").strip().upper()
         family = str(row.get("family_id") or "").strip()
-        if not re.fullmatch(r"[A-Z]{3}", scope) or not family:
+        if not family:
             continue
-        # Administrative point lookup follows the selected country spine;
-        # every other family needs an admitted exact family-bounds route.
-        row["point_route_available"] = (
-            family == "administrative" or selected_family_paths(scope, family) is not None
-        )
+        if scope == "MARINE":
+            row["point_route_available"] = family in marine_families
+        elif scope == "GLOBAL":
+            row["point_route_available"] = family == "administrative"
+        elif re.fullmatch(r"[A-Z]{3}", scope):
+            row["point_route_available"] = family == "administrative" or selected_family_paths(scope, family) is not None
     return payload
 
 
@@ -6122,6 +6125,12 @@ async def _mcp_endpoint_impl(request: Request, pack_id: str | None = None):
                 "Set family to one of the corresponding country_family_routes entries for a direct "
                 "point or viewport query. Administrative country results support deep lookups."
             )
+        if target_name == "resolve_point":
+            marine_families, unified = _marine_point_routes()
+            payload["marine_point_routes"] = {
+                "families": sorted(marine_families),
+                "water_body_requires_water_kind": not unified,
+            }
         if normalized_pack_id == "free":
             payload["access"].update({
                 "pricing": "free" if target_name == "get_shape" else "free_facade",

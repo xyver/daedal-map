@@ -31,6 +31,7 @@ from .geography_reference import (
     translate_loc_id_to_geometry_id,
 )
 from .geometry_catalog import (
+    free_shape_access_summary,
     geometry_capability_summary,
     load_country_geometry_catalog,
     load_geometry_catalog,
@@ -1901,6 +1902,7 @@ def geography_detail(*, family_id: str | None = None, scope_id: str | None = Non
                    "selected_shape_count_status": "declared" if shape_count is not None else "not_declared",
                    "selected_shape_count_basis": shape_count_basis,
                    "edition_index_status": "available" if has_edition_index else "not_published"}
+            row["free_shape_access"] = free_shape_access_summary(banks)
             authority_scopes = [
                 {"scope": bank["electoral_authority_scope"], "bank_id": bank["bank_id"],
                  "label": bank.get("label"), "shape_count": bank.get("feature_count"),
