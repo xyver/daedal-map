@@ -403,7 +403,10 @@ def _direct_graph_relationship(left_loc_id: str, right_loc_id: str,
         target = canonicalize_loc_id(str(edge.get("target_loc_id") or ""))
         if {source, target} != {left, right}:
             continue
-        kind = str(edge.get("relationship_type") or "").strip().lower()
+        identifier = relationship_identifier(edge)
+        kind = str(edge.get("relationship_type") or edge.get("relationship") or "").strip().lower()
+        if not kind and identifier.get("relationship_id_basis") == "selected_graph_measurement":
+            kind = "spatial_overlap"
         direction = "left_to_right" if source == left else "right_to_left"
         if kind in {"strict_parent", "contained_by", "within"}:
             claims.add("within" if direction == "left_to_right" else "contains")
@@ -430,8 +433,8 @@ def _direct_graph_relationship(left_loc_id: str, right_loc_id: str,
                 generic_overlap = True
         item = {
             "source_loc_id": source, "target_loc_id": target,
-            **relationship_identifier(edge),
-            "relationship_type": edge.get("relationship_type"),
+            **identifier,
+            "relationship_type": kind or None,
             "relationship_subtype": edge.get("relationship_subtype"),
             "relationship_vintage": edge.get("relationship_vintage"),
             "valid_from": edge.get("valid_from"), "valid_to": edge.get("valid_to"),

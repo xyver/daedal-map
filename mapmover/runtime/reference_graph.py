@@ -2188,7 +2188,7 @@ def relationships_between_loc_ids(left_loc_id: str, right_loc_id: str, *, limit:
                     elif {"source_loc_id", "target_loc_id"} <= columns:
                         projected = [name for name in (
                             "source_loc_id", "target_loc_id", "source_family", "target_family",
-                            "relationship_id", "relationship_type", "relationship_subtype",
+                            "relationship_id", "relationship_type", "relationship", "relationship_subtype",
                             "relationship_vintage", "valid_from", "valid_to", "authority",
                             "source_area_share", "target_area_share", "intersection_area", "match_share", "method",
                         ) if name in columns]
