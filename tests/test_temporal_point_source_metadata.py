@@ -25,3 +25,25 @@ def test_temporal_point_exposes_selected_admin_product_and_url():
     assert result['matched']['source_product'] == 'Test boundaries'
     assert result['matched']['source_evidence_url'] == 'https://example.test/boundaries'
     assert result['stack'][0]['source_year'] == 2026
+
+
+def test_global_point_exposes_country_handoff_without_borrowing_country_provenance():
+    catalog = {"country_profiles": [{
+        "country_code": "TST", "label": "Test Country", "release_id": "r1",
+        "release_status": "published", "detail_temporal_release": {"path": "temporal"},
+        "admin_levels": [{"level": 0}, {"level": 1}, {"level": 3}],
+    }]}
+    row = {"loc_id": "TST-G123", "admin_level": 1}
+    raw = {
+        "country": {"loc_id": "TST"}, "matched": row, "stack": [row],
+        "point": {"lat": 1, "lon": 2}, "query_layout": "global_admin0_2_point",
+    }
+    with (
+        patch("mapmover.runtime.geometry_catalog.load_geometry_catalog", return_value=catalog),
+        patch("mapmover.runtime.detail_temporal_mcp.selected") as selected,
+    ):
+        result = _shape_resolve_point_payload(raw, "test-request")
+    selected.assert_not_called()
+    assert result["matched"]["loc_id"] == "TST-G123"
+    assert result["deeper_country_scope"]["max_admin_level"] == 3
+    assert result["deeper_country_scope"]["next_call"]["arguments"]["scope_id"] == "TST"

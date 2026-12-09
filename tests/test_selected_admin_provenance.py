@@ -96,3 +96,21 @@ def test_domain_release_licence_summary_is_exposed_without_inventing_identity_ci
         "share_alike_present": False, "source_detail_location": "geometry.json",
         "citation_scope": "selected_release_summary_not_per_identity",
     }]
+
+
+def test_global_route_with_country_loc_id_reports_global_release_summary():
+    from mapmover.runtime import geography_source_credits as credits
+
+    catalog = {"domain_profiles": [{
+        "release_unit_id": "GLOBAL", "release_id": "global-r1",
+        "package_license_summary": {"source_systems": ["Global publisher"]},
+    }]}
+    with patch.object(credits, "load_geometry_catalog", return_value=catalog):
+        summaries = credits.geography_source_license_summaries({
+            "results": [{"loc_id": "CAN-G123", "query_layout": "global_admin0_2_point"}],
+        })
+        failed = credits.geography_source_license_summaries({
+            "scope_id": "GLOBAL", "error": {"code": "no_point_overlap"},
+        })
+    assert [row["release_id"] for row in summaries] == ["global-r1"]
+    assert failed == []

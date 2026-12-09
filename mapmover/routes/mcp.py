@@ -2415,13 +2415,14 @@ def _shape_resolve_point_payload(raw: Any, request_id: str) -> dict[str, Any]:
                             3: "Census subdivision", 4: "Dissemination area", 5: "Dissemination block"})
     source_years = raw.get("selected_source_years") or {}
     source_provenance = {}
-    if profile.get("detail_temporal_release") and profile.get("release_id"):
+    global_route = raw.get("query_layout") in {"global_admin0_2_baseline", "global_admin0_2_point"}
+    if not global_route and profile.get("detail_temporal_release") and profile.get("release_id"):
         from mapmover.runtime.detail_temporal_routes import selected_admin_provenance
         source_provenance = selected_admin_provenance(
             {"unit": iso3, "release_id": profile["release_id"]}, catalog,
         )
     temporal_release = None
-    if raw.get("as_of") is None and profile.get("detail_temporal_release"):
+    if not global_route and raw.get("as_of") is None and profile.get("detail_temporal_release"):
         from mapmover.runtime.detail_temporal_mcp import selected as selected_detail
         from mapmover.runtime.detail_temporal_release import select_edition
 
@@ -2489,7 +2490,7 @@ def _shape_resolve_point_payload(raw: Any, request_id: str) -> dict[str, Any]:
                                                                "family": "administrative",
                                                                "lat": (raw.get("point") or {}).get("lat"),
                                                                "lon": (raw.get("point") or {}).get("lon")}}}
-        if raw.get("query_layout") == "global_admin0_2_baseline"
+        if global_route
         and profile.get("release_status") in {"published", "approved_for_publication"}
         and country_levels and matched_level is not None
         and max(country_levels) > matched_level else None
@@ -2919,6 +2920,10 @@ async def _execute_point_lookup_batch(
             )
         resolver_stages["family_resolver_ms"] = _elapsed_ms(family_started)
 
+    target_depth = (
+        f"admin_{target_admin_level}" if target_admin_level is not None
+        else f"up_to_admin_{max_admin_level}" if max_admin_level is not None else "deepest"
+    )
     shaped_by_index: dict[int, dict[str, Any]] = dict(invalid_by_index)
     for position, point in enumerate(valid_points):
         try:
@@ -2929,6 +2934,8 @@ async def _execute_point_lookup_batch(
                 }
                 shaped = _shape_resolve_point_payload(raw, request_id)
                 shaped.pop("request_id", None)
+                if shaped.get("target_admin_level") is None:
+                    shaped["target_admin_level"] = target_depth
             else:
                 family_result = (family_results[position] or {}).get(requested_family) or {}
                 shaped = {
@@ -2975,10 +2982,7 @@ async def _execute_point_lookup_batch(
         "results": results,
     }
     if requested_family == "administrative":
-        result_payload["target_admin_level"] = (
-            f"admin_{target_admin_level}" if target_admin_level is not None
-            else (f"up_to_admin_{max_admin_level}" if max_admin_level is not None else "deepest")
-        )
+        result_payload["target_admin_level"] = target_depth
     if deep_lookup:
         result_payload["shallow_loc_id"] = shallow_loc_id
         result_payload["family"] = requested_family
@@ -3661,6 +3665,41 @@ def _normalize_tool_error(value: Any, *, default_code: str, default_message: str
     if value:
         return {"code": default_code, "message": str(value)}
     return {"code": default_code, "message": default_message}
+
+
+_SHAPE_STORAGE_FIELDS = frozenset({
+    "path", "file_path", "storage_path", "geometry_path", "artifact_path",
+    "cloud_probe_path", "version_manifest_path", "root", "directory",
+})
+
+
+def _public_shape_item(value: Any) -> Any:
+    """Remove implementation locations from a public shape result recursively."""
+    if isinstance(value, list):
+        return [_public_shape_item(item) for item in value]
+    if not isinstance(value, dict):
+        return value
+    result = {}
+    for key, item in value.items():
+        normalized = str(key).lower()
+        if normalized in _SHAPE_STORAGE_FIELDS or normalized.endswith("_path"):
+            continue
+        if normalized in {"bank_id", "geometry_bank"} and isinstance(item, str) and (
+            "/" in item or "\\" in item
+        ):
+            continue
+        result[key] = _public_shape_item(item)
+    error = result.get("error")
+    if isinstance(error, dict):
+        message = str(error.get("message") or error.get("error") or "")
+        # Reader exceptions can include an absolute artifact location. Preserve
+        # typed failures but replace only messages that look path-bearing.
+        if "\\" in message or "/geometry/" in message or "/data/" in message:
+            result["error"] = {
+                "code": str(error.get("code") or "shape_unavailable"),
+                "message": "The selected shape is unavailable.",
+            }
+    return result
 
 
 @_guard_mcp_execution("identify_reference_system")
@@ -4552,6 +4591,17 @@ async def _execute_get_geometry_tool(request: Request, arguments: dict[str, Any]
 
     access_bank_by_loc_id = geometry_bank_id_map_for_metadata(access_rows or [])
     access_bank_ids = set(access_bank_by_loc_id.values())
+    free_only = getattr(request.state, "mcp_facade_pack_id", None) == "free"
+    denied_ids = set()
+    unresolved_ids = set()
+    if free_only:
+        unresolved_ids = {loc_id.strip().upper() for loc_id in loc_ids} - access_bank_by_loc_id.keys()
+        for bank_id in access_bank_ids:
+            access = _geometry_material_effective_access(request, bank_ids={bank_id}, include_polygon=include_polygon)
+            if not access.get("allow") or access.get("settlement_required"):
+                denied_ids.update(loc_id for loc_id, bank in access_bank_by_loc_id.items() if bank == bank_id)
+        access_bank_ids = {bank for loc_id, bank in access_bank_by_loc_id.items() if loc_id not in denied_ids}
+    fetch_ids = [loc_id for loc_id in loc_ids if loc_id.strip().upper() not in denied_ids | unresolved_ids]
     commercial_context = None
     if access_bank_ids:
         effective_access = _geometry_material_effective_access(
@@ -4576,13 +4626,13 @@ async def _execute_get_geometry_tool(request: Request, arguments: dict[str, Any]
         result = await run_mcp_blocking(
             "get_shape",
             references,
-            loc_ids,
+            fetch_ids,
             source_year=payload.get("source_year"),
             as_of=payload.get("as_of"),
             include_polygon=include_polygon,
             legacy_reader=get_geometry_references,
             preselected_rows=access_rows,
-        )
+        ) if fetch_ids else {"results": []}
         stages["geometry_fetch_ms"] = _elapsed_ms(runtime_started)
     except (MCPExecutionCapacityError, MCPExecutionTimeoutError):
         raise
@@ -4607,6 +4657,26 @@ async def _execute_get_geometry_tool(request: Request, arguments: dict[str, Any]
         return _jsonrpc_response(_tool_result(error_payload, is_error=True), rpc_request_id)
 
     items = result.get("results") or result.get("items") or []
+    if free_only:
+        def denied_shape(loc_id: str) -> dict[str, Any]:
+            return {"loc_id": loc_id, "ok": False, "has_shape": False, "error": {
+                "code": "free_material_required", "message": "This shape is not cleared for free testing.",
+            }}
+
+        by_request = {str(item.get("requested_loc_id") or item.get("loc_id") or "").upper(): item
+                      for item in items}
+        items = [
+            denied_shape(loc_id) if loc_id.strip().upper() in denied_ids | unresolved_ids
+            else by_request.get(loc_id.strip().upper(), {"loc_id": loc_id, "ok": False, "has_shape": False})
+            for loc_id in loc_ids
+        ]
+        cleared_ids = access_bank_by_loc_id.keys() - denied_ids
+        items = [
+            denied_shape(str(item.get("requested_loc_id") or item.get("loc_id") or ""))
+            if (item.get("has_shape") or item.get("ok"))
+            and str(item.get("loc_id") or "").strip().upper() not in cleared_ids
+            else item for item in items
+        ]
     for item in items:
         if isinstance(item, dict) and not item.get("bank_id"):
             item["bank_id"] = access_bank_by_loc_id.get(
@@ -4618,15 +4688,8 @@ async def _execute_get_geometry_tool(request: Request, arguments: dict[str, Any]
                 default_code="not_found",
                 default_message=f"no geometry found for loc_id '{item.get('loc_id') or ''}'",
             )
+    items = [_public_shape_item(item) for item in items]
     available_count = sum(1 for item in items if item.get("has_shape") or item.get("ok"))
-    if getattr(request.state, "mcp_facade_pack_id", None) == "free" and any(
-        not access_bank_by_loc_id.get(str(item.get("loc_id") or "").strip().upper())
-        for item in items if item.get("has_shape") or item.get("ok")
-    ):
-        error_payload = {"request_id": request_id, "ok": False, "error": {
-            "code": "free_material_required", "message": "A returned shape lacks a bank cleared for free testing.",
-        }}
-        return _jsonrpc_response(_tool_result(error_payload, is_error=True), rpc_request_id)
     scope_summary = None
     if scope_result:
         scope_summary = {

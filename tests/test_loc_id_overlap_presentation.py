@@ -144,3 +144,72 @@ def test_overlap_editions_preserve_changed_measurements_and_reverse_containment(
     assert not loc_id_graph_info._measured_county_containment(
         [{**incoming, "target_area_share": 0.99}], PLACE
     )
+
+
+def test_public_connection_normalization_keeps_raw_family_and_directional_share():
+    outgoing = edge("CAN-FSA-M5V", "can_fsa", share=0.2, target_share=0.7)
+    outgoing["method"] = "equal_area_intersection"
+    mapping = {"can_fsa": "postal_area", "census_subdivision": "administrative"}
+    presented = loc_id_graph_info._connection(outgoing, PLACE, mapping)
+    assert presented["family"] == "postal_area"
+    assert presented["source_family"] == "can_fsa"
+    assert presented["share_of_queried_place"] == 0.2
+    assert presented["relationship_method"] == "equal_area_intersection"
+
+    incoming = {**outgoing, "source_loc_id": "CAN-FSA-M5V", "target_loc_id": PLACE,
+                "source_family": "can_fsa", "target_family": "place_or_municipality"}
+    assert loc_id_graph_info._connection(incoming, PLACE)["share_of_queried_place"] == 0.7
+
+    canadian_admin = {**outgoing, "target_loc_id": "CAN-ON-3519", "target_family": "census_subdivision"}
+    usa_admin = {**outgoing, "target_loc_id": COUNTY, "target_family": "admin_2"}
+    assert loc_id_graph_info._connection(canadian_admin, PLACE, mapping)["family"] == "administrative"
+    assert loc_id_graph_info._connection(canadian_admin, PLACE)["source_family"] == "census_subdivision"
+    assert loc_id_graph_info._connection(usa_admin, PLACE)["family"] == "administrative"
+
+
+def test_canonical_postal_family_filter_routes_canadian_raw_label(monkeypatch):
+    captured = {}
+    place = "CAN-ON-3519-001"
+    monkeypatch.setattr(geometry_catalog, "load_geometry_catalog", lambda: {"geometry_banks": [{
+        "scope": "CAN", "implementation_family": "can_fsa", "family_id": "postal_area",
+    }]})
+    monkeypatch.setattr(detail_temporal_mcp, "coverage", lambda *_, **__: None)
+    monkeypatch.setattr(loc_id_graph_info, "indexed_public_alias_candidates", lambda _: {})
+    monkeypatch.setattr(loc_id_graph_info, "identities", lambda *_args, **_kwargs: [{
+        "loc_id": place, "geography_family": "place_or_municipality",
+    }])
+    raw = edge("CAN-FSA-M5V", "can_fsa")
+    raw["source_loc_id"] = place
+
+    def relationships(*_args, **kwargs):
+        captured.update(kwargs)
+        return [raw]
+
+    monkeypatch.setattr(loc_id_graph_info, "relationships_for_loc_id", relationships)
+    result = loc_id_graph_info.graph_info_items([place], connection_family="postal_area")[0]
+    assert "can_fsa" in captured["counterpart_families"]
+    assert [item["loc_id"] for item in result["connections"]] == ["CAN-FSA-M5V"]
+
+
+def test_direct_graph_relationship_preserves_published_provenance_and_directional_share():
+    reverse = {
+        "source_loc_id": COUNTY, "target_loc_id": PLACE,
+        "relationship_id": "county-place-2026", "relationship_type": "spatial_overlap",
+        "method": "equal_area_intersection", "intersection_area": 12.0,
+        "source_area_share": 0.1, "target_area_share": 0.8,
+    }
+    result = geography_relationships._direct_graph_relationship(PLACE, COUNTY, [reverse])
+    evidence, = result["graph_evidence"]
+    assert result["spatial_relation"] == "overlaps"
+    assert evidence["relationship_id"] == "county-place-2026"
+    assert evidence["relationship_type"] == "spatial_overlap"
+    assert evidence["relationship_method"] == "equal_area_intersection"
+    assert evidence["share_of_queried_place"] == 0.8
+
+
+def test_separate_admin_trees_do_not_imply_no_overlap():
+    left = {"geography_family": "admin_2", "source_system": "source_series", "source_vintage": "2026"}
+    right = {"geography_family": "admin_2", "source_system": "other_series", "source_vintage": "2026"}
+    result = geography_relationships._admin_spine_relationship("USA-CA-001", "CAN-ON-001", left, right)
+    assert result["decisive"] is False
+    assert "spatial_relation" not in result

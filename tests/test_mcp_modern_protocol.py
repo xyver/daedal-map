@@ -115,6 +115,60 @@ class ModernProtocolTests(unittest.TestCase):
         self.assertEqual(self.captured["mcp_client_name"], "claude-ai")
         self.assertEqual(log_mock.call_args.kwargs["metadata"]["mcp_client_name"], "claude-ai")
 
+    def test_free_shape_batch_skips_denied_material_and_preserves_item_order(self) -> None:
+        """A free facade must never give a restricted ID to the shape reader."""
+        fetched_ids: list[list[str]] = []
+
+        def selection(_payload, *, scope_limit=None):
+            self.assertIsNotNone(scope_limit)
+            return ["USA-ALLOW", "USA-DENY"], None
+
+        def access_rows(loc_ids, **_kwargs):
+            self.assertEqual(loc_ids, ["USA-ALLOW", "USA-DENY"])
+            return [
+                {"loc_id": "USA-ALLOW", "bank_id": "allowed"},
+                {"loc_id": "USA-DENY", "bank_id": "restricted"},
+            ]
+
+        def references(loc_ids, **_kwargs):
+            fetched_ids.append(list(loc_ids))
+            return {"results": [{
+                "loc_id": "USA-ALLOW", "ok": True, "has_shape": True,
+            }]}
+
+        def access(_request, *, bank_ids, include_polygon):
+            self.assertFalse(include_polygon)
+            return {
+                "allow": bank_ids == {"allowed"},
+                "settlement_required": bank_ids != {"allowed"},
+            }
+
+        with (
+            mock.patch("mapmover.runtime.geometry_tool_jobs.resolve_geometry_selection", selection),
+            mock.patch("mapmover.runtime.detail_temporal_mcp.access_rows", access_rows),
+            mock.patch("mapmover.runtime.detail_temporal_mcp.references", references),
+            mock.patch("mapmover.runtime.geometry_catalog.geometry_bank_id_map_for_metadata", return_value={
+                "USA-ALLOW": "allowed", "USA-DENY": "restricted",
+            }),
+            mock.patch("mapmover.runtime.geometry_catalog.geometry_bank_citations", return_value=[]),
+            mock.patch("mapmover.routes.mcp._geometry_material_effective_access", side_effect=access),
+            mock.patch("mapmover.routes.mcp._authorize_material_tool", new=mock.AsyncMock(return_value=(None, None))),
+            mock.patch("mapmover.routes.mcp._log_mcp_tool_usage_event"),
+        ):
+            response = self._modern(
+                "tools/call",
+                {"name": "get_shape", "arguments": {"loc_ids": ["USA-ALLOW", "USA-DENY"]}},
+                name="get_shape",
+            )
+
+        self.assertEqual(response.status_code, 200, response.text)
+        self.assertEqual(fetched_ids, [["USA-ALLOW"]])
+        payload = response.json()["result"]["structuredContent"]
+        self.assertTrue(payload["ok"])
+        self.assertEqual([item["loc_id"] for item in payload["items"]], ["USA-ALLOW", "USA-DENY"])
+        self.assertTrue(payload["items"][0]["ok"])
+        self.assertEqual(payload["items"][1]["error"]["code"], "free_material_required")
+
     def test_base64_encoded_mcp_name_is_decoded_before_comparison(self) -> None:
         encoded = "=?base64?" + base64.b64encode(b"get_tool_help").decode() + "?="
         with mock.patch("mapmover.routes.mcp.log_api_query_event"):

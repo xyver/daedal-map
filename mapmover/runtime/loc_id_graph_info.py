@@ -29,6 +29,21 @@ HISTORICAL_USA_PARENT_KEYS = {
     "admin_3": ("admin_2", r"USA-[A-Z]{2}-[0-9]{3}"),
 }
 
+# Relationship partitions retain the provider's native family labels so they
+# can be routed without scanning unrelated partitions.  Public responses use
+# the same family vocabulary as the geometry tools, while retaining that raw
+# label separately for provenance and exact filtering.
+def _connection_family_map(catalog: dict, scope: str) -> dict[str, str]:
+    families: dict[str, set[str]] = {}
+    for bank in catalog.get("geometry_banks") or ():
+        if bank.get("scope") != scope:
+            continue
+        native = bank.get("implementation_family")
+        canonical = bank.get("family_id")
+        if native and canonical:
+            families.setdefault(native, set()).add(canonical)
+    return {native: next(iter(values)) for native, values in families.items() if len(values) == 1}
+
 
 def _overlap_edition_pair(vintage: Any) -> dict[str, str]:
     if not isinstance(vintage, str):
@@ -39,8 +54,10 @@ def _overlap_edition_pair(vintage: Any) -> dict[str, str]:
     return {"source_edition": labels[0], "target_edition": labels[1]}
 
 
-def _connection(edge: dict[str, Any], canonical: str) -> dict[str, Any]:
+def _connection(edge: dict[str, Any], canonical: str,
+                family_map: dict[str, str] | None = None) -> dict[str, Any]:
     outgoing = str(edge.get("source_loc_id") or "").upper() == canonical
+    raw_family = edge.get("target_family") if outgoing else edge.get("source_family")
     declared = edge.get("relationship_type") or edge.get("relationship")
     measured_overlap = edge.get("intersection_area") is not None
     relationship_type = declared or ("spatial_overlap" if measured_overlap else "unclassified")
@@ -58,7 +75,8 @@ def _connection(edge: dict[str, Any], canonical: str) -> dict[str, Any]:
         kind = relationship_type
     result = {
         "loc_id": edge.get("target_loc_id") if outgoing else edge.get("source_loc_id"),
-        "family": edge.get("target_family") if outgoing else edge.get("source_family"),
+        "family": public_geometry_family_id((family_map or {}).get(raw_family, raw_family)),
+        **({"source_family": raw_family} if raw_family else {}),
         "direction": "outgoing" if outgoing else "incoming",
         "relationship_type": relationship_type,
         "relationship_kind": kind,
@@ -69,11 +87,16 @@ def _connection(edge: dict[str, Any], canonical: str) -> dict[str, Any]:
         "valid_to": edge.get("valid_to"),
         "authority": edge.get("authority"),
     }
+    if edge.get("method") is not None:
+        result["relationship_method"] = edge["method"]
     if measured_overlap:
         result.update(_overlap_edition_pair(edge.get("relationship_vintage")))
         result["overlap_evidence"] = {
             key: edge[key] for key in OVERLAP_MEASUREMENT_FIELDS if edge.get(key) is not None
         }
+        share = edge.get("source_area_share" if outgoing else "target_area_share")
+        if share is not None:
+            result["share_of_queried_place"] = share
         other = str(result.get("loc_id") or "").upper().split("-")
         subject = canonical.split("-")
         if (len(other) > 2 and len(subject) > 2 and other[0] == subject[0]
@@ -452,7 +475,8 @@ def graph_info_items(loc_ids: list[str], *, connection_offset: int = 0,
 
     from .geometry_catalog import load_geometry_catalog
     from .reference_graph import marine_reference_graph_root
-    selected_marine = next((row for row in load_geometry_catalog().get("domain_profiles") or []
+    catalog = load_geometry_catalog()
+    selected_marine = next((row for row in catalog.get("domain_profiles") or []
                             if isinstance(row, dict) and row.get("release_unit_id") == "MARINE"), {})
     marine_1_1 = ((selected_marine.get("active_release") or {}).get("release_version") == "1.1.0"
                   and marine_reference_graph_root() is not None)
@@ -516,6 +540,8 @@ def graph_info_items(loc_ids: list[str], *, connection_offset: int = 0,
         message = f"selected identities could not be read: {type(exc).__name__}"
         return [errors.get(value) or _route_error(value, message) for value in requested]
     by_id = {str(row.get("loc_id") or "").upper(): row for row in rows}
+    family_maps = {scope: _connection_family_map(catalog, scope)
+                   for scope in {value.split("-", 1)[0] for value in canonical_ids}}
     prepared: dict[str, dict[str, Any]] = {}
     for canonical in canonical_ids:
         identity = by_id.get(canonical)
@@ -526,6 +552,7 @@ def graph_info_items(loc_ids: list[str], *, connection_offset: int = 0,
             }
             continue
         family = identity.get("geography_family") or identity.get("family")
+        family_map = family_maps[canonical.split("-", 1)[0]]
         parent_id = identity.get("parent_loc_id") or identity.get("parent_id")
         from .detail_temporal_mcp import confirmed_historical_start, coverage as temporal_detail_coverage
 
@@ -541,7 +568,12 @@ def graph_info_items(loc_ids: list[str], *, connection_offset: int = 0,
             # same remote partition scan for each doubled limit.
             raw_limit = max(connection_offset + CONNECTION_LIMIT + 1,
                             1024 if connection_group == "overlaps" or prioritize_overlays else 256)
-            relationship_route = {"counterpart_families": {connection_family}} if connection_family else {}
+            relationship_route = (
+                {"counterpart_families": {connection_family, *(
+                    native for native, public in family_map.items() if public == connection_family
+                )}}
+                if connection_family else {}
+            )
             if str(family or "").startswith("admin_") and connection_group in {"parent", "children"}:
                 relationship_route.update(strict_parent_only=True,
                                           direction="outgoing" if connection_group == "parent" else "incoming")
@@ -567,8 +599,13 @@ def graph_info_items(loc_ids: list[str], *, connection_offset: int = 0,
                 if connection_family:
                     edges = [
                         edge for edge in edges
-                        if edge.get("target_family" if edge.get("source_loc_id") == canonical else "source_family")
-                        == connection_family
+                        if (
+                            edge.get("target_family" if edge.get("source_loc_id") == canonical else "source_family")
+                            == connection_family
+                            or family_map.get(
+                                edge.get("target_family" if edge.get("source_loc_id") == canonical else "source_family")
+                            ) == connection_family
+                        )
                     ]
                 contained_in = (_measured_county_containment(edges, canonical)
                                 if family in SIDECHAIN_FAMILIES else [])
@@ -595,7 +632,7 @@ def graph_info_items(loc_ids: list[str], *, connection_offset: int = 0,
         # A ranked prefix would shift later pages, so sort only complete reads.
         if complete:
             edges.sort(key=lambda edge: _connection_priority(edge, canonical, prioritize_overlays))
-        connections = [_connection(edge, canonical)
+        connections = [_connection(edge, canonical, family_map)
                        for edge in edges[connection_offset:connection_offset + CONNECTION_LIMIT]]
         shared_child_evidence = _share_repeated_child_edition_evidence(connections)
         from .marine_name_presentation import present_marine_name
@@ -607,7 +644,8 @@ def graph_info_items(loc_ids: list[str], *, connection_offset: int = 0,
             **({"source_year_coverage": source_year_coverage} if source_year_coverage else {}),
             "name": name,
             **({"source_name": source_name} if source_name is not None else {}),
-            "family": family,
+            "family": public_geometry_family_id(family_map.get(family, family), identity.get("subtype")),
+            **({"source_family": identity["family"]} if identity.get("family") else {}),
             "admin_level": identity.get("admin_level"),
             **({"source_vintage": identity["source_vintage"]} if identity.get("source_vintage") else {}),
             "parent_id": parent_id,

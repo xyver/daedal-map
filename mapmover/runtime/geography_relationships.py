@@ -397,6 +397,9 @@ def _direct_graph_relationship(left_loc_id: str, right_loc_id: str,
             claims.add("contains" if direction == "left_to_right" else "within")
         elif kind in {"equals", "equivalent_identity"}:
             claims.add("equals")
+        # A negative result is permitted only from a direct, published
+        # relationship row.  In particular, separate administrative trees
+        # (or an absent edge) remain unknown.
         elif kind in {"disjoint", "no_overlap"}:
             claims.add("no_overlap")
         elif "overlap" in kind or kind == "intersects":
@@ -411,7 +414,7 @@ def _direct_graph_relationship(left_loc_id: str, right_loc_id: str,
                            else "contains" if full_right else "overlaps")
             else:
                 generic_overlap = True
-        evidence.append({
+        item = {
             "source_loc_id": source, "target_loc_id": target,
             "relationship_id": edge.get("relationship_id"),
             "relationship_type": edge.get("relationship_type"),
@@ -423,7 +426,13 @@ def _direct_graph_relationship(left_loc_id: str, right_loc_id: str,
             "intersection_area": edge.get("intersection_area"),
             "match_share": edge.get("match_share"), "method": edge.get("method"),
             "authority": edge.get("authority"), "direction": direction,
-        })
+        }
+        if edge.get("method") is not None:
+            item["relationship_method"] = edge["method"]
+        share = edge.get("source_area_share" if source == left else "target_area_share")
+        if share is not None:
+            item["share_of_queried_place"] = share
+        evidence.append(item)
     if not evidence:
         return None
     if generic_overlap and not claims:

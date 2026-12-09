@@ -230,11 +230,12 @@ def geometry_tool_output_schema(tool_name: str) -> dict[str, Any] | None:
         return _result_schema(
             success_variants=[["ok", "selection", "items"]],
             properties={
-                "selection": {"type": "string", "enum": ["exact_loc_ids"]},
+                "selection": {"type": "string", "enum": ["exact_loc_ids", "admin_scope"]},
                 "include_polygon": {"type": "boolean"},
                 "requested": {"type": "integer", "minimum": 0},
                 "available": {"type": "integer", "minimum": 0},
                 "missing": {"type": "integer", "minimum": 0},
+                "scope": {"type": ["object", "null"]},
                 "items": {"type": "array", "items": _RESULT_ITEM},
             },
         )

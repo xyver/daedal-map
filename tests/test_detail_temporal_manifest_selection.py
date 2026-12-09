@@ -36,6 +36,27 @@ class ManifestSelectionTests(unittest.TestCase):
                     mcp.selected("CAN-BC")
             mcp._open.cache_clear()
 
+    def test_shape_batch_keeps_other_selected_items_when_one_item_fails(self):
+        spec = {"bank_ids_by_source_edition": {"1:2024": "admin_1", "2:2024": "admin_2"}}
+        metadata = {
+            "source_year_coverage": {"start": 2024}, "name": "Selected",
+            "parent_loc_id": "TST", "centroid_lon": 0.5, "centroid_lat": 0.5,
+            "bbox": [0, 0, 1, 1], "source_year": 2024,
+            "source_edition": "2024", "geometry_hash": "hash",
+        }
+        rows = [
+            {**metadata, "loc_id": "TST-GOOD", "admin_level": 1},
+            {**metadata, "loc_id": "TST-BAD", "admin_level": 2},
+        ]
+        with (patch.object(mcp, "declaration", return_value=spec),
+              patch.object(mcp, "_bank", side_effect=lambda _spec, level, _year:
+                           "admin_1" if level == 1 else (_ for _ in ()).throw(ValueError("bad bank path")))):
+            result = mcp.references(["TST-GOOD", "TST-BAD"], preselected_rows=rows)
+        self.assertEqual(result["available"], 1)
+        self.assertTrue(result["results"][0]["ok"])
+        self.assertFalse(result["results"][1]["ok"])
+        self.assertEqual(result["results"][1]["error"]["code"], "shape_unavailable")
+
 
 class RevisionRouteTests(unittest.TestCase):
     def test_additive_identity_revision_overrides_prior_bundle_route(self):

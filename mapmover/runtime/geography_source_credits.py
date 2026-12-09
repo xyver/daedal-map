@@ -45,6 +45,9 @@ def _catalog_sources(epoch):
                     "url": row.get("source_reference_url") or bank.get("source_reference_url") or ref.get("source_url"),
                     "source_year": year,
                     "license": ref.get("license") or str(rights.get("basis") or "").partition(";")[0],
+                    "license_url": ref.get("license_url"),
+                    "citation_url": ref.get("citation_url"),
+                    "terms_url": ref.get("terms_url"),
                     "attribution": ref.get("attribution") or rights.get("attribution") or bank.get("attribution_text"),
                 }
                 if not credit["source_system"] or not credit["title"]:
@@ -67,6 +70,7 @@ def _catalog_sources(epoch):
                     "title": ref.get("source_product") or row.get("source_product"),
                     "url": ref.get("citation_url") or ref.get("source_url") or row.get("source_reference_url"),
                     "license": ref.get("license"), "license_url": ref.get("license_url"),
+                    "citation_url": ref.get("citation_url"), "terms_url": ref.get("terms_url"),
                     "attribution": ref.get("attribution"),
                 }
                 key = tuple(credit.values())
@@ -103,6 +107,11 @@ def geography_source_citations(payload: dict) -> list[dict]:
             source, target = vintage.split("@")
         outgoing = node.get("direction") == "outgoing"
         related_scopes = (parent_scope or scope, scope) if outgoing else (scope, parent_scope or scope)
+        if node.get("source_loc_id") and node.get("target_loc_id"):
+            related_scopes = (
+                str(node["source_loc_id"]).split("-", 1)[0].upper(),
+                str(node["target_loc_id"]).split("-", 1)[0].upper(),
+            )
         fields = [(related_scopes[0], source), (related_scopes[1], target),
                   (scope, node.get("source_vintage"))]
         exact = {key for own_scope, value in fields if isinstance(value, str)
@@ -151,13 +160,15 @@ def geography_source_license_summaries(payload: dict) -> list[dict]:
         node = pending.pop()
         if isinstance(node, list):
             pending.extend(node)
-        elif isinstance(node, dict):
+        elif isinstance(node, dict) and not node.get("error"):
             loc_id = node.get("loc_id") or node.get("resolved_loc_id") or node.get("value")
             if isinstance(loc_id, str) and loc_id:
                 scopes.add(loc_id.split("-", 1)[0].upper())
             scope = node.get("scope_id")
             if isinstance(scope, str) and scope:
                 scopes.add(scope.upper())
+            if node.get("query_layout") in {"global_admin0_2_baseline", "global_admin0_2_point"}:
+                scopes.add("GLOBAL")
             pending.extend(value for key, value in node.items()
                            if key not in {"geometry", "coordinates", "provenance"}
                            and isinstance(value, (dict, list)))

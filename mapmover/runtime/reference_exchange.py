@@ -1446,9 +1446,22 @@ def _geometry_catalog_products(catalog: dict[str, Any], *, read_wip: bool = Fals
             "has_shapes": bool(package.get("has_shapes")),
             "artifact_kind": package.get("artifact_kind"),
             "max_admin_level": coverage.get("max_admin_level"),
-            "cloud_probe_path": package.get("cloud_probe_path"),
         })
     return rows
+
+
+def _public_runtime_artifacts(value: Any) -> Any:
+    """Retain public artifact metadata while withholding storage locations."""
+    if isinstance(value, list):
+        return [_public_runtime_artifacts(item) for item in value]
+    if not isinstance(value, dict):
+        return value
+    return {
+        key: _public_runtime_artifacts(item)
+        for key, item in value.items()
+        if str(key).lower() not in {"path", "file_path", "artifact_path", "geometry_path"}
+        and not str(key).lower().endswith("_path")
+    }
 
 
 def _geometry_catalog_domains(catalog: dict[str, Any], *, read_wip: bool = False) -> list[dict[str, Any]]:
@@ -1466,12 +1479,11 @@ def _geometry_catalog_domains(catalog: dict[str, Any], *, read_wip: bool = False
             "release_id": active.get("release_id") or profile.get("release_id"),
             "release_version": active.get("release_version") or profile.get("release_version"),
             "publication_status": active.get("publication_status") or profile.get("release_status"),
-            "version_manifest_path": active.get("version_manifest_path"),
             "version_manifest_sha256": active.get("version_manifest_sha256"),
-            "runtime_artifacts": {
+            "runtime_artifacts": _public_runtime_artifacts({
                 key: value for key, value in artifacts.items()
                 if key != "country_components"
-            },
+            }),
             "country_component_count": len(country_components),
         })
     return sorted(rows, key=lambda item: str(item.get("release_unit_id") or ""))
@@ -1492,7 +1504,6 @@ def _geometry_catalog_named_reference_objects(
             "family": item.get("family"),
             "resolvable": item.get("resolvable"),
             "parent_loc_id": item.get("parent_loc_id"),
-            "geometry_path": item.get("geometry_path"),
             "bank_id": item.get("bank_id"),
         })
     return {"items": rows, "returned": len(rows), "total": len(items), "truncated": len(rows) < len(items)}

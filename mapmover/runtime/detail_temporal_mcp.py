@@ -164,16 +164,28 @@ def _bank(spec: dict, level: int, year: int) -> str | None:
 def access_rows(loc_ids: list[str], *, source_year=None, as_of=None, legacy_reader=None) -> list[dict]:
     rows, legacy = [], []
     for loc_id in loc_ids:
-        found = _read(loc_id, source_year, as_of)
-        if found is None:
-            legacy.append(loc_id)
-        elif found[0]:
-            metadata, spec = found
-            rows.append({**metadata, "bank_id": _bank(spec, metadata["admin_level"], metadata["source_year"])})
+        try:
+            found = _read(loc_id, source_year, as_of)
+            if found is None:
+                legacy.append(loc_id)
+            elif found[0]:
+                metadata, spec = found
+                rows.append({**metadata, "bank_id": _bank(spec, metadata["admin_level"], metadata["source_year"])})
+        except Exception:
+            # Preserve an item-level failure through authorization preflight so
+            # the fetch phase can report it beside successful batch members.
+            rows.append({"loc_id": loc_id, "shape_access_error": True})
     if legacy:
         if source_year is not None or as_of is not None:
             raise ValueError("time selection unavailable for selected legacy release")
-        rows.extend(legacy_reader(legacy))
+        try:
+            rows.extend(legacy_reader(legacy))
+        except Exception:
+            for loc_id in legacy:
+                try:
+                    rows.extend(legacy_reader([loc_id]))
+                except Exception:
+                    rows.append({"loc_id": loc_id, "shape_access_error": True})
     return rows
 
 
@@ -189,6 +201,12 @@ def references(loc_ids: list[str], *, source_year=None, as_of=None,
             legacy.append(loc_id)
             continue
         metadata, spec = found
+        if metadata.get("shape_access_error"):
+            rows[loc_id] = {
+                "ok": False, "loc_id": loc_id, "has_shape": False,
+                "error": {"code": "shape_unavailable", "message": "The selected shape is unavailable."},
+            }
+            continue
         if not metadata or "source_year_coverage" not in metadata:
             if source_year is None and as_of is None:
                 legacy.append(loc_id)
@@ -196,27 +214,54 @@ def references(loc_ids: list[str], *, source_year=None, as_of=None,
             rows[loc_id] = {"ok": False, "loc_id": loc_id, "has_shape": False,
                             "error": "no shape in selected source edition"}
             continue
-        level = metadata["admin_level"]
-        item = {"ok": True, "has_shape": True, "loc_id": loc_id,
-                "name": metadata["name"], "family": f"admin_{level}", "admin_level": level,
-                "parent_id": metadata["parent_loc_id"],
-                "centroid": {"lon": metadata["centroid_lon"], "lat": metadata["centroid_lat"]},
-                "bbox": metadata["bbox"], "bank_id": _bank(spec, level, metadata["source_year"]),
-                "source_year": metadata["source_year"], "source_edition": metadata["source_edition"],
-                "source_year_coverage": metadata["source_year_coverage"],
-                "geometry_hash": metadata["geometry_hash"]}
-        if include_polygon:
-            release, _ = selected(loc_id)
-            exact = read_shape(release, level, loc_id, source_year=source_year, as_of=as_of)
-            if len(exact["geometry"]) > 16 * 1024 * 1024:
-                raise ValueError("exact geometry too large for inline MCP response")
-            item["geometry"] = mapping(load_wkb(exact["geometry"]))
-        rows[loc_id] = item
+        try:
+            level = metadata["admin_level"]
+            item = {"ok": True, "has_shape": True, "loc_id": loc_id,
+                    "name": metadata["name"], "family": f"admin_{level}", "admin_level": level,
+                    "parent_id": metadata["parent_loc_id"],
+                    "centroid": {"lon": metadata["centroid_lon"], "lat": metadata["centroid_lat"]},
+                    "bbox": metadata["bbox"], "bank_id": _bank(spec, level, metadata["source_year"]),
+                    "source_year": metadata["source_year"], "source_edition": metadata["source_edition"],
+                    "source_year_coverage": metadata["source_year_coverage"],
+                    "geometry_hash": metadata["geometry_hash"]}
+            if include_polygon:
+                release, _ = selected(loc_id)
+                exact = read_shape(release, level, loc_id, source_year=source_year, as_of=as_of)
+                if len(exact["geometry"]) > 16 * 1024 * 1024:
+                    raise ValueError("exact geometry too large for inline MCP response")
+                item["geometry"] = mapping(load_wkb(exact["geometry"]))
+            rows[loc_id] = item
+        except Exception:
+            # A malformed or unavailable selected row must not discard other
+            # exact IDs in this bounded request, nor disclose local storage
+            # details through the exception message.
+            rows[loc_id] = {
+                "ok": False, "loc_id": loc_id, "has_shape": False,
+                "error": {"code": "shape_unavailable", "message": "The selected shape is unavailable."},
+            }
     if legacy:
         if source_year is not None or as_of is not None:
             raise ValueError("time selection unavailable for selected legacy release")
-        old = legacy_reader(legacy, include_polygon=include_polygon, include_info=False)
-        rows.update({row["loc_id"]: row for row in old.get("results") or old.get("items") or []})
+        try:
+            old = legacy_reader(legacy, include_polygon=include_polygon, include_info=False)
+            rows.update({row["loc_id"]: row for row in old.get("results") or old.get("items") or []})
+        except Exception:
+            # Legacy readers predate the batch contract. Retry each ID so one
+            # bad bank/read does not turn a partial-success batch into a
+            # transport error.
+            for loc_id in legacy:
+                try:
+                    old = legacy_reader([loc_id], include_polygon=include_polygon, include_info=False)
+                    item = next(iter(old.get("results") or old.get("items") or []), None)
+                    if isinstance(item, dict):
+                        rows[loc_id] = item
+                    else:
+                        rows[loc_id] = {"ok": False, "loc_id": loc_id, "has_shape": False}
+                except Exception:
+                    rows[loc_id] = {
+                        "ok": False, "loc_id": loc_id, "has_shape": False,
+                        "error": {"code": "shape_unavailable", "message": "The selected shape is unavailable."},
+                    }
     ordered = [rows.get(loc_id, {"ok": False, "loc_id": loc_id, "has_shape": False}) for loc_id in loc_ids]
     available = sum(bool(row.get("has_shape")) for row in ordered)
     return {"ok": available > 0, "requested": len(ordered), "available": available,

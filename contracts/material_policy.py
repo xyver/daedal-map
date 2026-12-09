@@ -117,7 +117,7 @@ def public_source_license(value: Any) -> dict[str, str]:
     public_fields = (
         "attribution", "citation_url", "license", "license_review_status", "license_url",
         "permission", "source_id", "source_license_schema_version", "source_product",
-        "source_system", "source_url", "source_vintage",
+        "source_system", "source_url", "source_vintage", "terms_url",
     )
     return {key: source[key] for key in public_fields
             if isinstance(source.get(key), str) and source[key].strip()}
