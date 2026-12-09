@@ -57,7 +57,7 @@ def _overlap_edition_pair(vintage: Any) -> dict[str, str]:
     return {"source_edition": labels[0], "target_edition": labels[1]}
 
 
-def _select_connection_editions(edges, canonical, identity, family_map, as_of):
+def _select_connection_editions(edges, canonical, identity, family_map, as_of, identity_cache=None):
     electoral_ids = set()
     for edge in edges:
         for end in ("source", "target"):
@@ -65,16 +65,17 @@ def _select_connection_editions(edges, canonical, identity, family_map, as_of):
             loc_id = edge.get(f"{end}_loc_id")
             if loc_id and loc_id != canonical and family_map.get(family, family) == "electoral_district":
                 electoral_ids.add(loc_id)
-    if electoral_ids:
-        selected = identities(sorted(electoral_ids), require_route=True)
-    else:
-        selected = []
-    by_id = {row["loc_id"]: row for row in selected}
-    by_id[canonical] = identity
+    if identity_cache is None:
+        identity_cache = {}
+    identity_cache[canonical] = identity
+    missing = sorted(electoral_ids - identity_cache.keys())
+    if missing:
+        identity_cache.update(dict.fromkeys(missing, {}))
+        identity_cache.update((row["loc_id"], row) for row in identities(missing, require_route=True))
     effective_date = as_of or date.today()
     selected_edges = []
     for edge in edges:
-        bound = bind_electoral_window(edge, by_id)
+        bound = bind_electoral_window(edge, identity_cache)
         dated_counterpart = (bound.get("validity_basis") and any(
             bound.get(f"{end}_loc_id") in electoral_ids for end in ("source", "target")
         ))
@@ -85,7 +86,7 @@ def _select_connection_editions(edges, canonical, identity, family_map, as_of):
     return select_measured_edges(selected_edges)
 
 
-def _attach_overlap_banks(connections: list[dict[str, Any]]) -> None:
+def _attach_overlap_banks(connections: list[dict[str, Any]], identity_cache: dict | None = None) -> None:
     """Attach a selected bank only when the connected identity matches the edge edition."""
     related = []
     for connection in connections:
@@ -99,11 +100,14 @@ def _attach_overlap_banks(connections: list[dict[str, Any]]) -> None:
 
     from .geometry_catalog import geometry_bank_lineage
 
-    try:
-        rows = identities(list(dict.fromkeys(loc_id for _, loc_id, _ in related)), require_route=True)
-    except ReferenceRouteUnavailable:
-        return
-    by_id = {row["loc_id"]: row for row in rows}
+    by_id = {} if identity_cache is None else identity_cache
+    missing = sorted({loc_id for _, loc_id, _ in related} - by_id.keys())
+    if missing:
+        try:
+            rows = identities(missing, require_route=True)
+        except ReferenceRouteUnavailable:
+            rows = []
+        by_id.update((row["loc_id"], row) for row in rows)
     banks: dict[str, str | None] = {}
     for connection, loc_id, edition in related:
         row = by_id.get(loc_id, {})
@@ -630,6 +634,7 @@ def graph_info_items(loc_ids: list[str], *, connection_offset: int = 0,
                                                 valid_to=identity.get("valid_to"), source_coverage=source_year_coverage)
         historical_parent = HISTORICAL_USA_PARENT_KEYS.get(family)
         prioritize_overlays = family in SIDECHAIN_FAMILIES and connection_group == "all"
+        connection_identities = {}
         try:
             # Annual parent edges collapse to one connection. Read a modest
             # cushion up front so a common temporal place does not repeat the
@@ -648,7 +653,9 @@ def graph_info_items(loc_ids: list[str], *, connection_offset: int = 0,
             while True:
                 raw_edges = relationships_for_loc_id(canonical, limit=raw_limit, stable_order=True,
                                                     **relationship_route)
-                selected_edges = _select_connection_editions(raw_edges, canonical, identity, family_map, as_of)
+                selected_edges = _select_connection_editions(
+                    raw_edges, canonical, identity, family_map, as_of, connection_identities,
+                )
                 edges = _collapse_seasonal_time_zone_edges(
                     _filter_overlap_slivers(_collapse_temporal_parent_edges(selected_edges), canonical, min_overlap_share),
                     canonical,
@@ -703,7 +710,11 @@ def graph_info_items(loc_ids: list[str], *, connection_offset: int = 0,
             edges.sort(key=lambda edge: _connection_priority(edge, canonical, prioritize_overlays))
         connections = [_connection(edge, canonical, family_map)
                        for edge in edges[connection_offset:connection_offset + CONNECTION_LIMIT]]
-        _attach_overlap_banks(connections)
+        _attach_overlap_banks(connections, connection_identities)
+        if as_of:
+            for connection in connections:
+                if connection.get("overlap_evidence"):
+                    connection["measurement_date_status"] = "source_edition_only"
         shared_child_evidence = _share_repeated_child_edition_evidence(connections)
         from .marine_name_presentation import present_marine_name
         from .geometry_catalog import electoral_identity_metadata
@@ -723,6 +734,8 @@ def graph_info_items(loc_ids: list[str], *, connection_offset: int = 0,
             "admin_level": identity.get("admin_level"),
             **({"source_vintage": identity["source_vintage"]} if identity.get("source_vintage") else {}),
             "parent_id": parent_id,
+            **({"sibling_anchor_loc_id": identity["sibling_anchor_loc_id"],
+                "sibling_level": identity.get("sibling_level")} if identity.get("sibling_anchor_loc_id") else {}),
             **({"contained_in": contained_in} if contained_in else {}),
             "valid_from": valid_from,
             "valid_to": identity.get("valid_to"),

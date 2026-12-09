@@ -2732,6 +2732,17 @@ def resolve_reference(
         identities = load_global_admin0_identities([normalized])
         if identities is not None:
             return _clean_json(_global_admin0_identity_result(text, identities.get(normalized)))
+    if system == "water_body":
+        from .marine_name_presentation import selected_water_body_names
+
+        matches = selected_water_body_names(load_geometry_catalog(), text)
+        if len(matches) == 1:
+            match = matches[0]
+            return {"ok": True, "from_system": system, "input": value, "resolved_loc_id": match["loc_id"],
+                    "resolved_family": "water_body", "match_type": "selected_marine_spine_name", "match": match}
+        if matches:
+            return {"ok": False, "from_system": system, "input": value, "candidates": matches,
+                    "error": {"code": "ambiguous_name", "message": "Multiple selected Marine water bodies match."}}
     if system == ADMIN_SYSTEM:
         # Numeric US administrative identifiers are Census/FIPS GEOIDs, not
         # postal text.  Only accept this interpretation when the maintained

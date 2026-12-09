@@ -500,9 +500,24 @@ def _present_identity(identity: dict[str, Any], requested: str, alias: str) -> d
         )
         if profile.get("release_version"):
             identity["selected_geometry_release"] = profile["release_version"]
+        if scope == "global" and identity.get("admin_level") == 0:
+            from ..foundation_helpers import load_reference_json
+
+            country_names = (load_reference_json("iso_codes.json") or {}).get("iso3_to_name") or {}
+            display_name = country_names.get(identity.get("loc_id"))
+            if display_name and identity.get("name") != display_name:
+                identity["source_name"] = identity.get("name")
+                identity["name"] = display_name
         vintage = identity.get("source_vintage")
         if isinstance(vintage, str) and re.fullmatch(r"\d+\.\d+\.\d+", vintage):
             identity["source_vintage_kind"] = "source_geometry_release"
+        edition = next((part for family in profile.get("family_coverage") or []
+                        for part in family.get("source_editions") or []
+                        if part.get("source_system") == source_system and part.get("source_edition") == vintage), {})
+        if edition.get("source_edition_label"):
+            identity["source_edition_label"] = edition["source_edition_label"]
+        if edition.get("source_edition_kind"):
+            identity["source_vintage_kind"] = edition["source_edition_kind"]
         if identity.get("geometry_status") == "unpublished_candidate":
             identity.pop("geometry_status")
     if requested != alias:

@@ -75,6 +75,7 @@ def test_shared_place_alias_ranking_keeps_country_names_and_scope(tmp_path, monk
     aliases = tmp_path / "names.parquet"
     rows = [
         {"loc_id": "USA-TN-PLACE-52006", "external_id": "Nashville-Davidson metropolitan government (balance)"},
+        {"loc_id": "USA-MT-PLACE-01675", "external_id": "Anaconda-Deer Lodge County"},
         {"loc_id": "USA-GA-PLACE-54264", "external_id": "Nashville"},
         {"loc_id": "USA-HI-PLACE-71550", "external_id": "Urban Honolulu"},
         {"loc_id": "FRA-01-PLACE-020", "external_id": "Val-Rivière commune"},
@@ -91,6 +92,15 @@ def test_shared_place_alias_ranking_keeps_country_names_and_scope(tmp_path, monk
     assert nashville["source_vintage"] == "test_edition"
     assert graph_name_lookup.place_candidates("USA", "Nashville")["match"]["loc_id"] == "USA-GA-PLACE-54264"
     assert graph_name_lookup.place_candidates("USA", "Honolulu")["match"]["name_match_strength"] == "qualified"
+    anaconda = graph_name_lookup.place_candidates("USA", "Anaconda", parent_loc_id="USA-MT")["match"]
+    assert anaconda["name"] == "Anaconda-Deer Lodge County"
+    assert anaconda["name_match_strength"] == "short_form"
     france = graph_name_lookup.place_candidates("FRA", "Val-Riviere", parent_loc_id="FRA-01")["match"]
     assert france["loc_id"] == "FRA-01-PLACE-020"
     assert france["name"] == "Val-Rivière commune"
+
+
+def test_abbreviated_place_prefix_matches_hyphenated_native_name():
+    abbreviated = graph_name_lookup.name_keys("St-Étienne")["exact"]
+    expanded = graph_name_lookup.name_keys("Saint-Étienne")["exact"]
+    assert set(abbreviated) & set(expanded)

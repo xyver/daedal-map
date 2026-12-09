@@ -21,7 +21,7 @@
     },
     "USA": {
       "qualifier": "\\s*\\(balance\\)\\s*$",
-      "compound": "^(.+?)[/-].+\\s+(?:(?:(?:metropolitan|metro|unified|consolidated)\\s+government|urban county)(?:\\s+\\(balance\\))?|\\(balance\\))$",
+      "compound": "^(.+?)[/-].+\\s+(?:(?:(?:metropolitan|metro|unified|consolidated)\\s+government|urban county|county)(?:\\s+\\(balance\\))?|\\(balance\\))$",
       "prefix": "^urban\\s+(.+)$"
     }
   },
@@ -35,12 +35,22 @@
       "Württemberg": "Baden-Württemberg", "Mecklenburg-Western Pomerania": "Mecklenburg-Vorpommern"
     },
     "MEX": {"Mexico City": "Ciudad de México", "CDMX": "Ciudad de México"},
-    "CAN": {"Quebec City": {"name": "Québec", "admin_level": 3}, "Newfoundland": "Newfoundland and Labrador"},
+    "CAN": {"Quebec City": {"name": "Québec", "admin_level": 3}, "Newfoundland": "Newfoundland and Labrador", "PEI": {"name": "Prince Edward Island", "admin_level": 1}},
     "GBR": {"Hull": "Kingston upon Hull"}
   },
 
   "_geography_area_types": {
     "DEU": {"DEU-09-1-62": "kreisfreie Stadt", "DEU-09-1-84": "Landkreis"}
+  },
+
+  "_area_type_labels": {
+    "states": "state", "states and territories": "state or territory",
+    "provinces and territories": "province or territory", "provinces": "province",
+    "regions": "region", "government regions": "government region",
+    "districts": "district", "counties": "county", "departments": "department",
+    "census divisions": "census division", "census subdivisions": "census subdivision",
+    "municipalities": "municipality", "arrondissements": "arrondissement", "communes": "commune",
+    "census tracts": "census tract", "block groups": "block group", "blocks": "block"
   },
 
   "_comment_north_america": "North America",

@@ -46,6 +46,9 @@ Any client that supports streamable HTTP MCP can use the same URL. Start with
 then `get_data` for data. Setup for other clients is in the
 [agent docs](https://www.daedalmap.com/devs).
 
+After a server update, refresh the client's MCP tool list. If the client caches
+tool names or parameters, disconnect and reconnect DaedalMap to load the current tools.
+
 Discovery and small geography lookups are free. Larger point/reference batches
 and some data packs are metered: a paid call returns its exact price before any
 charge and is paid from account credit with an API key. `get_pack` reports

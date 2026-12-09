@@ -5,6 +5,7 @@ from mapmover.name_standardizer import NameStandardizer
 from mapmover import preprocessor_metadata
 from mapmover.runtime import geography_reference
 from mapmover.runtime import loc_id_resolution
+from mapmover.runtime import reference_exchange
 
 
 REFERENCE_ROOT = Path(__file__).resolve().parents[1] / "mapmover" / "reference"
@@ -55,6 +56,18 @@ def test_global_country_editorial_article_forms_follow_exact_names(monkeypatch):
     assert loc_id_resolution.resolve_country_name("Bahamas (the)")["loc_id"] == "BHS"
     assert loc_id_resolution.resolve_country_name("The Bahamas")["loc_id"] == "BHS"
     assert loc_id_resolution.resolve_country_name("The Gambia")["method"] == "geometry_name_lookup"
+
+
+def test_marine_water_body_conversion_uses_the_selected_spine(monkeypatch):
+    node = {"loc_id": "MARINE-OCEAN-123", "name": "EXAMPLE SEA", "level": 3}
+    monkeypatch.setattr(reference_exchange, "load_geometry_catalog", lambda: {
+        "domain_profiles": [{"release_unit_id": "MARINE", "release_status": "approved_for_publication",
+                             "spine_coverage": {"spine_family_id": "water_body", "graph_manifest_sha256": "selected",
+                                                "nodes": [node]}}],
+    })
+    result = reference_exchange.resolve_reference(from_system="water_body", value="example sea", iso3="MARINE")
+    assert result["resolved_loc_id"] == node["loc_id"]
+    assert result["resolved_family"] == "water_body"
 
 
 def test_shared_runtime_country_map_uses_the_reviewed_baseline(monkeypatch):

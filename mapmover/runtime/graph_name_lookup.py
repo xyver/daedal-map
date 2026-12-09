@@ -50,7 +50,7 @@ def name_keys(text: str) -> dict[str, tuple[str, ...]]:
     forms = (load_reference_json("admin_levels.json") or {}).get("_place_name_forms", {})
     for short, long in forms.get("_default", {}).get("abbreviations", {}).items():
         for source, target in ((short, long), (long, short)):
-            variant = re.sub(rf"^{re.escape(source)}\.?\s+", target + " ", text, flags=re.IGNORECASE)
+            variant = re.sub(rf"^{re.escape(source)}\.?[\s-]+", target + " ", text, flags=re.IGNORECASE)
             if variant != text:
                 rows.append(queries.name_match_keys(variant) or ("", "", "", ""))
     return {
@@ -151,7 +151,8 @@ def _label_candidate(candidate: dict[str, Any], country: str, table: pa.Table | 
               or vocabulary.get("_default", {}).get(str(level)) or [])
     types = (vocabulary.get("_geography_area_types") or {}).get(country) or {}
     family_label = str(candidate.get("family") or "").replace("_", " ")
-    area_type = types.get(candidate["loc_id"]) or (labels[0] if labels else family_label)
+    area_label = labels[0] if labels else family_label
+    area_type = types.get(candidate["loc_id"]) or (vocabulary.get("_area_type_labels") or {}).get(area_label, area_label)
     if area_type:
         candidate["area_type"] = area_type
     parent_id = candidate.get("anchor_loc_id") if level is None else get_parent_loc_id(candidate["loc_id"])

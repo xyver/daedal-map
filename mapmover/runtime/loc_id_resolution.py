@@ -510,14 +510,17 @@ def resolve_admin_text_to_loc_id(
             row = spine["match"]
             related_place = None
             if int(row["admin_level"]) == 1 and effective_level_hint is None:
+                prior_candidates = len(ambiguous)
                 placed = place_result()
-                if placed and not placed.get("error") and placed["place"].get("name_match_strength") == "exact":
+                matched_places = ambiguous[prior_candidates:]
+                if placed and not placed.get("error") and placed["place"].get("name_match_strength") in {"exact", "short_form"}:
+                    matched_places.append({"loc_id": placed["deepest_resolved_loc_id"], **placed["place"]})
+                if matched_places:
+                    candidates = [{**row, "family": "admin_1"}, *matched_places]
                     return {"query": value, "match_type": "direct_admin_name", "matches": {},
                             "error": "The name matches an administrative area and a place.",
-                            "candidate_count": 2, "candidates": [
-                                {**row, "family": "admin_1"},
-                                {"loc_id": placed["deepest_resolved_loc_id"], **placed["place"]},
-                            ]}
+                            "candidate_count": len(candidates), "candidates": candidates[:25],
+                            "candidates_truncated": len(candidates) > 25}
             if int(row["admin_level"]) >= 2:
                 prior_candidates = len(ambiguous)
                 short_keys = name_keys(value)["stripped"]
