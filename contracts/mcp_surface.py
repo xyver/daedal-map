@@ -287,7 +287,7 @@ def build_tool_definitions(*, include_paused: bool = False) -> list[dict]:
         {
             "name": "resolve_point",
             "title": "Resolve Point(s) in One Scope",
-            "description": "Resolve WGS84 coordinates in exactly one selected scope and family. Use administrative for the country hierarchy. In USA, use indigenous_land_or_region for tribal boundaries, postal_area for ZIPs, electoral_district for districts, or weather_zone for weather zones. Explicit country family matches appear in family_result.matches. Get the supported country families from get_tool_help. GLOBAL administrative finds Admin 0. MARINE requires one jurisdiction family such as exclusive_economic_zone, or water_body with water_kind=named or zone.",
+            "description": "Resolve WGS84 coordinates in one selected scope and family. Use administrative for the country hierarchy. Explicit family matches appear in family_result.matches. Check get_tool_help for supported point routes. GLOBAL administrative can return shallow administrative levels with a country-scope handoff. For MARINE use maritime_zone for maritime jurisdictions, or water_body with water_kind=named or zone.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
@@ -632,7 +632,7 @@ def build_tool_definitions(*, include_paused: bool = False) -> list[dict]:
             "inputSchema": {
                 "type": "object",
                 "properties": {
-                    "loc_id": {"type": "string", "description": "DaedalMap loc_id, such as USA-CA-037, USA-ZCTA-00601, USA-NWSFZ-AKZ317, EEZ-USA, or IHO1953-240001002."},
+                    "loc_id": {"type": "string", "description": "DaedalMap loc_id from a selected geometry release, such as USA-CA-037 or USA-ZCTA-00601. Use the returned loc_id from resolve_point or convert_reference for Marine features."},
                     "loc_ids": {"type": "array", "minItems": 1, "uniqueItems": True, "items": {"type": "string"}, "description": "Exact DaedalMap loc_ids to fetch in one call. Default public cap is deployment-configurable and lower when include_polygon is true."},
                     "source_year": {"type": "integer", "description": "Optional exact publisher source edition year for a selected temporal Detail release."},
                     "as_of": {"type": "string", "description": "Optional ISO date YYYY-MM-DD selecting the latest held publisher source edition at or before that date, not a verified legal change date; cannot be combined with source_year."},
