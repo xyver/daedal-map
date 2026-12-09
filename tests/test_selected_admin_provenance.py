@@ -69,6 +69,53 @@ def test_lookup_citations_match_both_edition_endpoints():
     assert "build/catalog/internal.csv" not in str(result)
 
 
+def test_graph_citations_join_the_declared_admin_edition_and_overlap_bank():
+    from mapmover.runtime import geography_source_credits as credits
+
+    def license_for(source):
+        return {"source_system": source, "source_product": f"{source} boundaries", "license": "Public Domain"}
+
+    banks = [{"bank_id": "admin-2025", "source_release_id": "census_2025",
+              "source_licenses": [license_for("Census office")]},
+             {"bank_id": "town-snapshot", "source_licenses": [license_for("Town authority")]},
+             {"bank_id": "regional-snapshot", "source_licenses": [license_for("Regional authority")]}]
+    editions = [{"scope_id": "TST", "family_id": "administrative", "admin_level": 2,
+                 "edition_year": 2025, "bank_id": "admin-2025", "source_release_id": "retained-series"}]
+    editions.extend({"scope_id": "TST", "family_id": "electoral_district", "bank_id": bank["bank_id"],
+                     "source_release_id": "shared_snapshot"} for bank in banks[1:])
+    catalog = {"geometry_banks": banks, "family_edition_index": [
+        {**row, "publication_status": "published"} for row in editions]}
+    payload = {"loc_id": "TST-COUNTY", "family": "administrative", "admin_level": 2,
+               "source_vintage": "census_2025", "connections": [{"loc_id": "TST-TOWN", "direction": "incoming",
+                   "relationship_id": "overlap", "source_edition": "shared_snapshot", "target_edition": "census_2025",
+                   "bank_id": "town-snapshot"}]}
+    credits._catalog_sources.cache_clear()
+    try:
+        with patch.object(credits, "load_geometry_catalog", return_value=catalog):
+            rows = credits.geography_source_citations(payload)
+    finally:
+        credits._catalog_sources.cache_clear()
+    assert {row["source_system"] for row in rows} == {"Census office", "Town authority"}
+    assert rows[0]["source_year"] == 2025
+    assert rows[1]["citation_scope"] == "selected_geometry_bank"
+
+
+def test_overlap_bank_binding_checks_the_connected_source_edition():
+    from mapmover.runtime.loc_id_graph_info import _attach_overlap_banks
+
+    connection = {"loc_id": "TST-REGION", "direction": "incoming", "target_edition": "admin_2025",
+                  "relationship_id": "edge", "overlap_evidence": {"intersection_area": 1}}
+    current = {**connection, "source_edition": "region_2024"}
+    older = {**connection, "source_edition": "region_2022"}
+    rows = [{"loc_id": "TST-REGION", "source_vintage": "region_2024", "geometry_bank": "selected/regions.parquet"}]
+    with (patch("mapmover.runtime.loc_id_graph_info.identities", return_value=rows) as lookup,
+          patch("mapmover.runtime.geometry_catalog.geometry_bank_lineage", return_value={"bank_id": "region-2024"})):
+        _attach_overlap_banks([current, older])
+    lookup.assert_called_once_with(["TST-REGION"], require_route=True)
+    assert current["bank_id"] == "region-2024"
+    assert "bank_id" not in older
+
+
 def test_domain_release_licence_summary_is_exposed_without_inventing_identity_citation():
     from mapmover.routes.mcp import _geography_tool_result
     from mapmover.runtime import geography_source_credits as credits

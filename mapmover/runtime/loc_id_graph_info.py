@@ -54,6 +54,37 @@ def _overlap_edition_pair(vintage: Any) -> dict[str, str]:
     return {"source_edition": labels[0], "target_edition": labels[1]}
 
 
+def _attach_overlap_banks(connections: list[dict[str, Any]]) -> None:
+    """Attach a selected bank only when the connected identity matches the edge edition."""
+    related = []
+    for connection in connections:
+        loc_id = connection.get("loc_id")
+        endpoint = "source" if connection.get("direction") == "incoming" else "target"
+        edition = connection.get(f"{endpoint}_edition")
+        if loc_id and edition and connection.get("relationship_id") and connection.get("overlap_evidence"):
+            related.append((connection, loc_id, edition))
+    if not related:
+        return
+
+    from .geometry_catalog import geometry_bank_lineage
+
+    try:
+        rows = identities(list(dict.fromkeys(loc_id for _, loc_id, _ in related)), require_route=True)
+    except ReferenceRouteUnavailable:
+        return
+    by_id = {row["loc_id"]: row for row in rows}
+    banks: dict[str, str | None] = {}
+    for connection, loc_id, edition in related:
+        row = by_id.get(loc_id, {})
+        reference = row.get("geometry_bank")
+        if not reference or row.get("source_vintage") != edition:
+            continue
+        if reference not in banks:
+            banks[reference] = geometry_bank_lineage(reference).get("bank_id")
+        if banks[reference]:
+            connection["bank_id"] = banks[reference]
+
+
 def _connection(edge: dict[str, Any], canonical: str,
                 family_map: dict[str, str] | None = None) -> dict[str, Any]:
     outgoing = str(edge.get("source_loc_id") or "").upper() == canonical
@@ -639,6 +670,7 @@ def graph_info_items(loc_ids: list[str], *, connection_offset: int = 0,
             edges.sort(key=lambda edge: _connection_priority(edge, canonical, prioritize_overlays))
         connections = [_connection(edge, canonical, family_map)
                        for edge in edges[connection_offset:connection_offset + CONNECTION_LIMIT]]
+        _attach_overlap_banks(connections)
         shared_child_evidence = _share_repeated_child_edition_evidence(connections)
         from .marine_name_presentation import present_marine_name
         name, source_name = present_marine_name(

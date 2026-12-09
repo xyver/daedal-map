@@ -31,6 +31,7 @@ def _catalog_sources(epoch):
     banks = {row["bank_id"]: row for row in catalog.get("geometry_banks") or [] if row.get("bank_id")}
     by_edition = defaultdict(set)
     by_family = defaultdict(set)
+    by_bank = defaultdict(set)
     admin = defaultdict(set)
     default_admin = {}
     credits = {}
@@ -73,6 +74,9 @@ def _catalog_sources(epoch):
                 if level is not None:
                     admin[scope, int(level), year].add(key)
                     admin[scope, int(level), None].add(key)
+                    for label in {edition, bank.get("source_release_id")}:
+                        if isinstance(label, str) and label:
+                            admin[scope, int(level), label].add(key)
                 if rights.get("attribution"):
                     general = {k: v for k, v in credit.items() if k not in {"url", "source_year"} and v}
                     default_admin[scope] = tuple(general.values())
@@ -94,11 +98,18 @@ def _catalog_sources(epoch):
                 selected.append(key)
             by_edition[scope, edition].update(selected)
             by_family[scope, family].update(selected)
-    return by_edition, by_family, admin, default_admin, credits
+            if row.get("bank_id"):
+                for key in selected:
+                    bank_credit = {**credits[key], "bank_id": row["bank_id"],
+                                   "citation_scope": "selected_geometry_bank"}
+                    bank_key = tuple(bank_credit.values())
+                    credits[bank_key] = bank_credit
+                    by_bank[row["bank_id"]].add(bank_key)
+    return by_edition, by_family, by_bank, admin, default_admin, credits
 
 
 def geography_source_citations(payload: dict) -> list[dict]:
-    by_edition, by_family, admin, default_admin, credits = _catalog_sources(_catalog_cache_epoch())
+    by_edition, by_family, by_bank, admin, default_admin, credits = _catalog_sources(_catalog_cache_epoch())
     selected = set()
     pending = [(payload, None, None, False)]
     while pending:
@@ -131,8 +142,15 @@ def geography_source_citations(payload: dict) -> list[dict]:
             )
         fields = [(related_scopes[0], source), (related_scopes[1], target),
                   (scope, node.get("source_vintage"))]
-        exact = {key for own_scope, value in fields if isinstance(value, str)
-                 for key in by_edition.get((own_scope, value), ())}
+        related_bank = node.get("bank_id")
+        bank_credits = (by_bank.get(related_bank, ())
+                        if node.get("relationship_id") and isinstance(related_bank, str) else ())
+        # The bound counterpart bank narrows composite editions that also
+        # contain unrelated authority-specific banks.
+        exact = set(bank_credits)
+        exact.update(key for idx, (own_scope, value) in enumerate(fields)
+                     if isinstance(value, str) and not (bank_credits and idx == int(outgoing))
+                     for key in by_edition.get((own_scope, value), ()))
         selected.update(exact)
         if not exact and isinstance(loc_id, str):
             edition = node.get("source_edition")
@@ -142,7 +160,13 @@ def geography_source_citations(payload: dict) -> list[dict]:
                     or str(family or "").startswith("admin_")) and not global_route:
                 level = str(node.get("admin_level") if node.get("admin_level") is not None else family)
                 level = level.removeprefix("admin_")
-                dated = admin.get((scope, int(level), int(match[1]) if match else None), set()) if level.isdigit() else set()
+                dated = set()
+                if level.isdigit():
+                    label = node.get("source_vintage")
+                    if isinstance(label, str):
+                        dated = admin.get((scope, int(level), label), set())
+                    if not dated:
+                        dated = admin.get((scope, int(level), int(match[1]) if match else None), set())
                 if len(dated) == 1:
                     selected.update(dated)
                 elif not match and scope in default_admin:
@@ -158,7 +182,7 @@ def geography_source_citations(payload: dict) -> list[dict]:
     return sorted((row for row in rows if row.get("source_year") or row.get("edition") or
                    (row.get("source_system"), row.get("title"), row.get("license")) not in dated), key=lambda row: (
         row.get("source_system") or "", row.get("title") or "", str(row.get("source_year") or row.get("edition") or ""),
-        row.get("license") or "",
+        row.get("license") or "", row.get("bank_id") or "",
     ))
 
 
