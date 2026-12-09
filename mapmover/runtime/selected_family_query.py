@@ -60,19 +60,50 @@ def _exact_shapes(shape_path: Path, candidates: list[dict]) -> dict:
         raise ValueError("Too many family candidates. Narrow the viewport or split the point batch.")
     if not keys:
         return {}
-    # Match paired IDs and editions before decoding any polygons.
-    placeholders = ", ".join("(?, ?)" for _ in keys)
-    ordered_keys = sorted(keys)
-    parameters = [path_to_uri(shape_path), ordered_keys[0][0], ordered_keys[-1][0],
-                  *(item for key in ordered_keys for item in key)]
+    editions_by_id: dict[str, list[str]] = {}
+    for loc_id, edition in sorted(keys):
+        editions_by_id.setdefault(loc_id, []).append(edition)
+    uri = path_to_uri(shape_path)
+    # Family banks are loc_id ordered.  A min/max range can span hundreds of
+    # remote row groups when two sparse candidate IDs happen to be far apart
+    # (notably USA watershed).  Use the same equality-first route as the
+    # selected predicate readers so Parquet statistics can prune each lookup.
+    # Keep the edition pairing check below: an ID may legitimately have
+    # multiple editions, but only indexed pairs are allowed into the result.
+    if len(editions_by_id) <= 8:
+        queries, parameters = [], []
+        for loc_id, editions in editions_by_id.items():
+            editions_sql = ", ".join("?" for _ in editions)
+            queries.append(
+                "SELECT loc_id, source_edition, geometry FROM read_parquet(?) "
+                f"WHERE loc_id = ? AND source_edition IN ({editions_sql})"
+            )
+            parameters.extend((uri, loc_id, *editions))
+        sql = " UNION ALL ".join(queries)
+    else:
+        ids_sql = ", ".join("?" for _ in editions_by_id)
+        pairs_sql = ", ".join("(?, ?)" for _ in keys)
+        sql = (
+            "SELECT loc_id, source_edition, geometry FROM read_parquet(?) "
+            f"WHERE loc_id IN ({ids_sql}) AND (loc_id, source_edition) IN ({pairs_sql})"
+        )
+        parameters = [
+            uri, *editions_by_id,
+            *(value for loc_id, editions in editions_by_id.items() for edition in editions
+              for value in (loc_id, edition)),
+        ]
     # Large WKB pages can exhaust the memory limit when scan threads decode concurrently.
     records = run_rows(
-        f"SELECT loc_id, source_edition, geometry FROM read_parquet(?) "
-        f"WHERE loc_id BETWEEN ? AND ? AND (loc_id, source_edition) IN ({placeholders})",
-        parameters, raw_geoparquet=True, max_threads=1,
+        sql, parameters, raw_geoparquet=True, max_threads=1,
     )
-    exact = {(loc_id, edition): from_wkb(bytes(geometry)) for loc_id, edition, geometry in records}
-    if set(exact) != keys or len(records) != len(keys):
+    selected_records = [
+        (loc_id, edition, geometry)
+        for loc_id, edition, geometry in records
+        if (loc_id, edition) in keys
+    ]
+    exact = {(loc_id, edition): from_wkb(bytes(geometry))
+             for loc_id, edition, geometry in selected_records}
+    if set(exact) != keys or len(selected_records) != len(keys):
         raise ValueError("Selected family shapes do not match the bounds index")
     return exact
 

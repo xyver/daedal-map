@@ -111,3 +111,37 @@ def test_weather_viewport_groups_the_measured_editions(monkeypatch):
     assert match["source_edition"] == newer
     assert [row["source_edition"] for row in match["overlap_editions"]] == [newer, older]
     assert match["overlap_editions"][1]["view_coverage_pct"] > match["view_coverage_pct"]
+
+
+def test_exact_shapes_uses_sparse_loc_id_equality_reads(monkeypatch):
+    from shapely.geometry import box
+    from mapmover.runtime import selected_family_query as query
+
+    shape = box(-71, 43, -70, 44).wkb
+    calls = []
+
+    def read(sql, parameters, **kwargs):
+        calls.append((sql, parameters, kwargs))
+        return [
+            ("USA-HUC-0101000201", "huc12_2026", shape),
+            ("USA-HUC-1810010001", "huc12_2026", shape),
+            # The selected index did not choose this edition, so it must not
+            # become an exact candidate merely because its loc_id was read.
+            ("USA-HUC-1810010001", "huc12_2025", shape),
+        ]
+
+    monkeypatch.setattr(query, "run_rows", read)
+    exact = query._exact_shapes(Path("watershed.parquet"), [
+        {"loc_id": "USA-HUC-0101000201", "source_edition": "huc12_2026"},
+        {"loc_id": "USA-HUC-1810010001", "source_edition": "huc12_2026"},
+    ])
+    assert set(exact) == {
+        ("USA-HUC-0101000201", "huc12_2026"),
+        ("USA-HUC-1810010001", "huc12_2026"),
+    }
+    sql, parameters, kwargs = calls.pop()
+    assert "BETWEEN" not in sql
+    assert sql.count("loc_id = ?") == 2
+    assert parameters == ["watershed.parquet", "USA-HUC-0101000201", "huc12_2026",
+                          "watershed.parquet", "USA-HUC-1810010001", "huc12_2026"]
+    assert kwargs == {"raw_geoparquet": True, "max_threads": 1}
