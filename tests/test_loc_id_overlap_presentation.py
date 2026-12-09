@@ -16,6 +16,7 @@ def test_legacy_measured_edge_has_the_same_id_in_lookup_and_comparison():
     assert link["relationship_id"].startswith("legacy-edge-")
     assert link["relationship_id"] == comparison["graph_evidence"][0]["relationship_id"]
     assert link["relationship_id_basis"] == "selected_graph_measurement"
+    assert loc_id_graph_info._connection({**edge, "relationship_type": None}, COUNTY)["relationship_id"] == link["relationship_id"]
     assert loc_id_graph_info._connection({**edge, "relationship_id": "authority-edge"}, COUNTY)["relationship_id"] == "authority-edge"
     assert loc_id_graph_info._connection({**edge, "relationship_vintage": None}, COUNTY)["relationship_id"] is None
 

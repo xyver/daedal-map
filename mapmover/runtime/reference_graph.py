@@ -1945,9 +1945,9 @@ def relationship_identifier(edge: dict[str, Any]) -> dict[str, str | None]:
     identifier = edge.get("relationship_id")
     if identifier:
         return {"relationship_id": str(identifier)}
-    kind = edge.get("relationship_type") or edge.get("relationship")
     keys = tuple(edge.get(field) for field in ("source_loc_id", "target_loc_id", "relationship_vintage"))
     area = edge.get("intersection_area")
+    kind = edge.get("relationship_type") or edge.get("relationship") or "spatial_overlap"
     if (kind not in {"spatial_overlap", "overlap"} or not all(keys)
             or not isinstance(area, (int, float)) or not math.isfinite(area) or area <= 0):
         return {"relationship_id": None}

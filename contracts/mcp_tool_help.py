@@ -174,7 +174,7 @@ TOOL_GUIDANCE: dict[str, dict[str, Any]] = {
     "get_shape": _g(
         ["You have exact loc_ids and need shape availability, bbox, centroid, or opt-in polygons.",
          "Use source_year or as_of for a published historical administrative edition.",
-         "For the free facade, check free_shape_access in get_geography. A family can have mixed coverage across banks, editions, and IDs."],
+         "For the free facade, check free_shape_access in get_geography. It describes the selected banks. get_shape checks the exact loc_id and edition for an admitted shape and its bank policy."],
         ["Identifying unknown geography", "Resolving names", "Inferring independent families from admin ancestry", "Bulk export packaging"],
         {"loc_id": "USA-ZCTA-00601", "include_polygon": False},
         ["selection", "requested", "available", "missing", "items", "geometry_bank_citations"],
