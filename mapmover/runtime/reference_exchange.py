@@ -1901,6 +1901,15 @@ def geography_detail(*, family_id: str | None = None, scope_id: str | None = Non
                    "selected_shape_count_status": "declared" if shape_count is not None else "not_declared",
                    "selected_shape_count_basis": shape_count_basis,
                    "edition_index_status": "available" if has_edition_index else "not_published"}
+            authority_scopes = [
+                {"scope": bank["electoral_authority_scope"], "bank_id": bank["bank_id"],
+                 "label": bank.get("label"), "shape_count": bank.get("feature_count"),
+                 "native_subtypes": bank.get("native_subtypes") or [],
+                 "source_editions": bank.get("source_editions") or []}
+                for bank in banks if bank.get("electoral_authority_scope")
+            ]
+            if authority_scopes:
+                row["electoral_authority_scopes"] = sorted(authority_scopes, key=lambda item: (item["scope"], item["bank_id"]))
             if domain_profile:
                 row["source_editions"] = family_coverage.get("source_editions") or []
                 row["release_version"] = domain_profile.get("release_version")
