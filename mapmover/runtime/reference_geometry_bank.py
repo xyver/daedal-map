@@ -192,14 +192,14 @@ def _normalized_row(
 def _metadata_row(row: dict[str, Any], identity: dict[str, Any]) -> dict[str, Any]:
     """Return the normalized row without a geometry decode.
 
-    Bboxes come from the partition's stored bbox columns when the bank has
-    them; centroids are only known from the polygon, so they are None here.
+    Bounds and centroids come from attributes of the selected shape row.
     """
     item = _row_fields(row, identity)
-    for column in ("bbox_min_lon", "bbox_min_lat", "bbox_max_lon", "bbox_max_lat"):
+    for column in ("bbox_min_lon", "bbox_min_lat", "bbox_max_lon", "bbox_max_lat",
+                   "centroid_lon", "centroid_lat"):
         value = row.get(column)
         item[column] = float(value) if value is not None and pd.notna(value) else None
-    item.update({"centroid_lon": None, "centroid_lat": None, "has_polygon": True})
+    item["has_polygon"] = True
     return item
 
 

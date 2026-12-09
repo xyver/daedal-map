@@ -57,6 +57,20 @@ def test_selected_family_bank_cannot_escape_release():
             raise AssertionError("unselected bank path was admitted")
 
 
+def test_shape_attributes_keep_stored_centroid_without_reading_polygon(tmp_path):
+    import pandas as pd
+    from mapmover.queries.geometry import read_shape_attributes
+
+    loc_id = "TST-POSTAL-1"
+    path = tmp_path / "shapes.parquet"
+    pd.DataFrame([{"loc_id": loc_id, "geometry": b"unused", "centroid_lon": -60.5,
+                   "centroid_lat": 45.25, "bbox_min_lon": -61.0}]).to_parquet(path, index=False)
+    row, = read_shape_attributes(path, [loc_id]).to_dict("records")
+    item = reference_geometry_bank._metadata_row(row, {"loc_id": loc_id})
+    assert "geometry" not in row
+    assert (item["centroid_lon"], item["centroid_lat"], item["bbox_min_lon"]) == (-60.5, 45.25, -61.0)
+
+
 def test_weather_viewport_groups_the_measured_editions(monkeypatch):
     import pandas as pd
     from shapely.geometry import box
