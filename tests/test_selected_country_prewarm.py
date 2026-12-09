@@ -32,6 +32,17 @@ def test_selected_country_layout_and_graph_follow_release_profile():
     assert country_admin_spine_root(data_root, 'TST', wrong) == data_root / 'geometry/countries/TST/admin_spine/serving/exact'
 
 
+def test_country_layout_follows_the_admitted_revision_of_the_same_release():
+    profile = {**_profile(), 'canonical_runtime_namespace_required': False}
+    data_root = Path('data')
+    base = Path('geometry/countries/TST/admin_spine/exact')
+    layout = base / 'tst_release_v14'
+    profile['query_layout_manifest'] = (layout / 'manifest.json').as_posix()
+    assert country_admin_spine_root(data_root, 'TST', profile) == data_root / layout
+    profile['query_layout_manifest'] = (base / 'unrelated_v14' / 'manifest.json').as_posix()
+    assert country_admin_spine_root(data_root, 'TST', profile) == data_root / base / 'tst_release'
+
+
 def test_cloud_layout_available_for_selected_country_only():
     profile = _profile()
     selected = Path(admin_spine_query.DATA_ROOT) / 'geometry/units/TST/releases/tst_release/selected/serving_layout'
