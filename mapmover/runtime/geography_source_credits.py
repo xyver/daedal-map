@@ -118,7 +118,8 @@ def geography_source_citations(payload: dict) -> list[dict]:
         family = own_family if isinstance(own_family, str) else family
         global_route = global_route or _is_global_route(node)
         vintage = node.get("relationship_vintage")
-        source, target = node.get("source_edition"), node.get("target_edition")
+        source = node.get("source_edition") or node.get("source_release")
+        target = node.get("target_edition") or node.get("target_release")
         if isinstance(vintage, str) and vintage.count("@") == 1 and not (source or target):
             source, target = vintage.split("@")
         outgoing = node.get("direction") == "outgoing"

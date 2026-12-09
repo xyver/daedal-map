@@ -161,62 +161,50 @@ def extract_topics(query: str, *, load_topics: Callable[[], dict]) -> list:
 
 
 def get_region_aliases() -> dict:
-    """Load region aliases from conversions.json."""
+    """Load group names and aliases from the shared conversions data."""
     global _REGION_ALIASES_CACHE
     if _REGION_ALIASES_CACHE is not None:
         return _REGION_ALIASES_CACHE
 
     conversions = load_conversions_impl() or {}
-    regions = conversions.get("regions", {})
-    aliases = {}
-    for region_key, region_data in regions.items():
-        if isinstance(region_data, dict):
-            display_name = region_data.get("name", region_key).lower()
-            aliases[display_name] = region_key
-            for synonym in region_data.get("synonyms", []):
-                aliases[synonym.lower()] = region_key
-
-    aliases.update(
-        {
-            "europe": "WHO_European_Region",
-            "european": "WHO_European_Region",
-            "africa": "WHO_African_Region",
-            "african": "WHO_African_Region",
-            "sub-saharan africa": "Sub_Saharan_Africa",
-            "asia": "WHO_South_East_Asia_Region",
-            "middle east": "WHO_Eastern_Mediterranean_Region",
-            "americas": "WHO_Region_of_the_Americas",
-            "latin america": "Latin_America",
-            "south america": "South_America",
-            "north america": "North_America",
-            "g7": "G7",
-            "g20": "G20",
-            "oecd": "OECD",
-            "eu": "European_Union",
-            "european union": "European_Union",
-            "nordic": "Nordic_Countries",
-            "brics": "BRICS",
-            "developed": "High_Income",
-            "developing": "Lower_Middle_Income",
-            "high income": "High_Income",
-            "low income": "Low_Income",
-        }
-    )
+    groups = conversions.get("regional_groupings", {})
+    aliases = {_region_text(group): group for group in groups}
+    aliases.update({
+        _region_text(alias): group for alias, group in conversions.get("region_aliases", {}).items()
+        if group in groups and _region_text(alias)
+    })
     _REGION_ALIASES_CACHE = aliases
     return _REGION_ALIASES_CACHE
 
 
+def _region_text(value: str) -> str:
+    return re.sub(r"[\W_]+", " ", value.casefold()).strip()
+
+
 def resolve_regions(query: str, *, get_region_aliases_func: Callable[[], dict] | None = None) -> list:
     """Detect region mentions in query and resolve to grouping names."""
-    query_lower = query.lower()
+    query_lower = _region_text(query)
     conversions = load_conversions_impl() or {}
     groupings = conversions.get("regional_groupings", {})
     resolved = []
     alias_loader = get_region_aliases_func or get_region_aliases
 
-    for alias, grouping_name in alias_loader().items():
-        pattern = r"\b" + re.escape(alias) + r"\b"
-        if re.search(pattern, query_lower) and grouping_name in groupings:
+    aliases = {_region_text(group): group for group in groupings}
+    aliases.update({
+        _region_text(entry["code"]): group for group, entry in groupings.items()
+        if len(entry.get("code") or "") >= 3
+    })
+    aliases.update(alias_loader())
+    ordered = sorted(aliases, key=lambda alias: (-len(alias), alias))
+    if not ordered:
+        return resolved
+    pattern = r"\b(?:" + "|".join(re.escape(alias) for alias in ordered) + r")\b"
+    seen = set()
+    for match in re.finditer(pattern, query_lower):
+        alias = match.group()
+        grouping_name = aliases[alias]
+        if grouping_name in groupings and grouping_name not in seen:
+            seen.add(grouping_name)
             group_data = groupings[grouping_name]
             resolved.append(
                 {
@@ -227,26 +215,6 @@ def resolve_regions(query: str, *, get_region_aliases_func: Callable[[], dict] |
                     "count": len(group_data.get("countries", [])),
                 }
             )
-
-    for grouping_name, group_data in groupings.items():
-        name_lower = grouping_name.lower().replace("_", " ")
-        name_pattern = r"\b" + re.escape(name_lower) + r"\b"
-        code = group_data.get("code", "").lower()
-        code_matched = False
-        if code and len(code) >= 3:
-            code_pattern = r"\b" + re.escape(code) + r"\b"
-            code_matched = bool(re.search(code_pattern, query_lower))
-        if re.search(name_pattern, query_lower) or code_matched:
-            if not any(r["grouping"] == grouping_name for r in resolved):
-                resolved.append(
-                    {
-                        "match": grouping_name,
-                        "grouping": grouping_name,
-                        "code": group_data.get("code"),
-                        "countries": group_data.get("countries", []),
-                        "count": len(group_data.get("countries", [])),
-                    }
-                )
 
     return resolved
 

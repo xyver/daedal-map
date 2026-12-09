@@ -76,6 +76,14 @@ def test_same_edition_county_partition_reports_no_area_intersection():
     assert result["intersection_basis"] == "positive_area"
 
 
+def test_admin_comparison_accepts_the_shared_family_vocabulary():
+    global_row = {"geography_family": "administrative", "admin_level": 0}
+    country_row = {"family": "admin_0", "admin_level": 0}
+    result = geography_relationships._admin_spine_relationship("PER", "FRA", global_row, country_row)
+    assert result["hierarchy_relation"] == "separate_admin_trees"
+    assert result["decisive"] is False
+
+
 def test_selected_admin_geometry_can_prove_disjointness_without_a_graph_edge(monkeypatch):
     from pandas import DataFrame
     from shapely.geometry import Polygon, box
@@ -128,6 +136,15 @@ def edge(target, family, vintage="2026", area=25.0, share=0.25, target_share=0.2
         "source_area_share": share,
         "target_area_share": target_share,
     }
+
+
+def test_connection_exposes_source_and_target_release_evidence():
+    connection = loc_id_graph_info._connection({
+        **edge(COUNTY, "admin_2"),
+        "source_release": "place_source_edition", "target_release": "county_source_edition",
+    }, PLACE)
+    assert connection["source_edition"] == "place_source_edition"
+    assert connection["target_edition"] == "county_source_edition"
 
 
 def test_place_paging_groups_editions_and_preserves_measured_county(monkeypatch):

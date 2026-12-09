@@ -2,6 +2,7 @@ import json
 from pathlib import Path
 
 from mapmover.name_standardizer import NameStandardizer
+from mapmover import preprocessor_metadata
 from mapmover.runtime import geography_reference
 from mapmover.runtime import loc_id_resolution
 
@@ -70,3 +71,12 @@ def test_shared_runtime_country_map_uses_the_reviewed_baseline(monkeypatch):
         expected = next(code for code, name in iso_names.items() if name == canonical)
         assert resolved[alias.casefold()] == expected
     assert resolved["congo"] == "COG"
+
+
+def test_global_group_shorthands_use_reviewed_conversion_memberships(monkeypatch):
+    monkeypatch.setattr(preprocessor_metadata, "_REGION_ALIASES_CACHE", None)
+    resolved = preprocessor_metadata.resolve_regions(
+        "Compare Eastern Asian countries, G20 countries, and Sub-Saharan Africa."
+    )
+    assert [region["grouping"] for region in resolved] == ["East_Asia", "G20", "Sub_Saharan_Africa"]
+    assert all(region["countries"] for region in resolved)

@@ -6206,9 +6206,14 @@ async def _mcp_endpoint_impl(request: Request, pack_id: str | None = None):
         selector = arguments.get("family_id") if "family_id" in keys else arguments.get("scope_id")
         if not isinstance(selector, str) or not selector.strip():
             return _jsonrpc_error(request_id, -32602, "family_id or scope_id must be a nonempty string")
+        from mapmover.runtime.geography_source_credits import geography_source_license_summaries
         from mapmover.runtime.reference_exchange import geography_detail
         payload = geography_detail(family_id=arguments.get("family_id"), scope_id=arguments.get("scope_id"), year=year)
         payload = _annotate_geography_point_routes(payload)
+        if payload.get("ok"):
+            summaries = geography_source_license_summaries(payload)
+            if summaries:
+                payload["source_license_summaries"] = summaries
         return _finish_data_helper(request, tool_name=tool_name, started_at=helper_started_at,
                                    payload=payload, rpc_request_id=request_id, is_error=not payload.get("ok"),
                                    error_code=(payload.get("error") or {}).get("code"))

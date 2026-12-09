@@ -89,8 +89,13 @@ def _connection(edge: dict[str, Any], canonical: str,
     }
     if edge.get("method") is not None:
         result["relationship_method"] = edge["method"]
+    for endpoint in ("source", "target"):
+        edition = edge.get(f"{endpoint}_edition") or edge.get(f"{endpoint}_release")
+        if isinstance(edition, str) and edition:
+            result[f"{endpoint}_edition"] = edition
     if measured_overlap:
-        result.update(_overlap_edition_pair(edge.get("relationship_vintage")))
+        for field, value in _overlap_edition_pair(edge.get("relationship_vintage")).items():
+            result.setdefault(field, value)
         result["overlap_evidence"] = {
             key: edge[key] for key in OVERLAP_MEASUREMENT_FIELDS if edge.get(key) is not None
         }

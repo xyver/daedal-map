@@ -313,7 +313,11 @@ def _admin_spine_relationship(left_loc_id: str, right_loc_id: str,
     # geography_family is the canonical Admin level for versioned rows.
     left_family = str(left_identity.get("geography_family") or left_identity.get("family") or "")
     right_family = str(right_identity.get("geography_family") or right_identity.get("family") or "")
-    if not (left_family.startswith("admin_") and right_family.startswith("admin_")):
+    if not all(
+        family.startswith("admin_")
+        or (family == "administrative" and isinstance(identity.get("admin_level"), int))
+        for family, identity in ((left_family, left_identity), (right_family, right_identity))
+    ):
         return None
 
     left_parts = left.split("-")
