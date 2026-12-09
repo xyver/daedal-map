@@ -171,10 +171,13 @@ def access_rows(loc_ids: list[str], *, source_year=None, as_of=None, legacy_read
             elif found[0]:
                 metadata, spec = found
                 rows.append({**metadata, "bank_id": _bank(spec, metadata["admin_level"], metadata["source_year"])})
-        except Exception:
+        except Exception as exc:
             # Preserve an item-level failure through authorization preflight so
             # the fetch phase can report it beside successful batch members.
-            rows.append({"loc_id": loc_id, "shape_access_error": True})
+            code = ("source_edition_unavailable"
+                    if isinstance(exc, ValueError) and str(exc) == "source edition unavailable"
+                    else "shape_unavailable")
+            rows.append({"loc_id": loc_id, "shape_access_error": True, "shape_access_error_code": code})
     if legacy:
         if source_year is not None or as_of is not None:
             raise ValueError("time selection unavailable for selected legacy release")
@@ -202,9 +205,11 @@ def references(loc_ids: list[str], *, source_year=None, as_of=None,
             continue
         metadata, spec = found
         if metadata.get("shape_access_error"):
+            missing_edition = metadata.get("shape_access_error_code") == "source_edition_unavailable"
             rows[loc_id] = {
                 "ok": False, "loc_id": loc_id, "has_shape": False,
-                "error": {"code": "shape_unavailable", "message": "The selected shape is unavailable."},
+                "error": {"code": "source_edition_unavailable", "message": "The requested source edition is unavailable."}
+                if missing_edition else {"code": "shape_unavailable", "message": "The selected shape is unavailable."},
             }
             continue
         if not metadata or "source_year_coverage" not in metadata:

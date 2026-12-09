@@ -57,6 +57,15 @@ class ManifestSelectionTests(unittest.TestCase):
         self.assertFalse(result["results"][1]["ok"])
         self.assertEqual(result["results"][1]["error"]["code"], "shape_unavailable")
 
+    def test_absent_source_edition_is_reported_per_shape(self):
+        with (patch.object(mcp, "declaration", return_value={"unit": "TST"}),
+              patch.object(mcp, "_read", side_effect=ValueError("source edition unavailable"))):
+            selected = mcp.access_rows(["TST-PROVINCE"], source_year=2007)
+            result = mcp.references(["TST-PROVINCE"], source_year=2007, preselected_rows=selected)
+        item, = result["results"]
+        self.assertFalse(item["has_shape"])
+        self.assertEqual(item["error"]["code"], "source_edition_unavailable")
+
 
 class RevisionRouteTests(unittest.TestCase):
     def test_additive_identity_revision_overrides_prior_bundle_route(self):
