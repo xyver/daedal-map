@@ -12,6 +12,7 @@
 import { CONFIG } from './config.js';
 import { fetchMsgpack } from './utils/fetch.js';
 import { MapAdapter } from './map-adapter.js';
+import { disasterSourceLinks } from './disaster-source-links.js';
 
 const DisasterPopup = {
   // Current popup state
@@ -1213,10 +1214,15 @@ const DisasterPopup = {
     // Human impact section
     let hasHumanImpact = false;
 
-    // Deaths - check multiple field names
-    const deaths = data.deaths || data.deaths_direct;
+    const earthquakeDeaths = eventType === 'earthquake' ? data.reported_deaths : null;
+    const deaths = earthquakeDeaths ?? (data.deaths || data.deaths_direct);
     if (deaths != null && deaths > 0) {
-      lines.push(`<div class="detail-row impact-deaths"><span class="detail-label">Deaths:</span> ${deaths.toLocaleString()}</div>`);
+      const label = earthquakeDeaths != null ? 'Earthquake-attributed deaths' : 'Deaths';
+      lines.push(`<div class="detail-row impact-deaths"><span class="detail-label">${label}:</span> ${deaths.toLocaleString()}</div>`);
+      hasHumanImpact = true;
+    }
+    if (eventType === 'earthquake' && data.reported_total_deaths > 0) {
+      lines.push(`<div class="detail-row impact-deaths"><span class="detail-label">Reported total deaths:</span> ${data.reported_total_deaths.toLocaleString()}</div>`);
       hasHumanImpact = true;
     }
 
@@ -1578,179 +1584,33 @@ const DisasterPopup = {
   buildSourceTab(data, eventType) {
     const lines = [];
 
-    // Source URLs by type - most data sources have predictable URL patterns
-    const sourceUrlBuilders = {
-      earthquake: (id, data) => {
-        const nativeId = String(data.source_event_id || '').trim();
-        const sourceId = String(data.source_id || '').trim().toLowerCase();
-        if (sourceId === 'usgs_comcat' && /^[a-z0-9_-]+$/i.test(nativeId)) {
-          return `https://earthquake.usgs.gov/earthquakes/eventpage/${encodeURIComponent(nativeId)}`;
-        }
-        // Older map rows can carry the native USGS id directly.
-        if (!sourceId && /^[a-z]{1,4}\d[a-z0-9_-]*$/i.test(String(id || ''))) {
-          return `https://earthquake.usgs.gov/earthquakes/eventpage/${encodeURIComponent(id)}`;
-        }
-        if (data.year) {
-          return `https://www.ngdc.noaa.gov/hazel/view/hazards/earthquake/search?minYear=${data.year}&maxYear=${data.year}`;
-        }
-        return 'https://www.ngdc.noaa.gov/hazel/view/hazards/earthquake/search';
-      },
-      tsunami: (id, data) => {
-        // Our TS IDs preserve the NOAA NCEI tsunami id with zero padding.
-        const eventId = String(data.source_event_id || data.event_id || id || '').trim();
-        const eventMatch = eventId.match(/^(?:TS0*|noaa_ncei_hazel:)?(\d+)$/i);
-        if (eventMatch) {
-          return `https://www.ngdc.noaa.gov/hazel/view/hazards/tsunami/event-more-info/${Number(eventMatch[1])}`;
-        }
-
-        // Fallback to NCEI search filtered by year when the NOAA id is absent.
-        if (data.year) {
-          return `https://www.ngdc.noaa.gov/hazel/view/hazards/tsunami/search?minYear=${data.year}&maxYear=${data.year}`;
-        }
-        return 'https://www.ngdc.noaa.gov/hazel/view/hazards/tsunami/search';
-      },
-      volcano: (id, data) => {
-        // Smithsonian GVP - volcano_number links to volcano page, eruption_id to eruption
-        const vnum = data.volcano_number || data.vnum;
-        const eruptionId = data.source_event_id || data.eruption_id;
-        if (vnum && eruptionId) {
-          return `https://volcano.si.edu/volcano.cfm?vn=${vnum}&vtab=Eruptions#erupt_${eruptionId}`;
-        }
-        if (vnum) {
-          return `https://volcano.si.edu/volcano.cfm?vn=${vnum}`;
-        }
-        return 'https://volcano.si.edu/';
-      },
-      hurricane: (id, data) => {
-        if (data.source_page_url || data.source_url) {
-          return data.source_page_url || data.source_url;
-        }
-        // Historical IBTrACS fallback - search by storm name and year works best
-        const name = data.name;
-        const year = data.year;
-        if (name && year) {
-          return `https://www.ncei.noaa.gov/products/international-best-track-archive?name=${encodeURIComponent(name)}&year=${year}`;
-        }
-        const sid = data.storm_id || id;
-        if (sid) {
-          return `https://www.ncei.noaa.gov/products/international-best-track-archive?sid=${sid}`;
-        }
-        return 'https://www.ncei.noaa.gov/products/international-best-track-archive';
-      },
-      tropical_storm: (id, data) => {
-        if (data.source_page_url || data.source_url) {
-          return data.source_page_url || data.source_url;
-        }
-        const name = data.name;
-        const year = data.year;
-        if (name && year) {
-          return `https://www.ncei.noaa.gov/products/international-best-track-archive?name=${encodeURIComponent(name)}&year=${year}`;
-        }
-        return 'https://www.ncei.noaa.gov/products/international-best-track-archive';
-      },
-      tornado: (id, data) => {
-        // NOAA Storm Events Database - search by date and location
-        const year = data.year || (data.timestamp ? new Date(data.timestamp).getUTCFullYear() : null);
-        if (year) {
-          return `https://www.ncdc.noaa.gov/stormevents/choosedates.jsp?staession=false&begyear=${year}&endyear=${year}&eventType=Tornado`;
-        }
-        return 'https://www.ncdc.noaa.gov/stormevents/';
-      },
-      wildfire: (id, data) => {
-        // NASA FIRMS map centered on fire location
-        if (data.latitude && data.longitude) {
-          const lat = data.latitude.toFixed(4);
-          const lon = data.longitude.toFixed(4);
-          return `https://firms.modaps.eosdis.nasa.gov/map/#d:24hrs;@${lon},${lat},10z`;
-        }
-        return 'https://firms.modaps.eosdis.nasa.gov/map/';
-      },
-      flood: (id, data) => {
-        // Prefer a backend-provided durable link when present.
-        if (data.source_page_url || data.source_url) {
-          return data.source_page_url || data.source_url;
-        }
-        // The old floodobservatory.colorado.edu/Archives pages were removed
-        // (HTTP 410) in the Jan 2026 DFO site redesign. The versioned Zenodo
-        // release is the durable archive for DFO/GFD flood records.
-        return 'https://zenodo.org/records/19288171';
-      },
-      drought: (id, data) => {
-        // US Drought Monitor for US events, otherwise general
-        const country = data.country || data.iso3;
-        if (country === 'USA' || country === 'US') {
-          return 'https://droughtmonitor.unl.edu/';
-        }
-        return 'https://spei.csic.es/map/maps.html';
-      },
-      landslide: (id, data) => {
-        // Source-specific URLs
-        const source = data.source;
-        if (source === 'NASA_GLC' || source === 'nasa') {
-          return 'https://gpm.nasa.gov/landslides/';
-        }
-        if (source === 'DesInventar' || source === 'desinventar') {
-          const country = data.country || data.iso3;
-          if (country) {
-            return `https://www.desinventar.net/DesInventar/profiletab.jsp?countrycode=${country.toLowerCase()}`;
-          }
-          return 'https://www.desinventar.net/';
-        }
-        if (source === 'NOAA') {
-          return 'https://www.ncei.noaa.gov/access/monitoring/monthly-report/';
-        }
-        return 'https://gpm.nasa.gov/landslides/';
-      }
-    };
-
-    // Default source names
-    const defaultSources = {
-      earthquake: 'USGS Earthquake Catalog',
-      tsunami: 'NOAA NCEI Tsunami Database',
-      volcano: 'Smithsonian Global Volcanism Program',
-      hurricane: 'IBTrACS',
-      tropical_storm: 'IBTrACS',
-      tornado: 'NOAA Storm Events Database',
-      wildfire: 'NASA FIRMS / Global Fire Atlas',
-      flood: 'DFO Flood Observatory',
-      drought: 'US Drought Monitor',
-      landslide: 'NASA Global Landslide Catalog'
-    };
-
-    // Build source URL if available
-    const urlBuilder = sourceUrlBuilders[eventType];
-    const sourceUrl = urlBuilder ? urlBuilder(data.event_id, data) : null;
-    const sourceName = data.source_name || data.source || data.data_source
-      || (eventType === 'earthquake' && data.source_id === 'noaa_significant' ? 'NOAA NCEI Significant Earthquake Database' : null)
-      || defaultSources[eventType] || 'Unknown';
-    const productUrl = data.source_product_url && data.source_product_url !== sourceUrl
-      ? data.source_product_url
-      : null;
+    const { eventUrl, catalogUrl, productUrl, earthquakeGeneratorUrl, sourceName } = disasterSourceLinks(eventType, data);
     const eventId = data.event_id || ((eventType === 'hurricane' || eventType === 'tropical_storm') ? data.storm_id : null);
+    const escape = (value) => String(value).replace(/[&<>"']/g, character => ({
+      '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;',
+    })[character]);
+    const link = (url, text) => `<a href="${escape(url)}" target="_blank" rel="noopener" class="source-link">${escape(text)}</a>`;
+    const detail = (label, value) => `<div class="detail-row"><span class="detail-label">${label}:</span> ${value}</div>`;
 
-    // Event ID row - make clickable if we have a URL
     if (eventId) {
-      if (sourceUrl) {
-        lines.push(`<div class="detail-row"><span class="detail-label">Event ID:</span> <a href="${sourceUrl}" target="_blank" rel="noopener" class="source-link">${eventId}</a></div>`);
-      } else {
-        lines.push(`<div class="detail-row"><span class="detail-label">Event ID:</span> ${eventId}</div>`);
-      }
+      lines.push(detail('Event ID', eventUrl ? link(eventUrl, eventId) : escape(eventId)));
     }
 
-    // Source row - also make clickable if we have a URL
-    if (sourceUrl) {
-      lines.push(`<div class="detail-row"><span class="detail-label">Source:</span> <a href="${sourceUrl}" target="_blank" rel="noopener" class="source-link">${sourceName}</a></div>`);
-    } else {
-      lines.push(`<div class="detail-row"><span class="detail-label">Source:</span> ${sourceName}</div>`);
+    const sourceLink = eventUrl || catalogUrl;
+    lines.push(detail(eventUrl ? 'Event source' : 'Source catalog',
+      sourceLink ? link(sourceLink, sourceName) : escape(sourceName)));
+
+    if (earthquakeGeneratorUrl) {
+      lines.push(detail('Earthquake generator', link(earthquakeGeneratorUrl, 'NOAA earthquake record')));
     }
 
     if (productUrl) {
       const productLabel = (eventType === 'hurricane' || eventType === 'tropical_storm') ? 'Advisory/Product' : 'Source Product';
-      lines.push(`<div class="detail-row"><span class="detail-label">${productLabel}:</span> <a href="${productUrl}" target="_blank" rel="noopener" class="source-link">Open</a></div>`);
+      lines.push(detail(productLabel, link(productUrl, 'Open')));
     }
 
     if (data.last_updated) {
-      lines.push(`<div class="detail-row"><span class="detail-label">Updated:</span> ${data.last_updated}</div>`);
+      lines.push(detail('Updated', escape(data.last_updated)));
     }
 
     return lines.join('\n') || '<div class="detail-empty">No source information</div>';
