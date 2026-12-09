@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import asyncio
+import json
 import unittest
 from pathlib import Path
 from unittest.mock import AsyncMock, patch
@@ -154,6 +155,26 @@ class PublishedDisasterGeometryRoutes(unittest.TestCase):
         self.assertIsNone(marine_geometry._marine_provider_zone_component(
             {**row, "source_manifest_sha256": "a" * 64, "source_keys_json": '["XOP-UNKNOWN"]'},
         ))
+
+    def test_marine_point_returns_one_match_per_provider_zone(self) -> None:
+        scope_keys = ["XOP-EEZ-MRGID-8323", "XST-EEZ-MRGID-8323", "XST-TS-MRGID-8323"]
+        shape = Polygon([(-1, -1), (1, -1), (1, 1), (-1, 1)])
+        bbox = pd.DataFrame([{"point_position": 0, "loc_id": key, "family": "maritime_zone",
+                              "name": key, "query_lon_shift": 0} for key in scope_keys])
+        exact = pd.DataFrame([{"loc_id": key, "name": key, "geometry": shape.wkb,
+                               "source_keys_json": json.dumps([key]), "source_edition": "12",
+                               "source_manifest_sha256": "a" * 64} for key in scope_keys])
+        with (
+            patch.object(marine_geometry, "parquet_available", return_value=True),
+            patch.object(marine_geometry, "read_bbox_candidates_for_points", return_value=bbox),
+            patch.object(marine_geometry, "read_rows_by_ids", return_value=exact),
+        ):
+            result, = marine_geometry._resolve_marine_family_bank_points(
+                [{"lon": 0, "lat": 0}], "maritime_zone", None,
+                {"bbox": Path("bbox.parquet"), "banks": {"maritime_zone": Path("zone.parquet")}},
+            )
+        self.assertEqual([row["loc_id"] for row in result["matches"]], [scope_keys[0], scope_keys[2]])
+        self.assertEqual(result["matches"][0]["matched_component_loc_ids"], scope_keys[:2])
 
 
 if __name__ == "__main__":

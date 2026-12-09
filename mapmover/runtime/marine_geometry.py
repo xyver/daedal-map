@@ -377,7 +377,7 @@ def _marine_provider_zone_component(row: dict[str, Any]) -> dict[str, str] | Non
 def _marine_provider_zone_groups(
     matches: list[dict[str, Any]], rows_by_id: dict[str, dict[str, Any]],
 ) -> list[dict[str, Any]]:
-    """Additive UX groups; individual exact components always remain matches."""
+    """Group matching shape components that describe the same provider zone."""
     grouped: dict[str, dict[str, Any]] = {}
     for match in matches:
         component = _marine_provider_zone_component(rows_by_id.get(str(match["loc_id"]), {}))
@@ -479,6 +479,15 @@ def _resolve_marine_family_bank_points(
         if family == "maritime_zone" and projected_matches:
             groups = _marine_provider_zone_groups(projected_matches, rows_by_id)
             if groups:
+                grouped_component_ids = set()
+                for group in groups:
+                    loc_ids = [part["loc_id"] for part in group["components"]]
+                    match = matches[loc_ids[0]]
+                    match["provider_zone_id"] = group["provider_zone_id"]
+                    match["zone_kind"] = group["zone_kind"]
+                    match["matched_component_loc_ids"] = loc_ids
+                    grouped_component_ids.update(loc_ids[1:])
+                item["matches"] = [match for match in projected_matches if match["loc_id"] not in grouped_component_ids]
                 item["provider_zone_groups"] = groups
         result.append(item)
     return result
