@@ -235,10 +235,12 @@ def coextensive_admin_name_pair(country: str, candidates: list[dict[str, Any]]) 
         return None
     ids = [parent["loc_id"], child["loc_id"]]
 
-    from .detail_temporal_mcp import access_rows, declaration
+    from .detail_temporal_mcp import selected
+    from .detail_temporal_release import read_shape_metadata
 
-    if declaration(country):
-        rows = access_rows(ids, legacy_reader=lambda _: [])
+    detail = selected(country)
+    if detail:
+        rows = [read_shape_metadata(detail[0], row["admin_level"], row["loc_id"]) for row in admin]
         keys = {(row.get("source_year"), row.get("geometry_hash")) for row in rows}
         identical = (len(rows) == 2 and len(keys) == 1
                      and all(row.get("source_year") and row.get("geometry_hash") for row in rows))
