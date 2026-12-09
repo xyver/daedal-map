@@ -386,7 +386,7 @@ def test_published_hurricane_exact_lookup_prefers_selected_catalog(tmp_path, mon
     assert search._resolve_exact_event_parquet_for_candidate(candidate) == (installed, {})
 
 
-def test_disaster_state_and_county_filters_use_pinned_global_crosswalk(tmp_path, monkeypatch):
+def test_disaster_subnational_filters_use_pinned_global_crosswalk(tmp_path, monkeypatch):
     lookup = tmp_path / "geometry" / "preferred_lookup.parquet"
     lookup.parent.mkdir(parents=True)
     pd.DataFrame([
@@ -394,11 +394,17 @@ def test_disaster_state_and_county_filters_use_pinned_global_crosswalk(tmp_path,
         ("USA-G-OK-031", "USA-OK-031"),
         ("USA-G-FL", "USA-FL"),
         ("USA-G-FL-057", "USA-FL-057"),
+        ("CAN-GNS", "CAN-NS"),
+        ("CAN-GHALIFAX", "CAN-NS-1209"),
+        ("CAN-GALBERTA", "CAN-AB-4806"),
+        ("MEX-GCITY", "MEX-09"),
     ], columns=["baseline_loc_id", "preferred_loc_id"]).to_parquet(lookup, index=False)
     events = tmp_path / "events.parquet"
     pd.DataFrame([
         ("USA-G-OK-031", 2024, "tornado"),
         ("USA-G-FL-057", 2024, "hurricane"),
+        ("CAN-GHALIFAX", 2024, "fire"),
+        ("MEX-GCITY", 2024, "quake"),
     ], columns=["loc_id", "year", "event_id"]).to_parquet(events, index=False)
 
     monkeypatch.setattr(api, "DATA_ROOT", tmp_path)
@@ -413,6 +419,9 @@ def test_disaster_state_and_county_filters_use_pinned_global_crosswalk(tmp_path,
             ("tornadoes", "USA-OK-031", "tornado"),
             ("hurricanes", "USA-FL", "hurricane"),
             ("hurricanes", "USA-FL-057", "hurricane"),
+            ("wildfires", "CAN-NS", "fire"),
+            ("wildfires", "CAN-NS-1209", "fire"),
+            ("earthquakes", "MEX-09", "quake"),
         ]:
             spec = api.ApiSourceSpec(pack, pack, "events.parquet", "single_source_events",
                                      "loc_id", "year", "yearly", {}, {"loc_id", "year"}, {"year"})

@@ -36,7 +36,9 @@ def test_global_point_exposes_country_handoff_without_borrowing_country_provenan
     row = {"loc_id": "TST-G123", "admin_level": 1}
     raw = {
         "country": {"loc_id": "TST"}, "matched": row, "stack": [row],
-        "point": {"lat": 1, "lon": 2}, "query_layout": "global_admin0_2_point",
+        # This is the current fallback emitted by global_admin0_query, rather
+        # than the Admin0-2 shallow reader's layout name.
+        "point": {"lat": 1, "lon": 2}, "query_layout": "global_admin0_point",
     }
     with (
         patch("mapmover.runtime.geometry_catalog.load_geometry_catalog", return_value=catalog),

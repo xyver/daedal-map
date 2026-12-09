@@ -747,14 +747,19 @@ def _usa_admin1_aliases_for_region_id(loc_id: str) -> tuple[str, ...]:
     return (f"USA-{iso_3166_2[-2:]}",)
 
 
+def _is_subnational_region_for_translation(loc_id: str) -> bool:
+    return (re.fullmatch(r"[A-Z]{3}(?:-[A-Z0-9]+)+", loc_id) is not None
+            and re.match(r"^[A-Z]{3}-G\d", loc_id) is None)
+
+
 def _preferred_global_aliases_for_region_id(loc_id: str) -> tuple[str, ...]:
-    """Resolve published USA state/county IDs to the Global IDs used by events.
+    """Resolve preferred subnational IDs through the published Global lookup.
 
     The geometry bridge pins the reviewed Global-to-preferred lookup, so this
     follows its selected release instead of embedding a second geography map.
     """
     preferred = str(loc_id or "").strip().upper()
-    if not re.fullmatch(r"USA-[A-Z]{2}(?:-[0-9]{3})?", preferred):
+    if not _is_subnational_region_for_translation(preferred):
         return ()
     from .runtime.external_reference_adapters import (
         GERS_SYSTEM, admitted_bridge, get_external_adapter,
@@ -843,8 +848,8 @@ def _append_hierarchical_prefix_where(
     exact_or_descendant_parts: list[str] = []
     quoted_col = ".".join(quote_ident(part) for part in col.split("."))
     if not delimited:
-        # Preferred USA state filters can expand to hundreds of exact Global
-        # Admin 2 ids. One IN predicate is cheaper than one OR per county.
+        # Preferred Admin filters can expand to many exact Global IDs.
+        # One IN predicate is cheaper than one OR per place.
         values = [prefix.upper() for prefix in prefixes]
         exact_or_descendant_parts.append(
             f"upper({quoted_col}) IN ({', '.join('?' for _ in values)})"

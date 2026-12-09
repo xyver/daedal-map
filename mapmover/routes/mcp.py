@@ -2176,8 +2176,8 @@ def _point_tool_coordinate_error(payload: dict[str, Any]) -> tuple[str, str] | N
 @_guard_mcp_execution("resolve_point")
 async def _execute_resolve_point_tool(request: Request, arguments: dict[str, Any], rpc_request_id: Any) -> Response:
     """Execute one selected Global or Marine point route."""
-    payload = dict(arguments or {})
-    request_id = str(payload.get("request_id") or rpc_request_id or "")
+    payload = _ensure_request_id(dict(arguments or {}), "resolve_point")
+    request_id = str(payload["request_id"])
     has_batch = "points" in payload
     has_single = "lat" in payload or "lon" in payload
     if has_batch == has_single or (has_single and not {"lat", "lon"}.issubset(payload)):
@@ -2283,8 +2283,8 @@ async def _execute_resolve_point_tool(request: Request, arguments: dict[str, Any
 @_guard_mcp_execution("resolve_deep_point")
 async def _execute_resolve_deep_point_tool(request: Request, arguments: dict[str, Any], rpc_request_id: Any) -> Response:
     """Execute the one-or-many Admin4-6 contract within one partition."""
-    payload = dict(arguments or {})
-    request_id = str(payload.get("request_id") or rpc_request_id or "")
+    payload = _ensure_request_id(dict(arguments or {}), "resolve_deep_point")
+    request_id = str(payload["request_id"])
     has_batch = "points" in payload
     has_single = "lat" in payload or "lon" in payload
     if has_batch == has_single or (has_single and not {"lat", "lon"}.issubset(payload)):
@@ -2415,7 +2415,13 @@ def _shape_resolve_point_payload(raw: Any, request_id: str) -> dict[str, Any]:
                             3: "Census subdivision", 4: "Dissemination area", 5: "Dissemination block"})
     source_years = raw.get("selected_source_years") or {}
     source_provenance = {}
-    global_route = raw.get("query_layout") in {"global_admin0_2_baseline", "global_admin0_2_point"}
+    # The selected Global point reader emits ``global_admin0_point`` when it
+    # falls through from the optional Admin0-2 shallow layout. Treat every
+    # published Global route alike so country Detail provenance is never
+    # attached to a Global result and the country handoff remains accurate.
+    global_route = raw.get("query_layout") in {
+        "global_admin0_2_baseline", "global_admin0_2_point", "global_admin0_point",
+    }
     if not global_route and profile.get("detail_temporal_release") and profile.get("release_id"):
         from mapmover.runtime.detail_temporal_routes import selected_admin_provenance
         source_provenance = selected_admin_provenance(
@@ -3307,6 +3313,33 @@ def _published_country_scopes() -> list[str]:
                    if isinstance(profile, dict)
                    and profile.get("release_status") in {"published", "approved_for_publication"}
                    and re.fullmatch(r"[A-Z]{3}", str(profile.get("country_code") or "").upper())})
+
+
+def _annotate_geography_point_routes(payload: dict[str, Any]) -> dict[str, Any]:
+    """Expose point availability only when the execution router admits it.
+
+    Catalog coverage means the family is published; it does not itself promise
+    an exact selected point index. Keep that distinction at the MCP boundary
+    by asking the same selected-family route resolver used by ``resolve_point``.
+    """
+    coverage = payload.get("coverage")
+    if not isinstance(coverage, list):
+        return payload
+    from mapmover.runtime.selected_family_query import selected_family_paths
+
+    for row in coverage:
+        if not isinstance(row, dict):
+            continue
+        scope = str(row.get("scope_id") or "").strip().upper()
+        family = str(row.get("family_id") or "").strip()
+        if not re.fullmatch(r"[A-Z]{3}", scope) or not family:
+            continue
+        # Administrative point lookup follows the selected country spine;
+        # every other family needs an admitted exact family-bounds route.
+        row["point_route_available"] = (
+            family == "administrative" or selected_family_paths(scope, family) is not None
+        )
+    return payload
 
 
 @_guard_mcp_execution("resolve_bbox")
@@ -6175,6 +6208,7 @@ async def _mcp_endpoint_impl(request: Request, pack_id: str | None = None):
             return _jsonrpc_error(request_id, -32602, "family_id or scope_id must be a nonempty string")
         from mapmover.runtime.reference_exchange import geography_detail
         payload = geography_detail(family_id=arguments.get("family_id"), scope_id=arguments.get("scope_id"), year=year)
+        payload = _annotate_geography_point_routes(payload)
         return _finish_data_helper(request, tool_name=tool_name, started_at=helper_started_at,
                                    payload=payload, rpc_request_id=request_id, is_error=not payload.get("ok"),
                                    error_code=(payload.get("error") or {}).get("code"))

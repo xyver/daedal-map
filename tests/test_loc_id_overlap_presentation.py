@@ -213,3 +213,66 @@ def test_separate_admin_trees_do_not_imply_no_overlap():
     result = geography_relationships._admin_spine_relationship("USA-CA-001", "CAN-ON-001", left, right)
     assert result["decisive"] is False
     assert "spatial_relation" not in result
+
+
+def test_compare_geographies_normalizes_canadian_admin_family_and_preserves_source_family():
+    identities = {
+        "CAN-NS-1209": {"loc_id": "CAN-NS-1209", "geography_family": "census_subdivision",
+                        "admin_level": 3, "lifecycle_status": "reference_graph_versioned",
+                        "graph_scope": "global", "reference_route": "global_fallback"},
+        "CAN-AB": {"loc_id": "CAN-AB", "geography_family": "census_division",
+                   "admin_level": 1, "lifecycle_status": "reference_graph_versioned"},
+    }
+    result = geography_relationships.compare_geographies(
+        "CAN-NS-1209", "CAN-AB",
+        resolution_fetcher=lambda loc_id: {"ok": True, "loc_id": loc_id},
+        identity_fetcher=lambda loc_id, _when: identities[loc_id],
+        graph_fetcher=lambda *_: [],
+    )
+    assert result["left"]["family"] == result["right"]["family"] == "administrative"
+    assert result["left"]["source_family"] == "census_subdivision"
+    assert result["right"]["source_family"] == "census_division"
+    assert result["left"]["graph_scope"] == "global"
+    assert result["left"]["reference_route"] == "global_fallback"
+    assert result["spatial_relation"] == "unknown"
+
+
+def test_compare_geographies_requires_direct_evidence_for_no_overlap():
+    identities = {
+        "CAN-NS-1209": {"loc_id": "CAN-NS-1209", "geography_family": "census_subdivision",
+                        "admin_level": 3, "lifecycle_status": "reference_graph_versioned"},
+        "CAN-AB": {"loc_id": "CAN-AB", "geography_family": "census_division",
+                   "admin_level": 1, "lifecycle_status": "reference_graph_versioned"},
+        "CAN-NS": {"loc_id": "CAN-NS", "geography_family": "census_division",
+                   "admin_level": 1, "lifecycle_status": "reference_graph_versioned"},
+        "CAN-NB": {"loc_id": "CAN-NB", "geography_family": "census_division",
+                   "admin_level": 1, "lifecycle_status": "reference_graph_versioned"},
+        "USA-ME": {"loc_id": "USA-ME", "geography_family": "admin_1",
+                   "admin_level": 1, "lifecycle_status": "reference_graph_versioned"},
+    }
+    resolve = lambda loc_id: {"ok": True, "loc_id": loc_id}
+    fetch_identity = lambda loc_id, _when: identities[loc_id]
+    halifax_alberta = geography_relationships.compare_geographies(
+        "CAN-NS-1209", "CAN-AB", resolution_fetcher=resolve,
+        identity_fetcher=fetch_identity, graph_fetcher=lambda *_: [],
+    )
+    ns_nb = geography_relationships.compare_geographies(
+        "CAN-NS", "CAN-NB", resolution_fetcher=resolve,
+        identity_fetcher=fetch_identity, graph_fetcher=lambda *_: [],
+    )
+    across_trees = geography_relationships.compare_geographies(
+        "CAN-NS", "USA-ME", resolution_fetcher=resolve,
+        identity_fetcher=fetch_identity, graph_fetcher=lambda *_: [],
+    )
+    assert (halifax_alberta["spatial_relation"] == ns_nb["spatial_relation"]
+            == across_trees["spatial_relation"] == "unknown")
+
+    proved = geography_relationships.compare_geographies(
+        "CAN-NS-1209", "CAN-AB", resolution_fetcher=resolve,
+        identity_fetcher=fetch_identity,
+        graph_fetcher=lambda *_: [{"source_loc_id": "CAN-NS-1209", "target_loc_id": "CAN-AB",
+                                   "relationship_id": "selected-disjoint-pair",
+                                   "relationship_type": "no_overlap", "method": "selected_partition"}],
+    )
+    assert proved["spatial_relation"] == "no_overlap"
+    assert proved["intersects"] is False

@@ -92,6 +92,14 @@ def test_eez_citation_and_us_flood_alternate_source(monkeypatch):
     run.resolved_from_pack = False
     _, warnings = service._DatasetQueryRun.build_response_payload(run, [], 0)
     assert not any(w["code"] == "alternate_flood_source" for w in warnings)
+    from mapmover import api_query_runtime
+
+    monkeypatch.setattr(api_query_runtime, "_preferred_global_aliases_for_region_id",
+                        lambda value: ("CAN-GNS",) if value == "CAN-NS" else ())
+    run.normalized_region_ids = ["CAN-NS", "CAN-NS-1209"]
+    _, warnings = service._DatasetQueryRun.build_response_payload(run, [], 0)
+    correspondence, = [w for w in warnings if w["code"] == "region_correspondence_unavailable"]
+    assert correspondence["region_ids"] == ["CAN-NS-1209"]
 
 
 def test_selected_sources_and_geometry_banks_expose_material_policy_credits(monkeypatch):

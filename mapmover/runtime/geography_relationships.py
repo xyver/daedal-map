@@ -12,6 +12,8 @@ from datetime import date
 import re
 from typing import Any, Callable
 
+from contracts.mcp_surface import public_geometry_family_id
+
 from .geography_reference import canonicalize_loc_id, classify_loc_id_family
 
 
@@ -358,6 +360,11 @@ def _admin_spine_relationship(left_loc_id: str, right_loc_id: str,
             "left_inside_right": False,
             "right_inside_left": True,
         }
+    # USA Admin 2 IDs are published Census county partition members.  The
+    # selected source series and vintage identify one nationwide edition, so
+    # distinct county members in that edition cannot have positive-area
+    # overlap.  Do not extend this rule to separately selected country trees
+    # or merely similar source labels.
     if (left_family == right_family == "admin_2"
             and all(re.fullmatch(r"USA-[A-Z]{2}-[0-9]{3}", value) for value in (left, right))
             and left_identity.get("source_system") == right_identity.get("source_system") == "source_series"
@@ -459,6 +466,31 @@ def _comparison_country_alias(loc_id: str) -> str:
     return country_loc_id_aliases(country, [canonical]).get(canonical, canonical)
 
 
+def _present_identity(identity: dict[str, Any], requested: str, alias: str) -> dict[str, Any]:
+    """Expose a public family without replacing selected-graph provenance."""
+    identity = dict(identity)
+    identity.pop("geometry_bank", None)
+    if identity.get("source_system") == "source_series":
+        identity.pop("source_system")
+    if requested != alias:
+        identity["requested_loc_id"] = requested
+        identity["resolved_from_country_geometry_alias"] = True
+        identity["country_geometry_alias_source"] = "bridge_bundled_global_to_preferred_lookup"
+    raw_family = identity.get("geography_family") or identity.get("family")
+    raw_text = str(raw_family) if raw_family is not None else ""
+    family = public_geometry_family_id(raw_text, identity.get("subtype"))
+    # A source-specific administrative label (for example Canada's census
+    # subdivision) is canonicalized only when the selected identity explicitly
+    # declares its administrative level.  Do not guess from loc_id spelling.
+    if family == raw_text and isinstance(identity.get("admin_level"), int):
+        family = "administrative"
+    if family is not None:
+        identity["family"] = family
+    if raw_text:
+        identity["source_family"] = raw_text
+    return identity
+
+
 def compare_geographies(
     left_loc_id: str,
     right_loc_id: str,
@@ -508,15 +540,6 @@ def compare_geographies(
     left_identity = dict(identity_fetcher(left_id, left_when))
     right_identity = dict(identity_fetcher(right_id, right_when))
     admin_relationship = _admin_spine_relationship(left_id, right_id, left_identity, right_identity)
-    for identity, requested, alias in ((left_identity, left_requested, left_alias),
-                                       (right_identity, right_requested, right_alias)):
-        identity.pop("geometry_bank", None)
-        if identity.get("source_system") == "source_series":
-            identity.pop("source_system")
-        if requested != alias:
-            identity["requested_loc_id"] = requested
-            identity["resolved_from_country_geometry_alias"] = True
-            identity["country_geometry_alias_source"] = "bridge_bundled_global_to_preferred_lookup"
     missing = [f"{side} ({loc_id})" for side, loc_id, item in (
         ("left", left_requested, left_identity), ("right", right_requested, right_identity),
     ) if item.get("lifecycle_status") == "unversioned"]
@@ -525,7 +548,8 @@ def compare_geographies(
             "ok": False,
             "error": {"code": "loc_id_not_found",
                       "message": f"No selected graph or admitted historical identity for {', '.join(missing)}."},
-            "left": left_identity, "right": right_identity,
+            "left": _present_identity(left_identity, left_requested, left_alias),
+            "right": _present_identity(right_identity, right_requested, right_alias),
         }
     if left_resolution.get("resolved_from_public_alias"):
         left_identity["requested_loc_id"] = left_resolution.get("requested_loc_id")
@@ -537,6 +561,8 @@ def compare_geographies(
         for identity in (left_identity, right_identity):
             identity.pop("direct_successors", None)
             identity.pop("present_day_descendants", None)
+    left_response = _present_identity(left_identity, left_requested, left_alias)
+    right_response = _present_identity(right_identity, right_requested, right_alias)
 
     left_valid = left_identity.get("valid_at_requested_time")
     right_valid = right_identity.get("valid_at_requested_time")
@@ -549,7 +575,7 @@ def compare_geographies(
 
     if left_valid is False or right_valid is False:
         return {
-            "ok": True, "left": left_identity, "right": right_identity,
+            "ok": True, "left": left_response, "right": right_response,
             "temporal_relation": temporal_relation,
             "relationship_basis": "selected_reference_graph",
             "geometry_loaded": False,
@@ -558,7 +584,7 @@ def compare_geographies(
         }
     if left_when != right_when and (left_when is not None or right_when is not None):
         return {
-            "ok": True, "left": left_identity, "right": right_identity,
+            "ok": True, "left": left_response, "right": right_response,
             "temporal_relation": temporal_relation,
             "relationship_basis": "selected_reference_graph",
             "geometry_loaded": False, "spatial_relation": "not_evaluated",
@@ -566,7 +592,7 @@ def compare_geographies(
         }
     if left_id == right_id:
         return {
-            "ok": True, "left": left_identity, "right": right_identity,
+            "ok": True, "left": left_response, "right": right_response,
             "temporal_relation": temporal_relation,
             "relationship_basis": "same_graph_identity",
             "geometry_loaded": False, "spatial_relation": "equals",
@@ -576,8 +602,8 @@ def compare_geographies(
     if admin_relationship and admin_relationship.get("decisive"):
         return {
             "ok": True,
-            "left": left_identity,
-            "right": right_identity,
+            "left": left_response,
+            "right": right_response,
             "temporal_relation": temporal_relation,
             **{key: value for key, value in admin_relationship.items() if key != "decisive"},
         }
@@ -594,8 +620,8 @@ def compare_geographies(
     if graph_relationship:
         return {
             "ok": True,
-            "left": left_identity,
-            "right": right_identity,
+            "left": left_response,
+            "right": right_response,
             "temporal_relation": temporal_relation,
             **graph_relationship,
             **({
@@ -605,8 +631,8 @@ def compare_geographies(
         }
     return {
         "ok": True,
-        "left": left_identity,
-        "right": right_identity,
+        "left": left_response,
+        "right": right_response,
         "temporal_relation": temporal_relation,
         "relationship_basis": "selected_reference_graph",
         "geometry_loaded": False,

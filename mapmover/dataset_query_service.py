@@ -1717,6 +1717,21 @@ class _DatasetQueryRun:
             warnings.append({"code": "no_rows_matched",
                              "message": "No rows matched these metrics and filters; this does not mean the measured value is zero. Inspect get_pack coverage and the requested geography level.",
                              **({"region_ids": self.normalized_region_ids} if self.normalized_region_ids else {})})
+            if spec.query_mode == "single_source_events":
+                from .api_query_runtime import (
+                    _is_subnational_region_for_translation, _preferred_global_aliases_for_region_id,
+                )
+
+                unbound = [region for region in self.normalized_region_ids
+                           if _is_subnational_region_for_translation(region)
+                           and not _preferred_global_aliases_for_region_id(region)]
+                if unbound:
+                    warnings.append({
+                        "code": "region_correspondence_unavailable",
+                        "message": "These region IDs had no published correspondence to Global geography. "
+                                   "This query could match them only through the source's existing direct or declared crosswalk filters.",
+                        "region_ids": unbound,
+                    })
             if (spec.source_id == "floods" and self.resolved_from_pack
                     and any(region == "USA" or region.startswith("USA-") for region in self.normalized_region_ids)):
                 warnings.append({

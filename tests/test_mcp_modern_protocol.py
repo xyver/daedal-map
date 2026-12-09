@@ -190,6 +190,34 @@ class ModernProtocolTests(unittest.TestCase):
         error = response.json()["result"]["structuredContent"]["error"]
         self.assertEqual(error["available_target_systems"], ["admin_2", "overlay_zcta"])
 
+    def test_geography_reports_only_selected_canadian_point_routes(self) -> None:
+        discovery = {
+            "ok": True, "catalog": "geometry", "scope_id": "CAN", "coverage": [
+                {"scope_id": "CAN", "family_id": "administrative"},
+                {"scope_id": "CAN", "family_id": "health_region"},
+                {"scope_id": "CAN", "family_id": "postal_area"},
+            ],
+        }
+        with (
+            mock.patch("mapmover.runtime.reference_exchange.geography_detail", return_value=discovery),
+            mock.patch("mapmover.runtime.selected_family_query.selected_family_paths", side_effect=lambda scope, family: (
+                ("bounds", "shapes") if (scope, family) == ("CAN", "postal_area") else None
+            )),
+            mock.patch("mapmover.routes.mcp.log_api_query_event"),
+        ):
+            response = self._modern(
+                "tools/call", {"name": "get_geography", "arguments": {"scope_id": "CAN"}},
+                name="get_geography",
+            )
+        self.assertEqual(response.status_code, 200, response.text)
+        coverage = response.json()["result"]["structuredContent"]["coverage"]
+        availability = {row["family_id"]: row["point_route_available"] for row in coverage}
+        self.assertEqual(availability, {
+            "administrative": True,
+            "health_region": False,
+            "postal_area": True,
+        })
+
     def test_conversion_labels_ranked_rows_using_one_exact_identity_read(self) -> None:
         from mapmover.routes.mcp import _add_conversion_result_names
 

@@ -43,6 +43,29 @@ def test_bbox_mcp_validates_then_dispatches_one_rectangle():
         assert run.await_count == 2
 
 
+def test_point_request_ids_are_server_opaque_not_jsonrpc_ids():
+    app = FastAPI()
+    app.include_router(router)
+    client = TestClient(app)
+
+    def call(tool_name, rpc_id):
+        return client.post("/mcp/geography", json={
+            "jsonrpc": "2.0", "id": rpc_id, "method": "tools/call",
+            "params": {"name": tool_name, "arguments": {"lat": 1, "lon": 2}},
+        }).json()["result"]["structuredContent"]
+
+    with mock.patch("mapmover.routes.mcp._live_tool_rate_limit_response", return_value=None):
+        shallow = call("resolve_point", "caller-visible-rpc-id")
+        deep = call("resolve_deep_point", "another-rpc-id")
+
+    assert shallow["error"]["code"] == "point_scope_required"
+    assert shallow["request_id"].startswith("mcp-resolve_point-")
+    assert shallow["request_id"] != "caller-visible-rpc-id"
+    assert deep["error"]["code"] == "invalid_shallow_loc_id"
+    assert deep["request_id"].startswith("mcp-resolve_deep_point-")
+    assert deep["request_id"] != "another-rpc-id"
+
+
 def test_bbox_country_scope_routes_directly_to_country_bank_and_help_lists_scopes():
     app = FastAPI()
     app.include_router(router)
