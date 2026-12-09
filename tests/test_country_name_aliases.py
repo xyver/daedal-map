@@ -44,6 +44,18 @@ def test_global_country_baseline_is_used_by_the_runtime(monkeypatch):
         assert loc_id_resolution.resolve_country_name(alias)["loc_id"] == expected
 
 
+def test_global_country_editorial_article_forms_follow_exact_names(monkeypatch):
+    monkeypatch.setattr("mapmover.runtime.geometry_catalog.load_geometry_catalog", lambda: {
+        "global_admin_baseline": [
+            {"country_code": "BHS", "label": "Bahamas", "geometry_status": "available"},
+            {"country_code": "GMB", "label": "The Gambia", "geometry_status": "available"},
+        ],
+    })
+    assert loc_id_resolution.resolve_country_name("Bahamas (the)")["loc_id"] == "BHS"
+    assert loc_id_resolution.resolve_country_name("The Bahamas")["loc_id"] == "BHS"
+    assert loc_id_resolution.resolve_country_name("The Gambia")["method"] == "geometry_name_lookup"
+
+
 def test_shared_runtime_country_map_uses_the_reviewed_baseline(monkeypatch):
     aliases = json.loads((REFERENCE_ROOT / "country_aliases.json").read_text(encoding="utf-8"))
     iso_names = json.loads((REFERENCE_ROOT / "iso_codes.json").read_text(encoding="utf-8"))["iso3_to_name"]

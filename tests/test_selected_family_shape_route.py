@@ -145,3 +145,23 @@ def test_exact_shapes_uses_sparse_loc_id_equality_reads(monkeypatch):
     assert parameters == ["watershed.parquet", "USA-HUC-0101000201", "huc12_2026",
                           "watershed.parquet", "USA-HUC-1810010001", "huc12_2026"]
     assert kwargs == {"raw_geoparquet": True, "max_threads": 1}
+
+
+def test_bounded_family_shape_read_returns_only_requested_ids(tmp_path):
+    import pyarrow as pa
+    import pyarrow.parquet as pq
+
+    from mapmover.queries.points import read_bounded_family_shape_rows
+
+    bank = tmp_path / "family.parquet"
+    pq.write_table(pa.table({
+        "loc_id": ["TST-A", "TST-B", "TST-B", "TST-D"],
+        "source_edition": ["first", "first", "second", "second"],
+        "geometry": [b"a", b"b", b"c", b"d"],
+    }), bank, row_group_size=2)
+
+    assert read_bounded_family_shape_rows(bank, ["TST-B", "TST-C"]) == [
+        ("TST-B", "first", b"b"),
+        ("TST-B", "second", b"c"),
+    ]
+    assert read_bounded_family_shape_rows(bank, ["TST-B"], max_decoded_bytes=1) is None

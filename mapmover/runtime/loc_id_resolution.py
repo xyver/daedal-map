@@ -140,6 +140,14 @@ def resolve_country_name(query: str) -> dict[str, Any] | None:
     alias_iso3 = (aliases.get("code_aliases") or {}).get(code, code)
     if alias_iso3 not in known_loc_ids:
         alias_iso3 = known_names.get(_normalize_admin_text(target)) or known_names.get(normalized_query)
+    if not alias_iso3:
+        # Editorial country rosters can place a leading definite article at
+        # the end, in parentheses. Check this form after exact names and aliases.
+        without_article = re.sub(r"^the\s+|\s+\(the\)$", "", query.strip(), flags=re.IGNORECASE)
+        if without_article != query.strip():
+            lookup = _normalize_admin_text(without_article)
+            alias = baseline_names.get(lookup, lookup)
+            alias_iso3 = known_names.get(_normalize_admin_text(alias))
     if alias_iso3 and alias_iso3 in known_loc_ids:
         return _build_match_entry(
             alias_iso3,

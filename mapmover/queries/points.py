@@ -517,3 +517,40 @@ def read_exact_shape_rows_arrow(path: Path, admin_level: int, loc_ids: list[str]
     finally:
         if source is not path:
             source.close()
+
+
+def read_bounded_family_shape_rows(
+    path: Path, loc_ids: list[str], *, max_decoded_bytes: int = 32 * 1024 * 1024,
+) -> list[tuple] | None:
+    """Prefetch only the selected ID row groups, within a decoded byte budget."""
+    from bisect import bisect_left
+
+    ids = sorted(set(loc_ids))
+    names = ("loc_id", "source_edition", "geometry")
+    source = _open_arrow_source(path)
+    try:
+        parquet = arrow_parquet.ParquetFile(source, pre_buffer=True)
+        columns = [parquet.metadata.schema.names.index(name) for name in names]
+        selected, size = [], 0
+        for index in range(parquet.num_row_groups):
+            group = parquet.metadata.row_group(index)
+            stats = group.column(columns[0]).statistics
+            if not stats or not stats.has_min_max:
+                return None
+            position = bisect_left(ids, stats.min)
+            if position == len(ids) or ids[position] > stats.max:
+                continue
+            size += sum(group.column(column).total_uncompressed_size for column in columns)
+            if size > max_decoded_bytes:
+                return None
+            selected.append(index)
+        rows = parquet.read_row_groups(selected, columns=list(names), use_threads=False)
+        wanted = set(ids)
+        return [
+            (loc_id, edition, geometry)
+            for loc_id, edition, geometry in zip(*(rows[name].to_pylist() for name in names))
+            if loc_id in wanted
+        ]
+    finally:
+        if source is not path:
+            source.close()

@@ -9,8 +9,9 @@ from shapely import from_wkb
 from shapely.geometry import Point
 
 from contracts.material_policy import material_access_facts
-from ..duckdb_helpers import parquet_available, path_to_uri, run_df, run_rows
+from ..duckdb_helpers import is_cloud_mode, parquet_available, path_to_uri, run_df, run_rows
 from ..paths import DATA_ROOT
+from ..queries.points import read_bounded_family_shape_rows
 from .bbox_geometry import MAX_BBOX_CANDIDATES, overlap_percentages, projected_viewport, rectangle_bounds
 from .geometry_catalog import load_geometry_catalog
 from .geometry_predicate_query import read_bbox_candidates_for_points
@@ -64,6 +65,12 @@ def _exact_shapes(shape_path: Path, candidates: list[dict]) -> dict:
     for loc_id, edition in sorted(keys):
         editions_by_id.setdefault(loc_id, []).append(edition)
     uri = path_to_uri(shape_path)
+    # A bounded multi-group read can start its remote ranges together. Larger
+    # requests use the predicate reader's single-thread decode and memory cap.
+    records = (
+        read_bounded_family_shape_rows(shape_path, list(editions_by_id))
+        if is_cloud_mode() and 8 < len(editions_by_id) <= 32 else None
+    )
     # Family banks are loc_id ordered.  A min/max range can span hundreds of
     # remote row groups when two sparse candidate IDs happen to be far apart
     # (notably USA watershed).  Use the same equality-first route as the
@@ -93,9 +100,8 @@ def _exact_shapes(shape_path: Path, candidates: list[dict]) -> dict:
               for value in (loc_id, edition)),
         ]
     # Large WKB pages can exhaust the memory limit when scan threads decode concurrently.
-    records = run_rows(
-        sql, parameters, raw_geoparquet=True, max_threads=1,
-    )
+    if records is None:
+        records = run_rows(sql, parameters, raw_geoparquet=True, max_threads=1)
     selected_records = [
         (loc_id, edition, geometry)
         for loc_id, edition, geometry in records
