@@ -18,6 +18,9 @@ from .geometry_predicate_query import read_bbox_candidates_for_points
 from .geometry_storage_layout import catalog_artifact_path
 
 
+_SHAPE_EDITION_COLUMNS = {"source_edition", "source_release"}
+
+
 def selected_family_paths(country: str, family: str) -> tuple[Path, Path] | None:
     """Use only a catalog-selected, publication-cleared exact family route."""
     catalog = load_geometry_catalog()
@@ -36,6 +39,7 @@ def selected_family_paths(country: str, family: str) -> tuple[Path, Path] | None
                  and row.get("geometry_path") == route.get("shape_path")), None)
     access = material_access_facts(bank)
     if (not access["publication_cleared"] or not access["surface_access"]["hosted_results"]
+            or route.get("shape_edition_column", "source_edition") not in _SHAPE_EDITION_COLUMNS
             or any(not re.fullmatch(r"[0-9a-f]{64}", str(route.get(field) or ""))
                    for field in ("index_sha256", "shape_sha256"))):
         return None
@@ -55,6 +59,20 @@ def selected_country_family_routes() -> dict[str, list[str]]:
     }
 
 
+def _shape_edition_column(shape_path: Path) -> str:
+    if not shape_path.is_relative_to(DATA_ROOT):
+        return "source_edition"
+    shape_key = shape_path.relative_to(DATA_ROOT).as_posix()
+    layouts = (load_geometry_catalog().get("runtime_query_layouts") or {}).get("family_bounds") or {}
+    columns = {route.get("shape_edition_column", "source_edition") for families in layouts.values()
+               for route in families.values() if isinstance(route, dict) and route.get("shape_path") == shape_key}
+    if not columns:
+        return "source_edition"
+    if len(columns) != 1 or not columns.issubset(_SHAPE_EDITION_COLUMNS):
+        raise ValueError("Selected family routes disagree about the shape edition column")
+    return columns.pop()
+
+
 def _exact_shapes(shape_path: Path, candidates: list[dict]) -> dict:
     keys = {(row["loc_id"], row["source_edition"]) for row in candidates}
     if len(keys) > MAX_BBOX_CANDIDATES:
@@ -65,11 +83,12 @@ def _exact_shapes(shape_path: Path, candidates: list[dict]) -> dict:
     for loc_id, edition in sorted(keys):
         editions_by_id.setdefault(loc_id, []).append(edition)
     uri = path_to_uri(shape_path)
+    edition_column = _shape_edition_column(shape_path)
     # A bounded multi-group read can start its remote ranges together. Larger
     # requests use the predicate reader's single-thread decode and memory cap.
     records = (
         read_bounded_family_shape_rows(shape_path, list(editions_by_id))
-        if is_cloud_mode() and 8 < len(editions_by_id) <= 32 else None
+        if edition_column == "source_edition" and is_cloud_mode() and 8 < len(editions_by_id) <= 32 else None
     )
     # Family banks are loc_id ordered.  A min/max range can span hundreds of
     # remote row groups when two sparse candidate IDs happen to be far apart
@@ -82,8 +101,8 @@ def _exact_shapes(shape_path: Path, candidates: list[dict]) -> dict:
         for loc_id, editions in editions_by_id.items():
             editions_sql = ", ".join("?" for _ in editions)
             queries.append(
-                "SELECT loc_id, source_edition, geometry FROM read_parquet(?) "
-                f"WHERE loc_id = ? AND source_edition IN ({editions_sql})"
+                f"SELECT loc_id, {edition_column}, geometry FROM read_parquet(?) "
+                f"WHERE loc_id = ? AND {edition_column} IN ({editions_sql})"
             )
             parameters.extend((uri, loc_id, *editions))
         sql = " UNION ALL ".join(queries)
@@ -91,8 +110,8 @@ def _exact_shapes(shape_path: Path, candidates: list[dict]) -> dict:
         ids_sql = ", ".join("?" for _ in editions_by_id)
         pairs_sql = ", ".join("(?, ?)" for _ in keys)
         sql = (
-            "SELECT loc_id, source_edition, geometry FROM read_parquet(?) "
-            f"WHERE loc_id IN ({ids_sql}) AND (loc_id, source_edition) IN ({pairs_sql})"
+            f"SELECT loc_id, {edition_column}, geometry FROM read_parquet(?) "
+            f"WHERE loc_id IN ({ids_sql}) AND (loc_id, {edition_column}) IN ({pairs_sql})"
         )
         parameters = [
             uri, *editions_by_id,

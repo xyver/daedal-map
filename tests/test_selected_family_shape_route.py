@@ -92,6 +92,25 @@ def test_metadata_bounds_match_selected_bank_and_exact_edition(tmp_path, monkeyp
     assert "centroid_lon" not in enriched
 
 
+def test_exact_family_point_shapes_can_reuse_a_selected_source_release_bank(tmp_path, monkeypatch):
+    import pandas as pd
+    from shapely.geometry import box
+    from mapmover.runtime import selected_family_query as query
+
+    shapes = tmp_path / "source.parquet"
+    pd.DataFrame([{"loc_id": "TST-POSTAL-1", "source_release": "2021", "geometry": box(0, 0, 1, 1).wkb},
+                  {"loc_id": "TST-POSTAL-1", "source_release": "2020", "geometry": box(0, 0, 2, 2).wkb}]).to_parquet(shapes)
+    monkeypatch.setattr(query, "DATA_ROOT", tmp_path)
+    monkeypatch.setattr(query, "load_geometry_catalog", lambda: {"runtime_query_layouts": {"family_bounds": {
+        "TST": {"postal_area": {"shape_path": shapes.name, "shape_edition_column": "source_release"}},
+    }}})
+
+    rows = query._exact_shapes(shapes, [{"loc_id": "TST-POSTAL-1", "source_edition": "2021"}])
+
+    assert set(rows) == {("TST-POSTAL-1", "2021")}
+    assert rows[("TST-POSTAL-1", "2021")].bounds == (0, 0, 1, 1)
+
+
 def test_weather_viewport_groups_the_measured_editions(monkeypatch):
     import pandas as pd
     from shapely.geometry import box
