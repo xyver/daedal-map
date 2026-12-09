@@ -2196,7 +2196,7 @@ async def _execute_resolve_point_tool(request: Request, arguments: dict[str, Any
             message=(
                 "resolve_point accepts coordinates and tracing IDs only; unsupported fields: "
                 + ", ".join(unexpected)
-                + ". Use resolve_deep_point with shallow_loc_id and the original coordinate for deeper lookup."
+                + ". See get_tool_help for supported point lookup options."
             ),
         )
     coordinate_error = _point_tool_coordinate_error(payload)
@@ -3468,7 +3468,7 @@ async def _execute_resolve_deep_bbox_tool(request: Request, arguments: dict[str,
 async def _execute_get_loc_id_info_tool(request: Request, arguments: dict[str, Any], rpc_request_id: Any) -> Response:
     started_at = time.perf_counter()
     allowed = {"loc_id", "loc_ids", "batch_id", "request_id", "connection_offset", "min_overlap_share",
-               "connection_group", "connection_family"}
+               "connection_group", "connection_family", "as_of"}
     unknown = set(arguments) - allowed
     if unknown or ("loc_id" in arguments) == ("loc_ids" in arguments):
         return _jsonrpc_error(rpc_request_id, -32602, "use exactly one of loc_id or loc_ids; no other fields are accepted")
@@ -3493,6 +3493,14 @@ async def _execute_get_loc_id_info_tool(request: Request, arguments: dict[str, A
             or not 0 <= minimum <= 1):
         return _jsonrpc_error(rpc_request_id, -32602, "min_overlap_share must be a number from 0 to 1")
     payload = _ensure_request_id(arguments, "get_loc_id_info")
+    if "as_of" in arguments:
+        value = arguments["as_of"]
+        try:
+            if not isinstance(value, str) or not re.fullmatch(r"\d{4}-\d{2}-\d{2}", value):
+                raise ValueError
+            payload["as_of"] = date.fromisoformat(value)
+        except ValueError:
+            return _jsonrpc_error(rpc_request_id, -32602, "as_of must be an ISO date YYYY-MM-DD")
     payload["connection_offset"] = offset
     payload["min_overlap_share"] = float(minimum)
     group = arguments.get("connection_group", "all")
@@ -3679,7 +3687,7 @@ def _get_loc_id_info_items(loc_ids: list[str], payload: dict[str, Any]) -> list[
     return graph_info_items(loc_ids, connection_offset=payload.get("connection_offset", 0),
                             min_overlap_share=payload.get("min_overlap_share", 0.0),
                             connection_group=payload.get("connection_group", "all"),
-                            connection_family=payload.get("connection_family"))
+                            connection_family=payload.get("connection_family"), as_of=payload.get("as_of"))
 
 
 def _normalize_tool_error(value: Any, *, default_code: str, default_message: str) -> dict[str, Any]:
@@ -6130,8 +6138,10 @@ async def _mcp_endpoint_impl(request: Request, pack_id: str | None = None):
             payload["country_family_routes"] = selected_country_family_routes()
             payload["scope_guidance"] = (
                 "Set family to one of the corresponding country_family_routes entries for a direct "
-                "point or viewport query. Administrative country results support deep lookups."
+                "point or viewport query."
             )
+            if "resolve_deep_point" in {tool["name"] for tool in _facade_tools(normalized_pack_id)}:
+                payload["scope_guidance"] += " Administrative country results support deep lookups."
         if target_name == "resolve_point":
             marine_families, unified = _marine_point_routes()
             payload["marine_point_routes"] = {
@@ -6148,6 +6158,8 @@ async def _mcp_endpoint_impl(request: Request, pack_id: str | None = None):
             })
             for key in ("caller_tiers", "trusted_artifact_bypass", "hosted_limits"):
                 payload["access"].pop(key, None)
+            if isinstance(payload["access"].get("bulk_shape"), dict):
+                payload["access"]["bulk_shape"].pop("deep_tool", None)
             payload["access"]["limits"] = {
                 "free_item_limit": free_facade_data_row_limit() if target_name == "get_data" else _tool_batch_item_limit(target_name)
             } if target_name in {"resolve_point", "convert_reference", "get_data"} else payload["access"].get("limits", {})

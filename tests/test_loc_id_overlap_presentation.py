@@ -1,9 +1,41 @@
+from datetime import date
+
 from mapmover.runtime import detail_temporal_mcp, geography_relationships, geometry_catalog, loc_id_graph_info
+from mapmover.runtime.relationship_selection import select_measured_edges
 
 
 PLACE = "USA-IL-PLACE-72000"
 COUNTY = "USA-IL-167"
 SCHOOL = "USA-IL-UNSD-37080"
+
+
+def test_effective_electoral_connections_use_selected_identity_dates(monkeypatch):
+    old, current, place = "ABC-ELEC-OLD", "ABC-ELEC-NEW", "ABC-01"
+    nodes = [{"loc_id": old, "geography_family": "electoral_district", "valid_to": "2025-03-23"},
+             {"loc_id": current, "geography_family": "electoral_district", "valid_from": "2025-03-23"}]
+    monkeypatch.setattr(loc_id_graph_info, "identities", lambda ids, **_: [n for n in nodes if n["loc_id"] in ids])
+    edges = [{"source_loc_id": loc_id, "target_loc_id": place, "source_family": "provider_riding"}
+             for loc_id in (old, current)]
+    families = {"provider_riding": "electoral_district"}
+    select = loc_id_graph_info._select_connection_editions
+    historical, = select(edges, place, {"loc_id": place}, families, date(2025, 3, 22))
+    assert historical["source_loc_id"] == old and historical["valid_to"] == "2025-03-23"
+    active, = select(edges, place, {"loc_id": place}, families, date(2025, 3, 23))
+    assert active["source_loc_id"] == current and active["valid_from"] == "2025-03-23"
+    assert active["validity_basis"] == "declared_electoral_identity_window"
+    assert select([edges[0]], old, nodes[0], families, None) == [historical]
+
+
+def test_exact_overlap_replaces_undated_legacy_pair_and_uses_shared_containment_tolerance():
+    legacy = {"source_loc_id": SCHOOL, "target_loc_id": COUNTY, "relationship_type": "spatial_overlap",
+              "intersection_area": 10, "source_area_share": 0.4, "target_area_share": 0.1}
+    exact = {**legacy, "source_loc_id": COUNTY, "target_loc_id": SCHOOL,
+             "source_area_share": 0.1, "target_area_share": 0.9995,
+             "method": "exact_polygon_area_overlap", "relationship_vintage": "county_edition@school_edition"}
+    past = {**legacy, "valid_to": "2020-01-01"}
+    assert select_measured_edges([legacy, exact, past]) == [exact, past]
+    result = geography_relationships._direct_graph_relationship(SCHOOL, COUNTY, [exact])
+    assert result["spatial_relation"] == "within"
 
 
 def test_legacy_measured_edge_has_the_same_id_in_lookup_and_comparison():

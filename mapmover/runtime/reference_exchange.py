@@ -1783,6 +1783,7 @@ def geography_detail(*, family_id: str | None = None, scope_id: str | None = Non
         return {"ok": False, "error": {"code": "scope_not_found", "message": f"Scope '{scope}' is not published."}}
 
     public_banks = _public_catalog_records(catalog, "geometry_banks")
+    from contracts.geometry_catalog import geometry_scope_fingerprint
     from .family_point_resolution import MANIFEST_FAMILY_ALIASES
     country_coverage = {str(item.get("country_code") or "").upper(): item
                         for item in _public_catalog_records(catalog, "country_family_coverage")}
@@ -1836,6 +1837,7 @@ def geography_detail(*, family_id: str | None = None, scope_id: str | None = Non
         )
     ]
     pairs = []
+    scope_revisions = {}
     for fid, entry in sorted(index.items()):
         if family and fid != family:
             continue
@@ -1843,6 +1845,8 @@ def geography_detail(*, family_id: str | None = None, scope_id: str | None = Non
         for unit in sorted(set(units)):
             if scope and unit != scope:
                 continue
+            if unit not in scope_revisions:
+                scope_revisions[unit] = geometry_scope_fingerprint(catalog, unit)
             domain_profile = domain_profiles.get(unit)
             domain_coverage = {
                 str(item.get("family_id") or ""): item
@@ -1892,6 +1896,7 @@ def geography_detail(*, family_id: str | None = None, scope_id: str | None = Non
             if domain_profile:
                 family_coverage = domain_coverage.get(fid, {})
             row = {"family_id": fid, "scope_id": unit, "label": entry["label"],
+                   "publication_revision": scope_revisions[unit],
                    "coverage_status": family_coverage.get("coverage_status"),
                    "available_levels": family_coverage.get("hierarchy_levels") or family_coverage.get("native_tier_names"),
                    "known_vintage_years": sorted(vintage_years),
@@ -2054,6 +2059,8 @@ def geography_detail(*, family_id: str | None = None, scope_id: str | None = Non
               "year_defaulted": year is None, "coverage": pairs}
     if scope:
         from .bridge_mcp import country_bridge_coverage
+        if scope in country_profiles or scope in domain_profiles or scope in country_coverage:
+            result["publication_revision"] = scope_revisions.get(scope) or geometry_scope_fingerprint(catalog, scope)
         result["external_bridges"] = country_bridge_coverage(scope)
         profile = domain_profiles.get(scope)
         if profile:

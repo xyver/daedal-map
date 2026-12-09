@@ -2,11 +2,13 @@
 
 from __future__ import annotations
 
+from datetime import date
 import math
 from typing import Any
 import re
 
 from contracts.mcp_surface import public_geometry_family_id
+from .relationship_selection import bind_electoral_window, edge_in_window, select_measured_edges
 
 from .reference_graph import (
     ReferenceRouteUnavailable,
@@ -53,6 +55,34 @@ def _overlap_edition_pair(vintage: Any) -> dict[str, str]:
     if len(labels) != 2 or not all(labels):
         return {}
     return {"source_edition": labels[0], "target_edition": labels[1]}
+
+
+def _select_connection_editions(edges, canonical, identity, family_map, as_of):
+    electoral_ids = set()
+    for edge in edges:
+        for end in ("source", "target"):
+            family = edge.get(f"{end}_family")
+            loc_id = edge.get(f"{end}_loc_id")
+            if loc_id and loc_id != canonical and family_map.get(family, family) == "electoral_district":
+                electoral_ids.add(loc_id)
+    if electoral_ids:
+        selected = identities(sorted(electoral_ids), require_route=True)
+    else:
+        selected = []
+    by_id = {row["loc_id"]: row for row in selected}
+    by_id[canonical] = identity
+    effective_date = as_of or date.today()
+    selected_edges = []
+    for edge in edges:
+        bound = bind_electoral_window(edge, by_id)
+        dated_counterpart = (bound.get("validity_basis") and any(
+            bound.get(f"{end}_loc_id") in electoral_ids for end in ("source", "target")
+        ))
+        if as_of or dated_counterpart:
+            if not edge_in_window(bound, effective_date):
+                continue
+        selected_edges.append(bound)
+    return select_measured_edges(selected_edges)
 
 
 def _attach_overlap_banks(connections: list[dict[str, Any]]) -> None:
@@ -154,7 +184,7 @@ def _connection(edge: dict[str, Any], canonical: str,
             "A spatial overlap alone does not identify which offset applies on a date."
         )
     for field in ("source_years", "relationship_vintages", "validity_windows", "temporal_evidence_note",
-                  "time_zone_variants", "time_zone_connection_group", "overlap_editions"):
+                  "time_zone_variants", "time_zone_connection_group", "overlap_editions", "validity_basis"):
         if field in edge:
             result[field] = edge[field]
     return result
@@ -498,7 +528,8 @@ def _marine_info_items(loc_ids: list[str], connection_offset: int = 0,
 def graph_info_items(loc_ids: list[str], *, connection_offset: int = 0,
                      min_overlap_share: float = 0.0,
                      connection_group: str = "all",
-                     connection_family: str | None = None) -> list[dict[str, Any]]:
+                     connection_family: str | None = None,
+                     as_of: date | None = None) -> list[dict[str, Any]]:
     """Return selected-graph records without catalog, shape, or adapter reads."""
     if not isinstance(connection_offset, int) or not 0 <= connection_offset <= MAX_CONNECTION_OFFSET:
         raise ValueError("connection_offset is outside the supported range")
@@ -528,7 +559,7 @@ def graph_info_items(loc_ids: list[str], *, connection_offset: int = 0,
         if not country_ids:
             return [marine[value] for value in requested]
         country = graph_info_items(country_ids, connection_offset=connection_offset, min_overlap_share=min_overlap_share,
-                                   connection_group=connection_group, connection_family=connection_family)
+                                   connection_group=connection_group, connection_family=connection_family, as_of=as_of)
         by_country = iter(country)
         return [marine[value] if value in marine else next(by_country) for value in requested]
     # Each country's index answers for its own IDs, so a country without a
@@ -617,8 +648,9 @@ def graph_info_items(loc_ids: list[str], *, connection_offset: int = 0,
             while True:
                 raw_edges = relationships_for_loc_id(canonical, limit=raw_limit, stable_order=True,
                                                     **relationship_route)
+                selected_edges = _select_connection_editions(raw_edges, canonical, identity, family_map, as_of)
                 edges = _collapse_seasonal_time_zone_edges(
-                    _filter_overlap_slivers(_collapse_temporal_parent_edges(raw_edges), canonical, min_overlap_share),
+                    _filter_overlap_slivers(_collapse_temporal_parent_edges(selected_edges), canonical, min_overlap_share),
                     canonical,
                 )
                 edges = _collapse_matching_overlap_editions(edges)
@@ -674,6 +706,8 @@ def graph_info_items(loc_ids: list[str], *, connection_offset: int = 0,
         _attach_overlap_banks(connections)
         shared_child_evidence = _share_repeated_child_edition_evidence(connections)
         from .marine_name_presentation import present_marine_name
+        from .geometry_catalog import electoral_identity_metadata
+
         name, source_name = present_marine_name(
             identity.get("name"),
             family if canonical.startswith("MARINE-") or is_marine_loc_id(canonical) else "")
@@ -684,12 +718,15 @@ def graph_info_items(loc_ids: list[str], *, connection_offset: int = 0,
             **({"source_name": source_name} if source_name is not None else {}),
             "family": public_geometry_family_id(family_map.get(family, family), identity.get("subtype")),
             **({"source_family": identity["family"]} if identity.get("family") else {}),
+            **({"source_loc_id": identity["source_loc_id"]} if identity.get("source_loc_id") else {}),
+            **electoral_identity_metadata(identity),
             "admin_level": identity.get("admin_level"),
             **({"source_vintage": identity["source_vintage"]} if identity.get("source_vintage") else {}),
             "parent_id": parent_id,
             **({"contained_in": contained_in} if contained_in else {}),
             "valid_from": valid_from,
             "valid_to": identity.get("valid_to"),
+            **({"connections_as_of": as_of.isoformat()} if as_of else {}),
             "connections": connections,
             **({"connection_edition_evidence": shared_child_evidence} if shared_child_evidence else {}),
             "connection_count": len(connections),

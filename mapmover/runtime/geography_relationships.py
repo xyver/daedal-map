@@ -392,6 +392,7 @@ def _direct_graph_relationship(left_loc_id: str, right_loc_id: str,
     if not edges:
         return None
     from .reference_graph import relationship_identifier
+    from .relationship_selection import MINIMUM_CONTAINMENT_SHARE
 
     left = canonicalize_loc_id(left_loc_id)
     right = canonicalize_loc_id(right_loc_id)
@@ -424,11 +425,12 @@ def _direct_graph_relationship(left_loc_id: str, right_loc_id: str,
             if source != left:
                 left_share, right_share = right_share, left_share
             area = edge.get("intersection_area")
-            full_left = isinstance(left_share, (int, float)) and abs(1 - left_share) <= 1e-8
-            full_right = isinstance(right_share, (int, float)) and abs(1 - right_share) <= 1e-8
+            full_left = isinstance(left_share, (int, float)) and MINIMUM_CONTAINMENT_SHARE <= left_share <= 1 + 1e-8
+            full_right = isinstance(right_share, (int, float)) and MINIMUM_CONTAINMENT_SHARE <= right_share <= 1 + 1e-8
+            equal = full_left and full_right and max(abs(1 - left_share), abs(1 - right_share)) <= 1e-8
             if isinstance(area, (int, float)) and area > 0:
-                claims.add("equals" if full_left and full_right else "within" if full_left
-                           else "contains" if full_right else "overlaps")
+                claims.add("equals" if equal else "within" if full_left and not full_right
+                           else "contains" if full_right and not full_left else "overlaps")
             else:
                 generic_overlap = True
         item = {
@@ -446,6 +448,8 @@ def _direct_graph_relationship(left_loc_id: str, right_loc_id: str,
         }
         if edge.get("method") is not None:
             item["relationship_method"] = edge["method"]
+        if edge.get("validity_basis"):
+            item["validity_basis"] = edge["validity_basis"]
         share = edge.get("source_area_share" if source == left else "target_area_share")
         if share is not None:
             item["share_of_queried_place"] = share
@@ -478,6 +482,9 @@ def _comparison_country_alias(loc_id: str) -> str:
 
 def _present_identity(identity: dict[str, Any], requested: str, alias: str) -> dict[str, Any]:
     """Expose a public family without replacing selected-graph provenance."""
+    from .geometry_catalog import electoral_identity_metadata
+
+    electoral_metadata = electoral_identity_metadata(identity)
     identity = dict(identity)
     identity.pop("geometry_bank", None)
     source_system = str(identity.get("source_system") or "")
@@ -519,6 +526,7 @@ def _present_identity(identity: dict[str, Any], requested: str, alias: str) -> d
         identity["native_id_status"] = "not_recorded"
     if source_family or raw_text:
         identity["source_family"] = source_family or raw_text
+    identity.update(electoral_metadata)
     return identity
 
 
@@ -717,10 +725,14 @@ def compare_geographies(
         from .reference_graph import relationships_between_loc_ids
 
         graph_fetcher = relationships_between_loc_ids
-    graph_edges = graph_fetcher(left_id, right_id)
+    from .relationship_selection import bind_electoral_window, edge_in_window, select_measured_edges
+
+    identities_by_id = {left_id: left_identity, right_id: right_identity}
+    graph_edges = [bind_electoral_window(edge, identities_by_id) for edge in graph_fetcher(left_id, right_id)]
     if left_when is not None:
         graph_edges = [edge for edge in graph_edges
-                       if (edge.get("valid_from") or edge.get("valid_to")) and _valid_on(edge, left_when)]
+                       if (edge.get("valid_from") or edge.get("valid_to")) and edge_in_window(edge, left_when)]
+    graph_edges = select_measured_edges(graph_edges)
     graph_relationship = _direct_graph_relationship(left_id, right_id, graph_edges)
     if graph_relationship:
         return {

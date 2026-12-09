@@ -579,6 +579,27 @@ def geometry_bank_lineage(bank_reference: str | None) -> dict[str, Any]:
     return {key: value for key, value in lineage.items() if value}
 
 
+def electoral_identity_metadata(identity: dict[str, Any]) -> dict[str, Any]:
+    """Project authority and subtype from the exact selected identity bank."""
+    subtype = identity.get("source_native_subtype") or identity.get("subtype")
+    reference = identity.get("geometry_bank")
+    if not subtype or not reference:
+        return {}
+    bank = next((row for row in load_geometry_catalog().get("geometry_banks") or []
+                 if row.get("geometry_path") == reference and row.get("electoral_authority_scope")
+                 and subtype in (row.get("native_subtypes") or [])), None)
+    if not bank:
+        return {}
+    publishers = {ref["source_system"] for ref in bank.get("source_licenses") or [] if ref.get("source_system")}
+    return {
+        "subtype": subtype,
+        "bank_id": bank["bank_id"],
+        "source_family": subtype,
+        "electoral_authority_scope": bank["electoral_authority_scope"],
+        **({"source_system": next(iter(publishers))} if len(publishers) == 1 else {}),
+    }
+
+
 def is_deprecated_geometry_loc_id(value: str | None) -> bool:
     entry = _named_index(_catalog_cache_epoch()).get(_normalize(value))
     return bool(entry and entry.get("loc_id") == str(value or "").strip().upper() and not entry.get("resolvable", True))

@@ -110,7 +110,7 @@ IDENTITY_COLUMNS = (
     "loc_id", "family", "geography_family", "native_id", "name", "parent_loc_id", "admin_level",
     "namespace_release", "valid_from", "valid_to", "frame_id", "has_shape", "geometry_bank",
     "geometry_status", "source_system", "source_vintage", "geometry_loc_id",
-    "source_loc_id", "sibling_level", "sibling_anchor_loc_id",
+    "source_loc_id", "source_native_subtype", "subtype", "sibling_level", "sibling_anchor_loc_id",
     "smallest_full_container_loc_id", "crosses_sibling_boundaries_at_or_above_anchor",
     "source_area_sq_km", "assignment_method",
 )

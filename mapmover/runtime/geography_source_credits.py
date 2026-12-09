@@ -102,6 +102,9 @@ def _catalog_sources(epoch):
                 for key in selected:
                     bank_credit = {**credits[key], "bank_id": row["bank_id"],
                                    "citation_scope": "selected_geometry_bank"}
+                    source_editions = bank.get("source_editions") or []
+                    if bank.get("electoral_authority_scope") and len(source_editions) == 1:
+                        bank_credit["edition"] = source_editions[0]
                     bank_key = tuple(bank_credit.values())
                     credits[bank_key] = bank_credit
                     by_bank[row["bank_id"]].add(bank_key)
@@ -143,13 +146,14 @@ def geography_source_citations(payload: dict) -> list[dict]:
         fields = [(related_scopes[0], source), (related_scopes[1], target),
                   (scope, node.get("source_vintage"))]
         related_bank = node.get("bank_id")
+        bank_bound_identity = bool(node.get("electoral_authority_scope"))
         bank_credits = (by_bank.get(related_bank, ())
-                        if node.get("relationship_id") and isinstance(related_bank, str) else ())
+                        if (node.get("relationship_id") or bank_bound_identity) and isinstance(related_bank, str) else ())
         # The bound counterpart bank narrows composite editions that also
         # contain unrelated authority-specific banks.
         exact = set(bank_credits)
         exact.update(key for idx, (own_scope, value) in enumerate(fields)
-                     if isinstance(value, str) and not (bank_credits and idx == int(outgoing))
+                     if isinstance(value, str) and not (bank_credits and (bank_bound_identity or idx == int(outgoing)))
                      for key in by_edition.get((own_scope, value), ()))
         selected.update(exact)
         if not exact and isinstance(loc_id, str):

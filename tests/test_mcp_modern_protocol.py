@@ -226,6 +226,14 @@ class ModernProtocolTests(unittest.TestCase):
             "postal_area": True,
         })
 
+    def test_free_point_help_only_recommends_callable_tools(self) -> None:
+        response = self._modern("tools/call", {"name": "get_tool_help", "arguments": {
+            "tool_name": "resolve_point",
+        }}, name="get_tool_help")
+        self.assertEqual(response.status_code, 200, response.text)
+        help_payload = response.json()["result"]["structuredContent"]
+        self.assertNotIn("resolve_deep_point", str(help_payload))
+
     def test_geography_and_point_help_agree_on_selected_marine_routes(self) -> None:
         from mapmover.routes.mcp import _annotate_geography_point_routes, _marine_point_routes
 
