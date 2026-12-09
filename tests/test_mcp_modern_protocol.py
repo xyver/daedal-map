@@ -128,10 +128,10 @@ class ModernProtocolTests(unittest.TestCase):
 
         def selection(_payload, *, scope_limit=None):
             self.assertIsNotNone(scope_limit)
-            return ["USA-ALLOW", "USA-DENY"], None
+            return ["USA-ALLOW", "USA-DENY", "USA-MISSING"], None
 
         def access_rows(loc_ids, **_kwargs):
-            self.assertEqual(loc_ids, ["USA-ALLOW", "USA-DENY"])
+            self.assertEqual(loc_ids, ["USA-ALLOW", "USA-DENY", "USA-MISSING"])
             return [
                 {"loc_id": "USA-ALLOW", "bank_id": "allowed"},
                 {"loc_id": "USA-DENY", "bank_id": "restricted"},
@@ -164,7 +164,7 @@ class ModernProtocolTests(unittest.TestCase):
         ):
             response = self._modern(
                 "tools/call",
-                {"name": "get_shape", "arguments": {"loc_ids": ["USA-ALLOW", "USA-DENY"]}},
+                {"name": "get_shape", "arguments": {"loc_ids": ["USA-ALLOW", "USA-DENY", "USA-MISSING"]}},
                 name="get_shape",
             )
 
@@ -172,9 +172,10 @@ class ModernProtocolTests(unittest.TestCase):
         self.assertEqual(fetched_ids, [["USA-ALLOW"]])
         payload = response.json()["result"]["structuredContent"]
         self.assertTrue(payload["ok"])
-        self.assertEqual([item["loc_id"] for item in payload["items"]], ["USA-ALLOW", "USA-DENY"])
+        self.assertEqual([item["loc_id"] for item in payload["items"]], ["USA-ALLOW", "USA-DENY", "USA-MISSING"])
         self.assertTrue(payload["items"][0]["ok"])
         self.assertEqual(payload["items"][1]["error"]["code"], "free_material_required")
+        self.assertEqual(payload["items"][2]["error"]["code"], "not_found")
 
     def test_base64_encoded_mcp_name_is_decoded_before_comparison(self) -> None:
         encoded = "=?base64?" + base64.b64encode(b"get_tool_help").decode() + "?="

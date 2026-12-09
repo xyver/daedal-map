@@ -4632,8 +4632,11 @@ async def _execute_get_geometry_tool(request: Request, arguments: dict[str, Any]
     free_only = getattr(request.state, "mcp_facade_pack_id", None) == "free"
     denied_ids = set()
     unresolved_ids = set()
+    missing_ids = set()
     if free_only:
         unresolved_ids = {loc_id.strip().upper() for loc_id in loc_ids} - access_bank_by_loc_id.keys()
+        checked_ids = {str(row.get("loc_id") or "").strip().upper() for row in access_rows}
+        missing_ids = unresolved_ids - checked_ids
         for bank_id in access_bank_ids:
             access = _geometry_material_effective_access(request, bank_ids={bank_id}, include_polygon=include_polygon)
             if not access.get("allow") or access.get("settlement_required"):
@@ -4696,7 +4699,11 @@ async def _execute_get_geometry_tool(request: Request, arguments: dict[str, Any]
 
     items = result.get("results") or result.get("items") or []
     if free_only:
-        def denied_shape(loc_id: str) -> dict[str, Any]:
+        def unavailable_shape(loc_id: str) -> dict[str, Any]:
+            if loc_id.strip().upper() in missing_ids:
+                return {"loc_id": loc_id, "ok": False, "has_shape": False, "error": {
+                    "code": "not_found", "message": "No geometry was found for this loc_id in the selected edition.",
+                }}
             return {"loc_id": loc_id, "ok": False, "has_shape": False, "error": {
                 "code": "free_material_required", "message": "This shape is not cleared for free testing.",
             }}
@@ -4704,13 +4711,13 @@ async def _execute_get_geometry_tool(request: Request, arguments: dict[str, Any]
         by_request = {str(item.get("requested_loc_id") or item.get("loc_id") or "").upper(): item
                       for item in items}
         items = [
-            denied_shape(loc_id) if loc_id.strip().upper() in denied_ids | unresolved_ids
+            unavailable_shape(loc_id) if loc_id.strip().upper() in denied_ids | unresolved_ids
             else by_request.get(loc_id.strip().upper(), {"loc_id": loc_id, "ok": False, "has_shape": False})
             for loc_id in loc_ids
         ]
         cleared_ids = access_bank_by_loc_id.keys() - denied_ids
         items = [
-            denied_shape(str(item.get("requested_loc_id") or item.get("loc_id") or ""))
+            unavailable_shape(str(item.get("requested_loc_id") or item.get("loc_id") or ""))
             if (item.get("has_shape") or item.get("ok"))
             and str(item.get("loc_id") or "").strip().upper() not in cleared_ids
             else item for item in items
