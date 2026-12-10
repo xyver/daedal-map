@@ -771,7 +771,8 @@ def _build_related_events_payload(loc_id: str, *, cross_type_only: bool = True, 
                         event_type=row['related_event_type'], link_type=row['relationship'],
                         direction=('associated' if row['relationship'] == 'associated' else
                                    'triggered' if row['direction'] == 'outgoing' else 'triggered_by'),
-                        source=row['source'], confidence=row['confidence'], method=row['method']) for row in links]
+                        source=row['source'], confidence=row['confidence'], method=row['method'],
+                        **({'next_call': row['next_call']} if 'next_call' in row else {})) for row in links]
         counts = pd.Series([row['event_type'] for row in related], dtype='object').value_counts().to_dict()
         return dict(event_id=event_id, related=related, count=len(related), by_type=counts,
                     cross_type_only=cross_type_only, message=None if related else 'No cross-disaster links found for this event')

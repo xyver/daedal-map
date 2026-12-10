@@ -577,6 +577,8 @@ def _source_metric_records(source: dict[str, Any], metadata: dict[str, Any]) -> 
                 merged.update(layer)
             elif isinstance(layer, str) and layer.strip():
                 merged.setdefault("description", layer)
+        if source.get("source_id") == "earthquakes_events" and metric_id == "reported_deaths":
+            merged.setdefault("description", "Deaths attributed to the earthquake. Excludes tsunami deaths. Use reported_total_deaths for the combined toll when reported.")
         records[str(metric_id)] = metric_coverage_record(str(metric_id), merged, metadata or source)
     return records
 
@@ -741,6 +743,15 @@ def _pack_base(payload: dict[str, Any], catalog: str, source_metadata: SourceMet
             ):
                 result["supplemental_available_through"] = result["canonical_available_through"]
             result["canonical_available_through"] = DFO_V090_LATEST_EVENT_START
+            result["coverage_by_source"] = {
+                source["source_id"]: (
+                    DFO_V090_LATEST_EVENT_START if source["source_id"] == "floods"
+                    else (source.get("temporal_coverage") or {}).get("end")
+                )
+                for source in sources if source.get("source_id")
+                and (source["source_id"] == "floods" or (source.get("temporal_coverage") or {}).get("end") is not None)
+            }
+            result["coverage_note"] = "The canonical cutoff applies to Dartmouth Flood Observatory events. The Brazil and NOAA sources have their own date ranges and reporting scopes."
     timed_sources = [
         source for source in sources
         if (source.get("temporal_coverage") or source.get("time_granularity"))

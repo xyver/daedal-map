@@ -442,7 +442,7 @@ TOPIC_TOOLS: dict[str, tuple[str, ...]] = {
 TOPIC_SUMMARIES = {
     "overview": "Enter the loc_id universe through a resolution or onboarding tool, then use loc_id-based discovery, data, geometry, and relationship tools.",
     "data": "Use get_catalog to select a data pack, get_pack to learn its fields and routing, then query rows with loc_id-based region filters.",
-    "disasters": "Use get_data to find event rows, then pass the same pack_id, the result's source_id, and one row's exact event_id to get_event.",
+    "disasters": "Use get_data to find disaster events and follow their published relationships.",
     "custom_data": "Identify geography from bounded samples, confirm the reference system, then convert a bounded identifier batch through loc_id.",
     "bridges": "Discover admitted external reference bridges, inspect coverage and release, then query typed edges within one country.",
 }
@@ -479,6 +479,20 @@ def topic_help_payload(
         workflow = data_access_workflow()
         start_here = workflow["steps"]
         next_step = start_here[0]
+        if selected == "disasters":
+            event_step = {
+                "stage": "relationships", "tool": "get_event",
+                "arguments": {"pack_id": "<pack from get_data>", "source_id": "<source from get_data>",
+                              "event_id": "<exact row event_id>", "include": ["relationships"]},
+                "purpose": "Read incoming and outgoing links for this event. Follow a returned next_call to open a linked event.",
+            }
+            if available and "get_event" not in available:
+                event_step["mcp_endpoint"] = "https://app.daedalmap.com/mcp/data"
+                event_step["purpose"] = (
+                    "Switch to the listed endpoint or the selected pack's endpoint before calling get_event. "
+                    + event_step["purpose"]
+                )
+            start_here.append(event_step)
     elif selected == "bridges":
         start_here = [
             {"stage": "connect", "mcp_endpoint": "https://app.daedalmap.com/mcp/bridges"},
@@ -516,6 +530,17 @@ def topic_help_payload(
         "next_step": next_step,
         "input_question": str(question or "").strip() or None,
     }
+    if selected == "disasters":
+        payload["relationship_lookup"] = {
+            "method": "GET", "url": "https://app.daedalmap.com/api/v1/disaster-links/event/{event_id}",
+            "parameters": ["pack_id", "cross_type_only"],
+            "purpose": "Read relationships for one exact published event ID over HTTP.",
+        }
+        payload["relationship_search"] = {
+            "method": "GET", "url": "https://app.daedalmap.com/api/v1/disaster-links/search",
+            "parameters": ["start_event_type", "via_event_type", "end_event_type", "year_start", "year_end", "limit"],
+            "purpose": "Find published cross-disaster chains by directed event type.",
+        }
     if selected == "overview":
         payload["available_tools"] = list(available_tool_names) if available_tool_names else tools
         payload["access_overview"] = {

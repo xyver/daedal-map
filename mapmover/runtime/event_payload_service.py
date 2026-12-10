@@ -336,7 +336,11 @@ def _event_relationship_rows(event_id: str, *, depth: int, limit: int) -> dict:
     links_path = selected_path or GLOBAL_DIR / "disasters/links.parquet"
     columns = LINK_COLUMNS + ['derivation_method']
     if selected_path:
-        columns += [f'{side}_event_type' for side in ('parent', 'child')]
+        columns += [f"{side}_{field}" for side in ("parent", "child") for field in ("event_type", "source_id")]
+    catalog_sources = {
+        row["source_id"]: row["pack_id"] for row in (load_catalog() or {}).get("sources", [])
+        if row.get("source_id") and row.get("pack_id")
+    } if selected_path else {}
     if not parquet_available(links_path):
         return {"depth": depth, "links": [], "count": 0, "truncated": False}
 
@@ -380,7 +384,7 @@ def _event_relationship_rows(event_id: str, *, depth: int, limit: int) -> dict:
                 seen_edges.add(edge_key)
                 related_event_id = child if direction == "outgoing" else parent
                 side = 'child' if direction == 'outgoing' else 'parent'
-                links.append({
+                link = {
                     "parent_event_id": parent,
                     "child_event_id": child,
                     "related_event_id": related_event_id,
@@ -392,7 +396,16 @@ def _event_relationship_rows(event_id: str, *, depth: int, limit: int) -> dict:
                     "method": json_safe(raw.get("derivation_method")),
                     "confidence": json_safe(raw.get("confidence")),
                     "depth": current_depth + 1,
-                })
+                }
+                source_id = json_safe(raw.get(f"{side}_source_id"))
+                pack_id = catalog_sources.get(source_id)
+                if pack_id:
+                    link["next_call"] = {
+                        "tool": "get_event",
+                        "arguments": {"pack_id": pack_id, "source_id": source_id, "event_id": related_event_id,
+                                      "include": ["relationships"]},
+                    }
+                links.append(link)
                 if len(links) >= effective_limit:
                     break
                 if related_event_id not in visited:

@@ -22,6 +22,23 @@ DEFAULT_RELEASED_CATALOG_SURFACES = ("explore", "research")
 LOCAL_RUNTIME_LANES = {"explore", "ops"}
 
 
+def classify_weather_alert_record(record: dict) -> dict:
+    """Classify the legacy NWS archive with weather alerts across catalog surfaces."""
+    if record.get("pack_id") != "nws_alerts" and record.get("source_id") != "nws_alerts_historical":
+        return record
+    tags = [tag for tag in (record.get("topic_tags") or []) if str(tag).strip().lower() != "disasters"]
+    return {**record, "category": "alerts", "topic_tags": list(dict.fromkeys([*tags, "weather alerts"]))}
+
+
+def classify_catalog_weather_alerts(catalog: dict) -> dict:
+    result = dict(catalog)
+    for field in ("packs", "sources"):
+        if isinstance(result.get(field), list):
+            result[field] = [classify_weather_alert_record(row) if isinstance(row, dict) else row
+                             for row in result[field]]
+    return result
+
+
 def normalize_catalog_surface(value) -> str:
     text = str(value or "").strip().lower()
     if text == "wip":

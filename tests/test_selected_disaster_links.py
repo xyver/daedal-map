@@ -1,5 +1,7 @@
 import pandas as pd
 
+from contracts.mcp_tool_help import topic_help_payload
+from mapmover.catalog_surface import classify_catalog_weather_alerts
 from mapmover.routes.disasters import related
 from mapmover.runtime import event_payload_service
 
@@ -50,3 +52,49 @@ def test_chain_matches_use_event_id_even_when_all_events_share_a_place(monkeypat
     )
     assert count == 1
     assert [row['event_id'] for row in result[0]['nodes']] == ['v:1', 'q:1', 't:1']
+
+
+def test_disaster_help_routes_free_callers_to_an_event_endpoint():
+    available = ("get_pack", "get_data")
+    help_payload = topic_help_payload("disasters", available_tool_names=available)
+    assert "get_event" not in help_payload["available_tools"]
+    relationship_step = help_payload["workflow"]["steps"][-1]
+    assert relationship_step["mcp_endpoint"].endswith("/mcp/data")
+    assert relationship_step["arguments"]["include"] == ["relationships"]
+    assert help_payload["relationship_lookup"]["url"].endswith("/event/{event_id}")
+
+
+def test_nws_archive_has_weather_alert_tags_across_catalog_records():
+    tagged = {"pack_id": "nws_alerts", "topic_tags": ["disasters", "warnings"]}
+    tornadoes = {"pack_id": "tornadoes", "topic_tags": ["disasters"]}
+    catalog = classify_catalog_weather_alerts({"packs": [tagged, tornadoes], "sources": [tagged]})
+    assert catalog["packs"][0]["category"] == "alerts"
+    assert catalog["sources"][0]["topic_tags"] == ["warnings", "weather alerts"]
+    assert catalog["packs"][1] == tornadoes
+
+
+def test_relationships_publish_exact_next_call_in_both_directions(monkeypatch):
+    edge = {"parent_event_id": "storm:1", "child_event_id": "track:1",
+            "parent_source_id": "ibtracs", "child_source_id": "spc",
+            "parent_event_type": "hurricane", "child_event_type": "tornado",
+            "link_type": "associated"}
+    monkeypatch.setattr(event_payload_service, "selected_disaster_links_path", lambda: "selected.parquet")
+    monkeypatch.setattr(event_payload_service, "parquet_available", lambda path: True)
+    monkeypatch.setattr(event_payload_service, "load_catalog", lambda: {"sources": [
+        {"source_id": "ibtracs", "pack_id": "hurricanes"},
+        {"source_id": "spc", "pack_id": "tornadoes"},
+    ]})
+    monkeypatch.setattr(event_payload_service, "select_rows", lambda path, *, exact_filters, **kwargs:
+                        pd.DataFrame([edge] if all(edge[key] == value for key, value in exact_filters.items()) else []))
+    for anchor, event_id, direction, pack_id, source_id in [
+        ("storm:1", "track:1", "outgoing", "tornadoes", "spc"),
+        ("track:1", "storm:1", "incoming", "hurricanes", "ibtracs"),
+    ]:
+        links = event_payload_service._event_relationship_rows(anchor, depth=1, limit=10)["links"]
+        assert len(links) == 1
+        assert links[0]["direction"] == direction
+        assert links[0]["next_call"] == {
+            "tool": "get_event",
+            "arguments": {"pack_id": pack_id, "source_id": source_id, "event_id": event_id,
+                          "include": ["relationships"]},
+        }

@@ -171,7 +171,7 @@ def _facade_tools_cached(pack_id: str | None, _epoch: int, free_limits: tuple[in
             )
         if name == "get_data":
             definition["description"] = definition["description"].replace(
-                "Disaster event rows include stable event_id values for get_event drill-down. ",
+                "For disaster event drill-down and relationships, take the returned IDs to get_event on /mcp/data or the pack endpoint. ",
                 "",
             )
         if name == "get_shape":

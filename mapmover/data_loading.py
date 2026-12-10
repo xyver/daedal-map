@@ -39,7 +39,10 @@ from pathlib import Path, PurePosixPath, PureWindowsPath
 from copy import deepcopy
 from datetime import datetime, timezone
 
-from .catalog_surface import catalog_product_surface, catalog_surface_scope, get_catalog_surface_override
+from .catalog_surface import (
+    catalog_product_surface, catalog_surface_scope, classify_catalog_weather_alerts,
+    classify_weather_alert_record, get_catalog_surface_override,
+)
 from .catalog_cache_policy import (
     CONTROL_CATALOG_CACHE_TTL_SECONDS,
     CONTROL_CATALOG_MISS_TTL_SECONDS,
@@ -288,6 +291,7 @@ def _load_raw_catalog(surface: str, *, force_refresh: bool = False) -> dict:
                 payload = json.load(stream)
         if not isinstance(payload, dict) or not isinstance(payload.get("sources"), list):
             raise ValueError(f"{filename} requires a sources list")
+        payload = classify_catalog_weather_alerts(payload)
         available = True
     except Exception as error:
         if force_refresh:
@@ -864,7 +868,10 @@ def _load_source_document(source_id: str, filename: str):
 
 def load_source_metadata(source_id: str):
     """Read the selected source's metadata with surface/transport-aware caching."""
-    return _load_source_document(source_id, "metadata.json")
+    metadata = _load_source_document(source_id, "metadata.json")
+    if source_id == "nws_alerts_historical" and isinstance(metadata, dict):
+        return classify_weather_alert_record({**metadata, "source_id": source_id})
+    return metadata
 
 
 def load_source_reference(source_id: str):
