@@ -11,12 +11,16 @@ from mapmover.duckdb_helpers import parquet_available
 from mapmover.queries.tables import select_rows
 from mapmover.queries.events import select_filtered_event_rows
 from mapmover.paths import GLOBAL_DIR
+from mapmover.api_query_shared import json_safe
 from mapmover.runtime_config import get_runtime_config
 from mapmover.storage_mode import get_runtime_mode
 from mapmover.queries.disaster_columns import (
     LINK_COLUMNS, LINKED_EVENT_ROW_COLUMNS, MAX_CHAIN_DEPTH,
 )
-from mapmover.runtime.event_payload_service import _resolve_exact_event_payload, _extract_event_type
+from mapmover.runtime.event_payload_service import (
+    _resolve_exact_event_payload, _extract_event_type, _event_relationship_rows,
+    selected_disaster_links_path,
+)
 from mapmover.runtime.disaster_features import (
     get_earthquake_property_builders, get_landslide_property_builders,
     get_tsunami_property_builders, get_eruption_property_builders,
@@ -62,7 +66,8 @@ EVENT_TYPE_PACK_IDS = {
 }
 
 MAX_DISCOVERY_LIMIT = 50
-DISASTER_LINK_API_PACKS = {"earthquakes", "tsunamis", "volcanoes", "wildfires"}
+DISASTER_LINK_API_PACKS = set(EVENT_TYPE_PACK_IDS.values()) - {'landslides'}
+SUPPORTED_LINK_TYPES = ['triggered', 'associated']
 EVENT_TYPE_ALIASES = {
     "earthquake": "earthquake",
     "earthquakes": "earthquake",
@@ -259,6 +264,42 @@ def _build_chain_match(
     }
 
 
+def _selected_graph_chains(path, *, start, via, end, year_start, year_end, limit):
+    columns = LINK_COLUMNS + ['derivation_method'] + [
+        f'{side}_{field}' for side in ('parent', 'child') for field in ('event_type', 'year', 'title')
+    ]
+    edges = select_rows(path, columns=columns).to_dict('records')
+    features, outgoing = {}, {}
+    for row in edges:
+        outgoing.setdefault(row['parent_event_id'], []).append(row)
+        for side in ('parent', 'child'):
+            props = {field: json_safe(row[f'{side}_{field}']) for field in
+                     ('event_id', 'loc_id', 'event_type', 'year', 'title')}
+            features[props['event_id']] = {'properties': props}
+    matches, seen = [], set()
+
+    def consider(*links):
+        ids = (links[0]['parent_event_id'], *(link['child_event_id'] for link in links))
+        if ids in seen or len(set(ids)) != len(ids):
+            return
+        chain = _build_chain_match(list(ids), [json_safe(link) for link in links], features)
+        if _chain_matches_filters(chain, start_event_type=start, via_event_type=via,
+                                  end_event_type=end, year_start=year_start, year_end=year_end):
+            seen.add(ids)
+            matches.append(chain)
+
+    for row in edges:
+        if start and row['parent_event_type'] != start:
+            continue
+        if not via:
+            consider(row)
+        if (via and row['child_event_type'] == via) or (not via and start and end):
+            for following in outgoing.get(row['child_event_id'], []):
+                consider(row, following)
+    matches.sort(key=lambda item: (-item['score'], item['depth'], item['chain_signature']))
+    return matches[:limit], len(matches)
+
+
 def _chain_matches_filters(
     chain: dict,
     *,
@@ -315,6 +356,13 @@ def _discover_disaster_link_chains(
             "message": "At least one event-type filter is required",
         }
 
+    selected_path = selected_disaster_links_path()
+    if selected_path:
+        chains, total = _selected_graph_chains(selected_path, start=normalized_start, via=normalized_via,
+                                              end=normalized_end, year_start=year_start, year_end=year_end,
+                                              limit=effective_limit)
+        return {'count': len(chains), 'total_matches': total, 'chains': chains,
+                'message': None if chains else 'No matching cross-disaster chains found'}
     links_path = GLOBAL_DIR / "disasters/links.parquet"
     if not parquet_available(links_path):
         return {
@@ -697,7 +745,7 @@ def _extract_exact_event_reference(payload: dict | None) -> dict | None:
         return None
 
     loc_id = str(props.get("loc_id") or "").strip()
-    if not loc_id:
+    if not loc_id and not selected_disaster_links_path():
         return None
 
     return {
@@ -716,7 +764,17 @@ def _resolve_exact_event_reference(identifier_value: str, *, pack_id: str | None
     return _extract_exact_event_reference(payload)
 
 
-def _build_related_events_payload(loc_id: str, *, cross_type_only: bool = True) -> dict:
+def _build_related_events_payload(loc_id: str, *, cross_type_only: bool = True, event_id: str | None = None) -> dict:
+    if event_id and selected_disaster_links_path():
+        links = _event_relationship_rows(event_id, depth=1, limit=100)['links']
+        related = [dict(loc_id=row['related_loc_id'], event_id=row['related_event_id'],
+                        event_type=row['related_event_type'], link_type=row['relationship'],
+                        direction=('associated' if row['relationship'] == 'associated' else
+                                   'triggered' if row['direction'] == 'outgoing' else 'triggered_by'),
+                        source=row['source'], confidence=row['confidence'], method=row['method']) for row in links]
+        counts = pd.Series([row['event_type'] for row in related], dtype='object').value_counts().to_dict()
+        return dict(event_id=event_id, related=related, count=len(related), by_type=counts,
+                    cross_type_only=cross_type_only, message=None if related else 'No cross-disaster links found for this event')
     if not loc_id:
         return {"event_id": loc_id, "related": [], "count": 0, "message": "Missing event loc_id"}
 
@@ -806,12 +864,34 @@ def _build_related_events_payload(loc_id: str, *, cross_type_only: bool = True) 
     }
 
 
-def _build_related_chain_response(loc_id: str, *, depth: int, cross_type_only: bool = True) -> dict:
-    payload = _build_chain_payload(
-        loc_id,
-        depth,
-        cross_type_only=cross_type_only,
-    )
+def _build_related_chain_response(loc_id: str, *, depth: int, cross_type_only: bool = True,
+                                  event_id: str | None = None, pack_id: str | None = None) -> dict:
+    if event_id and selected_disaster_links_path():
+        result = _event_relationship_rows(event_id, depth=depth, limit=50)
+
+        def feature(identifier, pack, chain_depth):
+            event = _resolve_exact_event_payload(identifier, pack_id=pack) or {}
+            for item in (event.get('geojson') or {}).get('features', []):
+                item['properties']['chain_depth'] = chain_depth
+                return item
+            return None
+
+        root = feature(event_id, pack_id, 0)
+        features = {event_id: root} if root else {}
+        edges = []
+        for row in result['links']:
+            related_id = row['related_event_id']
+            if related_id not in features:
+                item = feature(related_id, EVENT_TYPE_PACK_IDS.get(row['related_event_type']), row['depth'])
+                if item:
+                    features[related_id] = item
+            edges.append({**row, 'link_type': row['relationship'],
+                          'direction': ('associated' if row['relationship'] == 'associated' else
+                                        'triggered' if row['direction'] == 'outgoing' else 'triggered_by')})
+        payload = dict(features=list(features.values()), source=root, links=edges, depth=result['depth'],
+                       count=len(features)-int(root is not None))
+    else:
+        payload = _build_chain_payload(loc_id, depth, cross_type_only=cross_type_only)
     return {
         "type": "FeatureCollection",
         "features": payload["features"],
@@ -825,23 +905,27 @@ def _build_related_chain_response(loc_id: str, *, depth: int, cross_type_only: b
 
 
 @router.get("/api/events/related/{loc_id:path}")
-async def get_related_events(loc_id: str, cross_type_only: bool = Query(default=True)):
+async def get_related_events(loc_id: str, cross_type_only: bool = Query(default=True), event_id: str | None = None):
     """Get related disaster events for a given event loc_id."""
     try:
-        return msgpack_response(_build_related_events_payload(loc_id, cross_type_only=cross_type_only))
+        return msgpack_response(_build_related_events_payload(loc_id, cross_type_only=cross_type_only, event_id=event_id))
     except Exception as e:
         logger.error(f"Error fetching related events for {loc_id}: {e}")
         return msgpack_error(str(e), 500)
 
 
 @router.get("/api/events/by-loc/{loc_id:path}")
-async def get_event_by_loc_id(loc_id: str):
+async def get_event_by_loc_id(loc_id: str, event_id: str | None = None, event_type: str | None = None):
     """Resolve a linked disaster event into a map-ready feature using canonical loc_id."""
     try:
         if not loc_id:
             return msgpack_error("Missing event loc_id", 400)
 
-        feature = _load_event_feature_by_loc_id(loc_id)
+        if event_id and selected_disaster_links_path():
+            payload = _resolve_exact_event_payload(event_id, pack_id=EVENT_TYPE_PACK_IDS.get(event_type)) or {}
+            feature = next(iter((payload.get('geojson') or {}).get('features', [])), None)
+        else:
+            feature = _load_event_feature_by_loc_id(loc_id)
         if feature is None:
             return msgpack_error(f"Linked event {loc_id} could not be resolved", 404)
 
@@ -881,6 +965,8 @@ async def get_related_event_chain(
     loc_id: str,
     depth: int = 1,
     cross_type_only: bool = Query(default=True),
+    event_id: str | None = None,
+    event_type: str | None = None,
 ):
     """Resolve a linked disaster chain into map-ready features and edges."""
     try:
@@ -891,6 +977,8 @@ async def get_related_event_chain(
             loc_id,
             depth=depth,
             cross_type_only=cross_type_only,
+            event_id=event_id,
+            pack_id=EVENT_TYPE_PACK_IDS.get(event_type),
         )
         if payload["source"] is None:
             return msgpack_error(f"Linked event {loc_id} could not be resolved", 404)
@@ -928,12 +1016,13 @@ async def get_disaster_links_for_exact_event(
         payload = _build_related_events_payload(
             str(reference["loc_id"]),
             cross_type_only=cross_type_only,
+            event_id=reference['event_id'],
         )
         payload.update(
             {
                 "query_event_id": str(event_id),
                 "resolved_event": reference,
-                "supported_link_types": ["triggered"],
+                "supported_link_types": SUPPORTED_LINK_TYPES,
                 "default_cross_type_only": True,
                 "cross_hazard_only": True,
             }
@@ -974,6 +1063,8 @@ async def get_disaster_link_chain_for_exact_event(
             str(reference["loc_id"]),
             depth=depth,
             cross_type_only=cross_type_only,
+            event_id=reference['event_id'],
+            pack_id=resolved_pack_id,
         )
         if payload["source"] is None:
             return JSONResponse({"error": f"Linked event {reference['loc_id']} could not be resolved"}, status_code=404)
@@ -982,7 +1073,7 @@ async def get_disaster_link_chain_for_exact_event(
             {
                 "query_event_id": str(event_id),
                 "resolved_event": reference,
-                "supported_link_types": ["triggered"],
+                "supported_link_types": SUPPORTED_LINK_TYPES,
                 "default_cross_type_only": True,
                 "cross_hazard_only": True,
             }
@@ -1025,7 +1116,7 @@ async def search_disaster_link_chains(
                     "year_end": normalized_year_end,
                     "limit": normalized_limit,
                 },
-                "supported_link_types": ["triggered"],
+                "supported_link_types": SUPPORTED_LINK_TYPES,
                 "cross_hazard_only": True,
             }
         )

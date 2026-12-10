@@ -4466,8 +4466,8 @@ export const PointRadiusModel = {
     document.addEventListener('disaster-related-request', async (e) => {
       const { eventId, eventType, props } = e.detail;
 
-      // Use unified loc_id directly from props (stored in parquet files)
-      const unifiedLocId = props.loc_id;
+      const exactId = props.event_id || eventId;
+      const unifiedLocId = props.loc_id || exactId;
       if (!unifiedLocId) {
         console.warn('Related disasters request skipped: missing loc_id', { eventId, eventType, props });
         if (DisasterPopup) {
@@ -4495,7 +4495,8 @@ export const PointRadiusModel = {
       }
 
       try {
-        const url = `/api/events/related/${encodeURIComponent(unifiedLocId)}?cross_type_only=true`;
+        const query = new URLSearchParams({ cross_type_only: 'true', event_id: exactId || '' });
+        const url = `/api/events/related/${encodeURIComponent(unifiedLocId)}?${query}`;
         const data = await fetchMsgpack(url);
 
         if (data.count > 0) {
@@ -4660,7 +4661,7 @@ export const PointRadiusModel = {
 
     document.addEventListener('disaster-related-click', async (e) => {
       const { eventId, eventType, locId } = e.detail || {};
-      const resolvedLocId = String(locId || '').trim();
+      const resolvedLocId = String(locId || eventId || '').trim();
 
       if (!resolvedLocId) {
         console.warn('Related disaster click skipped: missing loc_id', { eventId, eventType });
@@ -4668,7 +4669,8 @@ export const PointRadiusModel = {
       }
 
       try {
-        const data = await fetchMsgpack(`/api/events/by-loc/${encodeURIComponent(resolvedLocId)}`);
+        const query = new URLSearchParams({ event_id: eventId || '', event_type: eventType || '' });
+        const data = await fetchMsgpack(`/api/events/by-loc/${encodeURIComponent(resolvedLocId)}?${query}`);
         const feature = Array.isArray(data?.features) ? data.features[0] : null;
         const props = feature?.properties || null;
         const targetType = props?.event_type || data?.event_type || eventType;
@@ -4703,14 +4705,16 @@ export const PointRadiusModel = {
 
     document.addEventListener('disaster-related-chain-request', async (e) => {
       const { eventType, props } = e.detail || {};
-      const resolvedLocId = String(props?.loc_id || '').trim();
+      const exactId = props?.event_id || '';
+      const resolvedLocId = String(props?.loc_id || exactId).trim();
       if (!resolvedLocId) {
         console.warn('Related chain request skipped: missing loc_id', { eventType, props });
         return;
       }
 
       try {
-        const data = await fetchMsgpack(`/api/events/chain/${encodeURIComponent(resolvedLocId)}?depth=2&cross_type_only=true`);
+        const query = new URLSearchParams({ depth: '2', cross_type_only: 'true', event_id: exactId, event_type: eventType || '' });
+        const data = await fetchMsgpack(`/api/events/chain/${encodeURIComponent(resolvedLocId)}?${query}`);
         if (Array.isArray(data?.features) && data.features.length > 1) {
           this._notifyRelatedChain(data);
         } else {

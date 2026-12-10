@@ -14,7 +14,8 @@
       "link_type"
     ],
     "allowed_link_types": [
-      "triggered"
+      "triggered",
+      "associated"
     ]
   },
   "published_contract": {
@@ -185,7 +186,7 @@
       }
     ],
     "metaquestion_hints": [
-      "Use published_link_families to answer questions like what link types exist today and how many published links exist in each direction.",
+      "Use published_link_families for documented directions and historical counts. Use the selected graph search for current coverage.",
       "Treat direction as meaningful: wildfire to flood does not imply a published reverse flood to wildfire family.",
       "Use not_paired_families to answer questions about cross-hazard pairs that are not yet published in either direction.",
       "Same-pack sequences such as earthquake aftershocks are native-pack helpers, not shared cross-hazard published families."

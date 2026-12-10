@@ -10,7 +10,7 @@ import duckdb
 import pandas as pd
 
 from mapmover.api_query_shared import json_safe
-from mapmover.data_loading import load_source_metadata
+from mapmover.data_loading import load_catalog, load_source_metadata
 from mapmover.duckdb_helpers import parquet_available
 from mapmover.execution.event_execution import _build_single_event_message
 from mapmover.logging_analytics import logger
@@ -317,9 +317,26 @@ def _resolve_event_record(
     return None
 
 
+def selected_disaster_links_path() -> Path | None:
+    catalog = load_catalog() or {}
+    graph = catalog.get('disaster_links') or {}
+    sha256 = str(graph.get('sha256') or '')
+    relative = f'disasters/link_builds/{sha256}/links.parquet'
+    if not re.fullmatch(r'[a-f0-9]{64}', sha256) or graph.get('path') != f'global/{relative}':
+        return None
+    active = {row['pack_id']: row.get('build_id') for row in catalog.get('packs', [])}
+    if not graph.get('pack_builds') or any(active.get(pack) != build for pack, build in graph['pack_builds'].items()):
+        return None
+    return GLOBAL_DIR / relative
+
+
 def _event_relationship_rows(event_id: str, *, depth: int, limit: int) -> dict:
     """Traverse the event graph by event IDs, never by shared geography loc_ids."""
-    links_path = GLOBAL_DIR / "disasters/links.parquet"
+    selected_path = selected_disaster_links_path()
+    links_path = selected_path or GLOBAL_DIR / "disasters/links.parquet"
+    columns = LINK_COLUMNS + ['derivation_method']
+    if selected_path:
+        columns += [f'{side}_event_type' for side in ('parent', 'child')]
     if not parquet_available(links_path):
         return {"depth": depth, "links": [], "count": 0, "truncated": False}
 
@@ -339,13 +356,13 @@ def _event_relationship_rows(event_id: str, *, depth: int, limit: int) -> dict:
             continue
         parents = select_rows(
             links_path,
-            columns=LINK_COLUMNS + ["derivation_method"],
+            columns=columns,
             exact_filters={"parent_event_id": current_event_id},
             limit=effective_limit,
         )
         children = select_rows(
             links_path,
-            columns=LINK_COLUMNS + ["derivation_method"],
+            columns=columns,
             exact_filters={"child_event_id": current_event_id},
             limit=effective_limit,
         )
@@ -362,11 +379,13 @@ def _event_relationship_rows(event_id: str, *, depth: int, limit: int) -> dict:
                     continue
                 seen_edges.add(edge_key)
                 related_event_id = child if direction == "outgoing" else parent
+                side = 'child' if direction == 'outgoing' else 'parent'
                 links.append({
                     "parent_event_id": parent,
                     "child_event_id": child,
                     "related_event_id": related_event_id,
-                    "related_event_type": _extract_event_type(related_event_id),
+                    "related_event_type": json_safe(raw.get(f'{side}_event_type')) or _extract_event_type(related_event_id),
+                    "related_loc_id": json_safe(raw.get(f'{side}_loc_id')),
                     "direction": direction,
                     "relationship": link_type,
                     "source": json_safe(raw.get("source")),
