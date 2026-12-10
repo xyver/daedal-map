@@ -20,7 +20,7 @@ from shapely.ops import transform
 
 from ..duckdb_helpers import is_cloud_mode
 from ..paths import DATA_ROOT
-from .detail_temporal_release import read_shape, select_edition
+from .detail_temporal_release import read_bbox_shapes, read_shape, select_edition
 from .detail_temporal_mcp import selected
 from .geometry_catalog import load_geometry_catalog
 from .published_artifacts import read_artifact_bytes, relative_data_path
@@ -173,13 +173,11 @@ def resolve_bbox(country: str, corners: list[dict[str, Any]], *, as_of: str,
         if candidate_count > MAX_BBOX_CANDIDATES:
             return {"error": {"code": "bbox_too_broad", "message": "Viewport intersects too many country admin candidates; zoom in"},
                     "candidate_limit": MAX_BBOX_CANDIDATES}
-        for loc_id in candidates.loc_id:
-            try:
-                shape = (owner_shape if level == 1 and loc_id == owner and owner_shape is not None
-                         else read_shape(release, level, str(loc_id), as_of=as_of,
-                                         include_spatial_metadata=False))
-            except KeyError:
-                continue
+        if level == 1 and owner_shape is not None and owner in set(candidates.loc_id):
+            shapes = [owner_shape]
+        else:
+            shapes = read_bbox_shapes(release, level, list(candidates.loc_id), as_of=as_of)
+        for shape in shapes:
             percentages = overlap_percentages(from_wkb(shape["geometry"]), viewport)
             if percentages is None:
                 continue

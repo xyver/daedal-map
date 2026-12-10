@@ -376,21 +376,42 @@ def read_shape_metadata(selected: dict, level: int, loc_id: str, *,
             "centroid_lat": spatial["centroid_lat"]}
 
 
+def _compact_shapes(selected: dict, package: dict, loc_ids: list[str]):
+    """Read exact WKB from the pinned compact bank, including after name revisions."""
+    paths = [path for path in package["output_hashes"] if path.endswith("/shapes/edition_index.parquet")]
+    if len(paths) != 1:
+        raise ValueError("selected compact shape index differs")
+    root = selected["root"]
+    index = _selected(root, paths[0])
+    if not _member_pin(selected, index, package["output_hashes"][paths[0]]):
+        raise ValueError("selected compact shape index drift")
+    bank_root = index.parent.parent
+    bank_manifest = bank_root / "manifest.json"
+    pin = selected["member_hashes"].get(bank_manifest.relative_to(root).as_posix())
+    if not pin or not _member_pin(selected, bank_manifest, pin):
+        raise ValueError("selected compact shape bank manifest drift")
+    return read_compact_edition_history_rows(bank_root, loc_ids, include_geometry_hash=True)
+
+
 def read_bbox_shapes(selected: dict, level: int, loc_ids: list[str], *, as_of: str) -> list[dict]:
     """Read exact bbox candidates in one query per selected shape/identity bank."""
     if not loc_ids:
         return []
-    if selected.get("route_based"):
-        from .detail_temporal_routes import read
-        year = select_edition(selected, level, as_of=as_of)["source_year"]
-        return [read(selected, level, year, loc_id, geometry=True)
-                for loc_id in dict.fromkeys(loc_ids)]
     edition = select_edition(selected, level, as_of=as_of)
-    year, root = edition["source_year"], selected["root"]
+    year = edition["source_year"]
+    requested = list(dict.fromkeys(str(value) for value in loc_ids))
+    correction = selected.get("index", {}).get("selected_corrections", {}).get(f"admin_{level}:{year}")
+    if selected.get("route_based") or correction:
+        rows = []
+        for loc_id in requested:
+            try:
+                rows.append(read_shape(selected, level, loc_id, as_of=as_of, include_spatial_metadata=False))
+            except KeyError:
+                continue
+        return rows
+    root = selected["root"]
     package = selected["packages"][(level, year)]
-    if package.get("compact_history_manifest"):
-        return [read_shape(selected, level, loc_id, as_of=as_of, include_spatial_metadata=False)
-                for loc_id in loc_ids]
+
     def member(suffix: str) -> Path:
         matches = [(path, digest) for path, digest in package["output_hashes"].items()
                    if path.endswith(suffix)]
@@ -401,14 +422,17 @@ def read_bbox_shapes(selected: dict, level: int, loc_ids: list[str], *, as_of: s
         if not _member_pin(selected, local, digest):
             raise ValueError(f"selected bbox source member drift: {path}")
         return local
-    shape_path = member(f"/shapes/admin_{level}.parquet")
     identity_path = member("/identity_versions.parquet")
-    requested = list(dict.fromkeys(str(value) for value in loc_ids))
     bounds = [("loc_id", ">=", min(requested)), ("loc_id", "<=", max(requested))]
-    shapes = select_rows(shape_path, columns=["loc_id", "geometry", "_daedal_geometry_hash"],
-                         in_filters={"loc_id": requested}, compare_filters=bounds,
-                         limit=len(requested) + 1, raw_geoparquet=True,
-                         require_columns=True).to_dict("records")
+    if package.get("compact_history_manifest"):
+        shapes = _compact_shapes(selected, package, requested).to_dict("records")
+    else:
+        shapes = select_rows(member(f"/shapes/admin_{level}.parquet"),
+                             columns=["loc_id", "geometry", "_daedal_geometry_hash"],
+                             in_filters={"loc_id": requested}, compare_filters=bounds,
+                             limit=len(requested) + 1, raw_geoparquet=True,
+                             require_columns=True).rename(
+                                 columns={"_daedal_geometry_hash": "geometry_hash"}).to_dict("records")
     identities = select_rows(identity_path, columns=["loc_id", "name", "parent_loc_id", "has_shape",
                                                     "valid_from", "valid_to"],
                              in_filters={"loc_id": requested}, compare_filters=bounds,
@@ -417,26 +441,43 @@ def read_bbox_shapes(selected: dict, level: int, loc_ids: list[str], *, as_of: s
     by_identity = {row["loc_id"]: row for row in identities}
     if len(by_shape) != len(shapes) or len(by_identity) != len(identities):
         raise ValueError("duplicate selected bbox identity or shape")
+    parent_links = {}
+    if level == 3:
+        missing = [loc_id for loc_id in by_shape
+                   if loc_id in by_identity and not by_identity[loc_id]["parent_loc_id"]]
+        if missing:
+            links = selected["index"].get("detail_parent_links")
+            if not links:
+                raise ValueError("Admin 3 parent links missing")
+            path = _selected(root, links["path"])
+            if not _member_pin(selected, path, links["sha256"]):
+                raise ValueError("Admin 3 parent links drift")
+            rows = select_rows(path, columns=["loc_id", "parent_loc_id"], exact_filters={"source_year": year},
+                               in_filters={"loc_id": missing}, require_columns=True).to_dict("records")
+            parent_links = {row["loc_id"]: row["parent_loc_id"] for row in rows}
+            if len(rows) != len(missing) or set(parent_links) != set(missing):
+                raise ValueError("Admin 3 parent links differ")
     result = []
     when = date.fromisoformat(as_of)
     for loc_id in requested:
         shape, identity = by_shape.get(loc_id), by_identity.get(loc_id)
         if shape is None or identity is None:
             continue
-        if identity.get("has_shape") is not True or not identity.get("parent_loc_id"):
+        parent = identity.get("parent_loc_id") or parent_links.get(loc_id)
+        if identity.get("has_shape") is not True or (level and not parent):
             raise ValueError("selected bbox identity lacks exact shape or parent")
         start, end = identity.get("valid_from"), identity.get("valid_to")
-        if (isinstance(start, str) and when < date.fromisoformat(start)) or (
-                isinstance(end, str) and when >= date.fromisoformat(end)):
+        if (isinstance(start, str) and start and when < date.fromisoformat(start)) or (
+                isinstance(end, str) and end and when >= date.fromisoformat(end)):
             continue
         geometry = shape["geometry"]
         if isinstance(geometry, (bytearray, memoryview)):
             geometry = bytes(geometry)
-        digest = shape["_daedal_geometry_hash"]
+        digest = shape["geometry_hash"]
         if hashlib.sha256(geometry).hexdigest() != digest:
             raise ValueError("selected exact bbox geometry hash differs")
         result.append({"loc_id": loc_id, "admin_level": level, "source_year": year,
-                       "source_edition": edition, "parent_loc_id": identity["parent_loc_id"],
+                       "source_edition": edition, "parent_loc_id": parent,
                        "name": identity.get("name"), "geometry_hash": digest, "geometry": geometry})
     return result
 
@@ -451,24 +492,8 @@ def read_shape(selected: dict, level: int, loc_id: str, *,
     edition = select_edition(selected, level, source_year=source_year, as_of=as_of)
     year, root = edition["source_year"], selected["root"]
     package = selected["packages"][(level, year)]
-    route = next(row for row in selected["index"]["packages"]
-                 if row["level"] == level and row["year"] == year)
     if package.get("compact_history_manifest"):
-        # A name-only revision may store its identity manifest in a new bank
-        # while retaining the exact compact shape index in the original bank.
-        shape_paths = [path for path in package["output_hashes"]
-                       if path.endswith("/shapes/edition_index.parquet")]
-        if len(shape_paths) != 1:
-            raise ValueError("selected compact shape index differs")
-        shape_path = _selected(root, shape_paths[0])
-        if not _member_pin(selected, shape_path, package["output_hashes"][shape_paths[0]]):
-            raise ValueError("selected compact shape index drift")
-        bank_root = shape_path.parent.parent
-        bank_manifest = bank_root / "manifest.json"
-        bank_manifest_pin = selected["member_hashes"].get(bank_manifest.relative_to(root).as_posix())
-        if not bank_manifest_pin or not _member_pin(selected, bank_manifest, bank_manifest_pin):
-            raise ValueError("selected compact shape bank manifest drift")
-        frame = read_compact_edition_history_rows(bank_root, [loc_id], include_geometry_hash=True)
+        frame = _compact_shapes(selected, package, [loc_id])
         if len(frame) != 1:
             raise KeyError(f"shape unavailable: {loc_id}")
         shape = frame.iloc[0]

@@ -86,6 +86,34 @@ class RevisionRouteTests(unittest.TestCase):
 
 
 class RevisedCompactBankTests(unittest.TestCase):
+    def test_bbox_reads_compact_candidates_in_one_batch(self):
+        import pandas as pd
+        from mapmover.runtime import detail_temporal_release as temporal
+
+        ids = ["TST-01-01", "TST-01-02"]
+        geometry = b"geometry"
+        digest = hashlib.sha256(geometry).hexdigest()
+        shapes = pd.DataFrame({"loc_id": ids, "geometry": geometry, "geometry_hash": digest})
+        identities = pd.DataFrame({"loc_id": ids, "name": ["First", "Second"],
+                                   "parent_loc_id": "TST-01", "has_shape": True, "valid_to": ""})
+        package = {"compact_history_manifest": {"path": "history"},
+                   "output_hashes": {"edition/identity_versions.parquet": "a" * 64}}
+        selected = {
+            "root": Path("."),
+            "records": {2: [{"source_year": 2025, "selection_start": "2025-01-01",
+                            "selection_end_exclusive": None}]},
+            "packages": {(2, 2025): package},
+            "index": {},
+        }
+        with (patch.object(temporal, "_selected", side_effect=lambda root, path: root / path),
+              patch.object(temporal, "_member_pin", return_value=True),
+              patch.object(temporal, "_compact_shapes", return_value=shapes) as compact,
+              patch.object(temporal, "select_rows", return_value=identities)):
+            result = temporal.read_bbox_shapes(selected, 2, ids, as_of="2025-03-01")
+        compact.assert_called_once_with(selected, package, ids)
+        self.assertEqual([row["loc_id"] for row in result], ids)
+        self.assertTrue(all(row["parent_loc_id"] == "TST-01" for row in result))
+
     def test_absent_identity_does_not_open_shape_member(self):
         from mapmover.runtime import detail_temporal_release as temporal
 
