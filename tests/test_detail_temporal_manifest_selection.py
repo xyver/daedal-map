@@ -86,6 +86,23 @@ class RevisionRouteTests(unittest.TestCase):
 
 
 class RevisedCompactBankTests(unittest.TestCase):
+    def test_absent_identity_does_not_open_shape_member(self):
+        from mapmover.runtime import detail_temporal_release as temporal
+
+        package = {"compact_history_manifest": {"path": "history"}}
+        selected = {
+            "root": Path("."),
+            "records": {1: [{"source_year": 2025, "selection_start": "2025-01-01",
+                            "selection_end_exclusive": None}]},
+            "packages": {(1, 2025): package},
+            "index": {},
+        }
+        with patch.object(temporal, "_single", side_effect=KeyError("identity unavailable")) as read:
+            with self.assertRaisesRegex(KeyError, "identity unavailable"):
+                temporal.read_shape_metadata(selected, 1, "TST-MISSING")
+        read.assert_called_once()
+        self.assertEqual(read.call_args.args[2], "/identity_versions.parquet")
+
     def test_name_revision_keeps_original_pinned_shape_bank(self):
         import pandas as pd
         from unittest.mock import patch

@@ -318,6 +318,10 @@ def read_shape_metadata(selected: dict, level: int, loc_id: str, *,
     edition = select_edition(selected, level, source_year=source_year, as_of=as_of)
     year, root = edition["source_year"], selected["root"]
     package = selected["packages"][(level, year)]
+    # A lookup can probe several Admin levels. Reject absent identities from
+    # their narrow index before touching a potentially large shape member.
+    identity = _single(root, package, "/identity_versions.parquet", loc_id=loc_id,
+                       columns=["loc_id", "name", "parent_loc_id", "has_shape", "valid_from", "valid_to"])
     if selected["index"].get("selected_corrections", {}).get(f"admin_{level}:{year}"):
         correction = selected["index"]["selected_corrections"][f"admin_{level}:{year}"]
         path = _selected(root, correction["path"])
@@ -337,8 +341,6 @@ def read_shape_metadata(selected: dict, level: int, loc_id: str, *,
         shape = _single(root, package, f"/shapes/admin_{level}.parquet", loc_id=loc_id,
                         columns=["loc_id", "source_loc_id", "_daedal_geometry_hash"])
         geometry_hash, source_id = shape["_daedal_geometry_hash"], shape["source_loc_id"]
-    identity = _single(root, package, "/identity_versions.parquet", loc_id=loc_id,
-                       columns=["loc_id", "name", "parent_loc_id", "has_shape", "valid_from", "valid_to"])
     if identity.get("has_shape") is not True:
         raise ValueError("selected identity lacks shape")
     if as_of is not None:
