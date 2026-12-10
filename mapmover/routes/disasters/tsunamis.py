@@ -21,6 +21,8 @@ from mapmover.logging_analytics import logger
 from mapmover.paths import GLOBAL_DIR
 
 from mapmover.runtime.disaster_features import build_geojson_features, safe_float, safe_int, get_tsunami_property_builders
+from mapmover.runtime.event_payload_service import selected_disaster_links_path
+from mapmover.queries.disaster_paths import source_file_or_fallback
 from mapmover.msgpack_transport import msgpack_error, msgpack_response
 
 
@@ -271,8 +273,11 @@ async def get_related_earthquakes_for_tsunami(event_id: str):
     """Return earthquake events linked to a tsunami through links.parquet."""
     try:
         tsunami_path = _tsunami_file("events.parquet")
+        selected_links = selected_disaster_links_path()
         eq_path = GLOBAL_DIR / "disasters/earthquakes/events.parquet"
-        links_path = GLOBAL_DIR / "disasters/links.parquet"
+        if selected_links:
+            eq_path = source_file_or_fallback("earthquakes_events", "events.parquet", eq_path)
+        links_path = selected_links or GLOBAL_DIR / "disasters/links.parquet"
         if not parquet_available(tsunami_path) or not parquet_available(eq_path) or not parquet_available(links_path):
             return msgpack_error("Linked disaster data not available", 404)
 
@@ -297,7 +302,7 @@ async def get_related_earthquakes_for_tsunami(event_id: str):
                 target_column="parent_event_id",
                 link_type="triggered",
             )
-        if not target_event_ids and source_loc_id:
+        if not selected_links and not target_event_ids and source_loc_id:
             target_loc_ids = select_linked_values(
                 links_path,
                 source_column="child_loc_id",

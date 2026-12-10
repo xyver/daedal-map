@@ -22,6 +22,9 @@ from mapmover.logging_analytics import logger
 from mapmover.paths import GLOBAL_DIR
 
 from mapmover.runtime.disaster_features import build_geojson_features, nearby_time_window, get_eruption_property_builders
+from mapmover.runtime.event_payload_service import (
+    _event_relationship_rows, _resolve_exact_event_payload, selected_disaster_links_path,
+)
 from mapmover.msgpack_transport import msgpack_error, msgpack_response
 
 
@@ -165,6 +168,17 @@ async def get_nearby_volcanoes(
 async def get_related_earthquakes_for_volcano(event_id: str):
     """Return linked earthquake event IDs stored on a volcano eruption event."""
     try:
+        if selected_disaster_links_path():
+            payload = _resolve_exact_event_payload(event_id, pack_id='volcanoes') or {}
+            feature = next(iter((payload.get('geojson') or {}).get('features', [])), None)
+            if not feature:
+                return msgpack_error(f'Volcano event {event_id} not found', 404)
+            props = feature['properties']
+            links = _event_relationship_rows(props['event_id'], depth=1, limit=100)['links']
+            earthquake_ids = sorted({row['related_event_id'] for row in links
+                                     if row['related_event_type'] == 'earthquake'})
+            return msgpack_response(dict(event_id=event_id, volcano_name=props.get('volcano_name'),
+                                         earthquake_event_ids=earthquake_ids, count=len(earthquake_ids)))
         eruptions_path = _eruption_events_path()
         if not parquet_available(eruptions_path):
             return msgpack_error("Volcano data not available", 404)
