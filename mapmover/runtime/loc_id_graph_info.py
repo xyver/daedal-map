@@ -290,24 +290,29 @@ def _same_measurement(left: Any, right: Any) -> bool:
         return False
 
 
-def _measured_county_containment(edges: list[dict[str, Any]], canonical: str) -> list[dict[str, Any]]:
-    counties = {}
+def _measured_admin_containment(edges: list[dict[str, Any]], canonical: str,
+                                family_map: dict[str, str]) -> list[dict[str, Any]]:
+    from .relationship_selection import MINIMUM_CONTAINMENT_SHARE
+
+    matches = {}
     for edge in edges:
         outgoing = str(edge.get("source_loc_id") or "").upper() == canonical
-        if edge.get("target_family" if outgoing else "source_family") != "admin_2":
+        source_family = edge.get("target_family" if outgoing else "source_family")
+        family = family_map.get(source_family, source_family)
+        if family not in {"admin_2", "admin_3"}:
             continue
         connection = _connection(edge, canonical)
         if connection["relationship_kind"] != "overlaps" or not connection["loc_id"]:
             continue
         field = "source_area_share" if connection["direction"] == "outgoing" else "target_area_share"
         share = (connection.get("overlap_evidence") or {}).get(field)
-        if not _same_measurement(share, 1.0):
+        if not isinstance(share, (int, float)) or not MINIMUM_CONTAINMENT_SHARE <= share <= 1 + 1e-8:
             continue
-        counties[connection["loc_id"]] = {
-            "loc_id": connection["loc_id"], "family": "admin_2",
+        matches[connection["loc_id"]] = {
+            "loc_id": connection["loc_id"], "family": family,
             "basis": "measured_overlap", "share_of_queried_place": share,
         }
-    return [counties[key] for key in sorted(counties)]
+    return [matches[key] for key in sorted(matches)]
 
 
 def _collapse_seasonal_time_zone_edges(edges: list[dict[str, Any]], canonical: str) -> list[dict[str, Any]]:
@@ -683,8 +688,10 @@ def graph_info_items(loc_ids: list[str], *, connection_offset: int = 0,
                             ) == connection_family
                         )
                     ]
-                contained_in = (_measured_county_containment(edges, canonical)
-                                if family in SIDECHAIN_FAMILIES else [])
+                contained_in = (
+                    _measured_admin_containment(edges, canonical, family_map)
+                    if family and family != "administrative" and not str(family).startswith("admin_") else []
+                )
                 edges = [edge for edge in edges if _edge_in_connection_group(edge, canonical, connection_group)]
                 # Ranking a prefix would hide a stronger overlap on a later page.
                 # Read to completion for ranked overlaps; other groups retain

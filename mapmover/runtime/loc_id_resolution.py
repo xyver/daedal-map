@@ -425,7 +425,7 @@ def resolve_admin_text_to_loc_id(
         explicit_text_level if explicit_text_level is not None else alias_level
     )
 
-    def place_result(lookup_name: str = matched_name) -> dict[str, Any] | None:
+    def place_result(lookup_name: str = matched_name, *, exact_only: bool = False) -> dict[str, Any] | None:
         try:
             place = place_candidates(country, lookup_name, parent_loc_id=parent_scope)
         except Exception as exc:
@@ -443,6 +443,8 @@ def resolve_admin_text_to_loc_id(
             }
         if place.get("status") == "matched":
             match = place["match"]
+            if exact_only and match.get("name_match_strength") != "exact":
+                return None
             loc_id = str(match["loc_id"])
             prefix = re.split(r"-(?:PLACE|URBAN)-", loc_id, maxsplit=1)[0]
             lookup_parent = parent_scope or (prefix if prefix != loc_id and "-" in prefix else None)
@@ -460,7 +462,9 @@ def resolve_admin_text_to_loc_id(
                 "place": {key: val for key, val in match.items() if key != "loc_id"},
             }
         if place.get("status") == "ambiguous":
-            ambiguous.extend(place["candidates"][:25])
+            candidates = [row for row in place["candidates"]
+                          if not exact_only or row.get("name_match_strength") == "exact"]
+            ambiguous.extend(candidates[:25])
         return None
 
     # Every country resolves names the same way: the catalog-selected spine,
@@ -492,6 +496,13 @@ def resolve_admin_text_to_loc_id(
                 "error": f"admin name lookup failed for {country}: {exc}",
                 "error_code": "spine_lookup_failed",
             }
+        if (admin_level_hint is None and explicit_text_level is not None and alias_level is None
+                and spine.get("strength") != "exact"):
+            # A suffix can occur within an official place name. An exact
+            # publisher alias outranks an inferred level and a stripped match.
+            placed = place_result(exact_only=True)
+            if placed and not placed.get("error"):
+                return placed
         if spine.get("status") == "no_source":
             return {
                 "query": value,

@@ -268,10 +268,15 @@ def test_overlap_editions_preserve_changed_measurements_and_reverse_containment(
         "source_loc_id": COUNTY,
         "source_family": "admin_2",
     }
-    assert loc_id_graph_info._measured_county_containment([incoming], PLACE)[0]["loc_id"] == COUNTY
-    assert not loc_id_graph_info._measured_county_containment(
-        [{**incoming, "target_area_share": 0.99}], PLACE
+    assert loc_id_graph_info._measured_admin_containment([incoming], PLACE, {})[0]["loc_id"] == COUNTY
+    assert not loc_id_graph_info._measured_admin_containment(
+        [{**incoming, "target_area_share": 0.99}], PLACE, {},
     )
+    subdivision = {**incoming, "source_family": "source_csd", "target_area_share": 0.9995}
+    assert loc_id_graph_info._measured_admin_containment([subdivision], PLACE, {"source_csd": "admin_3"}) == [{
+        "loc_id": COUNTY, "family": "admin_3", "basis": "measured_overlap",
+        "share_of_queried_place": 0.9995,
+    }]
 
 
 def test_public_connection_normalization_keeps_raw_family_and_directional_share():

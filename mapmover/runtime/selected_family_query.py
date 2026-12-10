@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from dataclasses import dataclass
 from pathlib import Path
 import re
 
@@ -22,43 +23,92 @@ from .geometry_storage_layout import catalog_artifact_path
 _SHAPE_EDITION_COLUMNS = {"source_edition", "source_release"}
 
 
-def selected_family_paths(country: str, family: str) -> tuple[Path, Path] | None:
-    """Use only a catalog-selected, publication-cleared exact family route."""
-    catalog = load_geometry_catalog()
-    route = ((catalog.get("runtime_query_layouts", {}).get("family_bounds") or {}).get(country) or {}).get(family)
-    if not isinstance(route, dict):
-        return None
+@dataclass(frozen=True)
+class SelectedFamilyPointRoute:
+    index: Path
+    shapes: dict[str, tuple[Path, str]]
+    supports_as_of: bool
+
+
+def _selected_family_layout(catalog: dict, country: str, family: str) -> dict | None:
+    route = (((catalog.get("runtime_query_layouts") or {}).get("family_bounds") or {})
+             .get(country, {}).get(family))
     profile = next((row for row in catalog.get("country_profiles", [])
                     if row.get("country_code") == country), {})
-    if (profile.get("release_status") not in {"published", "approved_for_publication"}
+    if (not isinstance(route, dict)
+            or profile.get("release_status") not in {"published", "approved_for_publication"}
             or family not in (profile.get("available_family_ids") or [])
             or not profile.get("release_id") or route.get("source_release_id") != profile["release_id"]):
         return None
+    return route
+
+
+def _selected_shape_path(catalog: dict, country: str, family: str, route: dict) -> Path | None:
     bank = next((row for row in catalog.get("geometry_banks", [])
                  if row.get("scope") == country
                  and MANIFEST_FAMILY_ALIASES.get(row.get("family"), row.get("family")) == family
                  and row.get("bank_id") == route.get("bank_id")
                  and row.get("geometry_path") == route.get("shape_path")), None)
+    if bank is None:
+        return None
     access = material_access_facts(bank)
     if (not access["publication_cleared"] or not access["surface_access"]["hosted_results"]
             or route.get("shape_edition_column", "source_edition") not in _SHAPE_EDITION_COLUMNS
-            or any(not re.fullmatch(r"[0-9a-f]{64}", str(route.get(field) or ""))
-                   for field in ("index_sha256", "shape_sha256"))):
+            or not re.fullmatch(r"[0-9a-f]{64}", str(route.get("shape_sha256") or ""))):
         return None
-    index = catalog_artifact_path(DATA_ROOT, {"path": route.get("index_path")})
-    shapes = catalog_artifact_path(DATA_ROOT, {"path": route.get("shape_path")})
-    if not index or not shapes or index.suffix != ".parquet" or shapes.suffix != ".parquet":
+    path = catalog_artifact_path(DATA_ROOT, {"path": route.get("shape_path")})
+    return path if path and path.suffix == ".parquet" else None
+
+
+def _selected_bounds_path(route: dict) -> Path | None:
+    if not re.fullmatch(r"[0-9a-f]{64}", str(route.get("index_sha256") or "")):
         return None
-    return index, shapes
+    path = catalog_artifact_path(DATA_ROOT, {"path": route.get("index_path")})
+    return path if path and path.suffix == ".parquet" else None
+
+
+def selected_family_paths(country: str, family: str) -> tuple[Path, Path] | None:
+    """Use only a catalog-selected, publication-cleared exact family route."""
+    catalog = load_geometry_catalog()
+    route = _selected_family_layout(catalog, country, family)
+    if route is None or "shape_routes" in route:
+        return None
+    index = _selected_bounds_path(route)
+    shapes = _selected_shape_path(catalog, country, family, route)
+    return (index, shapes) if index and shapes else None
+
+
+def selected_family_point_route(country: str, family: str) -> SelectedFamilyPointRoute | None:
+    """Admit a multi-bank point route against the selected country and material catalog."""
+    catalog = load_geometry_catalog()
+    route = _selected_family_layout(catalog, country, family)
+    if route is None or not isinstance(route.get("shape_routes"), dict) or not route["shape_routes"]:
+        return None
+    index = _selected_bounds_path(route)
+    if not index:
+        return None
+    shapes = {}
+    for key, descriptor in route["shape_routes"].items():
+        if not isinstance(descriptor, dict) or descriptor.get("bank_id") != key:
+            return None
+        path = _selected_shape_path(catalog, country, family, descriptor)
+        if path is None:
+            return None
+        shapes[key] = (path, descriptor.get("shape_edition_column", "source_edition"))
+    return SelectedFamilyPointRoute(index, shapes, route.get("supports_as_of") is True)
 
 
 def selected_country_family_routes() -> dict[str, list[str]]:
     """List the currently admitted country families for direct spatial lookup."""
     layouts = (load_geometry_catalog().get("runtime_query_layouts") or {}).get("family_bounds") or {}
     return {
-        country: sorted(family for family in families if selected_family_paths(country, family))
+        country: sorted(family for family in families if selected_family_point_available(country, family))
         for country, families in layouts.items()
     }
+
+
+def selected_family_point_available(country: str, family: str) -> bool:
+    return selected_family_paths(country, family) is not None or selected_family_point_route(country, family) is not None
 
 
 def _shape_edition_column(shape_path: Path) -> str:
@@ -75,7 +125,7 @@ def _shape_edition_column(shape_path: Path) -> str:
     return columns.pop()
 
 
-def _exact_shapes(shape_path: Path, candidates: list[dict]) -> dict:
+def _exact_shapes(shape_path: Path, candidates: list[dict], edition_column: str | None = None) -> dict:
     keys = {(row["loc_id"], row["source_edition"]) for row in candidates}
     if len(keys) > MAX_BBOX_CANDIDATES:
         raise ValueError("Too many family candidates. Narrow the viewport or split the point batch.")
@@ -85,7 +135,7 @@ def _exact_shapes(shape_path: Path, candidates: list[dict]) -> dict:
     for loc_id, edition in sorted(keys):
         editions_by_id.setdefault(loc_id, []).append(edition)
     uri = path_to_uri(shape_path)
-    edition_column = _shape_edition_column(shape_path)
+    edition_column = edition_column or _shape_edition_column(shape_path)
     # A bounded multi-group read can start its remote ranges together. Larger
     # requests use the predicate reader's single-thread decode and memory cap.
     records = (
@@ -136,6 +186,49 @@ def _exact_shapes(shape_path: Path, candidates: list[dict]) -> dict:
 
 
 _ATTRIBUTES = ("loc_id", "name", "source_edition")
+_ROUTED_ATTRIBUTES = (*_ATTRIBUTES, "source_authority", "subtype", "valid_from", "valid_to")
+
+
+def resolve_routed_family_points(
+    route: SelectedFamilyPointRoute, family: str, points: list[dict], *, as_of: str | None = None,
+) -> list[dict]:
+    """Select exact shapes from the active edition of each matching authority."""
+    if not parquet_available(route.index):
+        raise ValueError("Selected family bounds are unavailable")
+    if as_of and not route.supports_as_of:
+        raise ValueError("This family route has no dated source editions")
+    rows = read_bbox_candidates_for_points(
+        route.index, points,
+        columns=(*_ROUTED_ATTRIBUTES, "shape_route", "is_current", "supports_as_of"),
+    ).to_dict("records")
+    by_bank: dict[str, list[dict]] = {}
+    for row in rows:
+        if as_of:
+            start, end = row["valid_from"], row["valid_to"]
+            if not (row["supports_as_of"] and start and start <= as_of and (not end or as_of < end)):
+                continue
+        elif not row["is_current"]:
+            continue
+        by_bank.setdefault(row["shape_route"], []).append(row)
+    keys = {(bank, row["loc_id"], row["source_edition"])
+            for bank, candidates in by_bank.items() for row in candidates}
+    if len(keys) > MAX_BBOX_CANDIDATES:
+        raise ValueError("Too many family candidates. Split the point batch.")
+    point_shapes = [Point(float(row["lon"]), float(row["lat"])) for row in points]
+    matches: list[list[dict]] = [[] for _ in points]
+    for bank, candidates in by_bank.items():
+        if bank not in route.shapes:
+            raise ValueError("Family bounds reference a bank outside the selected route")
+        path, edition_column = route.shapes[bank]
+        exact = _exact_shapes(path, candidates, edition_column)
+        for row in candidates:
+            position = int(row["point_position"])
+            if exact[row["loc_id"], row["source_edition"]].covers(point_shapes[position]):
+                matches[position].append({"family": family, **{key: row[key] for key in _ROUTED_ATTRIBUTES
+                                                                 if row[key] is not None}})
+    return [{"family": family, "status": "matched" if found else "no_point_overlap",
+             "matches": sorted(found, key=lambda row: (row["loc_id"], row["source_edition"]))}
+            for found in matches]
 
 
 def resolve_selected_family_points(paths: tuple[Path, Path], family: str, points: list[dict]) -> list[dict]:

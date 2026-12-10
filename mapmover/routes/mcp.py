@@ -2223,10 +2223,10 @@ async def _execute_resolve_point_tool(request: Request, arguments: dict[str, Any
             request_id, rpc_request_id, code="point_family_required",
             message="Select one family from get_catalog(catalog='geometry') for the selected scope_id.",
         )
-    from mapmover.runtime.selected_family_query import selected_family_paths
+    from mapmover.runtime.selected_family_query import selected_family_point_available, selected_family_point_route
 
     if (family not in allowed_families.get(scope, {"administrative"})
-            and (scope in allowed_families or selected_family_paths(scope, family) is None)):
+            and (scope in allowed_families or not selected_family_point_available(scope, family))):
         return _point_tool_contract_error(
             request_id, rpc_request_id, code="invalid_point_family",
             message=f"family {family} has no direct point route in {scope}. Use get_geography with scope_id={scope} and check point_route_available.",
@@ -2253,13 +2253,25 @@ async def _execute_resolve_point_tool(request: Request, arguments: dict[str, Any
             date.fromisoformat(as_of)
         except ValueError:
             return _jsonrpc_error(rpc_request_id, -32602, "as_of must be an ISO date YYYY-MM-DD")
-        if scope in {"GLOBAL", "MARINE"} or family != "administrative":
+        if scope in {"GLOBAL", "MARINE"}:
             return _point_tool_contract_error(request_id, rpc_request_id, code="temporal_point_scope_unavailable",
-                                              message="Dated point lookup requires an administrative country scope with a selected temporal point index.")
-        from mapmover.runtime.temporal_admin_point_query import _catalog_index
-        if _catalog_index(scope) is None:
-            return _point_tool_contract_error(request_id, rpc_request_id, code="temporal_point_index_unavailable",
-                                              message=f"The selected {scope} release has no admitted temporal point index.")
+                                              message="Dated point lookup requires a country scope.")
+        if family == "administrative":
+            from mapmover.runtime.temporal_admin_point_query import _catalog_index
+            date_supported = _catalog_index(scope) is not None
+        else:
+            route = selected_family_point_route(scope, family)
+            if route is None:
+                return _point_tool_contract_error(
+                    request_id, rpc_request_id, code="temporal_point_scope_unavailable",
+                    message="Dated point lookup requires a selected temporal country point index.",
+                )
+            date_supported = route.supports_as_of
+        if not date_supported:
+            return _point_tool_contract_error(
+                request_id, rpc_request_id, code="temporal_point_index_unavailable",
+                message=f"The selected {scope} release has no admitted temporal point index for {family}.",
+            )
     if scope not in {"GLOBAL", "MARINE"}:
         payload["country_scope"] = scope
     payload["lookup_mode"] = "standard"
@@ -2890,7 +2902,7 @@ async def _execute_point_lookup_batch(
     elif valid_points:
         family_started = time.perf_counter()
         from mapmover.runtime.family_point_resolution import resolve_family_points, resolve_marine_points
-        from mapmover.runtime.selected_family_query import selected_family_paths
+        from mapmover.runtime.selected_family_query import selected_family_point_available
 
         if point_scope_id == "MARINE":
             family_results = await run_mcp_blocking(
@@ -2899,7 +2911,7 @@ async def _execute_point_lookup_batch(
             )
         else:
             stop_event = threading.Event()
-            selected_paths = selected_family_paths(country_scope or "", requested_family)
+            has_selected_route = selected_family_point_available(country_scope or "", requested_family)
             family_results = await run_mcp_blocking(
                 execution_tool_name,
                 resolve_family_points,
@@ -2907,8 +2919,9 @@ async def _execute_point_lookup_batch(
                 [requested_family],
                 valid_points,
                 diagnostic_id=request_id,
-                timeout_seconds=(SELECTED_FAMILY_POINT_WORKER_TIMEOUT_SECONDS if selected_paths
+                timeout_seconds=(SELECTED_FAMILY_POINT_WORKER_TIMEOUT_SECONDS if has_selected_route
                                  else FAMILY_POINT_WORKER_TIMEOUT_SECONDS),
+                as_of=payload.get("as_of"),
                 stop_event=stop_event,
                 cancellation_event=stop_event,
             )
@@ -3197,7 +3210,7 @@ async def _execute_point_lookup_tool(
         else:
             family_started = time.perf_counter()
             from mapmover.runtime.family_point_resolution import resolve_family_points, resolve_marine_points
-            from mapmover.runtime.selected_family_query import selected_family_paths
+            from mapmover.runtime.selected_family_query import selected_family_point_available
 
             if point_scope_id == "MARINE":
                 resolved_families = await run_mcp_blocking(
@@ -3210,7 +3223,7 @@ async def _execute_point_lookup_tool(
                 )
             else:
                 stop_event = threading.Event()
-                selected_paths = selected_family_paths(country_scope or "", requested_family)
+                has_selected_route = selected_family_point_available(country_scope or "", requested_family)
                 resolved_families = await run_mcp_blocking(
                     execution_tool_name,
                     resolve_family_points,
@@ -3218,8 +3231,9 @@ async def _execute_point_lookup_tool(
                     [requested_family],
                     [{"lon": lon, "lat": lat}],
                     diagnostic_id=request_id,
-                    timeout_seconds=(SELECTED_FAMILY_POINT_WORKER_TIMEOUT_SECONDS if selected_paths
+                    timeout_seconds=(SELECTED_FAMILY_POINT_WORKER_TIMEOUT_SECONDS if has_selected_route
                                      else FAMILY_POINT_WORKER_TIMEOUT_SECONDS),
+                    as_of=payload.get("as_of"),
                     stop_event=stop_event,
                     cancellation_event=stop_event,
                 )
@@ -3326,7 +3340,7 @@ def _annotate_geography_point_routes(payload: dict[str, Any]) -> dict[str, Any]:
     coverage = payload.get("coverage")
     if not isinstance(coverage, list):
         return payload
-    from mapmover.runtime.selected_family_query import selected_family_paths
+    from mapmover.runtime.selected_family_query import selected_family_point_available, selected_family_point_route
 
     marine_families = (_marine_point_routes()[0] if any(isinstance(row, dict) and row.get("scope_id") == "MARINE"
                                                        for row in coverage) else set())
@@ -3342,7 +3356,10 @@ def _annotate_geography_point_routes(payload: dict[str, Any]) -> dict[str, Any]:
         elif scope == "GLOBAL":
             row["point_route_available"] = family == "administrative"
         elif re.fullmatch(r"[A-Z]{3}", scope):
-            row["point_route_available"] = family == "administrative" or selected_family_paths(scope, family) is not None
+            row["point_route_available"] = family == "administrative" or selected_family_point_available(scope, family)
+            route = selected_family_point_route(scope, family)
+            if route:
+                row["point_as_of_available"] = route.supports_as_of
     return payload
 
 

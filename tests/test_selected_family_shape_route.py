@@ -135,6 +135,62 @@ def test_selected_point_route_uses_the_public_family_of_a_source_bank(monkeypatc
     assert query.selected_family_paths("TST", "map_grid") is None
 
 
+def test_multibank_point_route_selects_editions_by_authority(tmp_path, monkeypatch):
+    import pandas as pd
+    from shapely.geometry import box
+    from mapmover.runtime import selected_family_query as query
+
+    catalog = _catalog()
+    catalog["country_profiles"][0].update(
+        release_status="published", available_family_ids=["electoral_district"],
+    )
+    (tmp_path / "geometry").mkdir()
+    banks, index = {}, []
+    fixtures = [
+        ("federal", "TST-FED-OLD", "2013", False, True, "2015-10-19", "2025-03-23"),
+        ("federal", "TST-FED-NOW", "2023", True, True, "2025-03-23", None),
+        ("province", "TST-PRO-1", "2019", True, True, "2019-03-19", None),
+        ("territory", "TST-TER-1", "2023", True, False, None, None),
+    ]
+    for bank, loc_id, edition, current, dated, start, end in fixtures:
+        shape_path = f"geometry/{bank}.parquet"
+        banks[bank] = {"bank_id": bank, "shape_path": shape_path, "shape_sha256": "b" * 64}
+        index.append({
+            "loc_id": loc_id, "name": loc_id, "source_edition": edition, "shape_route": bank,
+            "source_authority": bank, "subtype": "district", "valid_from": start, "valid_to": end,
+            "is_current": current, "supports_as_of": dated,
+            "bbox_min_lon": 0, "bbox_min_lat": 0, "bbox_max_lon": 2, "bbox_max_lat": 2,
+        })
+    for bank, descriptor in banks.items():
+        pd.DataFrame([{"loc_id": row["loc_id"], "source_edition": row["source_edition"],
+                       "geometry": box(0, 0, 1, 1).wkb} for row in index
+                      if row["shape_route"] == bank]).to_parquet(tmp_path / descriptor["shape_path"])
+    pd.DataFrame(index).to_parquet(tmp_path / "geometry/bounds.parquet")
+    catalog["geometry_banks"] = [
+        {"bank_id": bank, "family": "electoral_district", "scope": "TST", "geometry_path": row["shape_path"]}
+        for bank, row in banks.items()
+    ]
+    catalog["runtime_query_layouts"] = {"family_bounds": {"TST": {"electoral_district": {
+        "source_release_id": "tst_release", "index_path": "geometry/bounds.parquet", "index_sha256": "a" * 64,
+        "shape_routes": banks, "supports_as_of": True,
+    }}}}
+    monkeypatch.setattr(query, "DATA_ROOT", tmp_path)
+    monkeypatch.setattr(query, "load_geometry_catalog", lambda: catalog)
+    monkeypatch.setattr(query, "material_access_facts", lambda _: {
+        "publication_cleared": True, "surface_access": {"hosted_results": True},
+    })
+    route = query.selected_family_point_route("TST", "electoral_district")
+    assert route is not None and route.supports_as_of
+    points = [{"lon": 0.5, "lat": 0.5}, {"lon": 1.5, "lat": 1.5}]
+    current, outside_shape = query.resolve_routed_family_points(route, "electoral_district", points)
+    assert [row["loc_id"] for row in current["matches"]] == ["TST-FED-NOW", "TST-PRO-1", "TST-TER-1"]
+    assert outside_shape["matches"] == []
+    historical, _ = query.resolve_routed_family_points(route, "electoral_district", points, as_of="2025-03-22")
+    assert [row["loc_id"] for row in historical["matches"]] == ["TST-FED-OLD", "TST-PRO-1"]
+    catalog["geometry_banks"].pop()
+    assert query.selected_family_point_route("TST", "electoral_district") is None
+
+
 def test_weather_viewport_groups_the_measured_editions(monkeypatch):
     import pandas as pd
     from shapely.geometry import box

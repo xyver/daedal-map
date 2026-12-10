@@ -8,6 +8,22 @@ from mapmover.runtime import graph_name_lookup, reference_graph
 from mapmover.queries import reference
 
 
+def test_official_place_alias_can_include_an_admin_suffix(monkeypatch):
+    from mapmover.runtime import loc_id_resolution
+
+    name = "Example-Jefferson County"
+    monkeypatch.setattr(loc_id_resolution, "spine_candidates", lambda *_, **__: {"status": "not_found"})
+    monkeypatch.setattr(loc_id_resolution, "place_candidates", lambda *_, **__: {
+        "status": "matched",
+        "match": {"loc_id": "TST-PLACE-7", "family": "place_or_municipality",
+                  "name": name, "name_match_strength": "exact"},
+    })
+    result = loc_id_resolution.resolve_admin_text_to_loc_id(name, country_hint="TST")
+    assert result["deepest_resolved_loc_id"] == "TST-PLACE-7"
+    explicit = loc_id_resolution.resolve_admin_text_to_loc_id(name, country_hint="TST", admin_level_hint=2)
+    assert not explicit["deepest_resolved_loc_id"]
+
+
 def test_place_name_alias_partition_resolves_published_path():
     graph_name_lookup._place_alias_partitions.cache_clear()
     root = Path("geometry/units/TST/releases/tst/selected/reference_graph")
