@@ -15,6 +15,7 @@ from shapely.geometry import Point, box
 from shapely.ops import transform
 
 from ..duckdb_helpers import is_cloud_mode
+from ..mcp_execution import mark_mcp_stage
 from ..paths import DATA_ROOT
 from .bbox_geometry import _AREA_TRANSFORM, MAX_BBOX_CANDIDATES, overlap_percentages, rectangle_bounds
 from .detail_temporal_mcp import selected
@@ -145,6 +146,7 @@ def resolve_points(country: str, owner: str, points: list[dict[str, Any]], *,
 
 
 def resolve_bbox(country: str, owner: str, corners: list[dict[str, Any]], *, as_of: str) -> dict[str, Any]:
+    mark_mcp_stage("temporal_deep_bbox_index")
     release, index = _context(country, owner)
     west, south, east, north = rectangle_bounds(corners)
     viewport = transform(_AREA_TRANSFORM, box(west, south, east, north))
@@ -152,11 +154,13 @@ def resolve_bbox(country: str, owner: str, corners: list[dict[str, Any]], *, as_
         raise ValueError("viewport has zero projected area")
     # Require the owner to exist in the selected source edition, even if its
     # latest-layout identifier happens to be the same.
+    mark_mcp_stage("temporal_deep_bbox_owner")
     try:
-        read_shape(release, 1, owner, as_of=as_of, include_spatial_metadata=False)
+        owner_shape = read_shape(release, 1, owner, as_of=as_of, include_spatial_metadata=False)
     except KeyError:
         return {"error": {"code": "selected_scope_unavailable", "message": "Admin 1 owner is absent from the selected source edition"}}
-    shallow = resolve_shallow_bbox(country, corners, as_of=as_of, owner=owner)
+    mark_mcp_stage("temporal_deep_bbox_shallow")
+    shallow = resolve_shallow_bbox(country, corners, as_of=as_of, owner=owner, owner_shape=owner_shape)
     if shallow.get("error"):
         return shallow
     matches = [row for rows in shallow["matches_by_admin_level"].values() for row in rows]
@@ -170,6 +174,7 @@ def resolve_bbox(country: str, owner: str, corners: list[dict[str, Any]], *, as_
         if candidate_count > MAX_BBOX_CANDIDATES:
             return {"error": {"code": "bbox_too_broad", "message": "Viewport intersects too many country admin candidates; zoom in"},
                     "candidate_limit": MAX_BBOX_CANDIDATES}
+        mark_mcp_stage(f"temporal_deep_bbox_admin_{level}")
         for shape in read_bbox_shapes(release, level, list(candidates.loc_id), as_of=as_of):
             percentages = overlap_percentages(from_wkb(shape["geometry"]), viewport)
             if percentages is None:

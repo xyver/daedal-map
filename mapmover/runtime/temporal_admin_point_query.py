@@ -146,7 +146,8 @@ def resolve_points(country: str, points: list[dict[str, Any]], *, as_of: str) ->
     return results
 
 
-def resolve_bbox(country: str, corners: list[dict[str, Any]], *, as_of: str, owner: str | None = None) -> dict[str, Any]:
+def resolve_bbox(country: str, corners: list[dict[str, Any]], *, as_of: str,
+                 owner: str | None = None, owner_shape: dict | None = None) -> dict[str, Any]:
     """Rank selected historical Admin 0-3 Detail polygons against one viewport."""
     country = str(country or "").strip().upper()
     release_match = selected(country)
@@ -174,7 +175,9 @@ def resolve_bbox(country: str, corners: list[dict[str, Any]], *, as_of: str, own
                     "candidate_limit": MAX_BBOX_CANDIDATES}
         for loc_id in candidates.loc_id:
             try:
-                shape = read_shape(release, level, str(loc_id), as_of=as_of, include_spatial_metadata=False)
+                shape = (owner_shape if level == 1 and loc_id == owner and owner_shape is not None
+                         else read_shape(release, level, str(loc_id), as_of=as_of,
+                                         include_spatial_metadata=False))
             except KeyError:
                 continue
             percentages = overlap_percentages(from_wkb(shape["geometry"]), viewport)

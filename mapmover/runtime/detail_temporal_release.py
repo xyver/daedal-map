@@ -34,7 +34,7 @@ def _sha(path: Path) -> str:
 def _parquet_rows(path: Path, *, filters: dict, columns: list[str] | None = None) -> list[dict]:
     if is_cloud_mode():
         frame = select_rows(path, columns=columns or parquet_columns(path, raw_geoparquet=True),
-                            exact_filters=filters, limit=2, raw_geoparquet=True)
+                            exact_filters=filters, limit=2, raw_geoparquet=True, require_columns=True)
         return [{key: value.tolist() if hasattr(value, "tolist") else value
                  for key, value in row.items()}
                 for row in frame.to_dict("records")]
@@ -404,12 +404,15 @@ def read_bbox_shapes(selected: dict, level: int, loc_ids: list[str], *, as_of: s
     shape_path = member(f"/shapes/admin_{level}.parquet")
     identity_path = member("/identity_versions.parquet")
     requested = list(dict.fromkeys(str(value) for value in loc_ids))
+    bounds = [("loc_id", ">=", min(requested)), ("loc_id", "<=", max(requested))]
     shapes = select_rows(shape_path, columns=["loc_id", "geometry", "_daedal_geometry_hash"],
-                         in_filters={"loc_id": requested}, limit=len(requested) + 1,
-                         raw_geoparquet=True).to_dict("records")
+                         in_filters={"loc_id": requested}, compare_filters=bounds,
+                         limit=len(requested) + 1, raw_geoparquet=True,
+                         require_columns=True).to_dict("records")
     identities = select_rows(identity_path, columns=["loc_id", "name", "parent_loc_id", "has_shape",
                                                     "valid_from", "valid_to"],
-                             in_filters={"loc_id": requested}, limit=len(requested) + 1).to_dict("records")
+                             in_filters={"loc_id": requested}, compare_filters=bounds,
+                             limit=len(requested) + 1, require_columns=True).to_dict("records")
     by_shape = {row["loc_id"]: row for row in shapes}
     by_identity = {row["loc_id"]: row for row in identities}
     if len(by_shape) != len(shapes) or len(by_identity) != len(identities):

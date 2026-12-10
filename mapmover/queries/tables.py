@@ -25,24 +25,29 @@ def select_rows(
     limit: int | None = None,
     offset: int = 0,
     raw_geoparquet: bool = False,
+    require_columns: bool = False,
 ) -> pd.DataFrame:
     if not parquet_available(parquet_path):
         return pd.DataFrame()
 
     uri = path_to_uri(parquet_path)
-    available_cols = parquet_columns(parquet_path, raw_geoparquet=raw_geoparquet)
     columns = list(columns)
-    selected = [c for c in columns if c in available_cols]
-    if not selected:
-        raise ValueError(f"None of the requested columns exist in {parquet_path}: {list(columns)}")
-    select_expr = ", ".join(quote_ident(c) for c in selected)
-
     requested_filter_columns = {
         *(exact_filters or {}).keys(),
         *(in_filters or {}).keys(),
         *(starts_with_filters or {}).keys(),
         *(column for column, _operator, _value in (compare_filters or [])),
     }
+    order_columns = (order_by,) if isinstance(order_by, str) else order_by or ()
+    # A pinned schema can rely on the query binder to enforce required columns
+    # without opening the same remote file first for a schema discovery query.
+    available_cols = (set(columns) | requested_filter_columns | set(order_columns)
+                      if require_columns else parquet_columns(parquet_path, raw_geoparquet=raw_geoparquet))
+    selected = [column for column in columns if column in available_cols]
+    if not selected:
+        raise ValueError(f"None of the requested columns exist in {parquet_path}: {columns}")
+    select_expr = ", ".join(quote_ident(column) for column in selected)
+
     missing_filter_columns = sorted(requested_filter_columns - available_cols)
     if missing_filter_columns:
         raise ValueError(
@@ -82,7 +87,6 @@ def select_rows(
     sql = f"SELECT {select_expr} FROM read_parquet(?)"
     if where:
         sql += " WHERE " + " AND ".join(where)
-    order_columns = (order_by,) if isinstance(order_by, str) else order_by or ()
     order_terms = [f"{quote_ident(column)} ASC NULLS LAST" for column in order_columns if column in available_cols]
     if order_terms:
         sql += " ORDER BY " + ", ".join(order_terms)
