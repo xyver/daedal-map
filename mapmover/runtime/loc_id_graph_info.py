@@ -8,7 +8,7 @@ from typing import Any
 import re
 
 from contracts.mcp_surface import public_geometry_family_id
-from .relationship_selection import bind_electoral_window, edge_in_window, select_measured_edges
+from .relationship_selection import EDITION_SCOPED_OVERLAP, bind_electoral_window, edge_in_window, select_measured_edges
 
 from .reference_graph import (
     ReferenceRouteUnavailable,
@@ -83,7 +83,7 @@ def _select_connection_editions(edges, canonical, identity, family_map, as_of, i
             if not edge_in_window(bound, effective_date):
                 continue
         selected_edges.append(bound)
-    return select_measured_edges(selected_edges)
+    return select_measured_edges(selected_edges, as_of=as_of)
 
 
 def _attach_overlap_banks(connections: list[dict[str, Any]], identity_cache: dict | None = None) -> None:
@@ -714,7 +714,10 @@ def graph_info_items(loc_ids: list[str], *, connection_offset: int = 0,
         if as_of:
             for connection in connections:
                 if connection.get("overlap_evidence"):
-                    connection["measurement_date_status"] = "source_edition_only"
+                    connection["measurement_date_status"] = (
+                        "selected_admin_source_edition" if connection.get("relationship_subtype") == EDITION_SCOPED_OVERLAP
+                        else "source_edition_only"
+                    )
         shared_child_evidence = _share_repeated_child_edition_evidence(connections)
         from .marine_name_presentation import present_marine_name
         from .geometry_catalog import electoral_identity_metadata

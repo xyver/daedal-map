@@ -748,7 +748,7 @@ def compare_geographies(
     if left_when is not None:
         graph_edges = [edge for edge in graph_edges
                        if (edge.get("valid_from") or edge.get("valid_to")) and edge_in_window(edge, left_when)]
-    graph_edges = select_measured_edges(graph_edges)
+    graph_edges = select_measured_edges(graph_edges, as_of=left_when or right_when)
     graph_relationship = _direct_graph_relationship(left_id, right_id, graph_edges)
     if graph_relationship:
         return {

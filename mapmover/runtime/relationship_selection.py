@@ -5,9 +5,10 @@ from typing import Any
 
 
 MINIMUM_CONTAINMENT_SHARE = 0.999
+EDITION_SCOPED_OVERLAP = "edition_scoped_polygon_overlap"
 
 
-def select_measured_edges(edges: list[dict[str, Any]]) -> list[dict[str, Any]]:
+def select_measured_edges(edges: list[dict[str, Any]], *, as_of: date | None = None) -> list[dict[str, Any]]:
     """Prefer exact endpoint-edition measurements to unversioned measurements of the same pair."""
     def pair(edge):
         return frozenset((edge.get("source_loc_id"), edge.get("target_loc_id")))
@@ -25,8 +26,12 @@ def select_measured_edges(edges: list[dict[str, Any]]) -> list[dict[str, Any]]:
 
     exact = {(pair(edge), window(edge)) for edge in edges if measured(edge) and dated(edge)
              and edge.get("method") == "exact_polygon_area_overlap"}
+    requested_edition = {pair(edge) for edge in edges if as_of and measured(edge) and dated(edge)
+                         and edge.get("relationship_subtype") == EDITION_SCOPED_OVERLAP
+                         and edge.get("method") == "exact_polygon_area_overlap" and edge_in_window(edge, as_of)}
     return [edge for edge in edges if not (
-        (pair(edge), window(edge)) in exact and measured(edge) and not dated(edge)
+        measured(edge) and ((pair(edge), window(edge)) in exact and not dated(edge)
+                            or pair(edge) in requested_edition and edge.get("relationship_subtype") != EDITION_SCOPED_OVERLAP)
     )]
 
 

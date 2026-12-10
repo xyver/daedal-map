@@ -1,7 +1,7 @@
 from datetime import date
 
 from mapmover.runtime import detail_temporal_mcp, geography_relationships, geometry_catalog, loc_id_graph_info
-from mapmover.runtime.relationship_selection import select_measured_edges
+from mapmover.runtime.relationship_selection import EDITION_SCOPED_OVERLAP, select_measured_edges
 
 
 PLACE = "USA-IL-PLACE-72000"
@@ -56,6 +56,16 @@ def test_legacy_measured_edge_has_the_same_id_in_lookup_and_comparison():
     assert legacy_comparison["graph_evidence"][0]["relationship_id"] == link["relationship_id"]
     assert loc_id_graph_info._connection({**edge, "relationship_id": "authority-edge"}, COUNTY)["relationship_id"] == "authority-edge"
     assert loc_id_graph_info._connection({**edge, "relationship_vintage": None}, COUNTY)["relationship_id"] is None
+
+
+def test_dated_overlap_prefers_the_exact_requested_admin_edition():
+    legacy = {"source_loc_id": SCHOOL, "target_loc_id": COUNTY, "relationship_type": "spatial_overlap",
+              "intersection_area": 5, "relationship_vintage": "previous_measurement"}
+    exact = {**legacy, "valid_from": "2015-01-01", "valid_to": "2016-01-01",
+             "relationship_subtype": EDITION_SCOPED_OVERLAP, "method": "exact_polygon_area_overlap",
+             "relationship_vintage": "school_order@county_2015"}
+    assert select_measured_edges([legacy, exact], as_of=date(2015, 10, 19)) == [exact]
+    assert select_measured_edges([legacy, exact]) == [legacy, exact]
 
 
 def test_comparison_uses_declared_admin_level_without_inventing_native_id():
