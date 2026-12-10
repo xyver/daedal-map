@@ -19,7 +19,8 @@ def _is_global_route(node: dict) -> bool:
     """
     layout = str(node.get("query_layout") or "")
     return (
-        layout in {"global_admin0_2_baseline", "global_admin0_2_point", "global_admin0_point"}
+        layout in {"global_admin0_2_baseline", "global_admin0_2_point", "global_admin0_point",
+                   "global_admin0_catalog"}
         or str(node.get("reference_route") or "") == "global_fallback"
         or str(node.get("graph_scope") or "") == "global"
     )

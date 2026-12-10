@@ -95,6 +95,7 @@ def resolve_country_name(query: str) -> dict[str, Any] | None:
     if not normalized_query:
         return None
 
+    iso_names = (load_reference_json("iso_codes.json") or {}).get("iso3_to_name") or {}
     known_loc_ids: dict[str, Any] = {}
     known_names: dict[str, str] = {}
     for row in load_geometry_catalog().get("global_admin_baseline") or []:
@@ -106,7 +107,7 @@ def resolve_country_name(query: str) -> dict[str, Any] | None:
             return _build_match_entry(
                 loc_id,
                 admin_level=0,
-                name=name,
+                name=iso_names.get(loc_id.upper()) or name,
                 method="geometry_name_lookup",
                 source_loc_id=loc_id,
             )
@@ -118,7 +119,6 @@ def resolve_country_name(query: str) -> dict[str, Any] | None:
     # standardizer already indexes common names, abbreviations, and codes, so
     # country synonyms stay in one place instead of being duplicated here.
     aliases = load_reference_json("country_aliases.json") or {}
-    iso_names = (load_reference_json("iso_codes.json") or {}).get("iso3_to_name") or {}
     for code, label in iso_names.items():
         if code in known_loc_ids:
             known_names.setdefault(_normalize_admin_text(label), code)
@@ -152,7 +152,7 @@ def resolve_country_name(query: str) -> dict[str, Any] | None:
         return _build_match_entry(
             alias_iso3,
             admin_level=0,
-            name=known_loc_ids[alias_iso3],
+            name=iso_names.get(alias_iso3) or known_loc_ids[alias_iso3],
             method="country_synonym_lookup",
             source_loc_id=alias_iso3,
         )

@@ -1403,6 +1403,7 @@ def _provenance_summary(payload: dict[str, Any]) -> dict[str, Any]:
     """Normalize provenance already present in a result without inventing it."""
     aliases = {
         "source_system": "source_systems",
+        "source_systems": "source_systems",
         "geometry_source": "source_systems",
         "source_vintage": "source_vintages",
         "geometry_vintage": "source_vintages",

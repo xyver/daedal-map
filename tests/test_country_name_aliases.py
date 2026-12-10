@@ -58,6 +58,41 @@ def test_global_country_editorial_article_forms_follow_exact_names(monkeypatch):
     assert loc_id_resolution.resolve_country_name("The Gambia")["method"] == "geometry_name_lookup"
 
 
+def test_global_name_conversions_agree_and_report_selected_release_provenance(monkeypatch):
+    from mapmover.routes.mcp import _geography_tool_result
+    from mapmover.runtime import geography_source_credits
+
+    fixtures = [
+        ("SWZ", "Swaziland", "Swaziland", "Eswatini"),
+        ("CIV", "Cote d'Ivoire", "Ivory Coast", "Côte d'Ivoire"),
+        ("COG", "Congo, Rep of the", "Republic of the Congo", "Congo"),
+    ]
+    catalog = {
+        "global_admin_baseline": [
+            {"country_code": code, "label": old_name, "geometry_status": "available"}
+            for code, old_name, _, _ in fixtures
+        ],
+        "domain_profiles": [{
+            "release_unit_id": "GLOBAL", "release_id": "selected-global", "release_version": "1.2.0",
+            "package_license_summary": {"source_systems": ["Example publisher"], "licenses": ["CC BY 4.0"]},
+        }],
+    }
+    monkeypatch.setattr("mapmover.runtime.geometry_catalog.load_geometry_catalog", lambda: catalog)
+    monkeypatch.setattr(geography_source_credits, "load_geometry_catalog", lambda: catalog)
+    monkeypatch.setattr(reference_exchange, "_catalog_crosswalks", lambda **_: [])
+    requests = [{"from_system": "admin_boundary", "value": query, "iso3": "GLOBAL"}
+                for _, _, query, _ in fixtures]
+    single = [reference_exchange.convert_reference(**request) for request in requests]
+    assert reference_exchange.convert_references_batch(requests) == single
+    for raw, (code, _, _, name) in zip(single, fixtures):
+        result = _geography_tool_result(raw)["structuredContent"]
+        assert result["from"]["resolved_loc_id"] == code
+        assert result["from"]["name"] == result["results"][0]["name"] == name
+        assert result["source_license_summaries"][0]["scope_id"] == "GLOBAL"
+        assert result["provenance"]["status"] == "reported"
+        assert result["provenance"]["source_systems"] == ["Example publisher"]
+
+
 def test_marine_water_body_conversion_uses_the_selected_spine(monkeypatch):
     node = {"loc_id": "MARINE-OCEAN-123", "name": "EXAMPLE SEA", "level": 3}
     monkeypatch.setattr(reference_exchange, "load_geometry_catalog", lambda: {

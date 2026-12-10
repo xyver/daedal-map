@@ -3650,6 +3650,13 @@ def _source_conversion_error(resolved: dict[str, Any]) -> dict[str, Any]:
     }
 
 
+def _loc_id_conversion(target: str, loc_id: str, resolved: dict[str, Any]) -> dict[str, Any]:
+    row = {"system": target, "value": loc_id}
+    if resolved.get("query_layout") == "global_admin0_catalog" and resolved.get("name"):
+        row["name"] = resolved["name"]
+    return _clean_json({"ok": True, "from": resolved, "to_system": target, "results": [row]})
+
+
 def convert_reference(
     *,
     from_system: str,
@@ -3831,7 +3838,7 @@ def convert_reference(
     if not loc_id:
         return _clean_json({"ok": False, "from": resolved, "to_system": target, "error": _source_conversion_error(resolved)})
     if target in {LOC_ID_SYSTEM, "admin_local", "admin_geometry"}:
-        return _clean_json({"ok": True, "from": resolved, "to_system": target, "results": [{"system": target, "value": loc_id}]})
+        return _loc_id_conversion(target, loc_id, resolved)
     references = loc_id_references(
         loc_id,
         systems=[target],
@@ -3966,12 +3973,7 @@ def convert_references_batch(requests: list[dict[str, Any]]) -> list[dict[str, A
             })
             continue
         if target in {LOC_ID_SYSTEM, "admin_local", "admin_geometry"}:
-            results[index] = _clean_json({
-                "ok": True,
-                "from": resolved,
-                "to_system": target,
-                "results": [{"system": target, "value": loc_id}],
-            })
+            results[index] = _loc_id_conversion(target, loc_id, resolved)
             continue
         if get_external_adapter(target):
             country = loc_id.split("-", 1)[0] if "-" in loc_id else str(request.get("iso3") or "").strip().upper()
