@@ -13,6 +13,7 @@ from ..duckdb_helpers import is_cloud_mode, parquet_available, path_to_uri, run_
 from ..paths import DATA_ROOT
 from ..queries.points import read_bounded_family_shape_rows
 from .bbox_geometry import MAX_BBOX_CANDIDATES, overlap_percentages, projected_viewport, rectangle_bounds
+from .family_artifacts import MANIFEST_FAMILY_ALIASES
 from .geometry_catalog import load_geometry_catalog
 from .geometry_predicate_query import read_bbox_candidates_for_points
 from .geometry_storage_layout import catalog_artifact_path
@@ -34,7 +35,8 @@ def selected_family_paths(country: str, family: str) -> tuple[Path, Path] | None
             or not profile.get("release_id") or route.get("source_release_id") != profile["release_id"]):
         return None
     bank = next((row for row in catalog.get("geometry_banks", [])
-                 if row.get("scope") == country and row.get("family") == family
+                 if row.get("scope") == country
+                 and MANIFEST_FAMILY_ALIASES.get(row.get("family"), row.get("family")) == family
                  and row.get("bank_id") == route.get("bank_id")
                  and row.get("geometry_path") == route.get("shape_path")), None)
     access = material_access_facts(bank)

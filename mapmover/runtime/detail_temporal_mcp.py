@@ -234,7 +234,8 @@ def references(loc_ids: list[str], *, source_year=None, as_of=None,
 
                 mark_mcp_stage("temporal_exact_geometry")
                 release, _ = selected(loc_id)
-                exact = read_shape(release, level, loc_id, source_year=source_year, as_of=as_of)
+                exact = read_shape(release, level, loc_id, source_year=source_year, as_of=as_of,
+                                   include_spatial_metadata=False)
                 if len(exact["geometry"]) > 16 * 1024 * 1024:
                     raise ValueError("exact geometry too large for inline MCP response")
                 mark_mcp_stage("temporal_exact_geometry_encoding")

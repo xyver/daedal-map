@@ -115,7 +115,8 @@ def resolve_points(country: str, points: list[dict[str, Any]], *, as_of: str) ->
                 key = (level, editions[level]["source_year"], str(loc_id))
                 if key not in shape_cache:
                     try:
-                        shape_cache[key] = read_shape(release, level, str(loc_id), as_of=as_of)
+                        shape_cache[key] = read_shape(release, level, str(loc_id), as_of=as_of,
+                                                      include_spatial_metadata=False)
                     except KeyError:
                         continue
                 shape = shape_cache.get(key)
@@ -173,7 +174,7 @@ def resolve_bbox(country: str, corners: list[dict[str, Any]], *, as_of: str, own
                     "candidate_limit": MAX_BBOX_CANDIDATES}
         for loc_id in candidates.loc_id:
             try:
-                shape = read_shape(release, level, str(loc_id), as_of=as_of)
+                shape = read_shape(release, level, str(loc_id), as_of=as_of, include_spatial_metadata=False)
             except KeyError:
                 continue
             percentages = overlap_percentages(from_wkb(shape["geometry"]), viewport)

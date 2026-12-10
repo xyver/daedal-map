@@ -116,11 +116,13 @@ class RevisedCompactBankTests(unittest.TestCase):
                   patch.object(temporal, "read_compact_edition_history_rows",
                                return_value=pd.DataFrame([shape_row])) as compact,
                   patch.object(temporal, "_single", return_value=identity) as identity_reader,
-                  patch.object(temporal, "_spatial_row", return_value={
-                      "bbox": [0, 0, 1, 1], "centroid_lon": 0.5, "centroid_lat": 0.5})):
-                result = temporal.read_shape(selected, 1, "CAN-BC", source_year=2020)
+                  patch.object(temporal, "_spatial_row") as spatial_reader):
+                result = temporal.read_shape(selected, 1, "CAN-BC", source_year=2020,
+                                             include_spatial_metadata=False)
             compact.assert_called_once_with(original, ["CAN-BC"], include_geometry_hash=True)
             self.assertEqual(identity_reader.call_count, 1)
+            spatial_reader.assert_not_called()
+            self.assertNotIn("bbox", result)
             self.assertEqual(result["name"], "Corrected")
 
 

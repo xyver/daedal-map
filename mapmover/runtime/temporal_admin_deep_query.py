@@ -118,7 +118,8 @@ def resolve_points(country: str, owner: str, points: list[dict[str, Any]], *,
                 key = level, editions[level]["source_year"], str(loc_id)
                 if key not in shape_cache:
                     try:
-                        shape_cache[key] = read_shape(release, level, str(loc_id), as_of=as_of)
+                        shape_cache[key] = read_shape(release, level, str(loc_id), as_of=as_of,
+                                                      include_spatial_metadata=False)
                     except KeyError:
                         continue
                 shape = shape_cache.get(key)
@@ -152,7 +153,7 @@ def resolve_bbox(country: str, owner: str, corners: list[dict[str, Any]], *, as_
     # Require the owner to exist in the selected source edition, even if its
     # latest-layout identifier happens to be the same.
     try:
-        read_shape(release, 1, owner, as_of=as_of)
+        read_shape(release, 1, owner, as_of=as_of, include_spatial_metadata=False)
     except KeyError:
         return {"error": {"code": "selected_scope_unavailable", "message": "Admin 1 owner is absent from the selected source edition"}}
     shallow = resolve_shallow_bbox(country, corners, as_of=as_of, owner=owner)

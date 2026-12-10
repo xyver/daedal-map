@@ -111,6 +111,30 @@ def test_exact_family_point_shapes_can_reuse_a_selected_source_release_bank(tmp_
     assert rows[("TST-POSTAL-1", "2021")].bounds == (0, 0, 1, 1)
 
 
+def test_selected_point_route_uses_the_public_family_of_a_source_bank(monkeypatch):
+    from mapmover.runtime import selected_family_query as query
+
+    catalog = _catalog()
+    profile = catalog["country_profiles"][0]
+    profile.update(release_status="published", available_family_ids=["reference_grid"])
+    bank = catalog["geometry_banks"][0]
+    bank.update(bank_id="source-grid", family="map_grid", geometry_path="geometry/grid.parquet")
+    catalog["runtime_query_layouts"] = {"family_bounds": {"TST": {"reference_grid": {
+        "bank_id": "source-grid", "source_release_id": profile["release_id"],
+        "index_path": "geometry/bounds.parquet", "shape_path": bank["geometry_path"],
+        "index_sha256": "a" * 64, "shape_sha256": "b" * 64,
+    }}}}
+    monkeypatch.setattr(query, "load_geometry_catalog", lambda: catalog)
+    monkeypatch.setattr(query, "material_access_facts", lambda _: {
+        "publication_cleared": True, "surface_access": {"hosted_results": True},
+    })
+
+    assert query.selected_family_paths("TST", "reference_grid") == (
+        query.DATA_ROOT / "geometry/bounds.parquet", query.DATA_ROOT / "geometry/grid.parquet",
+    )
+    assert query.selected_family_paths("TST", "map_grid") is None
+
+
 def test_weather_viewport_groups_the_measured_editions(monkeypatch):
     import pandas as pd
     from shapely.geometry import box

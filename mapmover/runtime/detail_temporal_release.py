@@ -387,7 +387,8 @@ def read_bbox_shapes(selected: dict, level: int, loc_ids: list[str], *, as_of: s
     year, root = edition["source_year"], selected["root"]
     package = selected["packages"][(level, year)]
     if package.get("compact_history_manifest"):
-        return [read_shape(selected, level, loc_id, as_of=as_of) for loc_id in loc_ids]
+        return [read_shape(selected, level, loc_id, as_of=as_of, include_spatial_metadata=False)
+                for loc_id in loc_ids]
     def member(suffix: str) -> Path:
         matches = [(path, digest) for path, digest in package["output_hashes"].items()
                    if path.endswith(suffix)]
@@ -436,7 +437,8 @@ def read_bbox_shapes(selected: dict, level: int, loc_ids: list[str], *, as_of: s
 
 
 def read_shape(selected: dict, level: int, loc_id: str, *,
-               source_year: int | None = None, as_of: str | None = None) -> dict:
+               source_year: int | None = None, as_of: str | None = None,
+               include_spatial_metadata: bool = True) -> dict:
     if selected.get("route_based"):
         from .detail_temporal_routes import read
         edition = select_edition(selected, level, source_year=source_year, as_of=as_of)
@@ -513,13 +515,14 @@ def read_shape(selected: dict, level: int, loc_id: str, *,
         parent = rows[0]["parent_loc_id"]
     if level and not parent:
         raise ValueError("selected nonroot identity lacks parent")
-    spatial = _spatial_row(selected, expected_hash,
-                           columns=["exact_geometry_hash", "bbox", "centroid_lon", "centroid_lat"])
-    return {"loc_id": loc_id, "admin_level": level, "source_year": year,
+    result = {"loc_id": loc_id, "admin_level": level, "source_year": year,
             "source_id": source_id, "source_release": package["release_id"],
             "source_edition": edition, "parent_loc_id": parent,
             "name": identity.get("name"), "identity_valid_from": identity.get("valid_from"),
             "identity_valid_to": identity.get("valid_to") or None,
-            "geometry_hash": expected_hash, "geometry": geometry,
-            "bbox": spatial["bbox"], "centroid_lon": spatial["centroid_lon"],
-            "centroid_lat": spatial["centroid_lat"]}
+            "geometry_hash": expected_hash, "geometry": geometry}
+    if include_spatial_metadata:
+        fields = ["bbox", "centroid_lon", "centroid_lat"]
+        spatial = _spatial_row(selected, expected_hash, columns=["exact_geometry_hash", *fields])
+        result.update({name: spatial[name] for name in fields})
+    return result
