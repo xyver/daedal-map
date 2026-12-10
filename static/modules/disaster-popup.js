@@ -1584,7 +1584,8 @@ const DisasterPopup = {
   buildSourceTab(data, eventType) {
     const lines = [];
 
-    const { eventUrl, catalogUrl, productUrl, earthquakeGeneratorUrl, sourceName } = disasterSourceLinks(eventType, data);
+    const { eventUrl, eventJsonUrl, catalogUrl, productUrl, earthquakeGeneratorUrl,
+      earthquakeGeneratorJsonUrl, sourceName } = disasterSourceLinks(eventType, data);
     const eventId = data.event_id || ((eventType === 'hurricane' || eventType === 'tropical_storm') ? data.storm_id : null);
     const escape = (value) => String(value).replace(/[&<>"']/g, character => ({
       '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;',
@@ -1597,11 +1598,13 @@ const DisasterPopup = {
     }
 
     const sourceLink = eventUrl || catalogUrl;
+    const sourceRecord = sourceLink ? link(sourceLink, sourceName) : escape(sourceName);
     lines.push(detail(eventUrl ? 'Event source' : 'Source catalog',
-      sourceLink ? link(sourceLink, sourceName) : escape(sourceName)));
+      eventJsonUrl ? `${sourceRecord} · ${link(eventJsonUrl, 'NOAA JSON')}` : sourceRecord));
 
     if (earthquakeGeneratorUrl) {
-      lines.push(detail('Earthquake generator', link(earthquakeGeneratorUrl, 'NOAA earthquake record')));
+      lines.push(detail('Earthquake generator',
+        `${link(earthquakeGeneratorUrl, 'NOAA earthquake record')} · ${link(earthquakeGeneratorJsonUrl, 'NOAA JSON')}`));
     }
 
     if (productUrl) {

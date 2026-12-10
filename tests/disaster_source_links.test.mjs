@@ -53,6 +53,8 @@ test('Explore renders distinct event and generator links and labels earthquake i
     }, 'tsunami');
     assert.match(html, /tsunami\/event-more-info\/1902/);
     assert.match(html, /Earthquake generator.*earthquake\/event-more-info\/4227/);
+    assert.match(html, /hazard-service\/api\/v1\/tsunamis\/events\/1902/);
+    assert.match(html, /hazard-service\/api\/v1\/earthquakes\/4227/);
     assert.match(DisasterPopup.buildSourceTab({ event_id: 'dfo_v090:5268' }, 'flood'), /Source catalog/);
     const impact = DisasterPopup.buildImpactTab({ reported_deaths: 1475, reported_total_deaths: 18428 }, 'earthquake');
     assert.match(impact, /Earthquake-attributed deaths/);
@@ -61,4 +63,17 @@ test('Explore renders distinct event and generator links and labels earthquake i
     globalThis.document = document;
     globalThis.window = window;
   }
+});
+
+test('NOAA JSON links keep provider record IDs and exclude lookalike hosts', () => {
+  const url = 'https://www.ngdc.noaa.gov/hazel/hazard-service/api/v1';
+  assert.equal(disasterSourceLinks('earthquake', {
+    event_id: 'usgs_comcat:usp0008rpa', noaa_significant_match_id: 5501,
+  }).eventJsonUrl, `${url}/earthquakes/5501`);
+  assert.equal(disasterSourceLinks('volcano', {
+    event_id: 'noaa_volcanic_impact_episodes:4153',
+  }).eventJsonUrl, `${url}/volcanoes/4153`);
+  assert.equal(disasterSourceLinks('tsunami', {
+    generator_earthquake_source_url: 'https://www.ngdc.noaa.gov.example.org/hazel/view/hazards/earthquake/event-more-info/4227',
+  }).earthquakeGeneratorJsonUrl, null);
 });

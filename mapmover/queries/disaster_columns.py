@@ -280,6 +280,9 @@ EVENT_SUMMARY_COLUMNS = [
     "mainshock_id", "sequence_id", "sequence_position", "sequence_count",
     "deaths", "injuries", "displaced", "damage_usd", "damage_millions",
     "source", "source_url", "data_quality",
+    "source_earthquake_event_id", "noaa_significant_match_id",
+    "generator_earthquake_event_id", "generator_earthquake_match_basis",
+    "generator_earthquake_source_url", "generator_earthquake_match_status",
 ]
 
 

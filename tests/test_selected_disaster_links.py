@@ -17,6 +17,19 @@ def test_selected_graph_is_bound_to_active_builds(monkeypatch):
     assert event_payload_service.selected_disaster_links_path() is None
 
 
+def test_exact_tsunami_lookup_exposes_noaa_json_even_without_canonical_generator(monkeypatch):
+    row = {"event_id": "noaa_ncei_hazel:2281", "source_earthquake_event_id": "5501"}
+    monkeypatch.setattr(event_payload_service, "_resolve_event_record",
+                        lambda *args, **kwargs: ({"pack_id": "tsunamis", "source_id": "tsunamis_events"}, row))
+    payload = event_payload_service.get_event_payload(
+        "noaa_ncei_hazel:2281", pack_id="tsunamis", source_id="tsunamis_events",
+    )
+    event = payload["event"]
+    assert event["source_event_json_url"].endswith("/tsunamis/events/2281")
+    assert event["generator_earthquake_source_json_url"].endswith("/earthquakes/5501")
+    assert event["generator_earthquake_match_status"] == "noaa_only"
+
+
 def test_chain_matches_use_event_id_even_when_all_events_share_a_place(monkeypatch):
     def edge(parent, child, parent_type, child_type):
         return {

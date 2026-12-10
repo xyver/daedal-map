@@ -1,4 +1,8 @@
 const HAZEL = 'https://www.ngdc.noaa.gov/hazel/view/hazards';
+const HAZEL_API = 'https://www.ngdc.noaa.gov/hazel/hazard-service/api/v1';
+const HAZEL_HOSTS = ['www.ngdc.noaa.gov', 'www.ncei.noaa.gov'];
+const HAZEL_RECORD_PATH = /^\/hazel\/view\/hazards\/(earthquake|tsunami|volcano)\/event-more-info\/(\d+)$/;
+const HAZEL_COLLECTIONS = { earthquake: 'earthquakes', tsunami: 'tsunamis/events', volcano: 'volcanoes' };
 const STORM_EVENTS = 'https://www.ncei.noaa.gov/access/storm-events-database';
 const IBTRACS = 'https://www.ncei.noaa.gov/products/international-best-track-archive';
 
@@ -29,8 +33,7 @@ function isDirectPage(url) {
   const { hostname, pathname, searchParams, hash } = url;
   return (
     (hostname === 'earthquake.usgs.gov' && /^\/earthquakes\/eventpage\/[\w-]+/.test(pathname))
-    || (['www.ngdc.noaa.gov', 'www.ncei.noaa.gov'].includes(hostname)
-      && /^\/hazel\/view\/hazards\/(?:earthquake|tsunami|volcano)\/event-more-info\/\d+$/.test(pathname))
+    || (HAZEL_HOSTS.includes(hostname) && HAZEL_RECORD_PATH.test(pathname))
     || (['www.ncei.noaa.gov', 'www.ncdc.noaa.gov'].includes(hostname)
       && (/^\/access\/storm-events-database\/event-details\/\d+$/.test(pathname)
         || (pathname === '/stormevents/eventdetails.jsp' && /^\d+$/.test(searchParams.get('id') || ''))))
@@ -38,6 +41,13 @@ function isDirectPage(url) {
       || /^\/archive\/\d{4}\/[A-Z0-9-]+\.shtml$/i.test(pathname)))
     || (hostname === 'volcano.si.edu' && pathname === '/volcano.cfm' && /^#erupt_\d+$/.test(hash))
   );
+}
+
+function hazelJsonLink(browserUrl, expectedType) {
+  const url = secureUrl(browserUrl);
+  if (!url || !HAZEL_HOSTS.includes(url.hostname)) return null;
+  const match = url.pathname.match(HAZEL_RECORD_PATH);
+  return match && match[1] === expectedType ? `${HAZEL_API}/${HAZEL_COLLECTIONS[match[1]]}/${match[2]}` : null;
 }
 
 function eventLink(eventType, data) {
@@ -117,13 +127,17 @@ export function disasterSourceLinks(eventType, data) {
   const eventUrl = secureUrl(data.source_event_url)?.href ?? direct?.href ?? eventLink(eventType, data);
   const productUrl = secureUrl(data.source_product_url)?.href;
   const earthquakeGenerator = eventType === 'tsunami' ? secureUrl(data.generator_earthquake_source_url) : null;
-  const noaaGenerator = earthquakeGenerator && ['www.ngdc.noaa.gov', 'www.ncei.noaa.gov'].includes(earthquakeGenerator.hostname)
-    && /^\/hazel\/view\/hazards\/earthquake\/event-more-info\/\d+$/.test(earthquakeGenerator.pathname);
+  const earthquakeGeneratorJsonUrl = hazelJsonLink(earthquakeGenerator?.href, 'earthquake');
+  const noaaMatchId = String(data.noaa_significant_match_id || '').trim();
+  const eventJsonUrl = hazelJsonLink(eventUrl, eventType)
+    || (eventType === 'earthquake' && /^\d+$/.test(noaaMatchId) ? `${HAZEL_API}/earthquakes/${noaaMatchId}` : null);
   return {
     eventUrl,
+    eventJsonUrl,
     catalogUrl: supplied[0]?.href ?? catalogUrl,
     productUrl: productUrl && productUrl !== eventUrl ? productUrl : null,
-    earthquakeGeneratorUrl: noaaGenerator ? earthquakeGenerator.href : null,
+    earthquakeGeneratorUrl: earthquakeGeneratorJsonUrl ? earthquakeGenerator.href : null,
+    earthquakeGeneratorJsonUrl,
     sourceName: data.source_name || data.source || data.data_source || defaultName,
   };
 }

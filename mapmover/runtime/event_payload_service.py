@@ -641,6 +641,30 @@ def _event_geometry(candidate: dict, row: dict, *, mode: str, limit: int) -> dic
     return {"kind": "none", "geometry": None}
 
 
+def _add_noaa_record_links(row: dict, pack_id: str) -> None:
+    """Expose a stable JSON URL alongside each verified HazEL record identity."""
+    api = "https://www.ngdc.noaa.gov/hazel/hazard-service/api/v1"
+    event_id = str(row.get("event_id") or "")
+    prefixes = {
+        "earthquakes": ("noaa_significant", "earthquakes"),
+        "tsunamis": ("noaa_ncei_hazel", "tsunamis/events"),
+        "volcanoes": ("noaa_volcanic_impact_episodes", "volcanoes"),
+    }
+    if pack_id in prefixes:
+        prefix, collection = prefixes[pack_id]
+        native_id = event_id.removeprefix(prefix + ":") if event_id.startswith(prefix + ":") else ""
+        if pack_id == "earthquakes" and not native_id:
+            native_id = str(row.get("noaa_significant_match_id") or "")
+        if re.fullmatch(r"[0-9]+", native_id):
+            row["source_event_json_url"] = f"{api}/{collection}/{native_id}"
+    if pack_id == "tsunamis":
+        generator_id = str(row.get("source_earthquake_event_id") or "")
+        if re.fullmatch(r"[0-9]+", generator_id):
+            row["generator_earthquake_source_json_url"] = f"{api}/earthquakes/{generator_id}"
+            row.setdefault("generator_earthquake_match_status",
+                           "matched" if row.get("generator_earthquake_event_id") else "noaa_only")
+
+
 def get_event_payload(
     event_id: str,
     *,
@@ -667,6 +691,7 @@ def get_event_payload(
     candidate, row = resolved
     resolved_pack_id = str(candidate.get("pack_id") or "").strip().lower()
     canonical_event_id = str(row.get("event_id") or event_id).strip()
+    _add_noaa_record_links(row, resolved_pack_id)
     geometry_fields = {key: row.pop(key) for key in EVENT_GEOMETRY_COLUMNS if key in row}
     geometry_row = {**row, **geometry_fields}
     payload = {
