@@ -25,7 +25,7 @@ class ManifestSelectionTests(unittest.TestCase):
                   patch.object(mcp, "load_release", return_value={"release": {"unit": "CAN"}}) as load):
                 mcp._open.cache_clear()
                 self.assertIsNotNone(mcp.selected("CAN-BC"))
-                load.assert_called_once_with(root, manifest_name="release_manifest_v10.json")
+                load.assert_called_once_with(root, manifest_name="release_manifest_v10.json", manifest_bytes=payload)
                 spec["sha256"] = "0" * 64
                 mcp._open.cache_clear()
                 with self.assertRaisesRegex(ValueError, "manifest drift"):
@@ -109,16 +109,18 @@ class RevisedCompactBankTests(unittest.TestCase):
                         "index": {"packages": [{"level": 1, "year": 2020,
                                   "manifest": "geometry/CAN/names_v13/manifest.json"}]},
                         "member_hashes": {"geometry/CAN/original/manifest.json": "b" * 64}}
-            shape_row = {"geometry_hash": hashlib.sha256(geometry).hexdigest(), "source_id": "source"}
+            shape_row = {"geometry": geometry, "geometry_hash": hashlib.sha256(geometry).hexdigest(),
+                         "source_id": "source"}
             identity = {"has_shape": True, "parent_loc_id": "CAN", "name": "Corrected"}
             with (patch.object(temporal, "_member_pin", return_value=True),
                   patch.object(temporal, "read_compact_edition_history_rows",
-                               return_value=pd.DataFrame([{"geometry": geometry}])) as compact,
-                  patch.object(temporal, "_single", side_effect=[shape_row, identity]),
+                               return_value=pd.DataFrame([shape_row])) as compact,
+                  patch.object(temporal, "_single", return_value=identity) as identity_reader,
                   patch.object(temporal, "_spatial_row", return_value={
                       "bbox": [0, 0, 1, 1], "centroid_lon": 0.5, "centroid_lat": 0.5})):
                 result = temporal.read_shape(selected, 1, "CAN-BC", source_year=2020)
-            compact.assert_called_once_with(original, ["CAN-BC"])
+            compact.assert_called_once_with(original, ["CAN-BC"], include_geometry_hash=True)
+            self.assertEqual(identity_reader.call_count, 1)
             self.assertEqual(result["name"], "Corrected")
 
 

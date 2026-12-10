@@ -66,10 +66,14 @@ def _decode(codec: str, payload: bytes, newer: bytes | None) -> bytes:
 
 def read_compact_edition_history_rows(
     bank_root: Path, loc_ids: list[str], *, data_root: Path | None = None,
+    include_geometry_hash: bool = False,
 ) -> pd.DataFrame:
     """Return release-scoped source attributes and verified exact WKB."""
+    columns = ["loc_id", "source_id", "source_release", "geometry"]
+    if include_geometry_hash:
+        columns.append("geometry_hash")
     if not loc_ids:
-        return pd.DataFrame(columns=["loc_id", "source_id", "source_release", "geometry"])
+        return pd.DataFrame(columns=columns)
     release = json.loads(_artifact_bytes(bank_root / "manifest.json"))
     if (release.get("storage_backend") != "compact_edition_history_v1"
             or release.get("status") != "PASS"):
@@ -94,7 +98,7 @@ def read_compact_edition_history_rows(
     _pinned_object(object_root, manifest["editions"][str(year)]["metadata"])
     index = read_compact_edition_index(bank_root / "shapes/edition_index.parquet", loc_ids)
     if index.empty:
-        return pd.DataFrame(columns=["loc_id", "source_id", "source_release", "geometry"])
+        return pd.DataFrame(columns=columns)
     if index["loc_id"].duplicated().any():
         raise ValueError("duplicate compact history edition index loc_id")
 
@@ -146,5 +150,6 @@ def read_compact_edition_history_rows(
         if digest not in objects:
             raise ValueError(f"compact history edition geometry is unreachable: {digest}")
         rows.append({"loc_id": row["loc_id"], "source_id": row["source_id"],
-                     "source_release": row["source_release"], "geometry": objects[digest]})
-    return pd.DataFrame(rows)
+                     "source_release": row["source_release"], "geometry": objects[digest],
+                     "geometry_hash": digest})
+    return pd.DataFrame(rows, columns=columns)

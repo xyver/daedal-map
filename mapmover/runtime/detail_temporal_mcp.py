@@ -35,7 +35,7 @@ def _open(root: str, sha256: str, manifest_name: str = "release_manifest.json") 
                if is_cloud_mode() else manifest.read_bytes())
     if hashlib.sha256(payload).hexdigest() != sha256:
         raise ValueError("selected Detail manifest drift")
-    return load_release(path, manifest_name=manifest_name)
+    return load_release(path, manifest_name=manifest_name, manifest_bytes=payload)
 
 
 def selected(loc_id: str) -> tuple[dict, dict] | None:
@@ -230,10 +230,14 @@ def references(loc_ids: list[str], *, source_year=None, as_of=None,
                     "source_year_coverage": metadata["source_year_coverage"],
                     "geometry_hash": metadata["geometry_hash"]}
             if include_polygon:
+                from ..mcp_execution import mark_mcp_stage
+
+                mark_mcp_stage("temporal_exact_geometry")
                 release, _ = selected(loc_id)
                 exact = read_shape(release, level, loc_id, source_year=source_year, as_of=as_of)
                 if len(exact["geometry"]) > 16 * 1024 * 1024:
                     raise ValueError("exact geometry too large for inline MCP response")
+                mark_mcp_stage("temporal_exact_geometry_encoding")
                 item["geometry"] = mapping(load_wkb(exact["geometry"]))
             rows[loc_id] = item
         except Exception:

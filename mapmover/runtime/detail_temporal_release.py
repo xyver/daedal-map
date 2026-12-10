@@ -110,13 +110,14 @@ def _selected_package_routes(release: dict, bundle: dict) -> list[dict]:
     return routes
 
 
-def load_release(root: Path, manifest_name: str = "release_manifest.json") -> dict:
+def load_release(root: Path, manifest_name: str = "release_manifest.json", *,
+                 manifest_bytes: bytes | None = None) -> dict:
     root = root.resolve(strict=not is_cloud_mode())
     if not (manifest_name == "manifest.json"
             or (manifest_name.startswith("release_manifest") and manifest_name.endswith(".json")
                 and Path(manifest_name).name == manifest_name)):
         raise ValueError("unsafe Detail release manifest name")
-    release = json.loads(_bytes(root / manifest_name))
+    release = json.loads(_bytes(root / manifest_name) if manifest_bytes is None else manifest_bytes)
     if not release.get("source_bundle_manifest_sha256"):
         from .detail_temporal_routes import load_routes
         return load_routes(release)
@@ -460,33 +461,36 @@ def read_shape(selected: dict, level: int, loc_id: str, *,
         bank_manifest_pin = selected["member_hashes"].get(bank_manifest.relative_to(root).as_posix())
         if not bank_manifest_pin or not _member_pin(selected, bank_manifest, bank_manifest_pin):
             raise ValueError("selected compact shape bank manifest drift")
-        frame = read_compact_edition_history_rows(bank_root, [loc_id])
+        frame = read_compact_edition_history_rows(bank_root, [loc_id], include_geometry_hash=True)
         if len(frame) != 1:
             raise KeyError(f"shape unavailable: {loc_id}")
         shape = frame.iloc[0]
         geometry = shape["geometry"]
-        shape_index = _single(root, package, "/shapes/edition_index.parquet", loc_id=loc_id)
-        expected_hash = shape_index["geometry_hash"]
-        source_id = shape_index["source_id"]
+        # The compact reader already verified these exact bytes against its edition index.
+        expected_hash = shape["geometry_hash"]
+        source_id = shape["source_id"]
     else:
         correction = selected["index"].get("selected_corrections", {}).get(f"admin_{level}:{year}")
         if correction:
             path = _selected(root, correction["path"])
             if not _member_pin(selected, path, correction["sha256"]):
                 raise ValueError("corrected Detail edition drift")
-            rows = _parquet_rows(path, filters={"loc_id": loc_id})
+            rows = _parquet_rows(path, filters={"loc_id": loc_id},
+                                 columns=["loc_id", "geometry", "geometry_hash", "source_id"])
             if len(rows) != 1:
                 raise KeyError(f"shape unavailable: {loc_id}")
             shape = rows[0]
             geometry, expected_hash, source_id = shape["geometry"], shape["geometry_hash"], shape["source_id"]
         else:
-            shape = _single(root, package, f"/shapes/admin_{level}.parquet", loc_id=loc_id)
+            shape = _single(root, package, f"/shapes/admin_{level}.parquet", loc_id=loc_id,
+                            columns=["loc_id", "geometry", "_daedal_geometry_hash", "source_loc_id"])
             geometry, expected_hash, source_id = shape["geometry"], shape["_daedal_geometry_hash"], shape["source_loc_id"]
     if isinstance(geometry, (bytearray, memoryview)):
         geometry = bytes(geometry)
     if hashlib.sha256(geometry).hexdigest() != expected_hash:
         raise ValueError("selected exact geometry hash differs")
-    identity = _single(root, package, "/identity_versions.parquet", loc_id=loc_id)
+    identity = _single(root, package, "/identity_versions.parquet", loc_id=loc_id,
+                       columns=["loc_id", "name", "parent_loc_id", "has_shape", "valid_from", "valid_to"])
     if identity.get("has_shape") is not True:
         raise ValueError("selected identity lacks shape")
     if as_of is not None:
@@ -502,13 +506,15 @@ def read_shape(selected: dict, level: int, loc_id: str, *,
         path = _selected(root, links["path"])
         if not _member_pin(selected, path, links["sha256"]):
             raise ValueError("Admin 3 parent links drift")
-        rows = _parquet_rows(path, filters={"source_year": year, "loc_id": loc_id})
+        rows = _parquet_rows(path, filters={"source_year": year, "loc_id": loc_id},
+                             columns=["source_year", "loc_id", "parent_loc_id"])
         if len(rows) != 1:
             raise ValueError("Admin 3 parent link differs")
         parent = rows[0]["parent_loc_id"]
     if level and not parent:
         raise ValueError("selected nonroot identity lacks parent")
-    spatial = _spatial_row(selected, expected_hash)
+    spatial = _spatial_row(selected, expected_hash,
+                           columns=["exact_geometry_hash", "bbox", "centroid_lon", "centroid_lat"])
     return {"loc_id": loc_id, "admin_level": level, "source_year": year,
             "source_id": source_id, "source_release": package["release_id"],
             "source_edition": edition, "parent_loc_id": parent,
