@@ -9,6 +9,30 @@ from mapmover.runtime import detail_temporal_mcp as mcp
 
 
 class ManifestSelectionTests(unittest.TestCase):
+    def test_owner_partition_uses_only_the_bank_for_the_exact_route_pin(self):
+        metadata = {"admin_level": 4, "source_year": 2026, "source_owner": "TST-01",
+                    "source_package_manifest": "geometry/selected/manifest.json",
+                    "source_package_manifest_sha256": "a" * 64}
+        spec = {"access_kind": "owner_partitioned_temporal_routes"}
+        fixture = {"geometry_banks": [
+            {"bank_id": name, "scope": "TST", "family_id": "administrative", "owner": "TST-01"}
+            for name in ("current", "other")
+        ], "family_edition_index": [
+            {"bank_id": "current", "scope_id": "TST", "family_id": "administrative", "owner": "TST-01",
+             "source_release_id": metadata["source_package_manifest"], "source_package_manifest_sha256": "a" * 64,
+             "admin_level": 4, "edition_year": 2026},
+            {"bank_id": "other", "scope_id": "TST", "family_id": "administrative", "owner": "TST-01",
+             "source_release_id": metadata["source_package_manifest"], "source_package_manifest_sha256": "b" * 64,
+             "admin_level": 4, "edition_year": 2026},
+        ]}
+        with (patch.object(mcp, "_read", return_value=(metadata, spec)),
+              patch.object(mcp, "load_geometry_catalog", return_value=fixture)):
+            row, = mcp.access_rows(["TST-01-TRACT"])
+            self.assertEqual(row["bank_id"], "current")
+            fixture["family_edition_index"][1]["source_package_manifest_sha256"] = "a" * 64
+            row, = mcp.access_rows(["TST-01-TRACT"])
+            self.assertIsNone(row["bank_id"])
+
     def test_point_before_coverage_returns_available_editions_without_opening_shapes(self):
         from mapmover.routes.mcp import _shape_resolve_point_payload, _tool_result
         from mapmover.runtime import temporal_admin_point_query as point

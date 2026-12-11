@@ -154,15 +154,32 @@ def _bank(spec: dict, level: int, year: int) -> str | None:
     value = (spec.get("bank_ids_by_source_edition") or {}).get(f"{level}:{year}")
     if isinstance(value, str) and value:
         return value
-    # Owner-partitioned editions are selected by a pinned route, not a single
-    # level/year physical bank. Do not invent a bank ID for their MCP response.
     if spec.get("access_kind") == "owner_partitioned_temporal_routes":
         return None
     raise ValueError("selected Detail catalog lacks material bank")
 
 
+def _route_banks(catalog: dict) -> dict[tuple, str]:
+    """Index unique catalog material banks for exact selected source-route pins."""
+    banks = {row["bank_id"]: row for row in catalog.get("geometry_banks") or []
+             if row.get("bank_id") and row.get("family_id") == "administrative"}
+    matches: dict[tuple, set[str]] = {}
+    for row in catalog.get("family_edition_index") or []:
+        bank_id = row.get("bank_id")
+        bank = banks.get(bank_id)
+        if (row.get("family_id") != "administrative" or not row.get("source_release_id")
+                or not row.get("source_package_manifest_sha256") or not bank
+                or bank.get("scope") != row.get("scope_id") or bank.get("owner") != row.get("owner")):
+            continue
+        key = (row["source_release_id"], row["source_package_manifest_sha256"], row.get("admin_level"),
+               row.get("edition_year"), row.get("owner"))
+        matches.setdefault(key, set()).add(bank_id)
+    return {key: next(iter(ids)) for key, ids in matches.items() if len(ids) == 1}
+
+
 def access_rows(loc_ids: list[str], *, source_year=None, as_of=None, legacy_reader=None) -> list[dict]:
     rows, legacy = [], []
+    route_banks = None
     for loc_id in loc_ids:
         try:
             found = _read(loc_id, source_year, as_of)
@@ -170,7 +187,15 @@ def access_rows(loc_ids: list[str], *, source_year=None, as_of=None, legacy_read
                 legacy.append(loc_id)
             elif found[0]:
                 metadata, spec = found
-                rows.append({**metadata, "bank_id": _bank(spec, metadata["admin_level"], metadata["source_year"])})
+                level, year = metadata["admin_level"], metadata["source_year"]
+                bank_id = _bank(spec, level, year)
+                if spec.get("access_kind") == "owner_partitioned_temporal_routes":
+                    if route_banks is None:
+                        route_banks = _route_banks(load_geometry_catalog())
+                    key = (metadata["source_package_manifest"], metadata["source_package_manifest_sha256"],
+                           level, year, metadata["source_owner"])
+                    bank_id = route_banks.get(key)
+                rows.append({**metadata, "bank_id": bank_id})
         except Exception as exc:
             # Preserve an item-level failure through authorization preflight so
             # the fetch phase can report it beside successful batch members.
@@ -221,11 +246,14 @@ def references(loc_ids: list[str], *, source_year=None, as_of=None,
             continue
         try:
             level = metadata["admin_level"]
+            bank_id = metadata.get("bank_id")
+            if spec.get("access_kind") != "owner_partitioned_temporal_routes":
+                bank_id = _bank(spec, level, metadata["source_year"])
             item = {"ok": True, "has_shape": True, "loc_id": loc_id,
                     "name": metadata["name"], "family": f"admin_{level}", "admin_level": level,
                     "parent_id": metadata["parent_loc_id"],
                     "centroid": {"lon": metadata["centroid_lon"], "lat": metadata["centroid_lat"]},
-                    "bbox": metadata["bbox"], "bank_id": _bank(spec, level, metadata["source_year"]),
+                    "bbox": metadata["bbox"], "bank_id": bank_id,
                     "source_year": metadata["source_year"], "source_edition": metadata["source_edition"],
                     "source_year_coverage": metadata["source_year_coverage"],
                     "geometry_hash": metadata["geometry_hash"]}
