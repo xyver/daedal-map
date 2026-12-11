@@ -132,6 +132,25 @@ def test_selected_sources_and_geometry_banks_expose_material_policy_credits(monk
     assert "policy_source" not in str(result)
 
 
+def test_geometry_bank_citation_limits_credits_to_returned_years(monkeypatch):
+    from mapmover.runtime import geometry_catalog
+
+    sources = [dict(source_vintage=str(year), source_url=f"https://example.org/{year}",
+                    attribution=f"Source edition {year}") for year in (2021, 2022)]
+    bank = {"bank_id": "temporal", "source_licenses": sources,
+            "attribution_lines": ["Shared acknowledgement", *[row["attribution"] for row in sources]],
+            "citation": {"entries": [
+                {"role": "data", "parts": {"title": "Selected shape", "url": row["source_url"]}}
+                for row in sources
+            ]}}
+    monkeypatch.setattr(geometry_catalog, "load_geometry_catalog", lambda: {"geometry_banks": [bank]})
+    credit, = geometry_catalog.geometry_bank_citations({"temporal"}, source_years_by_bank={"temporal": {2022}})
+    assert credit["citation"]["attribution"] == ["Shared acknowledgement", "Source edition 2022"]
+    assert [source["url"] for source in credit["citation"]["sources"]] == ["https://example.org/2022"]
+    credit, = geometry_catalog.geometry_bank_citations({"temporal"}, source_years_by_bank={"temporal": {2021, 2022}})
+    assert len(credit["citation"]["sources"]) == 2
+
+
 def test_nhc_metric_coverage_is_shared_by_discovery_and_query():
     from contracts.mcp_discovery import mcp_full_pack_detail
     from mapmover.runtime.source_response_semantics import collect_metric_response_contract

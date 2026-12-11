@@ -325,7 +325,7 @@ def read_shape_metadata(selected: dict, level: int, loc_id: str, *,
     if selected.get("route_based"):
         from .detail_temporal_routes import read
         edition = select_edition(selected, level, source_year=source_year, as_of=as_of)
-        return read(selected, level, edition["source_year"], loc_id)
+        return read(selected, level, edition, loc_id)
     edition = select_edition(selected, level, source_year=source_year, as_of=as_of)
     year, root = edition["source_year"], selected["root"]
     package = selected["packages"][(level, year)]
@@ -499,7 +499,7 @@ def read_shape(selected: dict, level: int, loc_id: str, *,
     if selected.get("route_based"):
         from .detail_temporal_routes import read
         edition = select_edition(selected, level, source_year=source_year, as_of=as_of)
-        return read(selected, level, edition["source_year"], loc_id, geometry=True)
+        return read(selected, level, edition, loc_id, geometry=True)
     edition = select_edition(selected, level, source_year=source_year, as_of=as_of)
     year, root = edition["source_year"], selected["root"]
     package = selected["packages"][(level, year)]

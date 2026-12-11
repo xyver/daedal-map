@@ -187,9 +187,10 @@ def identity_coverage(selected: dict, level: int, loc_id: str) -> dict | None:
             "latest_held_edition": held[-1]["selection_end_exclusive"] is None}
 
 
-def read(selected: dict, level: int, year: int, loc_id: str, *,
+def read(selected: dict, level: int, edition: dict, loc_id: str, *,
          geometry: bool = False) -> dict:
-    from .detail_temporal_release import _parquet_rows, edition_coverage, select_edition
+    from .detail_temporal_release import _parquet_rows, edition_coverage
+    year = edition["source_year"]
     route = route_for(selected, level, year, loc_id)
     identity_path, geometry_path, package = members(selected, route)
     identities = _parquet_rows(identity_path, filters={"loc_id": loc_id})
@@ -208,7 +209,6 @@ def read(selected: dict, level: int, year: int, loc_id: str, *,
     if digest != shape["geometry_hash"]:
         raise ValueError("selected exact geometry hash differs")
     geom = load_wkb(wkb)
-    edition = select_edition(selected, level, source_year=year)
     bbox = [shape[name] for name in ("bbox_min_lon", "bbox_min_lat",
                                      "bbox_max_lon", "bbox_max_lat")]
     result = {"loc_id": loc_id, "admin_level": level, "source_year": year,

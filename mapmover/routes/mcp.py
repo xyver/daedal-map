@@ -4868,10 +4868,13 @@ async def _execute_get_geometry_tool(request: Request, arguments: dict[str, Any]
         "missing": max(0, requested_count - available_count),
         "items": items,
     }
-    citations = geometry_bank_citations({
-        access_bank_by_loc_id.get(str(item.get("loc_id") or "").strip().upper())
-        for item in items if item.get("has_shape") or item.get("ok")
-    } & access_bank_ids)
+    years_by_bank: dict[str, set[int | None]] = {}
+    for item in items:
+        bank_id = access_bank_by_loc_id.get(str(item.get("loc_id") or "").strip().upper())
+        if bank_id in access_bank_ids and (item.get("has_shape") or item.get("ok")):
+            year = item.get("source_year")
+            years_by_bank.setdefault(bank_id, set()).add(year if type(year) is int else None)
+    citations = geometry_bank_citations(set(years_by_bank), source_years_by_bank=years_by_bank)
     if citations:
         result_payload["geometry_bank_citations"] = citations
     is_error = available_count == 0

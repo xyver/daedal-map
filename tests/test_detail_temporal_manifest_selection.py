@@ -9,6 +9,19 @@ from mapmover.runtime import detail_temporal_mcp as mcp
 
 
 class ManifestSelectionTests(unittest.TestCase):
+    def test_owner_partitioned_shape_keeps_date_selection_when_opening_exact_source_bytes(self):
+        from mapmover.runtime.detail_temporal_release import read_shape, read_shape_metadata
+
+        selected = {"route_based": True, "records": {2: [{
+            "source_year": 2022, "selection_start": "2022-01-01", "selection_end_exclusive": None,
+        }]}}
+        with patch("mapmover.runtime.detail_temporal_routes.read") as read:
+            for lookup in (read_shape, read_shape_metadata):
+                lookup(selected, 2, "TST-COUNTY", as_of="2022-05-01")
+                edition = read.call_args.args[2]
+                self.assertEqual(edition["as_of"], "2022-05-01")
+                self.assertEqual(edition["selection_basis"], "as_of_source_edition")
+
     def test_owner_partition_uses_only_the_bank_for_the_exact_route_pin(self):
         metadata = {"admin_level": 4, "source_year": 2026, "source_owner": "TST-01",
                     "source_package_manifest": "geometry/selected/manifest.json",

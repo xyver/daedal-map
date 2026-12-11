@@ -37,6 +37,16 @@ def test_global_administrative_labels_repair_reversible_utf8_misdecode():
     assert global_admin_display_name("Paris") == "Paris"
 
 
+def test_point_facades_list_the_exact_dated_handoff_tool():
+    from mapmover.mcp_facade_catalog import PRODUCT_FACADE_TOOL_NAMES, STATIC_UTILITY_FACADE_IDS, _facade_tools
+
+    facades = [None, *sorted(PRODUCT_FACADE_TOOL_NAMES.keys() | STATIC_UTILITY_FACADE_IDS)]
+    for facade in facades:
+        tools = {item["name"] for item in _facade_tools(facade)}
+        if "resolve_point" in tools:
+            assert "resolve_deep_point" in tools, facade or "umbrella"
+
+
 def _modern_meta(version: str = MODERN, *, capabilities: bool = True) -> dict:
     meta = {
         "io.modelcontextprotocol/protocolVersion": version,
@@ -327,14 +337,23 @@ class ModernProtocolTests(unittest.TestCase):
         self.assertEqual(response.status_code, 200, response.text)
         help_payload = response.json()["result"]["structuredContent"]
         self.assertIn("resolve_deep_point", help_payload["recommended_next_calls"])
-        listed = self._modern("tools/list").json()["result"]["tools"]
+        path = "/mcp/free?registry=claude"
+        listed = self._modern("tools/list", path=path).json()["result"]["tools"]
+        legacy = self.client.post(path, headers={"MCP-Protocol-Version": "2025-06-18"}, json={
+            "jsonrpc": "2.0", "id": "legacy-list", "method": "tools/list", "params": {},
+        }).json()["result"]["tools"]
+        self.assertEqual([tool["name"] for tool in listed], [tool["name"] for tool in legacy])
+        self.assertEqual(len([tool for tool in listed if tool["name"] == "resolve_deep_point"]), 1)
         deep = next(tool for tool in listed if tool["name"] == "resolve_deep_point")
         limit = deep["inputSchema"]["properties"]["points"]["maxItems"]
         self.assertEqual(deep["_meta"]["com.daedalmap/access"]["limits"]["free"], limit)
         response = self._modern("tools/call", {"name": "get_tool_help", "arguments": {
             "tool_name": "resolve_deep_point",
-        }}, name="get_tool_help")
-        self.assertEqual(response.json()["result"]["structuredContent"]["tool_name"], "resolve_deep_point")
+        }}, path=path, name="get_tool_help")
+        help_payload = response.json()["result"]["structuredContent"]
+        self.assertEqual(help_payload["tool_name"], "resolve_deep_point")
+        self.assertEqual(help_payload["input_schema"], deep["inputSchema"])
+        self.assertEqual(help_payload["available_on_facades"], ["/mcp/free"])
         rejected = self._modern("tools/call", {"name": "resolve_deep_point", "arguments": {
             "shallow_loc_id": "CAN-NS", "points": [{"lat": 44.65, "lon": -63.58}] * (limit + 1),
         }}, name="resolve_deep_point")

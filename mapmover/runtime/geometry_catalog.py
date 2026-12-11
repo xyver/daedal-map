@@ -503,7 +503,40 @@ def geometry_bank_ids_for_metadata(rows: list[dict[str, Any]]) -> set[str]:
     return set(geometry_bank_id_map_for_metadata(rows).values())
 
 
-def geometry_bank_citations(bank_ids: set[str]) -> list[dict[str, Any]]:
+def _selected_citation(bank: dict[str, Any], years: set[int | None]) -> dict[str, Any]:
+    """Narrow edition-specific credits and retain shared or unversioned notices."""
+    from contracts.material_policy import source_citation_inputs
+
+    records = [row for row in bank.get("source_licenses") or [] if isinstance(row, dict)]
+    vintages = {str(year) for year in years}
+    if not years or None in years or not vintages <= {str(row.get("source_vintage")) for row in records}:
+        return bank
+
+    def urls(row: dict) -> set[str]:
+        return {row[key] for key in ("citation_url", "source_url") if row.get(key)}
+
+    kept, excluded = [], []
+    for row in records:
+        vintage = str(row.get("source_vintage") or "")
+        (excluded if re.fullmatch(r"\d{4}", vintage) and vintage not in vintages else kept).append(row)
+    if not excluded:
+        return bank
+    excluded_urls = set().union(*(urls(row) for row in excluded)) - set().union(*(urls(row) for row in kept))
+    excluded_credits = {row.get("attribution") for row in excluded} - {row.get("attribution") for row in kept}
+    attr, citation = source_citation_inputs(bank)
+    generated_entries = citation.get("entries") or []
+    entries = [entry for entry in generated_entries if isinstance(entry, dict)
+               and (entry.get("parts") or {}).get("url") not in excluded_urls]
+    return {
+        "attribution_lines": [line for line in attr if line not in excluded_credits],
+        "citation": {"entries": entries, **({"text": citation.get("text")} if not generated_entries else {})},
+        "material_policy": {"licenses": (bank.get("material_policy") or {}).get("licenses")},
+    }
+
+
+def geometry_bank_citations(
+    bank_ids: set[str], *, source_years_by_bank: dict[str, set[int | None]] | None = None,
+) -> list[dict[str, Any]]:
     """Project credits for exact selected banks, once per bank."""
     from contracts.material_policy import query_result_citation
 
@@ -516,7 +549,8 @@ def geometry_bank_citations(bank_ids: set[str]) -> list[dict[str, Any]]:
     for bank in banks:
         if not isinstance(bank, dict) or bank.get("bank_id") not in bank_ids:
             continue
-        citation = query_result_citation(bank)
+        years = (source_years_by_bank or {}).get(bank["bank_id"], set())
+        citation = query_result_citation(_selected_citation(bank, years))
         if citation:
             credits.append({"bank_id": bank["bank_id"], "citation": citation})
     return credits
