@@ -105,6 +105,7 @@ class ModernProtocolTests(unittest.TestCase):
         self.assertEqual(error["code"], -32602)
         self.assertEqual(error["data"]["received_type"], "str")
         self.assertEqual(error["data"]["received_value"], "[object Object]")
+        self.assertIn("Received str: '[object Object]'", error["message"])
 
     def test_server_discover_advertises_both_eras_with_cache_hints(self) -> None:
         response = self._modern("server/discover")

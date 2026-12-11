@@ -6335,10 +6335,11 @@ async def _mcp_endpoint_impl(request: Request, pack_id: str | None = None):
             try:
                 country, offset, limit = _indexed_admin1_selection(selection)
             except ValueError as exc:
+                received_type = type(selection).__name__
+                received_value = selection[:120] if isinstance(selection, str) else reprlib.repr(selection)[:120]
                 return _jsonrpc_error(
-                    request_id, -32602, str(exc),
-                    data={"received_type": type(selection).__name__,
-                          "received_value": selection[:120] if isinstance(selection, str) else reprlib.repr(selection)[:120],
+                    request_id, -32602, f"{exc} Received {received_type}: {received_value!r}.",
+                    data={"received_type": received_type, "received_value": received_value,
                           "example": {"search": "admin1:MEX"}},
                 )
             config = configured_pack(pack_id.lower())
