@@ -82,7 +82,7 @@ PACKS = {
     "nasa_power_imerg_precipitation": PowerPack(
         "NASA POWER Precipitation (IMERG)", "0.1° × 0.1°", .1, .1, -89.95, -179.95, "HY",
         "global_1_2_0_admin0_2_imerg_validated.parquet", (
-            ("IMERG_PRECTOT", "Satellite-derived precipitation rate", "mm/day", "1998-06", "2026-11"),
+            ("IMERG_PRECTOT", "Satellite-derived precipitation rate", "mm/day", "1998-01", "2026-11"),
         ),
     ),
 }
@@ -153,6 +153,11 @@ def add_remote_catalog(catalog: dict) -> dict:
         if "ALLSKY_SFC_LW_DWN" in variants:
             variants["ALLSKY_SFC_LW_DWN"]["start_note"] = (
                 "Earliest verified month. Some locations first report in January 1988."
+            )
+        if "IMERG_PRECTOT" in variants:
+            variants["IMERG_PRECTOT"]["start_note"] = (
+                "January 1998 was verified in the POWER monthly regional API. "
+                "POWER's daily methodology lists a June 1998 start."
             )
         source_id = pack_id + "_monthly"
         global_release = "1.1.0" if configured[1].endswith(LEGACY_SOLAR_CROSSWALK) else "1.2.0"
