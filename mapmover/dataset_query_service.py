@@ -81,6 +81,8 @@ EXACT_ID_ALIAS_FIELDS = {"event_id", "storm_id", "fire_id", "id"}
 EVENT_LABEL_FIELDS = {
     "tsunamis_events": ("source_country",),
     "volcanoes_events": ("volcano_name",),
+    "tornadoes": ("origin_county_basis",),
+    "usgs_postfire_impacts": ("fire_name", "flow_window_start", "flow_window_end", "location_basis"),
     "wildfires_events": ("reported_fire_name", "cnfdb_cause_code", "time_precision"),
     "wildfire_reviewed_events": ("reported_fire_name", "cnfdb_cause_code", "time_precision", "reviewed_alias_event_id"),
 }
