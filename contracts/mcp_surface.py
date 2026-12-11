@@ -217,11 +217,20 @@ def build_tool_definitions(*, include_paused: bool = False) -> list[dict]:
         {
             "name": "get_pack",
             "title": "Inspect One Data Pack",
-            "description": "After get_catalog(data), supply one exact data pack_id to list its sources. Then narrow with at most one of source_id, search, or metrics. Geometry families and scopes use get_geography.",
+            "description": "Supply one exact data pack_id to list its sources. Choose at most one of source_id, search, metrics, or indexed_admin1. NASA POWER indexed_admin1 lists the exact Global Admin 1 IDs accepted by the pack. Geometry families and scopes use get_geography.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
                     "pack_id": {"type": "string", "description": _pack_id_description()},
+                    "indexed_admin1": {
+                        "type": "object", "description": "List this POWER pack's Global Admin 1 IDs for one country.",
+                        "properties": {
+                            "country": {"type": "string", "pattern": "^[A-Z]{3}$"},
+                            "offset": {"type": "integer", "minimum": 0},
+                            "limit": {"type": "integer", "minimum": 1, "maximum": 300},
+                        },
+                        "required": ["country"], "additionalProperties": False,
+                    },
                     "source_id": {
                         "type": "string", "minLength": 1,
                         "description": "Optional. One source_id from this pack's sources list. Returns every metric in that source with name, unit, years, and aggregation, plus the source's filterable fields, sortable fields, and time field.",

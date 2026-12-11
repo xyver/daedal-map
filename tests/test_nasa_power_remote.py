@@ -152,8 +152,12 @@ def test_admin1_listing_uses_distinct_indexed_ids_and_names(payload, monkeypatch
     second = power.indexed_admin1_page(PACK_ID, config, "BRA", 1, 1)
     assert first["regions"] == [{"loc_id": "BRA-G1Example", "name": "Example Region"}]
     assert "offset=1" in first["next_url"]
+    assert first["next_tool"] == {"tool": "get_pack", "arguments": {
+        "pack_id": PACK_ID, "indexed_admin1": {"country": "BRA", "offset": 1, "limit": 1},
+    }}
     assert second["regions"] == [{"loc_id": "BRA-G1Other", "name": "Example Region"}]
     assert second["next_url"] is None
+    assert second["next_tool"] is None
 
 
 def test_oversized_query_hands_off_without_provider_access(payload, monkeypatch):
@@ -165,6 +169,8 @@ def test_oversized_query_hands_off_without_provider_access(payload, monkeypatch)
     assert body["guidance"]["action"] == "run_source_queries_or_narrow_request"
     assert body["next_step"]["plan"]["result_grain"] == "grid_cell"
     assert body["next_step"]["plan"]["requests"][0]["estimated_values"] == 26_000
+    assert body["next_step"]["plan"]["reason"] == "value_limit"
+    assert body["next_step"]["plan"]["exceeded_limits"] == ["value_limit"]
     assert "crosswalk?loc_id=USA-CA-075" in body["next_step"]["plan"]["crosswalks"]["USA-CA-075"]
     assert "a range covering fewer calendar years" in body["guidance"]["message"]
     assert "fewer metrics" not in body["guidance"]["message"]
@@ -173,12 +179,17 @@ def test_oversized_query_hands_off_without_provider_access(payload, monkeypatch)
 def test_minimal_country_handoff_links_indexed_admin1(payload, monkeypatch):
     payload["filters"] = {"region_ids": ["BRA"], "time": {"start": 2023, "end": 2023, "granularity": "yearly"}}
     monkeypatch.setattr(power, "_read_weights", lambda *args: {"BRA": {(1277, 575): 1}})
-    monkeypatch.setattr(power, "_requests", lambda *args: [{"url": power.BASE, "estimated_values": 30_000}])
+    monkeypatch.setattr(power, "_requests", lambda *args: [{"url": power.BASE, "estimated_values": 2_000}] * 7)
     status, body = execute(payload)
     assert status == 200 and body["query_mode"] == "remote_handoff"
     assert "even for one metric and one year" in body["guidance"]["message"]
     assert "still" not in body["guidance"]["message"]
     assert body["next_step"]["plan"]["admin1_url"].endswith("/admin1?country=BRA")
+    assert body["next_step"]["plan"]["admin1_tool"] == {"tool": "get_pack", "arguments": {
+        "pack_id": PACK_ID, "indexed_admin1": {"country": "BRA", "offset": 0, "limit": 100},
+    }}
+    assert body["next_step"]["plan"]["reason"] == "value_limit"
+    assert body["next_step"]["plan"]["exceeded_limits"] == ["request_limit", "value_limit"]
     assert "NASA's rate limits and data terms apply" in body["next_step"]["plan"]["note"]
 
 
@@ -190,6 +201,8 @@ def test_multi_place_handoff_suggests_one_call_per_place(payload, monkeypatch):
     status, body = execute(payload)
     assert status == 200 and body["query_mode"] == "remote_handoff"
     assert "Try one get_data call per place first." in body["guidance"]["message"]
+    assert body["next_step"]["plan"]["reason"] == "request_limit"
+    assert body["next_step"]["plan"]["exceeded_limits"] == ["request_limit"]
 
 
 def test_state_error_names_global_lookup_and_verified_counterpart(payload):

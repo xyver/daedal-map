@@ -266,6 +266,12 @@ def crosswalk_page(pack_id: str, config, loc_id: str, offset: int, limit: int) -
                       for row, col, weight in rows[:limit]], "next_url": next_url}
 
 
+def indexed_admin1_tool_step(pack_id: str, country: str, *, offset: int = 0, limit: int = 100) -> dict:
+    return {"tool": "get_pack", "arguments": {"pack_id": pack_id, "indexed_admin1": {
+        "country": country, "offset": offset, "limit": limit,
+    }}}
+
+
 def indexed_admin1_page(pack_id: str, config, country: str, offset: int, limit: int) -> dict:
     from mapmover.runtime.reference_graph import identities
 
@@ -280,12 +286,14 @@ def indexed_admin1_page(pack_id: str, config, country: str, offset: int, limit: 
     ids = [row[0] for row in rows[:limit]]
     names = {item["loc_id"]: item["name"] for item in identities(ids)}
     next_url = None
+    next_tool = None
     if len(rows) > limit:
         params = urlencode({"country": country, "offset": offset + limit, "limit": limit})
         next_url = f"https://app.daedalmap.com/api/v1/packs/{pack_id}/admin1?{params}"
+        next_tool = indexed_admin1_tool_step(pack_id, country, offset=offset + limit, limit=limit)
     return {"pack_id": pack_id, "country": country, "admin_level": 1,
             "regions": [{"loc_id": loc_id, "name": names.get(loc_id)} for loc_id in ids],
-            "next_url": next_url}
+            "next_url": next_url, "next_tool": next_tool}
 
 
 def _date_bound(value, *, end=False):
@@ -422,7 +430,12 @@ def query_remote(pack_id: str, config, payload: dict) -> dict:
     value_count = sum(plan["estimated_values"] for plan in plans)
     crosswalks = {loc_id: f"https://app.daedalmap.com/api/v1/packs/{pack_id}/crosswalk?{urlencode({'loc_id': loc_id})}"
                   for loc_id in regions}
-    if len(plans) > DIRECT_REQUESTS or value_count > DIRECT_VALUES:
+    exceeded_limits = []
+    if len(plans) > DIRECT_REQUESTS:
+        exceeded_limits.append("request_limit")
+    if value_count > DIRECT_VALUES:
+        exceeded_limits.append("value_limit")
+    if exceeded_limits:
         limit_note = (f"This selection needs {len(plans)} NASA requests and about {value_count:,} upstream values. "
                       f"Direct fetch supports up to {DIRECT_REQUESTS} requests and {DIRECT_VALUES:,} values in total.")
         admin1_url = None
@@ -439,7 +452,7 @@ def query_remote(pack_id: str, config, payload: dict) -> dict:
                 if re.fullmatch(r"[A-Z]{3}", place):
                     admin1_url = f"https://app.daedalmap.com/api/v1/packs/{pack_id}/admin1?country={place}"
                     advice = (f"{place} exceeds this pack's direct-fetch budget even for one metric and one year. "
-                              "List its indexed Admin 1 regions using next_step.plan.admin1_url and try a region in get_data.")
+                              "List its indexed Admin 1 regions using next_step.plan.admin1_tool or admin1_url, then try a region in get_data.")
             else:
                 reductions = []
                 if len(metrics) > 1:
@@ -456,9 +469,10 @@ def query_remote(pack_id: str, config, payload: dict) -> dict:
             "plan": {"request_count": len(plans), "target_cells": len(cells), "requests": plans,
                      "result_grain": "grid_cell", "direct_value_limit": DIRECT_VALUES,
                      "direct_request_limit": DIRECT_REQUESTS, "estimated_values": value_count,
-                     "reason": "multiple_provider_requests" if len(plans) > DIRECT_REQUESTS else "upstream_value_limit",
+                     "reason": exceeded_limits[-1], "exceeded_limits": exceeded_limits,
                      "crosswalks": crosswalks,
-                     **({"admin1_url": admin1_url} if admin1_url else {}),
+                     **({"admin1_url": admin1_url, "admin1_tool": indexed_admin1_tool_step(pack_id, regions[0])}
+                        if admin1_url else {}),
                      "provider_guidance_url": f"{BASE}/docs/tutorials/service-data-request/api/",
                      "note": "These URLs run directly against NASA POWER. NASA's rate limits and data terms apply. "
                              "Regional results include padding cells. Use the crosswalk links to keep the overlapping cells "

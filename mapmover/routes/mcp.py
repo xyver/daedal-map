@@ -6280,13 +6280,13 @@ async def _mcp_endpoint_impl(request: Request, pack_id: str | None = None):
                                    error_code=(payload.get("error") or {}).get("code"))
 
     if tool_name == "get_pack":
-        allowed = {"pack_id", "source_id", "search", "metrics"}
+        allowed = {"pack_id", "source_id", "search", "metrics", "indexed_admin1"}
         if (set(arguments) - allowed or not isinstance(arguments.get("pack_id"), str)
                 or not arguments["pack_id"].strip()):
-            return _jsonrpc_error(request_id, -32602, "get_pack takes a nonempty pack_id and at most one of source_id, search, or metrics")
-        selectors = [key for key in ("source_id", "search", "metrics") if key in arguments]
+            return _jsonrpc_error(request_id, -32602, "get_pack takes a nonempty pack_id and at most one of source_id, search, metrics, or indexed_admin1")
+        selectors = allowed.intersection(arguments) - {"pack_id"}
         if len(selectors) > 1:
-            return _jsonrpc_error(request_id, -32602, "Choose at most one of source_id, search, or metrics")
+            return _jsonrpc_error(request_id, -32602, "Choose at most one of source_id, search, metrics, or indexed_admin1")
         if "source_id" in arguments and (not isinstance(arguments["source_id"], str) or not arguments["source_id"].strip()):
             return _jsonrpc_error(request_id, -32602, "source_id must be a nonempty string")
         if "search" in arguments and (not isinstance(arguments["search"], str) or not 2 <= len(arguments["search"].strip()) <= 100):
@@ -6300,6 +6300,34 @@ async def _mcp_endpoint_impl(request: Request, pack_id: str | None = None):
             return _jsonrpc_error(request_id, -32602, "Geometry families use get_geography(family_id=...) instead of get_pack")
         if normalized_pack_id and normalized_pack_id not in PRODUCT_FACADE_PROFILES and normalized_pack_id not in set(tool_family_ids()) | set(tool_family_alias_ids()) and pack_id.lower() != normalized_pack_id:
             return _jsonrpc_error(request_id, -32602, f"Pack '{pack_id}' is not available on this MCP facade")
+        if "indexed_admin1" in arguments:
+            from duckdb import Error as CrosswalkError
+            from mapmover.runtime.nasa_power import configured_pack, indexed_admin1_page
+
+            selection = arguments["indexed_admin1"]
+            if not isinstance(selection, dict) or set(selection) - {"country", "offset", "limit"}:
+                return _jsonrpc_error(request_id, -32602, "indexed_admin1 takes country and optional offset and limit")
+            country, offset, limit = selection.get("country"), selection.get("offset", 0), selection.get("limit", 100)
+            if (not isinstance(country, str) or not re.fullmatch(r"[A-Z]{3}", country)
+                    or type(offset) is not int or offset < 0 or type(limit) is not int or not 1 <= limit <= 300):
+                return _jsonrpc_error(request_id, -32602, "Use a three-letter uppercase country ID, a nonnegative offset, and limit from 1 to 300")
+            config = configured_pack(pack_id.lower())
+            if config is None:
+                return _jsonrpc_error(request_id, -32602, "indexed_admin1 requires a published NASA POWER pack")
+            try:
+                payload = await run_mcp_blocking("get_pack", indexed_admin1_page, pack_id.lower(), config, country, offset, limit)
+            except (CrosswalkError, MCPExecutionCapacityError, MCPExecutionTimeoutError):
+                payload = {"pack_id": pack_id, "error": {"code": "remote_query_unavailable",
+                           "message": "The indexed Admin 1 listing is temporarily unavailable."},
+                           "availability_status": "listing_unavailable",
+                           "guidance": {"action": "wait_then_retry", "message": "Retry the same get_pack call shortly."},
+                           "next_step": {"action": "wait_then_retry", "tool": "get_pack"},
+                           "clarification": {"required": False, "reason": "listing_unavailable", "questions": []}}
+                return _finish_data_helper(request, tool_name=tool_name, started_at=helper_started_at,
+                                           payload=payload, rpc_request_id=request_id,
+                                           is_error=True, error_code="remote_query_unavailable")
+            return _finish_data_helper(request, tool_name=tool_name, started_at=helper_started_at,
+                                       payload=payload, rpc_request_id=request_id, row_count=len(payload["regions"]))
         payload = load_api_pack_detail(pack_id, hydrate_source_metadata=True)
         if not payload:
             from mapmover.runtime.reference_exchange import geography_directory
