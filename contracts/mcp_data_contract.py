@@ -326,7 +326,8 @@ def normalize_data_tool_error(
 
     pack_id = str(normalized.get("pack_id") or "").strip()
 
-    if normalized.get("api_status") and isinstance(normalized.get("next_step"), dict) and code.startswith("remote_"):
+    if (code.startswith("remote_") and isinstance(normalized.get("next_step"), dict)
+            and (normalized.get("api_status") or normalized.get("availability_status"))):
         next_step = normalized["next_step"]
     elif status == 401:
         next_step = {"action": "sign_in", "url": "https://www.daedalmap.com/login"}

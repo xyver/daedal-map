@@ -8,10 +8,13 @@ import pytest
 import requests
 
 from contracts.mcp_discovery import compact_catalog_payload, compact_pack_detail, mcp_full_pack_detail
+from contracts.mcp_data_contract import normalize_data_tool_error
 from contracts.mcp_tool_help import topic_help_payload
 from contracts.pack_registry import free_pack_ids
 from mapmover.api_query_commercial import pack_effective_access
 from mapmover.dataset_query_service import execute_query_dataset_payload
+from mapmover.mcp_execution import MCPExecutionCapacityError, MCPExecutionTimeoutError
+from mapmover.routes.mcp import _tool_result
 from mapmover.runtime import nasa_power as power
 
 
@@ -102,6 +105,9 @@ def test_discovery_and_remote_weighted_result(payload, monkeypatch):
     status, body = execute(payload)
     assert status == 200 and body["query_mode"] == "remote_fetch"
     assert body["access_label"] == "Remote data" and body["guidance"]["action"] == "use_rows"
+    assert body["crosswalks"]["USA-CA-075"].endswith("crosswalk?loc_id=USA-CA-075")
+    assert len(body["provenance"]["source_requests"]) == 1
+    assert "source_request" not in body["provenance"]
     assert body["rows"] == [{"loc_id": "USA-CA-075", "time": "2024-02", METRIC: 6.0,
                              "timestamp": "2024-02-01",
                              "valid_area_fraction": {METRIC: 1.0}}]
@@ -147,6 +153,43 @@ def test_oversized_query_hands_off_without_provider_access(payload, monkeypatch)
     assert "crosswalk?loc_id=USA-CA-075" in body["next_step"]["plan"]["crosswalks"]["USA-CA-075"]
 
 
+def test_multi_place_handoff_suggests_one_call_per_place(payload, monkeypatch):
+    regions = ["GRC", "DNK"]
+    payload["filters"]["region_ids"] = regions
+    monkeypatch.setattr(power, "_read_weights", lambda *args: {region: {(1277, 575): 1} for region in regions})
+    monkeypatch.setattr(power, "_requests", lambda *args: [{"url": power.BASE, "estimated_values": 100}] * 7)
+    status, body = execute(payload)
+    assert status == 200 and body["query_mode"] == "remote_handoff"
+    assert "Try one get_data call per place first." in body["guidance"]["message"]
+
+
+def test_state_error_names_global_lookup_and_verified_counterpart(payload):
+    payload["filters"]["region_ids"] = ["USA-NM"]
+    status, body = execute(payload)
+    assert status == 400
+    assert "USA-G166186276B2592965416524" in body["error"]["message"]
+    assert "resolve_point" in body["error"]["message"] and "scope_id=GLOBAL" in body["error"]["message"]
+
+
+@pytest.mark.parametrize(("exception", "availability"), [
+    (MCPExecutionCapacityError("busy"), "execution_capacity"),
+    (MCPExecutionTimeoutError("timed out", timeout_seconds=45), "execution_timeout"),
+    (duckdb.IOException("unavailable"), "crosswalk_unavailable"),
+])
+def test_mcp_remote_execution_errors_say_to_retry(payload, monkeypatch, exception, availability):
+    async def unavailable(*args, **kwargs):
+        raise exception
+
+    monkeypatch.setattr("mapmover.dataset_query_service.run_mcp_blocking", unavailable)
+    status, body = execute(payload)
+    assert status == 503
+    result = _tool_result(normalize_data_tool_error("get_data", body, status_code=status), is_error=True)["structuredContent"]
+    assert result["error"]["code"] == "remote_query_unavailable"
+    assert "api_status" not in result
+    assert result["availability_status"] == result["clarification"]["reason"] == availability
+    assert result["guidance"]["action"] == result["next_step"]["action"] == "wait_then_retry"
+
+
 @pytest.mark.parametrize(("upstream", "api_status"), [(None, "api_down"), (503, "api_down"), (429, "api_rate_limited"), (200, "invalid_api_response")])
 def test_outage_return_contains_status_and_retry_query(payload, monkeypatch, upstream, api_status):
     def provider(*args, **kwargs):
@@ -163,4 +206,8 @@ def test_outage_return_contains_status_and_retry_query(payload, monkeypatch, ups
     assert body["api_status"] == api_status and body["error"]["details"]["upstream_status"] == upstream
     assert body["next_step"]["url"].startswith(power.BASE)
     assert body["guidance"]["action"] == "retry_source_query"
+    result = _tool_result(normalize_data_tool_error("get_data", body, status_code=status), is_error=True)["structuredContent"]
+    assert result["error"]["code"] == "remote_" + api_status
+    assert result["next_step"]["action"] == "retry_source_query"
+    assert result["clarification"]["reason"] == "provider_failure"
     assert power.add_remote_catalog({})["packs"][0]["access_mode"] == "remote"

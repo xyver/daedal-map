@@ -1963,10 +1963,25 @@ async def execute_query_dataset_payload(req: Request, payload: dict[str, Any]) -
                     "error": {"code": "remote_" + exc.status, "message": message,
                               "details": {"upstream_status": exc.upstream_status}},
                     "next_step": {"action": "retry_source_query", "url": exc.url},
-                    "guidance": {"action": "retry_source_query", "message": "Retry the provider URL in next_step when NASA POWER is available."},
+                    "guidance": {"action": "retry_source_query",
+                                 "message": "Retry the same get_data call later. The affected NASA URL is in next_step."},
+                    "clarification": {"required": False, "reason": "provider_failure", "questions": []},
                 }, status_code=503 if exc.status in {"api_down", "api_rate_limited"} else 502)
-            except (CrosswalkError, MCPExecutionCapacityError, MCPExecutionTimeoutError):
-                return build_api_error_response(request_id, "remote_query_unavailable", "The remote grid query is temporarily unavailable.", 503)
+            except (CrosswalkError, MCPExecutionCapacityError, MCPExecutionTimeoutError) as exc:
+                if isinstance(exc, MCPExecutionCapacityError):
+                    availability, message = "execution_capacity", "DaedalMap is busy processing remote queries."
+                elif isinstance(exc, MCPExecutionTimeoutError):
+                    availability, message = "execution_timeout", "DaedalMap's remote query timed out."
+                else:
+                    availability, message = "crosswalk_unavailable", "DaedalMap could not read the remote pack's grid crosswalk."
+                return JSONResponse({
+                    "request_id": request_id, "pack_id": pack_id, "provider": "NASA POWER",
+                    "access_mode": "remote", "access_label": ACCESS_LABEL, "availability_status": availability,
+                    "error": {"code": "remote_query_unavailable", "message": message},
+                    "next_step": {"action": "wait_then_retry", "tool": "get_data"},
+                    "guidance": {"action": "wait_then_retry", "message": "Wait briefly, then retry the same get_data call."},
+                    "clarification": {"required": False, "reason": availability, "questions": []},
+                }, status_code=503)
             except (ValueError, OverflowError) as exc:
                 return build_api_error_response(request_id, "invalid_remote_query", str(exc), 400)
             return JSONResponse(result)

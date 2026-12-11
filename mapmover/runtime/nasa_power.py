@@ -33,6 +33,7 @@ USA_SOLAR_CROSSWALK = "usa_1_4_0_admin0_3_grid1deg.parquet"
 LEGACY_SOLAR_CROSSWALK = "global_1deg_global_detail_1_1_0.parquet"
 GLOBAL_12_ALTERNATIVES = {
     "USA-CO": "USA-G166186276B35012827062242",
+    "USA-NM": "USA-G166186276B2592965416524",
     "CAN-ON": "CAN-G182249235B66370767641120",
 }
 logger = logging.getLogger(__name__)
@@ -196,7 +197,7 @@ def add_remote_catalog(catalog: dict) -> dict:
                               },
                               "community_label": "Hydrology" if pack.community == "HY" else "Renewable Energy",
                               "availability_note": "Last verified is the latest valid month in the reference sample when checked. Newer observations may be available from NASA without a DaedalMap release.",
-                              "coverage_note": "Indexed geometry editions follow the validated crosswalks. Only Solar & Radiation currently has the supplemental USA 0–3 crosswalk.",
+                              "coverage_note": "Country coverage follows the indexed geometry, including its islands and overseas parts. For example, the Netherlands includes Caribbean cells and Denmark includes the Faroes, with Greenland indexed separately. Only Solar & Radiation currently has the supplemental USA 0–3 crosswalk.",
                               "direct_values": DIRECT_VALUES, "direct_requests": DIRECT_REQUESTS, "metric_coverage_checked": "2026-12-10",
                               "loc_id_coverage": spines, "metrics": variants},
         }
@@ -233,7 +234,8 @@ def _read_weights(path: str, supplement: str | None, regions: list[str]) -> dict
             if alternatives:
                 message += f" To query the Global 1.2 counterpart, use {', '.join(alternatives)}."
         if any(loc_id.startswith(("USA-", "CAN-")) for loc_id in missing):
-            message += " This pack indexes Global Admin 0–2 identities. Use an indexed Global ID or the country ID (USA or CAN)."
+            message += (" Use resolve_point with coordinates inside the place, scope_id=GLOBAL and family=administrative. "
+                        "Use the returned Admin 1 loc_id for a state or province, or query the country ID (USA or CAN).")
         raise ValueError(message + " See get_pack for indexed spines.")
     return weights
 
@@ -396,13 +398,16 @@ def query_remote(pack_id: str, config, payload: dict) -> dict:
                              "license": "CC BY 4.0", "grid_resolution": pack.grid, "time_standard": "UTC",
                              "aggregation": "area_weighted_mean", "units": {m: definitions[m][2] for m in metrics}}}
     value_count = sum(plan["estimated_values"] for plan in plans)
+    crosswalks = {loc_id: f"https://app.daedalmap.com/api/v1/packs/{pack_id}/crosswalk?{urlencode({'loc_id': loc_id})}"
+                  for loc_id in regions}
     if len(plans) > DIRECT_REQUESTS or value_count > DIRECT_VALUES:
         limit_note = (f"This selection needs {len(plans)} NASA requests and about {value_count:,} upstream values. "
                       f"Direct fetch supports up to {DIRECT_REQUESTS} requests and {DIRECT_VALUES:,} values in total.")
+        split_note = ("Try one get_data call per place first. " if len(regions) > 1 else "")
         result.update(query_mode="remote_handoff", guidance={
             "action": "run_source_queries_or_narrow_request",
-            "message": f"{limit_note} Run the listed NASA requests for grid-cell values. "
-                       "A selection that spans too many boxes can use smaller indexed regions for DaedalMap rows.",
+            "message": f"{limit_note} {split_note}If a place still exceeds the budget, narrow the time or metrics "
+                       "or select a smaller indexed region. Run the listed NASA requests for grid-cell values.",
         }, next_step={
             "action": "open_source_query" if len(plans) == 1 else "run_source_queries",
             "url": plans[0]["url"] if len(plans) == 1 else BASE,
@@ -410,8 +415,7 @@ def query_remote(pack_id: str, config, payload: dict) -> dict:
                      "result_grain": "grid_cell", "direct_value_limit": DIRECT_VALUES,
                      "direct_request_limit": DIRECT_REQUESTS, "estimated_values": value_count,
                      "reason": "multiple_provider_requests" if len(plans) > DIRECT_REQUESTS else "upstream_value_limit",
-                     "crosswalks": {loc_id: f"https://app.daedalmap.com/api/v1/packs/{pack_id}/crosswalk?{urlencode({'loc_id': loc_id})}"
-                                    for loc_id in regions},
+                     "crosswalks": crosswalks,
                      "note": "Regional responses include padding cells. Keep the cells that overlap each place and apply their area weights before aggregating."},
         })
         return result
@@ -428,8 +432,7 @@ def query_remote(pack_id: str, config, payload: dict) -> dict:
             api = api or provider_api
     result["provenance"].update(source_tags=sorted(sources), source_requests=[plan["url"] for plan in plans],
                                 provider_service="NASA POWER Monthly API", provider_api=api, accessed_on=date.today().isoformat())
-    if len(plans) == 1:
-        result["provenance"]["source_request"] = plans[0]["url"]
+    result["crosswalks"] = crosswalks
     lower, upper = start.strftime("%Y%m"), end.strftime("%Y%m")
     output = []
     missing_periods = []

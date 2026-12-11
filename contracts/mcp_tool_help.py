@@ -534,7 +534,7 @@ def topic_help_payload(
         payload["remote_packs"] = {
             "summary": "Remote packs read the provider at query time. Catalog discovery uses DaedalMap metadata, and provider fetch latency can vary.",
             "direct_fetch": "DaedalMap can run up to six NASA POWER requests with at most 10,000 upstream values in total. Requests beyond either limit return remote_handoff with NASA URLs and links to the overlap weights.",
-            "provider_failure": "api_down indicates an unavailable provider. Rate limits and invalid responses have separate statuses. The response can include the query to retry.",
+            "provider_failure": "api_status=api_down (error.code=remote_api_down) indicates an unavailable provider. Rate limits use api_rate_limited and invalid responses use invalid_api_response. Retry the same call later. A DaedalMap timeout, capacity limit, or crosswalk read error uses remote_query_unavailable and explains the cause in availability_status.",
             "spatial_aggregation": "POWER rows use area-weighted means of grid-cell values. A location inside a single cell gets the cell's value. valid_area_fraction reports the share covered by valid observations.",
             "inputs": "Use the exact pack and metric, an indexed loc_id, and a bounded time filter from get_pack.",
         }
