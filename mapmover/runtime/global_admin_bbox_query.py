@@ -11,7 +11,7 @@ from ..duckdb_helpers import lease_query_connection, parquet_available, path_to_
 from ..mcp_execution import mark_mcp_stage, record_mcp_file
 from .geometry_predicate_query import read_rows_by_ids
 from .global_admin_shallow_query import GLOBAL_ADMIN2_SYSTEMS, _selected_layout
-from .global_admin_spine_policy import admitted_admin_match
+from .global_admin_spine_policy import admitted_admin_match, global_admin_display_name
 from .bbox_geometry import MAX_BBOX_CANDIDATES, _AREA_TRANSFORM, rectangle_bounds, overlap_percentages
 
 _MAX_CANDIDATES = MAX_BBOX_CANDIDATES
@@ -62,7 +62,7 @@ def resolve_global_admin_bbox(corners: list[dict[str, Any]]) -> dict[str, Any]:
             if percentages is None:
                 continue
             matched.append({"baseline_loc_id": str(row["loc_id"]),
-                            "name": str(row.get("name") or row["loc_id"]),
+                            "name": global_admin_display_name(row.get("name") or row["loc_id"]),
                             "admin_level": level,
                             "parent_baseline_loc_id": str(row.get("parent_id") or ""),
                             **percentages})

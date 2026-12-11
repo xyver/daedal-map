@@ -13,7 +13,7 @@ from ..paths import GEOMETRY_DIR
 from .geometry_catalog import load_geometry_catalog
 from .geometry_predicate_query import read_bbox_candidates_for_points, read_rows_by_ids
 from .geometry_storage_layout import catalog_artifact_path
-from .global_admin_spine_policy import GLOBAL_ADMIN2_SYSTEMS, admitted_admin_match
+from .global_admin_spine_policy import GLOBAL_ADMIN2_SYSTEMS, admitted_admin_match, global_admin_display_name
 
 logger = logging.getLogger(__name__)
 
@@ -107,7 +107,7 @@ def resolve_global_admin_shallow_points(points: Iterable[dict[str, Any]]) -> lis
                 break
             _area, loc_id, row = min(options, key=lambda value: (value[0], value[1]))
             stack.append({"loc_id": loc_id, "baseline_loc_id": loc_id,
-                          "name": str(row.get("name") or loc_id),
+                          "name": global_admin_display_name(row.get("name") or loc_id),
                           "admin_level": level, "family": "administrative"})
         if not stack:
             output.append({"point": coordinate, "error": {"code": "no_point_overlap",

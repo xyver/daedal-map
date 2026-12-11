@@ -227,9 +227,10 @@ def _read_weights(path: str, supplement: str | None, regions: list[str]) -> tupl
     if set(bindings) != set(regions):
         missing = sorted(set(regions) - bindings.keys())
         message = f"These loc_ids are outside this pack's configured crosswalk: {', '.join(missing)}."
-        if any(loc_id.startswith(("USA-", "CAN-")) for loc_id in missing):
-            message += (" Use resolve_point with coordinates inside the place, scope_id=GLOBAL and family=administrative. "
-                        "Use the returned loc_id at the matching Admin level, or query the country ID (USA or CAN).")
+        if any("-" in loc_id for loc_id in missing):
+            message += (" No indexed exact counterpart was found. Use resolve_point with coordinates inside the place, "
+                        "scope_id=GLOBAL and family=administrative to find the Global boundary at that point. "
+                        "Check that boundary before using its loc_id, or explicitly query a larger indexed area.")
         raise ValueError(message + " See get_pack for indexed spines.")
     return {loc_id: weights[indexed] for loc_id, indexed in bindings.items()}, bindings
 

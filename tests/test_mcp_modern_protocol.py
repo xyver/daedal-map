@@ -26,6 +26,15 @@ def test_shape_bbox_has_a_consistent_coordinate_order():
         assert _public_shape_item({"bbox": bounds}) == {"bbox": canonical}
 
 
+def test_global_administrative_labels_repair_reversible_utf8_misdecode():
+    from mapmover.runtime.global_admin_spine_policy import global_admin_display_name
+
+    expected = "Regi\u00f3n Metropolitana de Santiago"
+    assert global_admin_display_name(expected.encode("utf-8").decode("latin1")) == expected
+    assert global_admin_display_name("S\u00c3O PAULO") == "S\u00c3O PAULO"
+    assert global_admin_display_name("Paris") == "Paris"
+
+
 def _modern_meta(version: str = MODERN, *, capabilities: bool = True) -> dict:
     meta = {
         "io.modelcontextprotocol/protocolVersion": version,

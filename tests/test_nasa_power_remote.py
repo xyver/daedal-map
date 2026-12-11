@@ -239,12 +239,14 @@ def test_multi_place_handoff_suggests_one_call_per_place(payload, monkeypatch):
     assert body["next_step"]["plan"]["exceeded_limits"] == ["request_limit"]
 
 
-def test_unmapped_native_id_names_global_lookup(payload, monkeypatch):
-    payload["filters"]["region_ids"] = ["USA-CA-075-010101"]
+@pytest.mark.parametrize("loc_id", ["USA-CA-075-010101", "CAN-ON-3520", "AUS-NSW-117", "GBR-E92000001-E09000033"])
+def test_unmapped_native_id_names_global_lookup(payload, monkeypatch, loc_id):
+    payload["filters"]["region_ids"] = [loc_id]
     monkeypatch.setattr(power, "administrative_loc_id_aliases", lambda ids: {})
     status, body = execute(payload)
     assert status == 400
-    assert "USA-CA-075-010101" in body["error"]["message"]
+    assert loc_id in body["error"]["message"]
+    assert "No indexed exact counterpart" in body["error"]["message"]
     assert "resolve_point" in body["error"]["message"] and "scope_id=GLOBAL" in body["error"]["message"]
 
 
