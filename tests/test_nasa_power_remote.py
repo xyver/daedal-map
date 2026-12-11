@@ -8,6 +8,7 @@ import pytest
 import requests
 
 from contracts.mcp_discovery import compact_pack_detail, mcp_full_pack_detail
+from contracts.mcp_tool_help import topic_help_payload
 from contracts.pack_registry import free_pack_ids
 from mapmover.api_query_commercial import pack_effective_access
 from mapmover.dataset_query_service import execute_query_dataset_payload
@@ -75,6 +76,10 @@ def test_discovery_and_remote_weighted_result(payload, monkeypatch):
     assert detail["next_step"]["arguments"]["source_id"] == PACK_ID + "_monthly"
     assert detail["sources"][0]["sortable_fields"] == []
     assert "download_url" not in detail
+    assert detail["build_published_at"] == "2026-12-10"
+    data_help = topic_help_payload("data", question="How do remote packs work?")
+    assert "remote_handoff" in data_help["remote_packs"]["direct_fetch"]
+    assert topic_help_payload("geometry")["help_topic"] == "geometry"
 
     def provider(url, **kwargs):
         params = parse_qs(urlparse(url).query)

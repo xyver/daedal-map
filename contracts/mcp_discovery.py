@@ -412,6 +412,7 @@ def compact_pack_detail(payload: Any, *, catalog: str = "data") -> Any:
             "pack_version",
             "build_id",
             "previous_build_id",
+            "build_published_at",
             "build_changes",
             "title",
             "description",
