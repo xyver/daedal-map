@@ -42,7 +42,7 @@ DATA_TOOL_DESCRIPTIONS = {
     "get_catalog": "Choose data or geometry to list published pack IDs or family and scope IDs. The response includes a complete catalog download URL. Use get_pack for data or get_geography for geometry.",
     "get_pack": "Inspect one exact data pack ID for its metrics, time coverage, and query metadata before get_data.",
     "get_geography": "Inspect one published geometry family across scopes or one scope across families. Returns coverage and known editions from catalog metadata only. Optional year selects the latest admitted edition no later than that year when the selected catalog has an edition index; an unavailable index is reported explicitly.",
-    "get_data": "Retrieve rows from one selected published data pack using exact metrics, loc_id-based region filters, time/metric filters, sorting, and a row limit. Disaster event rows include stable event_id values for get_event drill-down. A parent administrative loc_id selects matching descendant rows at the pack's published grain. Call get_pack first; geometry families use their focused next-step tools.",
+    "get_data": "Retrieve rows from one selected published data pack using exact metrics, loc_id-based region filters, time/metric filters, sorting, and a row limit. Remote packs can return query_mode=remote_handoff with provider queries in next_step for larger requests. Disaster event rows include stable event_id values for get_event drill-down. A parent administrative loc_id selects matching descendant rows at the pack's published grain. Call get_pack first; geometry families use their focused next-step tools.",
     "get_live_earthquake_events": "Fetch recent preliminary USGS earthquake events in the shared data-result shape. Use get_data with pack_id='earthquakes' for canonical enriched history.",
     "get_live_volcano_events": "Fetch recent preliminary Smithsonian/GVP eruption updates in the shared data-result shape. Use get_data with pack_id='volcanoes' for canonical history.",
     "get_event": "Retrieve one exact disaster event and explicitly requested relationships, affected places, native observations, or geometry. Use get_data to obtain the stable event_id first.",
@@ -107,6 +107,7 @@ def data_tool_output_schema(tool_name: str) -> dict[str, Any] | None:
                 "pack_id": {"type": "string"},
                 "source_id": {"type": "string"},
                 "query_mode": {"type": "string"},
+                "api_status": {"type": "string"},
                 "filters_applied": {"type": "object"},
                 "sort": {"type": "array"},
                 "limit": {"type": "integer"},
@@ -320,7 +321,9 @@ def normalize_data_tool_error(
 
     pack_id = str(normalized.get("pack_id") or "").strip()
 
-    if status == 401:
+    if normalized.get("api_status") and isinstance(normalized.get("next_step"), dict) and code.startswith("remote_"):
+        next_step = normalized["next_step"]
+    elif status == 401:
         next_step = {"action": "sign_in", "url": "https://www.daedalmap.com/login"}
     elif status == 402:
         next_step = {"action": "choose_payment", "url": "https://www.daedalmap.com/account?tab=payments"}

@@ -1,0 +1,83 @@
+import asyncio
+import json
+from urllib.parse import parse_qs, urlparse
+
+import duckdb
+import pytest
+import requests
+
+from mapmover.dataset_query_service import execute_query_dataset_payload
+from mapmover.runtime import nasa_power as power
+
+
+PACK_ID = "nasa_power_imerg_precipitation"
+METRIC = "IMERG_PRECTOT"
+
+
+@pytest.fixture
+def payload(tmp_path, monkeypatch):
+    monkeypatch.setenv("NASA_POWER_CROSSWALK_ROOT", str(tmp_path))
+    path = tmp_path / power.PACKS[PACK_ID].crosswalk
+    with duckdb.connect() as db:
+        db.execute("CREATE TABLE cells(loc_id VARCHAR, grid_row INTEGER, grid_col INTEGER, shape_fraction DOUBLE)")
+        db.execute("INSERT INTO cells VALUES ('USA-CA-075', 1277, 575, .75), ('USA-CA-075', 1277, 576, .25)")
+        db.execute("COPY cells TO ? (FORMAT PARQUET)", [str(path)])
+    return {"pack_id": PACK_ID, "metrics": [METRIC],
+            "filters": {"region_ids": ["USA-CA-075"], "time": {"start": "2024-02-01", "end": "2024-02-29"}}}
+
+
+def execute(payload):
+    response = asyncio.run(execute_query_dataset_payload(None, payload))
+    return response.status_code, json.loads(response.body)
+
+
+def test_discovery_and_remote_weighted_result(payload, monkeypatch):
+    catalog = power.add_remote_catalog({"packs": [], "sources": []})
+    assert [row["pack_id"] for row in catalog["packs"]] == [PACK_ID]
+    assert catalog["packs"][0]["remote_access"]["metrics"][METRIC]["units"] == "mm/day"
+
+    def provider(url, **kwargs):
+        params = parse_qs(urlparse(url).query)
+        assert params["time-standard"] == ["UTC"]
+        assert params["parameters"] == [METRIC]
+        features = []
+        for lon, value in [(-122.45, 4.0), (-122.35, 12.0), (-122.25, 500.0)]:
+            features.append({"geometry": {"coordinates": [lon, 37.75]},
+                             "properties": {"parameter": {METRIC: {"202402": value, "202403": 20}}}})
+        response = requests.Response()
+        response.status_code = 200
+        response._content = json.dumps({"features": features, "header": {"sources": ["IMERG"]}}).encode()
+        return response
+
+    monkeypatch.setattr(power.requests, "get", provider)
+    status, body = execute(payload)
+    assert status == 200 and body["query_mode"] == "remote_fetch"
+    assert body["rows"] == [{"loc_id": "USA-CA-075", "time": "2024-02", METRIC: 6.0,
+                             "valid_area_fraction": {METRIC: 1.0}}]
+
+
+def test_oversized_query_hands_off_without_provider_access(payload, monkeypatch):
+    payload["filters"]["time"] = {"start": 2020, "end": 2024}
+    monkeypatch.setattr(power.requests, "get", lambda *args, **kwargs: pytest.fail("handoff called NASA"))
+    status, body = execute(payload)
+    assert status == 200 and body["query_mode"] == "remote_handoff"
+    assert body["rows"] == []
+    assert body["next_step"]["plan"]["requests"][0]["estimated_values"] == 26_000
+
+
+@pytest.mark.parametrize(("upstream", "api_status"), [(None, "api_down"), (503, "api_down"), (429, "api_rate_limited"), (200, "invalid_api_response")])
+def test_outage_return_contains_status_and_retry_query(payload, monkeypatch, upstream, api_status):
+    def provider(*args, **kwargs):
+        if upstream is None:
+            raise requests.Timeout()
+        response = requests.Response()
+        response.status_code = upstream
+        response._content = b"not JSON"
+        return response
+
+    monkeypatch.setattr(power.requests, "get", provider)
+    status, body = execute(payload)
+    assert status == (502 if upstream == 200 else 503)
+    assert body["api_status"] == api_status and body["error"]["details"]["upstream_status"] == upstream
+    assert body["next_step"]["url"].startswith(power.BASE)
+    assert power.add_remote_catalog({})["packs"][0]["access_mode"] == "remote"
