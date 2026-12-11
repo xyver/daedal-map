@@ -271,8 +271,8 @@ def get_server_description(pack_id: str | None = None) -> str:
             "Call get_catalog for the current geometry families and data packs. "
             "Use identify_reference_system and convert_reference for a bounded external-reference to loc_id workflow, "
             "then get_loc_id_info or convert_reference again for a destination system. "
-            f"Use get_data only for free packs shown by the catalog, up to {free_facade_data_row_limit()} rows per call. "
-            "This endpoint rejects paid material and above-free batches even when an account key is supplied."
+            f"Use get_data for packs eligible for free access under the current policy, up to {free_facade_data_row_limit()} rows per call. "
+            "This endpoint rejects material that requires payment and oversized batches even when an account key is supplied."
         )
     if normalized == "data":
         return (

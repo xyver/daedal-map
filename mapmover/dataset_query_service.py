@@ -585,6 +585,15 @@ class _DatasetQueryRun:
                 details={"reason_codes": effective_access.get("reason_codes") or []},
                 retry_hint="Use a published source or contact the operator about source clearance.",
             )
+        if getattr(req.state, "mcp_facade_pack_id", None) == "free" and (
+            not effective_access.get("publication_cleared") or effective_access.get("settlement_required")
+        ):
+            return self.spec_error(
+                "free_material_required",
+                "This source is not cleared for free hosted retrieval.",
+                403,
+                retry_hint="Use a source eligible for free access under the active policy.",
+            )
         self.commercial_verifier_required = bool(effective_access.get("settlement_required"))
         if self.effective_access_lane == "local_installed":
             self.payment_rail = "local_installed"

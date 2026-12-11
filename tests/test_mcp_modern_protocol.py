@@ -3,10 +3,12 @@ legacy initialize-handshake behavior on the same /mcp routes."""
 from __future__ import annotations
 
 import base64
+import json
 import unittest
 from unittest import mock
 
 from fastapi import FastAPI
+from fastapi.responses import JSONResponse
 from fastapi.testclient import TestClient
 
 from mapmover.routes.mcp import (
@@ -338,6 +340,30 @@ class ModernProtocolTests(unittest.TestCase):
         }}, name="resolve_deep_point")
         self.assertEqual(rejected.json()["result"]["structuredContent"]["error"]["code"],
                          "free_facade_limit_exceeded")
+
+    def test_free_facade_honors_launch_free_for_public_metered_packs(self) -> None:
+        pack = {"material_policy": {"permission": "paid", "hosted_access": {"publication_ready": True}}}
+        params = {"name": "get_data", "arguments": {
+            "pack_id": "world_factbook", "metrics": ["population"], "filters": {"region_ids": ["CAN"]},
+        }}
+        with (
+            mock.patch("mapmover.data_loading.load_catalog", return_value={}),
+            mock.patch("mapmover.data_loading.get_pack_metadata", return_value=pack),
+            mock.patch("mapmover.routes.mcp.execute_query_dataset_payload",
+                       return_value=JSONResponse({"rows": [{"population": 1}], "row_count": 1})) as execute,
+        ):
+            for mode, error_code in [("enforce", "free_pack_required"), ("launch_free", None)]:
+                with mock.patch.dict("os.environ", {"DAEDALMAP_ACCESS_POLICY_JSON": json.dumps({"mode": mode})}):
+                    result = self._modern("tools/call", params, name="get_data").json()["result"]
+                if error_code:
+                    self.assertEqual(result["structuredContent"]["error"]["code"], error_code)
+                else:
+                    self.assertEqual(result["structuredContent"]["rows"], [{"population": 1}])
+            pack["material_policy"]["hosted_access"]["publication_ready"] = False
+            with mock.patch.dict("os.environ", {"DAEDALMAP_ACCESS_POLICY_JSON": '{"mode": "launch_free"}'}):
+                result = self._modern("tools/call", params, name="get_data").json()["result"]
+            self.assertEqual(result["structuredContent"]["error"]["code"], "free_material_required")
+            execute.assert_awaited_once()
 
     def test_geography_domain_provenance_displays_reviewed_publishers(self) -> None:
         discovery = {"ok": True, "scope_id": "GLOBAL",

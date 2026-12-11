@@ -21,7 +21,7 @@ from typing import Any
 from fastapi import APIRouter, Request
 from fastapi.responses import JSONResponse, Response
 
-from contracts.access_policy import free_facade_data_row_limit, resolve_effective_access
+from contracts.access_policy import MODE_LAUNCH_FREE, free_facade_data_row_limit, resolve_effective_access
 from contracts.mcp_surface import MARINE_POINT_FAMILIES
 from contracts.mcp_data_contract import normalize_data_tool_error
 from contracts.mcp_tool_help import topic_help_payload, tool_help_payload
@@ -586,10 +586,12 @@ def _free_facade_gate(request: Request, tool_name: str, arguments: dict[str, Any
     if tool_name == "get_data":
         row_limit = free_facade_data_row_limit()
         pack_id = str(arguments.get("pack_id") or "").strip().lower()
-        if pack_id not in _free_pack_ids() or pack_requires_commercial_access(pack_id):
-            return "free_pack_required", "get_data on /mcp/free requires a published free data pack; inspect get_catalog"
         access = _pack_material_effective_access(request, pack_id)
-        if not access.get("allow") or access.get("settlement_required"):
+        if access.get("settlement_required") or (
+            pack_id not in _free_pack_ids() and access.get("operator_mode") != MODE_LAUNCH_FREE
+        ):
+            return "free_pack_required", "get_data on /mcp/free requires a data pack eligible for free access; inspect get_catalog"
+        if not access.get("allow") or not access.get("publication_cleared"):
             return "free_material_required", "This pack is not cleared for free hosted retrieval"
         try:
             limit = int(arguments.get("limit", row_limit))
@@ -6158,8 +6160,8 @@ async def _mcp_endpoint_impl(request: Request, pack_id: str | None = None):
                 return _jsonrpc_error(request_id, -32602, str(exc))
             if normalized_pack_id == "free":
                 payload["facade_scope"] = (
-                    "Only the tools in tools/list can execute here. get_data accepts free packs only; "
-                    "paid material and above-free batches return typed errors without a charge."
+                    "Only the tools in tools/list can execute here. get_data accepts packs eligible for free access "
+                    "under the current policy. Other packs and oversized batches return typed errors without a charge."
                 )
                 if topic == "geometry":
                     payload["notes"] = [
