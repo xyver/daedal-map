@@ -77,6 +77,34 @@ def test_warm_country_graph_and_partition_authority_follow_catalog_activation(tm
         reference_graph.clear_reference_graph_cache()
 
 
+def test_published_graph_root_uses_admitted_roster_when_parquet_reads_are_cold(tmp_path, monkeypatch):
+    relative = "geometry/countries/TST/releases/1.4.1/reference_graph"
+    profile = {"country_code": "TST", "release_id": "tst_release", "release_version": "1.4.1",
+               "release_status": "published", "reference_graph_manifest": f"{relative}/manifest.json"}
+    manifest = {"country": "TST", "status": "PASS", "output_hashes": {
+        "identity_partitions.parquet": "a" * 64, "endpoint_families.parquet": "b" * 64,
+    }}
+    parquet_attempts = []
+
+    def unavailable(path):
+        parquet_attempts.append(path)
+        raise TimeoutError("temporary artifact read failure")
+
+    monkeypatch.setattr(reference_graph, "DATA_ROOT", tmp_path)
+    monkeypatch.delenv(reference_graph.ENV_NAME, raising=False)
+    monkeypatch.setattr(reference_graph, "is_cloud_mode", lambda: True)
+    monkeypatch.setattr(reference_graph, "load_geometry_catalog", lambda: {"country_profiles": [profile]})
+    monkeypatch.setattr(reference_graph, "read_artifact_json", lambda *_args, **_kwargs: manifest)
+    monkeypatch.setattr(reference_graph, "parquet_columns", unavailable)
+
+    reference_graph.clear_reference_graph_cache()
+    try:
+        assert reference_graph.reference_graph_roots() == {"TST": tmp_path / relative}
+        assert parquet_attempts == []
+    finally:
+        reference_graph.clear_reference_graph_cache()
+
+
 class AliasConnection:
     description = [(name,) for name in (
         "external_id", "reference_system", "loc_id", "country_scope",

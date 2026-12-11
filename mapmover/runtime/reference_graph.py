@@ -193,6 +193,21 @@ def _missing_graph_files(
     return tuple(missing)
 
 
+def _manifest_declares_graph_indexes(root: Path, country: str) -> bool:
+    """Use the published graph's verified roster to discover its routing root."""
+    manifest = _graph_json(root / "manifest.json") or {}
+    hashes = manifest.get("output_hashes") or {}
+    return (
+        manifest.get("status") == "PASS"
+        and manifest.get("country") == country
+        and isinstance(hashes, dict)
+        and all(
+            re.fullmatch(r"[0-9a-f]{64}", str(hashes.get(name) or ""))
+            for name in COUNTRY_REQUIRED_FILES if name.endswith(".parquet")
+        )
+    )
+
+
 @lru_cache(maxsize=4)
 def _discover_roots(data_root_text: str, override: str, cloud_mode: bool,
                     _catalog_epoch: int = 0) -> tuple[tuple[str, str], ...]:
@@ -242,6 +257,12 @@ def _discover_roots(data_root_text: str, override: str, cloud_mode: bool,
             try:
                 _require_candidate_admission(candidate, profile)
             except ReferenceRouteUnavailable:
+                continue
+            # The published manifest binds these indexes. Probing their Parquet
+            # schemas here would let a transient read suppress the entire
+            # country for the lifetime of the cached discovery snapshot.
+            if _manifest_declares_graph_indexes(candidate, country):
+                found.append((country, str(candidate)))
                 continue
         else:
             # Local authoring uses the admitted builder output. Published cloud
