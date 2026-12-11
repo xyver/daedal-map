@@ -75,7 +75,7 @@ DATA_ACCESS_WORKFLOW = {
             "stage": "retrieve",
             "tool": "get_data",
             "arguments": {"pack_id": "<selected pack_id>", "metrics": ["<selected metric_id>"], "filters": {}, "limit": 100},
-            "outcome": "Return the requested published data rows.",
+            "outcome": "Return published data rows. For a remote pack, start with the bounded example in get_pack and supply indexed region_ids and time.",
         },
     ],
     "help": {

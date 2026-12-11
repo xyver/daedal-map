@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from collections import defaultdict
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 from datetime import date
 from functools import lru_cache
@@ -26,8 +27,14 @@ ACCESS_LABEL = "Remote data"
 REFERENCE = f"{BASE}/docs/referencing/"
 ATTRIBUTION = "Source: NASA Langley Research Center's Prediction Of Worldwide Energy Resources (POWER) project, supported by NASA's Earth Science Division."
 DIRECT_VALUES = 10_000
+DIRECT_REQUESTS = 6
 ARTIFACT_ROOT = "geometry/bridges/remote_packs/nasa_power"
 USA_SOLAR_CROSSWALK = "usa_1_4_0_admin0_3_grid1deg.parquet"
+LEGACY_SOLAR_CROSSWALK = "global_1deg_global_detail_1_1_0.parquet"
+GLOBAL_12_ALTERNATIVES = {
+    "USA-CO": "USA-G166186276B35012827062242",
+    "CAN-ON": "CAN-G182249235B66370767641120",
+}
 logger = logging.getLogger(__name__)
 
 
@@ -55,11 +62,11 @@ class PowerPack:
 PACKS = {
     "nasa_power_solar_radiation": PowerPack(
         "NASA POWER Solar & Radiation", "1° × 1°", 1, 1, -89.5, -179.5, "RE",
-        "global_1deg_global_detail_1_1_0.parquet", (
+        "global_1_2_0_admin0_2_1deg_validated.parquet", (
             ("ALLSKY_SFC_SW_DWN", "Global horizontal irradiance", "kWh/m²/day", "1984-01", "2026-08"),
             ("ALLSKY_SFC_SW_DNI", "Direct normal irradiance", "kWh/m²/day", "2001-01", "2026-08"),
             ("ALLSKY_SFC_SW_DIFF", "Diffuse horizontal irradiance", "kWh/m²/day", "1984-01", "2026-08"),
-            ("ALLSKY_SFC_LW_DWN", "Downward longwave radiation", "kWh/m²/day", "1988-01", "2026-08"),
+            ("ALLSKY_SFC_LW_DWN", "Downward longwave radiation", "kWh/m²/day", "1984-01", "2026-08"),
         ),
     ),
     "nasa_power_meteorology": PowerPack(
@@ -88,7 +95,7 @@ DESCRIPTIONS = {
 
 QUERY_RULES = [
     "Use exact metric IDs, an indexed loc_id, and a bounded historical month or calendar year.",
-    "NASA POWER is queried live. One request of at most 10,000 values can return rows. Larger requests return a source query or batch recipe.",
+    "DaedalMap fetches at most six NASA requests totaling 10,000 upstream values. Queries above either limit return a source query or batch recipe.",
     "Rows are area-weighted means of overlapping grid cells. For a place inside one cell, the result represents that cell; valid_area_fraction reports the share with data.",
 ]
 
@@ -101,7 +108,7 @@ def _published_crosswalks(cache_minute: int) -> dict:
             raise ValueError("Unsupported NASA POWER manifest")
         return {name: artifact_ref(f"{ARTIFACT_ROOT}/objects/{item['sha256']}/{name}").uri
                 for name, item in manifest["files"].items()
-                if name in {p.crosswalk for p in PACKS.values()} | {USA_SOLAR_CROSSWALK}
+                if name in {p.crosswalk for p in PACKS.values()} | {USA_SOLAR_CROSSWALK, LEGACY_SOLAR_CROSSWALK}
                 and isinstance(item, dict) and re.fullmatch(r"[a-f0-9]{64}", str(item.get("sha256", "")))}
     except Exception as exc:
         logger.warning("NASA POWER release selector unavailable (%s)", type(exc).__name__)
@@ -115,14 +122,19 @@ def configured_pack(pack_id: str) -> tuple[PowerPack, str, str | None] | None:
         return None
     if root:
         crosswalk = Path(root) / pack.crosswalk
+        if not crosswalk.is_file() and pack_id == "nasa_power_solar_radiation":
+            crosswalk = Path(root) / LEGACY_SOLAR_CROSSWALK
         if not crosswalk.is_file():
             return None
         supplement = Path(root) / USA_SOLAR_CROSSWALK
         return pack, str(crosswalk), str(supplement) if pack_id == "nasa_power_solar_radiation" and supplement.is_file() else None
     if get_data_plane_mode() == "cloud":
         files = _published_crosswalks(int(time.monotonic() // 60))
-        if pack.crosswalk in files:
-            return pack, files[pack.crosswalk], files.get(USA_SOLAR_CROSSWALK) if pack_id == "nasa_power_solar_radiation" else None
+        crosswalk = files.get(pack.crosswalk)
+        if pack_id == "nasa_power_solar_radiation":
+            crosswalk = crosswalk or files.get(LEGACY_SOLAR_CROSSWALK)
+        if crosswalk:
+            return pack, crosswalk, files.get(USA_SOLAR_CROSSWALK) if pack_id == "nasa_power_solar_radiation" else None
     return None
 
 
@@ -138,10 +150,14 @@ def add_remote_catalog(catalog: dict) -> dict:
         variants = {code: {"name": name, "units": units, "start": start, "last_verified": end,
                            "aggregation": "area_weighted_mean"}
                     for code, name, units, start, end in pack.metrics}
+        if "ALLSKY_SFC_LW_DWN" in variants:
+            variants["ALLSKY_SFC_LW_DWN"]["start_note"] = (
+                "Earliest verified month. Some locations first report in January 1988."
+            )
         source_id = pack_id + "_monthly"
-        solar = pack_id == "nasa_power_solar_radiation"
+        global_release = "1.1.0" if configured[1].endswith(LEGACY_SOLAR_CROSSWALK) else "1.2.0"
         spines = [{"scope": "global", "family_id": "administrative", "admin_levels": [0, 1, 2],
-                   "geometry_release": "1.1.0" if solar else "1.2.0"}]
+                   "geometry_release": global_release}]
         if configured[2]:
             spines.append({"scope": "USA", "family_id": "administrative", "admin_levels": [0, 1, 2, 3],
                            "geometry_release": "1.4.0"})
@@ -176,7 +192,7 @@ def add_remote_catalog(catalog: dict) -> dict:
                               "community_label": "Hydrology" if pack.community == "HY" else "Renewable Energy",
                               "availability_note": "Last verified is the latest valid month in the reference sample when checked. Newer observations may be available from NASA without a DaedalMap release.",
                               "coverage_note": "Indexed geometry editions follow the validated crosswalks. Only Solar & Radiation currently has the supplemental USA 0–3 crosswalk.",
-                              "direct_values": DIRECT_VALUES, "metric_coverage_checked": "2026-12-10",
+                              "direct_values": DIRECT_VALUES, "direct_requests": DIRECT_REQUESTS, "metric_coverage_checked": "2026-12-10",
                               "loc_id_coverage": spines, "metrics": variants},
         }
         packs.append({**record, "source_ids": [source_id], "source_count": 1})
@@ -205,9 +221,42 @@ def _read_weights(path: str, supplement: str | None, regions: list[str]) -> dict
         if fraction > 0:
             weights[region][(row, col)] = fraction
     if set(weights) != set(regions):
-        missing_ids = ", ".join(sorted(set(regions) - weights.keys()))
-        raise ValueError(f"These loc_ids are outside this pack's configured crosswalk: {missing_ids}. See get_pack for indexed spines.")
+        missing = sorted(set(regions) - weights.keys())
+        message = f"These loc_ids are outside this pack's configured crosswalk: {', '.join(missing)}."
+        if not path.endswith(LEGACY_SOLAR_CROSSWALK):
+            alternatives = [f"{loc_id} → {GLOBAL_12_ALTERNATIVES[loc_id]}" for loc_id in missing if loc_id in GLOBAL_12_ALTERNATIVES]
+            if alternatives:
+                message += f" To query the Global 1.2 counterpart, use {', '.join(alternatives)}."
+        if any(loc_id.startswith(("USA-", "CAN-")) for loc_id in missing):
+            message += " This pack indexes Global Admin 0–2 identities. Use an indexed Global ID or the country ID (USA or CAN)."
+        raise ValueError(message + " See get_pack for indexed spines.")
     return weights
+
+
+def crosswalk_page(pack_id: str, config, loc_id: str, offset: int, limit: int) -> dict:
+    pack, path, supplement = config
+    statement = """
+        SELECT grid_row, grid_col, shape_fraction FROM read_parquet(?)
+        WHERE loc_id = ? AND shape_fraction > 0
+        ORDER BY grid_row, grid_col LIMIT ? OFFSET ?
+    """
+    with build_guarded_connection(configure_cloud=path.startswith("s3://")) as db:
+        rows = db.execute(statement, [path, loc_id, limit + 1, offset]).fetchall()
+        if not rows and supplement:
+            primary = db.execute(statement, [path, loc_id, 1, 0]).fetchone() if offset else None
+            if primary is None:
+                rows = db.execute(statement, [supplement, loc_id, limit + 1, offset]).fetchall()
+    next_url = None
+    if len(rows) > limit:
+        params = urlencode({"loc_id": loc_id, "offset": offset + limit, "limit": limit})
+        next_url = f"https://app.daedalmap.com/api/v1/packs/{pack_id}/crosswalk?{params}"
+    return {"pack_id": pack_id, "loc_id": loc_id, "grid_resolution": pack.grid, "offset": offset,
+            "weight_definition": "Fraction of the indexed place's area that overlaps this NASA POWER cell. "
+                                 "For each metric and period, divide the sum of value times area_weight "
+                                 "by the sum of area_weight for cells with valid values.",
+            "cells": [{"grid_row": row, "grid_col": col, "latitude": round(pack.lat0 + row * pack.dy, 6),
+                       "longitude": round(pack.lon0 + col * pack.dx, 6), "area_weight": weight}
+                      for row, col, weight in rows[:limit]], "next_url": next_url}
 
 
 def _date_bound(value, *, end=False):
@@ -341,25 +390,45 @@ def query_remote(pack_id: str, config, payload: dict) -> dict:
               "provenance": {"provider": "NASA POWER", "citation": ATTRIBUTION, "citation_url": REFERENCE,
                              "license": "CC BY 4.0", "grid_resolution": pack.grid, "time_standard": "UTC",
                              "aggregation": "area_weighted_mean", "units": {m: definitions[m][2] for m in metrics}}}
-    if len(plans) != 1 or plans[0]["estimated_values"] > DIRECT_VALUES:
+    value_count = sum(plan["estimated_values"] for plan in plans)
+    if len(plans) > DIRECT_REQUESTS or value_count > DIRECT_VALUES:
+        limit_note = (f"This selection needs {len(plans)} NASA requests and about {value_count:,} upstream values. "
+                      f"Direct fetch supports up to {DIRECT_REQUESTS} requests and {DIRECT_VALUES:,} values in total.")
         result.update(query_mode="remote_handoff", guidance={
             "action": "run_source_queries_or_narrow_request",
-            "message": "This is a query plan. Open or run the listed NASA requests for grid-cell data. For area-weighted DaedalMap rows, call get_data with fewer places, metrics, or periods.",
+            "message": f"{limit_note} Run the listed NASA requests for grid-cell values. "
+                       "A selection that spans too many boxes can use smaller indexed regions for DaedalMap rows.",
         }, next_step={
             "action": "open_source_query" if len(plans) == 1 else "run_source_queries",
             "url": plans[0]["url"] if len(plans) == 1 else BASE,
             "plan": {"request_count": len(plans), "target_cells": len(cells), "requests": plans,
                      "result_grain": "grid_cell", "direct_value_limit": DIRECT_VALUES,
-                     "reason": "multiple_provider_requests" if len(plans) > 1 else "upstream_value_limit",
+                     "direct_request_limit": DIRECT_REQUESTS, "estimated_values": value_count,
+                     "reason": "multiple_provider_requests" if len(plans) > DIRECT_REQUESTS else "upstream_value_limit",
+                     "crosswalks": {loc_id: f"https://app.daedalmap.com/api/v1/packs/{pack_id}/crosswalk?{urlencode({'loc_id': loc_id})}"
+                                    for loc_id in regions},
                      "note": "Regional responses include padding cells. Keep the cells that overlap each place and apply their area weights before aggregating."},
         })
         return result
 
-    values, fill, sources, api = _fetch(plans[0], pack, cells)
-    result["provenance"].update(source_tags=sources, source_request=plans[0]["url"],
+    values = defaultdict(dict)
+    sources = set()
+    api = {}
+    with ThreadPoolExecutor(max_workers=min(len(plans), DIRECT_REQUESTS)) as executor:
+        for batch, fill, tags, provider_api in executor.map(lambda plan: _fetch(plan, pack, cells), plans):
+            for cell, series_by_metric in batch.items():
+                for metric, series in series_by_metric.items():
+                    values[cell].setdefault(metric, {}).update({period: value for period, value in series.items() if value != fill})
+            sources.update(tags)
+            api = api or provider_api
+    result["provenance"].update(source_tags=sorted(sources), source_requests=[plan["url"] for plan in plans],
                                 provider_service="NASA POWER Monthly API", provider_api=api, accessed_on=date.today().isoformat())
+    if len(plans) == 1:
+        result["provenance"]["source_request"] = plans[0]["url"]
     lower, upper = start.strftime("%Y%m"), end.strftime("%Y%m")
     output = []
+    missing_periods = []
+    expected_count = end.year - start.year + 1 if grain == "yearly" else (end.year - start.year) * 12 + end.month - start.month + 1
     for region, overlaps in weights.items():
         totals = defaultdict(dict)
         for cell, weight in overlaps.items():
@@ -368,15 +437,24 @@ def query_remote(pack_id: str, config, payload: dict) -> dict:
                     continue
                 for period, value in series.items():
                     annual = period.endswith("13")
-                    selected = (start.year <= int(period[:4]) <= end.year) if annual else lower <= period <= upper
-                    if annual != (grain == "yearly") or not selected or type(value) not in (int, float) or value == fill or not isfinite(value):
+                    metric_start = definitions[metric][3].replace("-", "")
+                    selected = (max(start.year, int(metric_start[:4])) <= int(period[:4]) <= end.year
+                                if annual else max(lower, metric_start) <= period <= upper)
+                    if annual != (grain == "yearly") or not selected or type(value) not in (int, float) or not isfinite(value):
                         continue
                     total, coverage = totals[period].get(metric, (0.0, 0.0))
                     totals[period][metric] = total + value * weight, coverage + weight
         for period, matched in sorted(totals.items()):
-            output.append({"loc_id": region, "time": period[:4] if grain == "yearly" else f"{period[:4]}-{period[4:]}",
+            period_label = period[:4] if grain == "yearly" else f"{period[:4]}-{period[4:]}"
+            output.append({"loc_id": region, "time": period_label,
+                           "timestamp": f"{period_label}-01-01" if grain == "yearly" else f"{period_label}-01",
                            **{metric: matched[metric][0] / matched[metric][1] if metric in matched else None for metric in metrics},
                            "valid_area_fraction": {metric: round(matched.get(metric, (0, 0))[1], 9) for metric in metrics}})
+        for metric in metrics:
+            observed = sum(metric in matched for matched in totals.values())
+            if observed < expected_count:
+                missing_periods.append({"loc_id": region, "metric": metric,
+                                        "requested_periods": expected_count, "periods_with_values": observed})
     result.update(query_mode="remote_fetch", rows=output[:limit], row_count=min(limit, len(output)), truncated=len(output) > limit)
     if not output:
         result["warnings"] = [{"code": "no_valid_observations", "message": "NASA POWER returned no valid observations for the selected grid cells and period."}]
@@ -385,4 +463,7 @@ def query_remote(pack_id: str, config, payload: dict) -> dict:
     else:
         result["guidance"] = {"action": "use_rows",
                               "message": "Use these area-weighted values by loc_id and period. Units are in provenance.units. valid_area_fraction is the share of each place with usable values for that metric."}
+        if missing_periods:
+            result["warnings"] = [{"code": "partial_temporal_coverage", "message": "Some requested periods had no usable values.",
+                                   "coverage": missing_periods}]
     return result

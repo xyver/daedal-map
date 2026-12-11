@@ -1949,7 +1949,7 @@ async def execute_query_dataset_payload(req: Request, payload: dict[str, Any]) -
         if remote is not None:
             request_id = normalize_api_request_id(payload)
             try:
-                result = await run_mcp_blocking("get_data", query_remote, pack_id, remote, {**payload, "request_id": request_id})
+                result = await run_mcp_blocking("get_data", query_remote, pack_id, remote, {**payload, "request_id": request_id}, timeout_seconds=45)
             except PowerUnavailable as exc:
                 message = {
                     "api_down": "NASA POWER API is unavailable for this request.",

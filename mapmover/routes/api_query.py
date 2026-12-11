@@ -2,13 +2,34 @@
 
 from __future__ import annotations
 
-from fastapi import APIRouter, Request
+from fastapi import APIRouter, Query, Request
+from fastapi.responses import JSONResponse
 
 from mapmover.api_query_shared import build_api_error_response
 from mapmover.dataset_query_service import execute_query_dataset_payload
 
 
 router = APIRouter()
+
+
+@router.get("/api/v1/packs/{pack_id}/crosswalk")
+async def remote_crosswalk(pack_id: str, loc_id: str = Query(min_length=1, max_length=150),
+                           offset: int = Query(0, ge=0), limit: int = Query(1000, ge=1, le=5000)):
+    from duckdb import Error as CrosswalkError
+    from mapmover.mcp_execution import MCPExecutionCapacityError, MCPExecutionTimeoutError, run_mcp_blocking
+    from mapmover.runtime.nasa_power import configured_pack, crosswalk_page
+
+    normalized = pack_id.strip().lower()
+    config = configured_pack(normalized)
+    if config is None:
+        return build_api_error_response(None, "remote_crosswalk_not_found", "This pack has no published remote crosswalk.", 404)
+    try:
+        result = await run_mcp_blocking("get_data", crosswalk_page, normalized, config, loc_id, offset, limit)
+    except (CrosswalkError, MCPExecutionCapacityError, MCPExecutionTimeoutError):
+        return build_api_error_response(None, "remote_crosswalk_unavailable", "The remote crosswalk is temporarily unavailable.", 503)
+    if not result["cells"] and offset == 0:
+        return build_api_error_response(None, "loc_id_not_indexed", "This loc_id has no cells in the pack crosswalk. See get_pack for indexed spines.", 404)
+    return JSONResponse(result)
 
 
 @router.post("/api/v1/query/dataset")

@@ -103,7 +103,36 @@ def test_discovery_and_remote_weighted_result(payload, monkeypatch):
     assert status == 200 and body["query_mode"] == "remote_fetch"
     assert body["access_label"] == "Remote data" and body["guidance"]["action"] == "use_rows"
     assert body["rows"] == [{"loc_id": "USA-CA-075", "time": "2024-02", METRIC: 6.0,
+                             "timestamp": "2024-02-01",
                              "valid_area_fraction": {METRIC: 1.0}}]
+
+
+def test_multipart_fetch_merges_cells_and_reports_missing_months(payload, monkeypatch):
+    payload["filters"]["time"]["end"] = "2024-03-31"
+    plans = [{"url": f"https://example.test/{index}", "estimated_values": 100} for index in range(2)]
+    monkeypatch.setattr(power, "_requests", lambda *args: plans)
+
+    def upstream(plan, pack, cells):
+        index = plans.index(plan)
+        return {(1277, 575 + index): {METRIC: {"202402": 4 + 8 * index, "202403": -999}}}, -999, {"IMERG"}, {}
+
+    monkeypatch.setattr(power, "_fetch", upstream)
+    status, body = execute(payload)
+    assert status == 200 and body["query_mode"] == "remote_fetch"
+    assert [row[METRIC] for row in body["rows"]] == [6.0]
+    assert body["provenance"]["source_requests"] == [plan["url"] for plan in plans]
+    assert body["warnings"][0]["code"] == "partial_temporal_coverage"
+    assert body["warnings"][0]["coverage"] == [
+        {"loc_id": "USA-CA-075", "metric": METRIC, "requested_periods": 2, "periods_with_values": 1}
+    ]
+
+
+def test_crosswalk_paginates_area_weights(payload):
+    config = power.configured_pack(PACK_ID)
+    first = power.crosswalk_page(PACK_ID, config, "USA-CA-075", 0, 1)
+    second = power.crosswalk_page(PACK_ID, config, "USA-CA-075", 1, 1)
+    assert [cell["area_weight"] for page in (first, second) for cell in page["cells"]] == [.75, .25]
+    assert first["cells"][0]["grid_col"] == 575 and second["cells"][0]["grid_col"] == 576
 
 
 def test_oversized_query_hands_off_without_provider_access(payload, monkeypatch):
@@ -115,6 +144,7 @@ def test_oversized_query_hands_off_without_provider_access(payload, monkeypatch)
     assert body["guidance"]["action"] == "run_source_queries_or_narrow_request"
     assert body["next_step"]["plan"]["result_grain"] == "grid_cell"
     assert body["next_step"]["plan"]["requests"][0]["estimated_values"] == 26_000
+    assert "crosswalk?loc_id=USA-CA-075" in body["next_step"]["plan"]["crosswalks"]["USA-CA-075"]
 
 
 @pytest.mark.parametrize(("upstream", "api_status"), [(None, "api_down"), (503, "api_down"), (429, "api_rate_limited"), (200, "invalid_api_response")])
