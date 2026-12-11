@@ -296,6 +296,28 @@ class ModernProtocolTests(unittest.TestCase):
             "postal_area": True,
         })
 
+    def test_geography_scope_defaults_to_compact_and_accepts_a_focused_family(self) -> None:
+        source = {"edition_year": 2025, "authority": "Publisher", "source_notes": "x" * 50000}
+        discovery = {"ok": True, "catalog": "geometry", "scope_id": "CAN", "coverage": [
+            {"scope_id": "CAN", "family_id": "electoral_district", "source_editions": [source],
+             "edition_years": [2025], "year_selection": {"selected_edition_year": 2025, "editions": [source]}},
+        ]}
+        with (mock.patch("mapmover.runtime.reference_exchange.geography_detail", return_value=discovery) as details,
+              mock.patch("mapmover.runtime.selected_family_query.selected_family_paths", return_value=None),
+              mock.patch("mapmover.runtime.selected_family_query.selected_family_point_route", return_value=None),
+              mock.patch("mapmover.runtime.geography_source_credits.geography_source_license_summaries", return_value=[])):
+            response = self._modern("tools/call", {"name": "get_geography", "arguments": {"scope_id": "CAN"}},
+                                    name="get_geography")
+            self.assertLess(len(response.content), 5000)
+            row = response.json()["result"]["structuredContent"]["coverage"][0]
+            self.assertEqual(row["source_authorities"], ["Publisher"])
+            self.assertEqual(row["edition_years"], [2025])
+            response = self._modern("tools/call", {"name": "get_geography", "arguments": {
+                "scope_id": "CAN", "family_id": "electoral_district", "detail": "full",
+            }}, name="get_geography")
+            details.assert_called_with(scope_id="CAN", family_id="electoral_district", year=None)
+            self.assertEqual(response.json()["result"]["structuredContent"]["coverage"][0]["source_editions"], [source])
+
     def test_free_point_help_only_recommends_callable_tools(self) -> None:
         response = self._modern("tools/call", {"name": "get_tool_help", "arguments": {
             "tool_name": "resolve_point",

@@ -19,7 +19,7 @@ from ..mcp_execution import mark_mcp_stage
 from ..paths import DATA_ROOT
 from .bbox_geometry import _AREA_TRANSFORM, MAX_BBOX_CANDIDATES, overlap_percentages, rectangle_bounds
 from .detail_temporal_mcp import selected
-from .detail_temporal_release import read_shape, read_bbox_shapes, select_edition
+from .detail_temporal_release import AsOfBeforeCoverage, read_shape, read_bbox_shapes, select_edition
 from .geometry_catalog import load_geometry_catalog
 from .published_artifacts import read_artifact_bytes, relative_data_path
 from .temporal_admin_point_query import _presented_name, resolve_bbox as resolve_shallow_bbox, resolve_points as resolve_shallow_points
@@ -91,16 +91,25 @@ def _context(country: str, owner: str):
 
 def resolve_points(country: str, owner: str, points: list[dict[str, Any]], *,
                    as_of: str, target_admin_level: int | None = None) -> list[dict[str, Any]]:
-    release, index = _context(country, owner)
     upper = resolve_shallow_points(country, points, as_of=as_of)
-    editions = {level: select_edition(release, level, as_of=as_of) for level in (4, 5)
-                if target_admin_level is None or level <= target_admin_level}
+    if all(row.get("error") for row in upper):
+        return upper
+    release, index = _context(country, owner)
+    try:
+        editions = {level: select_edition(release, level, as_of=as_of) for level in (4, 5)
+                    if target_admin_level is None or level <= target_admin_level}
+    except AsOfBeforeCoverage as exc:
+        return [{"country": country, "point": row["point"], "as_of": as_of, "error": exc.error} if not row.get("error")
+                else row for row in upper]
     slices = {level: index.loc[(index.admin_level == level) & (index.source_year == edition["source_year"])]
               for level, edition in editions.items()}
     results = []
     shape_cache: dict[tuple[int, int, str], dict] = {}
     for point_row, shallow in zip(points, upper):
-        if shallow.get("error") or shallow.get("deep_scope_loc_id") != owner:
+        if shallow.get("error"):
+            results.append(shallow)
+            continue
+        if shallow.get("deep_scope_loc_id") != owner:
             results.append({"country": country, "point": {"lon": float(point_row["lon"]), "lat": float(point_row["lat"])},
                             "error": {"code": "selected_scope_no_match", "message": "Point is not inside the selected historical Admin 1 owner"},
                             "as_of": as_of})

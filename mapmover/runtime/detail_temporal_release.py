@@ -191,6 +191,15 @@ def load_release(root: Path, manifest_name: str = "release_manifest.json", *,
             "records": records, "packages": packages}
 
 
+class AsOfBeforeCoverage(ValueError):
+    def __init__(self, as_of: str, level: int, rows: list[dict]):
+        super().__init__("source edition unavailable")
+        earliest = rows[0]["selection_start"]
+        self.error = {"code": "as_of_before_coverage", "message": f"The earliest available Admin {level} selection starts {earliest}.",
+                      "as_of": as_of, "admin_level": level, "earliest_available_date": earliest,
+                      "available_source_years": sorted({row["source_year"] for row in rows})}
+
+
 def select_edition(selected: dict, level: int, *, source_year: int | None = None,
                    as_of: str | None = None) -> dict:
     if source_year is not None and as_of is not None:
@@ -211,6 +220,8 @@ def select_edition(selected: dict, level: int, *, source_year: int | None = None
             raise ValueError("as_of must be an ISO date YYYY-MM-DD") from exc
         result = next((row for row in reversed(rows)
                        if date.fromisoformat(row["selection_start"]) <= when), None)
+        if result is None and rows:
+            raise AsOfBeforeCoverage(as_of, level, rows)
     if result is None:
         raise ValueError("source edition unavailable")
     basis = ("exact_source_year" if source_year is not None else

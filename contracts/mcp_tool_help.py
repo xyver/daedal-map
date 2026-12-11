@@ -77,10 +77,10 @@ TOOL_GUIDANCE: dict[str, dict[str, Any]] = {
         ["get_pack", "get_data"], ["source metadata", "release/freshness fields"]
     ),
     "get_geography": _g(
-        ["Supply exactly one of family_id or scope_id to inspect published coverage and known edition years. An optional year selects an edition.",
+        ["Supply scope_id for a compact country coverage summary. Add family_id to inspect one family and its dated selection windows. Use detail='full' for the complete scope roster. An optional year selects an edition.",
          "Check point_route_available before direct point lookup and free_shape_access for free-facade metadata and polygon coverage."],
         ["Fetching shapes", "Treating a vintage label as proven effective coverage"],
-        [{"scope_id": "CAN"}, {"family_id": "administrative", "year": 2014}],
+        [{"scope_id": "CAN"}, {"scope_id": "CAN", "family_id": "electoral_district"}],
         ["family_id", "scope_id", "coverage", "admin_spine", "edition_years", "selected_year", "double_check"],
         ["get_loc_id_info", "resolve_point", "get_shape"]
     ),

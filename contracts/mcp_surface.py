@@ -255,15 +255,16 @@ def build_tool_definitions(*, include_paused: bool = False) -> list[dict]:
         {
             "name": "get_geography",
             "title": "Inspect One Geography Family or Scope",
-            "description": "Supply exactly one published family_id to list its scopes, or one scope_id (ISO3, GLOBAL, MARINE) to list families and administrative coverage. Optional year selects the latest known published edition no later than that year; a previous-year substitution is flagged for checking. This reads catalog metadata only, not shapes.",
+            "description": "Supply scope_id for a compact family and Admin coverage summary, family_id to list its scopes, or both to inspect one family in one scope. Use detail='full' for the complete source roster. Optional year selects the latest admitted edition at or before that year. This reads metadata without fetching shapes.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
                     "family_id": {"type": "string", "minLength": 1},
                     "scope_id": {"type": "string", "minLength": 3},
                     "year": {"type": "integer", "minimum": 1, "maximum": 9999},
+                    "detail": {"type": "string", "enum": ["summary", "full"]},
                 },
-                "oneOf": [{"required": ["family_id"]}, {"required": ["scope_id"]}],
+                "anyOf": [{"required": ["family_id"]}, {"required": ["scope_id"]}],
                 "additionalProperties": False,
             },
             "annotations": {"readOnlyHint": True},
@@ -298,7 +299,7 @@ def build_tool_definitions(*, include_paused: bool = False) -> list[dict]:
         {
             "name": "resolve_point",
             "title": "Resolve Point(s) in One Scope",
-            "description": "Resolve WGS84 coordinates in one scope and family. Use administrative for the country hierarchy, maritime_zone for Marine jurisdictions, or water_body for Marine named waters. Check the selected routes in get_tool_help or get_geography. GLOBAL administrative can return a country-scope handoff. Family matches appear in family_result.matches.",
+            "description": "Resolve WGS84 coordinates in one scope and family. For as_of ranges see get_tool_help or get_catalog(catalog='geometry'). Dated Admin results cover levels 0–3 and can include a handoff for deeper levels. For overlay dates inspect get_geography with scope_id and family_id. GLOBAL administrative can return a country-scope handoff. Family matches appear in family_result.matches.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
@@ -323,7 +324,7 @@ def build_tool_definitions(*, include_paused: bool = False) -> list[dict]:
                         },
                         "description": "Bounded WGS84 point array. Use top-level lat/lon instead for one point.",
                     },
-                    "as_of": {"type": "string", "format": "date", "description": "Optional YYYY-MM-DD date selecting a country administrative temporal point edition; omit for the latest layout."},
+                    "as_of": {"type": "string", "format": "date", "description": "Optional YYYY-MM-DD date within the selected country or family coverage. See get_tool_help for Admin source years and get_geography with scope_id and family_id for overlay windows. Omit for the current layout."},
                     "batch_id": {"type": "string", "description": "Optional caller-supplied batch id echoed for point arrays."},
                     "request_id": {"type": "string", "description": "Optional caller-supplied request id for tracing."},
                 },

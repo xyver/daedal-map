@@ -1669,6 +1669,24 @@ def geometry_catalog_discovery(
     })
 
 
+def administrative_temporal_coverage(profile: dict[str, Any]) -> dict[str, Any]:
+    """Publish source years and the selected tools that can use them."""
+    raw = profile.get("source_years_by_admin_level") or {}
+    levels = {str(level): sorted({year for year in years if type(year) is int})
+              for level, years in raw.items() if isinstance(years, list)} if isinstance(raw, dict) else {}
+    levels = {level: years for level, years in levels.items() if years and level.isdigit()}
+    if not levels:
+        return {}
+    return {
+        "source_years_by_admin_level": levels,
+        "dated_resolve_point_levels": sorted(int(level) for level in levels if int(level) <= 3)
+        if profile.get("temporal_point_index") else [],
+        "dated_resolve_deep_point_levels": sorted(int(level) for level in levels if int(level) >= 4)
+        if profile.get("temporal_deep_index") else [],
+        "selection_basis": "latest_available_source_edition_at_or_before_requested_date",
+    }
+
+
 def geography_directory() -> dict[str, Any]:
     """Small published family/scope directory; no geometry or graph reads."""
     catalog = load_geometry_catalog()
@@ -1682,11 +1700,16 @@ def geography_directory() -> dict[str, Any]:
                     for item in _public_catalog_records(catalog, "country_profiles")}
     descriptions.update({str(item.get("release_unit_id") or "").upper(): item.get("description")
                          for item in _public_catalog_records(catalog, "domain_profiles")})
+    country_profiles = {str(item.get("country_code") or "").upper(): item
+                        for item in _public_catalog_records(catalog, "country_profiles")}
     for entry in index.values():
         for country in entry["countries"]:
             key = country["country_code"]
+            profile = country_profiles.get(key) or {}
+            temporal = administrative_temporal_coverage(profile)
             scopes[key] = {"scope_id": key, "label": country["label"],
-                           "description": descriptions.get(key)}
+                           "description": descriptions.get(key), "release_version": profile.get("release_version"),
+                           **({"admin_temporal_coverage": temporal} if temporal else {})}
         for unit in entry.get("domain_units") or []:
             key = unit["unit_id"]
             scopes[key] = {"scope_id": key, "label": unit["label"],
@@ -1746,6 +1769,9 @@ def _scope_spine_metadata(profile: dict[str, Any], coverage: dict[str, Any]) -> 
     for key in ("root_loc_id", "strict_parent_count", "graph_manifest_sha256"):
         if key in spine:
             result[key] = spine[key]
+    temporal = administrative_temporal_coverage(profile)
+    if temporal:
+        result["temporal_coverage"] = temporal
     nodes = spine.get("nodes")
     if isinstance(nodes, list):
         result["nodes"] = [dict(node) for node in nodes
@@ -1960,6 +1986,9 @@ def geography_detail(*, family_id: str | None = None, scope_id: str | None = Non
                         edition["authority"] = "Multiple provincial sources"
                         edition["authority_basis"] = "composite_bank_source_reference_urls"
             years = sorted({item["edition_year"] for item in editions})
+            if years:
+                row["known_vintage_years"] = years
+                row["known_vintage_years_basis"] = "selected_catalog_source_editions"
             if not domain_profile and fid != "administrative":
                 row["source_editions"] = editions
                 if not row["available_levels"]:
@@ -1967,13 +1996,14 @@ def geography_detail(*, family_id: str | None = None, scope_id: str | None = Non
                     row["available_levels_status"] = "no_numbered_levels_declared"
             if has_edition_index:
                 row["edition_years"] = years
-                ranges = [{"edition_year": item["edition_year"],
-                           "authority": item.get("authority"),
-                           "effective_start_year": item.get("effective_start_year"),
-                           "effective_end_year": item.get("effective_end_year")}
-                          for item in editions if item.get("effective_start_year") is not None
-                          or item.get("effective_end_year") is not None]
-                row["effective_year_ranges"] = ranges or None
+                row["edition_years_basis"] = "publisher_source_editions"
+                range_fields = ("edition_year", "authority", "effective_start_year", "effective_end_year")
+                ranges = dict.fromkeys(tuple(item.get(key) for key in range_fields) for item in editions
+                    if (item.get("effective_start_year") is not None or item.get("effective_end_year") is not None)
+                    and item.get("effective_coverage_status") not in {
+                        "unknown", "observed_only", "source_release_applicability_not_polygon_effective_date",
+                    })
+                row["effective_year_ranges"] = [dict(zip(range_fields, values)) for values in ranges] or None
             if not has_edition_index:
                 row["year_selection"] = {"status": "edition_index_unavailable",
                                          "requested_year": selection_year,

@@ -9,6 +9,24 @@ from mapmover.runtime import detail_temporal_mcp as mcp
 
 
 class ManifestSelectionTests(unittest.TestCase):
+    def test_point_before_coverage_returns_available_editions_without_opening_shapes(self):
+        from mapmover.routes.mcp import _shape_resolve_point_payload, _tool_result
+        from mapmover.runtime import temporal_admin_point_query as point
+
+        release = {"records": {0: [{"source_year": 2006, "selection_start": "2006-01-01"},
+                                   {"source_year": 2008, "selection_start": "2008-01-01"}]}}
+        with (patch.object(point, "selected", return_value=(release, {})),
+              patch.object(point, "_catalog_index", return_value=("index", "pin")),
+              patch.object(point, "_open_index") as loaded):
+            raw, = point.resolve_points("CAN", [{"lon": 0, "lat": 0}], as_of="2003-01-01")
+        loaded.assert_not_called()
+        shaped = _shape_resolve_point_payload(raw, "case")
+        result = _tool_result(shaped, is_error=True)["structuredContent"]
+        self.assertEqual(result["error"]["code"], "as_of_before_coverage")
+        self.assertEqual(result["error"]["earliest_available_date"], "2006-01-01")
+        self.assertEqual(result["error"]["available_source_years"], [2006, 2008])
+        self.assertEqual(result["guidance"]["action"], "choose_available_source_date")
+
     def test_selects_versioned_manifest_and_rejects_wrong_hash(self):
         with tempfile.TemporaryDirectory() as temp:
             base = Path(temp)

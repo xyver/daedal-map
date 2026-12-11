@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
+from functools import lru_cache
 from pathlib import Path
 import re
 
@@ -28,6 +29,9 @@ class SelectedFamilyPointRoute:
     index: Path
     shapes: dict[str, tuple[Path, str]]
     supports_as_of: bool
+    index_sha256: str
+    banks: dict[str, dict]
+    editions: dict[tuple[str, str], dict]
 
 
 def _selected_family_layout(catalog: dict, country: str, family: str) -> dict | None:
@@ -95,7 +99,45 @@ def selected_family_point_route(country: str, family: str) -> SelectedFamilyPoin
         if path is None:
             return None
         shapes[key] = (path, descriptor.get("shape_edition_column", "source_edition"))
-    return SelectedFamilyPointRoute(index, shapes, route.get("supports_as_of") is True)
+    banks = {row["bank_id"]: row for row in catalog.get("geometry_banks", [])
+             if row.get("scope") == country and row.get("bank_id") in shapes}
+    editions = {(row["bank_id"], row["source_release_id"]): row
+                for row in catalog.get("family_edition_index") or []
+                if row.get("scope_id") == country and row.get("bank_id") in shapes and row.get("source_release_id")}
+    return SelectedFamilyPointRoute(index, shapes, route.get("supports_as_of") is True,
+                                    route["index_sha256"], banks, editions)
+
+
+@lru_cache(maxsize=32)
+def _dated_edition_windows(uri: str, _sha256: str) -> tuple:
+    rows = run_rows("""
+        SELECT DISTINCT shape_route, source_authority, source_edition, valid_from, valid_to
+        FROM read_parquet(?) WHERE supports_as_of AND valid_from IS NOT NULL
+        ORDER BY source_authority, valid_from, source_edition, shape_route, valid_to LIMIT 129
+    """, [uri])
+    if len(rows) > 128:
+        raise ValueError("Family has more than 128 distinct dated selection windows")
+    return tuple(rows)
+
+
+def _edition_evidence(route: SelectedFamilyPointRoute, bank_id: str, source_edition: str) -> dict:
+    edition = route.editions.get((bank_id, source_edition)) or {}
+    bank = route.banks.get(bank_id) or {}
+    url = edition.get("source_reference_url") or bank.get("source_reference_url")
+    product = edition.get("source_product") or bank.get("label")
+    return {"bank_id": bank_id,
+            **({"source_product": product} if product else {}),
+            **({"source_evidence_url": url, "source_evidence_basis": (
+                "selected_source_edition" if edition.get("source_reference_url") else "selected_geometry_bank"
+            )} if url else {})}
+
+
+def dated_family_coverage(route: SelectedFamilyPointRoute) -> list[dict]:
+    return [{"source_authority": authority, "source_edition": edition,
+             "selection_start": start, "selection_end_exclusive": end,
+             **_edition_evidence(route, bank, edition)}
+            for bank, authority, edition, start, end in _dated_edition_windows(path_to_uri(route.index), route.index_sha256)
+            if bank in route.shapes]
 
 
 def selected_country_family_routes() -> dict[str, list[str]]:
@@ -225,8 +267,11 @@ def resolve_routed_family_points(
             position = int(row["point_position"])
             if exact[row["loc_id"], row["source_edition"]].covers(point_shapes[position]):
                 matches[position].append({"family": family, **{key: row[key] for key in _ROUTED_ATTRIBUTES
-                                                                 if row[key] is not None}})
+                                                                 if row[key] is not None},
+                                          **_edition_evidence(route, bank, row["source_edition"])})
     return [{"family": family, "status": "matched" if found else "no_point_overlap",
+             **({"as_of": as_of, "selection_basis": "source_edition_effective_interval"} if as_of
+                else {"selection_basis": "selected_current_source_edition"}),
              "matches": sorted(found, key=lambda row: (row["loc_id"], row["source_edition"]))}
             for found in matches]
 

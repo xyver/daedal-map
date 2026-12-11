@@ -1,9 +1,11 @@
 import hashlib
 import json
 from pathlib import Path
+from types import SimpleNamespace
 from unittest.mock import patch
 
-from mapmover.runtime import reference_graph
+from mapmover import catalog_cache_policy
+from mapmover.runtime import geometry_catalog, reference_graph
 
 
 def test_country_discovery_uses_catalog_pinned_sibling_manifest(tmp_path, monkeypatch):
@@ -38,42 +40,67 @@ def test_warm_country_graph_and_partition_authority_follow_catalog_activation(tm
     second_manifest = f"{release}/control_v12/contained_manifest.json"
     first_partition = f"{first_root}/identities.parquet"
     second_partition = f"{second_root}/identities.parquet"
+    first_containment = f"{first_root}/containment.parquet"
+    second_containment = f"{second_root}/containment.parquet"
 
     def profile(root, manifest):
         return {"country_code": "TST", "release_id": "tst_release", "release_version": "1.4.0",
                 "release_status": "published", "reference_graph_manifest": f"{root}/manifest.json",
                 "release_manifest_path": manifest}
 
-    def contained(root, path, digest):
+    def contained(root, path, digest, containment, containment_digest):
         return {"release_id": "tst_release", "version": "1.4.0",
                 "runtime": {"reference_graph": f"{root}/manifest.json"},
-                "objects": [{"source_paths": [path], "sha256": digest}]}
+                "objects": [{"source_paths": [path], "sha256": digest},
+                            {"source_paths": [containment], "sha256": containment_digest}]}
 
-    manifests = {first_manifest: contained(first_root, first_partition, "a" * 64),
-                 second_manifest: contained(second_root, second_partition, "b" * 64),
+    manifests = {first_manifest: contained(first_root, first_partition, "a" * 64, first_containment, "c" * 64),
+                 second_manifest: contained(second_root, second_partition, "b" * 64, second_containment, "d" * 64),
                  f"{first_root}/manifest.json": {"country": "TST"},
                  f"{second_root}/manifest.json": {"country": "TST"}}
-    catalog = {"country_profiles": [profile(first_root, first_manifest)]}
-    epoch = 101
+    predecessor = {"country_profiles": [profile(first_root, first_manifest)], "crosswalks": [{}]}
+    successor = {"country_profiles": [profile(second_root, second_manifest)], "crosswalks": [{}]}
+    active = predecessor
+    ttl = catalog_cache_policy.CONTROL_CATALOG_CACHE_TTL_SECONDS
+    now = 101 * ttl
+
+    def fetch_catalog(path, *, lane):
+        assert (path, lane) == ("geometry/geometry_catalog.json", "active")
+        return active
+
+    monkeypatch.setattr(catalog_cache_policy, "time", SimpleNamespace(monotonic=lambda: now))
+    monkeypatch.setattr(geometry_catalog, "_is_cloud_mode", lambda: True)
+    monkeypatch.setattr(geometry_catalog, "read_artifact_json", fetch_catalog)
+    monkeypatch.delenv("GEOGRAPHY_STAGING_CATALOG_KEY", raising=False)
     monkeypatch.setattr(reference_graph, "DATA_ROOT", tmp_path)
     monkeypatch.delenv(reference_graph.ENV_NAME, raising=False)
     monkeypatch.setattr(reference_graph, "is_cloud_mode", lambda: True)
-    monkeypatch.setattr(reference_graph, "load_geometry_catalog", lambda: catalog)
-    monkeypatch.setattr(reference_graph, "control_catalog_cache_epoch", lambda: epoch)
     monkeypatch.setattr(reference_graph, "parquet_columns", lambda _: ["path"])
     monkeypatch.setattr(reference_graph, "read_artifact_json", lambda path, *, lane: manifests[path])
 
+    geometry_catalog.clear_geometry_catalog_cache()
     reference_graph.clear_reference_graph_cache()
+
+    def assert_selected(root, partition, digest, containment, containment_digest):
+        graph = reference_graph.reference_graph_roots()["TST"]
+        assert graph == tmp_path / root
+        assert reference_graph.published_partition_path(graph, partition, digest * 64) == tmp_path / partition
+        assert reference_graph.published_partition_path(graph, containment, containment_digest * 64) == tmp_path / containment
+
     try:
-        assert reference_graph.reference_graph_roots()["TST"] == tmp_path / first_root
-        assert reference_graph.published_partition_path(tmp_path / first_root, first_partition, "a" * 64) == tmp_path / first_partition
-
-        catalog["country_profiles"] = [profile(second_root, second_manifest)]
-        epoch += 1
-
-        assert reference_graph.published_partition_path(tmp_path / second_root, second_partition, "b" * 64) == tmp_path / second_partition
-        assert reference_graph.reference_graph_roots()["TST"] == tmp_path / second_root
+        # Candidate payload is already readable. The selector still owns the published route.
+        assert_selected(first_root, first_partition, "a", first_containment, "c")
+        now += ttl
+        assert_selected(first_root, first_partition, "a", first_containment, "c")
+        active = successor
+        assert_selected(first_root, first_partition, "a", first_containment, "c")
+        now += ttl
+        assert_selected(second_root, second_partition, "b", second_containment, "d")
+        active = predecessor
+        now += ttl
+        assert_selected(first_root, first_partition, "a", first_containment, "c")
     finally:
+        geometry_catalog.clear_geometry_catalog_cache()
         reference_graph.clear_reference_graph_cache()
 
 

@@ -1434,8 +1434,10 @@ def _provenance_summary(payload: dict[str, Any]) -> dict[str, Any]:
         "source_system": "source_systems",
         "source_systems": "source_systems",
         "geometry_source": "source_systems",
+        "source_authority": "source_systems",
         "source_vintage": "source_vintages",
         "geometry_vintage": "source_vintages",
+        "source_edition": "source_vintages",
         "vintage": "source_vintages",
         "namespace_release": "source_vintages",
         "bank_id": "bank_ids",
@@ -2401,6 +2403,8 @@ def _shape_resolve_point_payload(raw: Any, request_id: str) -> dict[str, Any]:
             error = {
                 "code": str(raw_error.get("code") or "resolve_failed"),
                 "message": str(raw_error.get("message") or raw_error),
+                **{key: raw_error[key] for key in ("as_of", "admin_level", "earliest_available_date", "available_source_years")
+                   if key in raw_error},
             }
             country = raw.get("country")
             country_id = country.get("loc_id") if isinstance(country, dict) else country
@@ -2422,6 +2426,10 @@ def _shape_resolve_point_payload(raw: Any, request_id: str) -> dict[str, Any]:
             "deeper_available": bool(raw.get("deeper_available")),
             "available_deeper_admin_levels": raw.get("available_deeper_admin_levels") or [],
             "error": error,
+            **({"guidance": {"action": "choose_available_source_date",
+                              "message": "Choose a date within the listed coverage or omit as_of for the current layout."},
+                "clarification": {"required": False, "reason": "outside_source_coverage"}}
+               if error["code"] == "as_of_before_coverage" else {}),
         }
     country = raw.get("country")
     iso3 = str(country.get("loc_id") if isinstance(country, dict) else country or "").upper()
@@ -2556,6 +2564,7 @@ def _shape_resolve_point_payload(raw: Any, request_id: str) -> dict[str, Any]:
         "target_admin_level": raw.get("target_admin_level"),
         "deeper_available": bool(raw.get("deeper_available")),
         "available_deeper_admin_levels": raw.get("available_deeper_admin_levels") or [],
+        **({"deep_point_call": raw["deep_point_call"]} if raw.get("deep_point_call") else {}),
         **({"deeper_country_scope": deeper_country_scope} if deeper_country_scope else {}),
     }
 
@@ -2979,6 +2988,8 @@ async def _execute_point_lookup_batch(
                     "shallow_loc_id": shallow_loc_id or None,
                     "family": requested_family,
                     "family_result": family_result,
+                    **({"as_of": family_result["as_of"], "selection_basis": family_result["selection_basis"]}
+                       if family_result.get("as_of") else {}),
                 }
                 if family_result.get("status") == "family_lookup_error":
                     shaped["error"] = family_result.get("error")
@@ -3305,6 +3316,8 @@ async def _execute_point_lookup_tool(
             "shallow_loc_id": shallow_loc_id or None,
             "family": requested_family,
             "family_result": family_result,
+            **({"as_of": family_result["as_of"], "selection_basis": family_result["selection_basis"]}
+               if family_result.get("as_of") else {}),
         }
         if family_result.get("status") == "family_lookup_error":
             result["error"] = family_result.get("error")
@@ -3319,7 +3332,7 @@ async def _execute_point_lookup_tool(
         row_count=1,
         query_granularity="single",
         response_payload=result,
-        error_code=None if resolved else "resolve_failed",
+        error_code=None if resolved else (result.get("error") or {}).get("code", "resolve_failed"),
         metadata={
             "event": "point_lookup",
             "tool_mode": "single",
@@ -3369,7 +3382,7 @@ def _annotate_geography_point_routes(payload: dict[str, Any]) -> dict[str, Any]:
     coverage = payload.get("coverage")
     if not isinstance(coverage, list):
         return payload
-    from mapmover.runtime.selected_family_query import selected_family_point_available, selected_family_point_route
+    from mapmover.runtime.selected_family_query import dated_family_coverage, selected_family_point_available, selected_family_point_route
 
     marine_families = (_marine_point_routes()[0] if any(isinstance(row, dict) and row.get("scope_id") == "MARINE"
                                                        for row in coverage) else set())
@@ -3389,7 +3402,40 @@ def _annotate_geography_point_routes(payload: dict[str, Any]) -> dict[str, Any]:
             route = selected_family_point_route(scope, family)
             if route:
                 row["point_as_of_available"] = route.supports_as_of
+                if route.supports_as_of:
+                    try:
+                        row["dated_point_coverage"] = dated_family_coverage(route)
+                    except Exception:
+                        row["dated_point_coverage_status"] = "unavailable"
     return payload
+
+
+def _summarize_geography_coverage(payload: dict[str, Any]) -> dict[str, Any]:
+    fields = {"family_id", "scope_id", "label", "coverage_status", "available_levels", "known_vintage_years",
+              "edition_years", "edition_index_status", "has_shapes", "selected_shape_count", "selected_shape_count_status",
+              "point_route_available", "point_as_of_available", "dated_point_coverage_status",
+              "source_years_by_admin_level", "release_version", "country_associations"}
+    rows = []
+    for entry in payload["coverage"]:
+        row = {key: value for key, value in entry.items() if key in fields and value not in (None, [], {})}
+        if isinstance(entry.get("year_selection"), dict):
+            row["year_selection"] = {key: value for key, value in entry["year_selection"].items() if key in {
+                "status", "selected_edition_year", "selected_source_year_by_admin_level", "double_check",
+            }}
+        if entry.get("dated_point_coverage"):
+            row["dated_point_coverage"] = [{key: item[key] for key in (
+                "source_authority", "source_edition", "selection_start", "selection_end_exclusive",
+            )} for item in entry["dated_point_coverage"]]
+        if entry.get("free_shape_access"):
+            row["free_shape_access"] = {key: entry["free_shape_access"][key] for key in ("metadata", "polygon")}
+        authorities = sorted({str(item["authority"]) for item in entry.get("source_editions") or []
+                              if item.get("authority")})
+        if authorities:
+            row["source_authorities"] = authorities
+        rows.append(row)
+    return {**payload, "detail": "summary", "coverage": rows,
+            "detail_guidance": "Supply both scope_id and family_id to inspect one family in one scope. Use detail='full' for the complete source roster.",
+            "edition_guidance": "Edition years describe held source snapshots. Dated point coverage describes executable effective intervals."}
 
 
 @_guard_mcp_execution("resolve_bbox")
@@ -6199,6 +6245,23 @@ async def _mcp_endpoint_impl(request: Request, pack_id: str | None = None):
                 payload["scope_guidance"] += " Administrative country results support deep lookups."
         if target_name == "resolve_point":
             marine_families, unified = _marine_point_routes()
+            from mapmover.runtime.reference_exchange import geography_directory
+
+            payload["dated_admin_coverage"] = {row["scope_id"]: row["admin_temporal_coverage"]
+                                               for row in geography_directory().get("scopes") or []
+                                               if row.get("admin_temporal_coverage")}
+            payload["as_of_guidance"] = (
+                "Choose a date on or after the earliest selected source year for the country and level. "
+                "Gap years use the previous available source edition. "
+                "For an overlay, inspect dated_point_coverage with both scope_id and family_id."
+            )
+            if "resolve_deep_point" in {tool["name"] for tool in _facade_tools(normalized_pack_id)}:
+                payload["as_of_guidance"] += " For dated Admin 4 and deeper, follow deep_point_call."
+            else:
+                payload["dated_admin_coverage"] = {
+                    unit: {key: value for key, value in coverage.items() if key != "dated_resolve_deep_point_levels"}
+                    for unit, coverage in payload["dated_admin_coverage"].items()
+                }
             payload["marine_point_routes"] = {
                 "families": sorted(marine_families),
                 "water_body_requires_water_kind": not unified,
@@ -6285,19 +6348,26 @@ async def _mcp_endpoint_impl(request: Request, pack_id: str | None = None):
 
     if tool_name == "get_geography":
         keys = set(arguments)
-        if keys - {"family_id", "scope_id", "year"} or ("family_id" in keys) == ("scope_id" in keys):
-            return _jsonrpc_error(request_id, -32602, "get_geography requires exactly one of family_id or scope_id; optional year")
+        selectors = keys & {"family_id", "scope_id"}
+        if keys - {"family_id", "scope_id", "year", "detail"} or not selectors:
+            return _jsonrpc_error(request_id, -32602, "get_geography requires family_id or scope_id or both; optional year and detail")
         year = arguments.get("year")
         if year is not None and (type(year) is not int or not 1 <= year <= 9999):
             return _jsonrpc_error(request_id, -32602, "year must be an integer from 1 to 9999")
-        selector = arguments.get("family_id") if "family_id" in keys else arguments.get("scope_id")
-        if not isinstance(selector, str) or not selector.strip():
+        if any(not isinstance(arguments[key], str) or not arguments[key].strip() for key in selectors):
             return _jsonrpc_error(request_id, -32602, "family_id or scope_id must be a nonempty string")
+        scope = str(arguments.get("scope_id") or "").strip().upper()
+        detail = arguments.get("detail", "summary" if "scope_id" in selectors and scope not in {"GLOBAL", "MARINE"}
+                               else "full")
+        if detail not in ("summary", "full"):
+            return _jsonrpc_error(request_id, -32602, "detail must be summary or full")
         from mapmover.runtime.geography_source_credits import geography_source_license_summaries
         from mapmover.runtime.reference_exchange import geography_detail
         payload = geography_detail(family_id=arguments.get("family_id"), scope_id=arguments.get("scope_id"), year=year)
-        payload = _annotate_geography_point_routes(payload)
-        if payload.get("ok"):
+        payload = await asyncio.to_thread(_annotate_geography_point_routes, payload)
+        if payload.get("ok") and detail == "summary":
+            payload = _summarize_geography_coverage(payload)
+        elif payload.get("ok"):
             summaries = geography_source_license_summaries(payload)
             if summaries:
                 payload["source_license_summaries"] = summaries

@@ -20,7 +20,7 @@ from shapely.ops import transform
 
 from ..duckdb_helpers import is_cloud_mode
 from ..paths import DATA_ROOT
-from .detail_temporal_release import read_bbox_shapes, read_shape, select_edition
+from .detail_temporal_release import AsOfBeforeCoverage, read_bbox_shapes, read_shape, select_edition
 from .detail_temporal_mcp import selected
 from .geometry_catalog import load_geometry_catalog
 from .published_artifacts import read_artifact_bytes, relative_data_path
@@ -93,8 +93,23 @@ def resolve_points(country: str, points: list[dict[str, Any]], *, as_of: str) ->
     if match is None or spec is None:
         raise ValueError(f"selected {country} release has no temporal point index")
     release, declaration = match
+    try:
+        editions = {level: select_edition(release, level, as_of=as_of) for level in range(4)}
+    except AsOfBeforeCoverage as exc:
+        return [{"country": country, "point": {"lon": float(item["lon"]), "lat": float(item["lat"])},
+                 "as_of": as_of, "error": exc.error} for item in points]
+    from .temporal_admin_deep_query import _catalog_deep_index
+
+    deep_levels = []
+    if _catalog_deep_index(country):
+        for level in (4, 5):
+            if release["records"].get(level):
+                try:
+                    select_edition(release, level, as_of=as_of)
+                except AsOfBeforeCoverage:
+                    continue
+                deep_levels.append(level)
     index = _open_index(spec[0], spec[1], declaration["sha256"], country)
-    editions = {level: select_edition(release, level, as_of=as_of) for level in range(4)}
     slices = {level: index.loc[(index.admin_level == level)
                                & (index.source_year == edition["source_year"])]
               for level, edition in editions.items()}
@@ -137,9 +152,15 @@ def resolve_points(country: str, points: list[dict[str, Any]], *, as_of: str) ->
                             "error": {"code": "selected_scope_no_match", "message": "No selected historical Admin polygon covers the point"}})
             continue
         matched = stack[-1]
+        owner = next((row["loc_id"] for row in stack if row["admin_level"] == 1), None)
         results.append({"country": country, "point": {"lon": lon, "lat": lat},
                         "matched": matched, "stack": stack,
-                        "deep_scope_loc_id": next((row["loc_id"] for row in stack if row["admin_level"] == 1), None),
+                        "deep_scope_loc_id": owner,
+                        "deeper_available": bool(owner and deep_levels),
+                        "available_deeper_admin_levels": [f"admin_{level}" for level in deep_levels] if owner else [],
+                        **({"deep_point_call": {"tool": "resolve_deep_point", "arguments": {
+                            "shallow_loc_id": owner, "family": "administrative", "lon": lon, "lat": lat, "as_of": as_of,
+                        }}} if owner and deep_levels else {}),
                         "resolution_mode": "selected_source_edition_exact",
                         "as_of": as_of, "query_layout": "country_admin_spine_temporal_shallow",
                         **({"geometry_review": {"issues": review}} if review else {})})

@@ -589,7 +589,7 @@ def tool_family_pack_detail(pack_id: str | None) -> dict:
         first_arguments = {"catalog": "geometry"}
         start_here = [
             "Call get_catalog with catalog='geometry' to list family and scope IDs.",
-            "Call get_geography with one family_id to see its scopes, or one scope_id to see its families and Admin spine coverage.",
+            "Call get_geography with scope_id for compact Admin and family coverage. Add family_id to focus on one family, or use family_id alone to see its scopes.",
             "Use identify_dataset_geography when the caller has a table sample but has not selected or classified its geography column.",
             "Use identify_reference_system when the caller has identifier values but needs to discover or verify their system, level, vintage, and shape bank. Translate natural language into the strict schema first and preserve identifiers as strings with leading zeros.",
             "Use convert_reference for outside identifiers or names; omit to_system to return loc_id, or provide it for another system.",

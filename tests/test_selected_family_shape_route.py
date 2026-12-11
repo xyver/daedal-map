@@ -170,6 +170,7 @@ def test_multibank_point_route_selects_editions_by_authority(tmp_path, monkeypat
         {"bank_id": bank, "family": "electoral_district", "scope": "TST", "geometry_path": row["shape_path"]}
         for bank, row in banks.items()
     ]
+    catalog["geometry_banks"][0]["source_reference_url"] = "https://example.test/electoral-history"
     catalog["runtime_query_layouts"] = {"family_bounds": {"TST": {"electoral_district": {
         "source_release_id": "tst_release", "index_path": "geometry/bounds.parquet", "index_sha256": "a" * 64,
         "shape_routes": banks, "supports_as_of": True,
@@ -187,6 +188,17 @@ def test_multibank_point_route_selects_editions_by_authority(tmp_path, monkeypat
     assert outside_shape["matches"] == []
     historical, _ = query.resolve_routed_family_points(route, "electoral_district", points, as_of="2025-03-22")
     assert [row["loc_id"] for row in historical["matches"]] == ["TST-FED-OLD", "TST-PRO-1"]
+    assert historical["as_of"] == "2025-03-22"
+    assert historical["selection_basis"] == "source_edition_effective_interval"
+    assert historical["matches"][0]["source_evidence_url"] == "https://example.test/electoral-history"
+    assert historical["matches"][0]["bank_id"] == "federal"
+    windows = query.dated_family_coverage(route)
+    assert [(row["source_edition"], row["selection_end_exclusive"]) for row in windows
+            if row["bank_id"] == "federal"] == [("2013", "2025-03-23"), ("2023", None)]
+    transition, _ = query.resolve_routed_family_points(route, "electoral_district", points, as_of="2025-03-23")
+    assert [row["loc_id"] for row in transition["matches"]] == ["TST-FED-NOW", "TST-PRO-1"]
+    predates_admission, _ = query.resolve_routed_family_points(route, "electoral_district", points, as_of="2014-01-01")
+    assert predates_admission["matches"] == []
     catalog["geometry_banks"].pop()
     assert query.selected_family_point_route("TST", "electoral_district") is None
 
