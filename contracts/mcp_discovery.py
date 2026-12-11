@@ -421,6 +421,8 @@ def compact_pack_detail(payload: Any, *, catalog: str = "data") -> Any:
             "topic_tags",
             "temporal_coverage",
             "coverage_description",
+            "geographic_coverage",
+            "source_coverage",
             "canonical_available_through",
             "live_updates_enabled",
             "processing_state",

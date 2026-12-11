@@ -312,7 +312,7 @@ def load_catalog(*, force_refresh: bool = False):
     raw = _load_raw_catalog("published", force_refresh=force_refresh)
     surface = _requested_product_surface()
     catalog = build_active_catalog(raw, catalog_surface=surface)
-    if surface == "api" and os.environ.get("NASA_POWER_CROSSWALK_ROOT"):
+    if surface == "api" and (get_data_plane_mode() == "cloud" or os.environ.get("NASA_POWER_CROSSWALK_ROOT")):
         from mapmover.runtime.nasa_power import add_remote_catalog
 
         catalog = add_remote_catalog(catalog)

@@ -1938,7 +1938,7 @@ class _DatasetQueryRun:
 async def execute_query_dataset_payload(req: Request, payload: dict[str, Any]) -> Response:
     """Run the paid/agent dataset query; also called in-process by MCP get_data."""
     pack_id = payload.get("pack_id") if isinstance(payload, dict) else None
-    if isinstance(pack_id, str) and os.getenv("NASA_POWER_CROSSWALK_ROOT"):
+    if isinstance(pack_id, str) and pack_id.strip().lower().startswith("nasa_power_"):
         from duckdb import Error as CrosswalkError
         from mapmover.runtime.nasa_power import PowerUnavailable, configured_pack, query_remote
 

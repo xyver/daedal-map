@@ -5,17 +5,27 @@ from __future__ import annotations
 from collections import defaultdict
 from dataclasses import dataclass
 from datetime import date
+from functools import lru_cache
+import logging
 from math import ceil, floor, isfinite
 import os
 from pathlib import Path
+import re
+import time
 from urllib.parse import urlencode
 
-import duckdb
 import requests
+
+from mapmover.duckdb_helpers import build_guarded_connection
+from mapmover.paths import get_data_plane_mode
+from mapmover.runtime.published_artifacts import artifact_ref, read_artifact_json
 
 
 BASE = "https://power.larc.nasa.gov"
 DIRECT_VALUES = 10_000
+ARTIFACT_ROOT = "geometry/bridges/remote_packs/nasa_power"
+USA_SOLAR_CROSSWALK = "usa_1_4_0_admin0_3_grid1deg.parquet"
+logger = logging.getLogger(__name__)
 
 
 class PowerUnavailable(Exception):
@@ -68,13 +78,37 @@ PACKS = {
 }
 
 
-def configured_pack(pack_id: str) -> tuple[PowerPack, Path] | None:
+@lru_cache(maxsize=2)
+def _published_crosswalks(cache_minute: int) -> dict:
+    try:
+        manifest = read_artifact_json(f"{ARTIFACT_ROOT}/index.json")
+        if not isinstance(manifest, dict) or manifest.get("schema_version") != 1:
+            raise ValueError("Unsupported NASA POWER manifest")
+        return {name: artifact_ref(f"{ARTIFACT_ROOT}/objects/{item['sha256']}/{name}").uri
+                for name, item in manifest["files"].items()
+                if name in {p.crosswalk for p in PACKS.values()} | {USA_SOLAR_CROSSWALK}
+                and isinstance(item, dict) and re.fullmatch(r"[a-f0-9]{64}", str(item.get("sha256", "")))}
+    except Exception as exc:
+        logger.warning("NASA POWER release selector unavailable (%s)", type(exc).__name__)
+        return {}
+
+
+def configured_pack(pack_id: str) -> tuple[PowerPack, str, str | None] | None:
     root = os.environ.get("NASA_POWER_CROSSWALK_ROOT")
     pack = PACKS.get(pack_id)
-    if pack is None or not root:
+    if pack is None:
         return None
-    crosswalk = Path(root) / pack.crosswalk
-    return (pack, crosswalk) if crosswalk.is_file() else None
+    if root:
+        crosswalk = Path(root) / pack.crosswalk
+        if not crosswalk.is_file():
+            return None
+        supplement = Path(root) / USA_SOLAR_CROSSWALK
+        return pack, str(crosswalk), str(supplement) if pack_id == "nasa_power_solar_radiation" and supplement.is_file() else None
+    if get_data_plane_mode() == "cloud":
+        files = _published_crosswalks(int(time.monotonic() // 60))
+        if pack.crosswalk in files:
+            return pack, files[pack.crosswalk], files.get(USA_SOLAR_CROSSWALK) if pack_id == "nasa_power_solar_radiation" else None
+    return None
 
 
 def add_remote_catalog(catalog: dict) -> dict:
@@ -89,14 +123,20 @@ def add_remote_catalog(catalog: dict) -> dict:
         variants = {code: {"name": name, "units": units, "start": start, "last_verified": end}
                     for code, name, units, start, end in pack.metrics}
         source_id = pack_id + "_monthly"
-        coverage = {"type": "global", "levels": [0, 1, 2]}
-        spines = [{"scope": "global", "admin_levels": [0, 1, 2]}]
-        if pack_id == "nasa_power_solar_radiation" and (configured[1].parent / "usa_1_4_0_admin0_3_grid1deg.parquet").is_file():
-            spines.append({"scope": "USA", "admin_levels": [0, 1, 2, 3]})
+        solar = pack_id == "nasa_power_solar_radiation"
+        spines = [{"scope": "global", "family_id": "administrative", "admin_levels": [0, 1, 2],
+                   "geometry_release": "1.1.0" if solar else "1.2.0"}]
+        if configured[2]:
+            spines.append({"scope": "USA", "family_id": "administrative", "admin_levels": [0, 1, 2, 3],
+                           "geometry_release": "1.4.0"})
+        coverage = {"type": "global", "levels": [0, 1, 2], "basis": "crosswalk", "indexed_spines": spines}
+        source_coverage = {"type": "global", "geometry_type": "grid",
+                           "grid": {"latitude_step": pack.dy, "longitude_step": pack.dx, "unit": "degree"}}
         record = {
             "pack_id": pack_id, "pack_name": pack.title, "description": f"{pack.title} on NASA's {pack.grid} grid.",
             "access_mode": "remote", "provider": "NASA POWER", "grid_resolution": pack.grid,
             "source_url": BASE, "scope": "global", "scopes": ["global"], "geographic_coverage": coverage,
+            "source_coverage": source_coverage,
             "geographic_levels": [0, 1, 2], "catalog_surfaces": ["api", "mcp"],
             "temporal_coverage": {"start": min(m[3] for m in pack.metrics), "granularity": "monthly"},
             "remote_access": {"cadences": ["monthly", "yearly"], "community": pack.community, "time_standard": "UTC",
@@ -109,20 +149,19 @@ def add_remote_catalog(catalog: dict) -> dict:
     return {**catalog, "packs": packs, "sources": sources, "total_packs": len(packs), "total_sources": len(sources)}
 
 
-def _read_weights(path: Path, regions: list[str]) -> dict:
-    with duckdb.connect() as db:
+def _read_weights(path: str, supplement: str | None, regions: list[str]) -> dict:
+    with build_guarded_connection(configure_cloud=path.startswith("s3://")) as db:
         rows = db.execute(
             "SELECT loc_id, grid_row, grid_col, shape_fraction FROM read_parquet(?) WHERE loc_id IN (SELECT unnest(?))",
-            [str(path), regions],
+            [path, regions],
         ).fetchall()
         # The USA supplement provides tracts. Use the Global spine whenever a
         # place already exists there so boundary families never get mixed.
         missing = set(regions) - {row[0] for row in rows}
-        usa = path.parent / "usa_1_4_0_admin0_3_grid1deg.parquet"
-        if path.name == PACKS["nasa_power_solar_radiation"].crosswalk and missing and usa.is_file():
+        if supplement and missing:
             rows.extend(db.execute(
                 "SELECT loc_id, grid_row, grid_col, shape_fraction FROM read_parquet(?) WHERE loc_id IN (SELECT unnest(?))",
-                [str(usa), sorted(missing)],
+                [supplement, sorted(missing)],
             ).fetchall())
     weights = defaultdict(dict)
     for region, row, col, fraction in rows:
@@ -217,7 +256,7 @@ def _fetch(plan, pack, wanted_cells):
 
 
 def query_remote(pack_id: str, config, payload: dict) -> dict:
-    pack, path = config
+    pack, path, supplement = config
     source_id = pack_id + "_monthly"
     if set(payload) - {"request_id", "pack_id", "source_id", "metrics", "filters", "limit", "output", "sort"}:
         raise ValueError("POWER supports metric selection, region and time filters, and a row limit.")
@@ -256,7 +295,7 @@ def query_remote(pack_id: str, config, payload: dict) -> dict:
     limit = payload.get("limit", 100)
     if type(limit) is not int or not 1 <= limit <= 500:
         raise ValueError("limit must be an integer from 1 to 500.")
-    weights = _read_weights(path, regions)
+    weights = _read_weights(path, supplement, regions)
     cells = set().union(*(set(w) for w in weights.values()))
     plans = _requests(pack, cells, metrics, start, end)
     result = {"request_id": payload.get("request_id"), "pack_id": pack_id, "source_id": source_id,
