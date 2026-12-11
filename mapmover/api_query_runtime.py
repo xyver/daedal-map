@@ -789,6 +789,10 @@ def _global_aliases_for_preferred_loc_id(preferred: str, translation_path: str) 
 
 
 def _expand_hierarchical_prefixes_for_spec(spec: ApiSourceSpec, prefixes: list[str]) -> list[str]:
+    from .runtime.external_reference_adapters import administrative_loc_id_aliases
+
+    global_ids = [value.strip().upper() for value in prefixes if value and re.match(r"^[A-Z]{3}-G[12]", value.strip().upper())]
+    preferred_ids = administrative_loc_id_aliases(global_ids) if global_ids else {}
     expanded: list[str] = []
     seen: set[str] = set()
 
@@ -806,6 +810,7 @@ def _expand_hierarchical_prefixes_for_spec(spec: ApiSourceSpec, prefixes: list[s
         if not prefix:
             continue
         append_candidate(prefix)
+        append_candidate(preferred_ids.get(prefix.upper()))
         for alias in _preferred_global_aliases_for_region_id(prefix):
             append_candidate(alias)
         if spec.derive_usa_iso3166_2_prefixes or prefix.upper().startswith("USA-"):

@@ -20,6 +20,7 @@ from mapmover.runtime import nasa_power as power
 
 PACK_ID = "nasa_power_imerg_precipitation"
 METRIC = "IMERG_PRECTOT"
+GLOBAL_SF = "USA-G166186276B43071933723331-G252423323B46695716253077"
 
 
 @pytest.fixture
@@ -144,6 +145,37 @@ def test_crosswalk_paginates_area_weights(payload):
     assert first["cells"][0]["grid_col"] == 575 and second["cells"][0]["grid_col"] == 576
 
 
+@pytest.mark.parametrize(("requested", "indexed"), [("USA-CA-075", GLOBAL_SF), (GLOBAL_SF, "USA-CA-075")])
+def test_query_and_crosswalk_translate_either_way(payload, tmp_path, monkeypatch, requested, indexed):
+    path = tmp_path / power.PACKS[PACK_ID].crosswalk
+    if indexed == GLOBAL_SF:
+        with duckdb.connect() as db:
+            db.execute("CREATE TABLE cells AS SELECT * REPLACE (? AS loc_id) FROM read_parquet(?) "
+                       "WHERE loc_id = 'USA-CA-075'", [indexed, str(path)])
+            db.execute("COPY cells TO ? (FORMAT PARQUET)", [str(path)])
+    calls = []
+
+    def lookup(ids):
+        calls.append(ids)
+        return {requested: indexed}
+
+    monkeypatch.setattr(power, "administrative_loc_id_aliases", lookup)
+    monkeypatch.setattr(power, "_fetch", lambda *args: (
+        {(1277, 575): {METRIC: {"202402": 4}}, (1277, 576): {METRIC: {"202402": 12}}},
+        -999, ["IMERG"], {},
+    ))
+    payload["filters"]["region_ids"] = [requested]
+    status, body = execute(payload)
+    assert status == 200
+    assert body["rows"][0]["loc_id"] == requested and body["rows"][0][METRIC] == 6.0
+    assert body["region_id_bindings"] == {requested: indexed}
+    config = power.configured_pack(PACK_ID)
+    crosswalk = power.crosswalk_page(PACK_ID, config, requested, 1, 1)
+    assert crosswalk["loc_id"] == requested and crosswalk["indexed_loc_id"] == indexed
+    assert [cell["area_weight"] for cell in crosswalk["cells"]] == [0.25]
+    assert calls == [[requested], [requested]]
+
+
 def test_admin1_listing_uses_distinct_indexed_ids_and_names(payload, monkeypatch):
     monkeypatch.setattr("mapmover.runtime.reference_graph.identities",
                         lambda ids: [{"loc_id": loc_id, "name": "Example Region"} for loc_id in ids])
@@ -178,7 +210,7 @@ def test_oversized_query_hands_off_without_provider_access(payload, monkeypatch)
 
 def test_minimal_country_handoff_links_indexed_admin1(payload, monkeypatch):
     payload["filters"] = {"region_ids": ["BRA"], "time": {"start": 2023, "end": 2023, "granularity": "yearly"}}
-    monkeypatch.setattr(power, "_read_weights", lambda *args: {"BRA": {(1277, 575): 1}})
+    monkeypatch.setattr(power, "_read_weights", lambda *args: ({"BRA": {(1277, 575): 1}}, {"BRA": "BRA"}))
     monkeypatch.setattr(power, "_requests", lambda *args: [{"url": power.BASE, "estimated_values": 2_000}] * 7)
     status, body = execute(payload)
     assert status == 200 and body["query_mode"] == "remote_handoff"
@@ -196,7 +228,9 @@ def test_minimal_country_handoff_links_indexed_admin1(payload, monkeypatch):
 def test_multi_place_handoff_suggests_one_call_per_place(payload, monkeypatch):
     regions = ["GRC", "DNK"]
     payload["filters"]["region_ids"] = regions
-    monkeypatch.setattr(power, "_read_weights", lambda *args: {region: {(1277, 575): 1} for region in regions})
+    monkeypatch.setattr(power, "_read_weights", lambda *args: (
+        {region: {(1277, 575): 1} for region in regions}, {region: region for region in regions},
+    ))
     monkeypatch.setattr(power, "_requests", lambda *args: [{"url": power.BASE, "estimated_values": 100}] * 7)
     status, body = execute(payload)
     assert status == 200 and body["query_mode"] == "remote_handoff"
@@ -205,11 +239,12 @@ def test_multi_place_handoff_suggests_one_call_per_place(payload, monkeypatch):
     assert body["next_step"]["plan"]["exceeded_limits"] == ["request_limit"]
 
 
-def test_state_error_names_global_lookup_and_verified_counterpart(payload):
-    payload["filters"]["region_ids"] = ["USA-NM"]
+def test_unmapped_native_id_names_global_lookup(payload, monkeypatch):
+    payload["filters"]["region_ids"] = ["USA-CA-075-010101"]
+    monkeypatch.setattr(power, "administrative_loc_id_aliases", lambda ids: {})
     status, body = execute(payload)
     assert status == 400
-    assert "USA-G166186276B2592965416524" in body["error"]["message"]
+    assert "USA-CA-075-010101" in body["error"]["message"]
     assert "resolve_point" in body["error"]["message"] and "scope_id=GLOBAL" in body["error"]["message"]
 
 

@@ -1,6 +1,7 @@
 ﻿"""Published USA region IDs must resolve disaster rows bound to Global IDs."""
 
 import asyncio
+import hashlib
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -11,6 +12,32 @@ import pytest
 from mapmover import api_query_runtime as api
 from mapmover import dataset_query_service as query_service
 from mapmover.runtime import external_reference_adapters as bridge_api
+
+
+def test_global_region_id_matches_country_rows_through_reviewed_identity_lookup(tmp_path, monkeypatch):
+    global_id = "USA-G166186276B43071933723331-G252423323B46695716253077"
+    lookup = tmp_path / "identity.parquet"
+    pd.DataFrame([
+        (global_id, "USA-CA-075"),
+        ("USA-G200001", "USA-CA-099"), ("USA-G200001", "USA-CA-100"),
+    ], columns=["baseline_loc_id", "preferred_loc_id"]).to_parquet(lookup, index=False)
+    events = tmp_path / "events.parquet"
+    pd.DataFrame([("USA-CA-075", 2024, "san-francisco")],
+                 columns=["loc_id", "year", "event_id"]).to_parquet(events, index=False)
+    monkeypatch.setattr(bridge_api, "DATA_ROOT", tmp_path)
+    monkeypatch.setattr(bridge_api, "admitted_bridge", lambda _: SimpleNamespace(
+        identity_translation_path=lookup.name, identity_translation_sha256=hashlib.sha256(lookup.read_bytes()).hexdigest(),
+    ))
+    monkeypatch.setattr(api, "get_source_parquet_path", lambda _spec: events)
+    spec = api.ApiSourceSpec("earthquakes", "earthquakes", events.name, "single_source_events",
+                             "loc_id", "year", "yearly", {}, {"loc_id", "year"}, {"year"})
+    assert bridge_api.administrative_loc_id_aliases([global_id, "USA-CA-075", "USA-CA-099"]) == {
+        global_id: "USA-CA-075", "USA-CA-075": global_id,
+    }
+    assert api.execute_dataset_query(
+        spec, select_columns=["event_id"], exact_filters={"year": 2024},
+        hierarchical_prefix_filters={"loc_id": [global_id]},
+    ) == [{"event_id": "san-francisco"}]
 
 
 def test_evidence_matched_event_view_becomes_preferred_when_published(monkeypatch):

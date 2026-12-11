@@ -1942,6 +1942,7 @@ async def execute_query_dataset_payload(req: Request, payload: dict[str, Any]) -
     pack_id = payload.get("pack_id") if isinstance(payload, dict) else None
     if isinstance(pack_id, str) and pack_id.strip().lower().startswith("nasa_power_"):
         from duckdb import Error as CrosswalkError
+        from mapmover.runtime.external_reference_adapters import ExternalReferenceUnavailable
         from mapmover.runtime.nasa_power import ACCESS_LABEL, PowerUnavailable, configured_pack, query_remote
 
         pack_id = pack_id.strip().lower()
@@ -1967,11 +1968,13 @@ async def execute_query_dataset_payload(req: Request, payload: dict[str, Any]) -
                                  "message": "Retry the same get_data call later. The affected NASA URL is in next_step."},
                     "clarification": {"required": False, "reason": "provider_failure", "questions": []},
                 }, status_code=503 if exc.status in {"api_down", "api_rate_limited"} else 502)
-            except (CrosswalkError, MCPExecutionCapacityError, MCPExecutionTimeoutError) as exc:
+            except (CrosswalkError, ExternalReferenceUnavailable, MCPExecutionCapacityError, MCPExecutionTimeoutError) as exc:
                 if isinstance(exc, MCPExecutionCapacityError):
                     availability, message = "execution_capacity", "DaedalMap is busy processing remote queries."
                 elif isinstance(exc, MCPExecutionTimeoutError):
                     availability, message = "execution_timeout", "DaedalMap's remote query timed out."
+                elif isinstance(exc, ExternalReferenceUnavailable):
+                    availability, message = "identity_lookup_unavailable", str(exc)
                 else:
                     availability, message = "crosswalk_unavailable", "DaedalMap could not read the remote pack's grid crosswalk."
                 return JSONResponse({

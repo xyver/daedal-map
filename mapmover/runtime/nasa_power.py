@@ -19,6 +19,7 @@ import requests
 
 from mapmover.duckdb_helpers import build_guarded_connection
 from mapmover.paths import get_data_plane_mode
+from mapmover.runtime.external_reference_adapters import administrative_loc_id_aliases
 from mapmover.runtime.published_artifacts import artifact_ref, read_artifact_json
 
 
@@ -31,11 +32,6 @@ DIRECT_REQUESTS = 6
 ARTIFACT_ROOT = "geometry/bridges/remote_packs/nasa_power"
 USA_SOLAR_CROSSWALK = "usa_1_4_0_admin0_3_grid1deg.parquet"
 LEGACY_SOLAR_CROSSWALK = "global_1deg_global_detail_1_1_0.parquet"
-GLOBAL_12_ALTERNATIVES = {
-    "USA-CO": "USA-G166186276B35012827062242",
-    "USA-NM": "USA-G166186276B2592965416524",
-    "CAN-ON": "CAN-G182249235B66370767641120",
-}
 logger = logging.getLogger(__name__)
 
 
@@ -96,6 +92,7 @@ DESCRIPTIONS = {
 
 QUERY_RULES = [
     "Use exact metric IDs, an indexed loc_id, and a bounded historical month or calendar year.",
+    "A published one-to-one Global or country loc_id counterpart can be used when the supplied ID has no direct crosswalk. Results report the indexed ID used.",
     "DaedalMap fetches at most six NASA requests totaling 10,000 upstream values. Queries above either limit return a NASA request list and crosswalk links.",
     "Rows are area-weighted means of overlapping grid cells. For a place inside one cell, the result represents that cell; valid_area_fraction reports the share with data.",
 ]
@@ -208,36 +205,33 @@ def add_remote_catalog(catalog: dict) -> dict:
     return {**catalog, "packs": packs, "sources": sources, "total_packs": len(packs), "total_sources": len(sources)}
 
 
-def _read_weights(path: str, supplement: str | None, regions: list[str]) -> dict:
-    with build_guarded_connection(configure_cloud=path.startswith("s3://")) as db:
-        rows = db.execute(
-            "SELECT loc_id, grid_row, grid_col, shape_fraction FROM read_parquet(?) WHERE loc_id IN (SELECT unnest(?))",
-            [path, regions],
-        ).fetchall()
-        # The USA supplement provides tracts. Use the Global spine whenever a
-        # place already exists there so boundary families never get mixed.
-        missing = set(regions) - {row[0] for row in rows}
-        if supplement and missing:
-            rows.extend(db.execute(
-                "SELECT loc_id, grid_row, grid_col, shape_fraction FROM read_parquet(?) WHERE loc_id IN (SELECT unnest(?))",
-                [supplement, sorted(missing)],
-            ).fetchall())
+def _read_weights(path: str, supplement: str | None, regions: list[str]) -> tuple[dict, dict[str, str]]:
+    statement = """SELECT loc_id, grid_row, grid_col, shape_fraction FROM read_parquet(?)
+                   WHERE loc_id IN (SELECT unnest(?)) AND shape_fraction > 0"""
     weights = defaultdict(dict)
-    for region, row, col, fraction in rows:
-        if fraction > 0:
-            weights[region][(row, col)] = fraction
-    if set(weights) != set(regions):
+    with build_guarded_connection(configure_cloud=path.startswith("s3://")) as db:
+        for artifact in (path, supplement):
+            missing = sorted(set(regions) - weights.keys())
+            if artifact and missing:
+                for region, row, col, fraction in db.execute(statement, [artifact, missing]).fetchall():
+                    weights[region][(row, col)] = fraction
         missing = sorted(set(regions) - weights.keys())
+        aliases = administrative_loc_id_aliases(missing) if missing else {}
+        for artifact in (path, supplement):
+            parents = sorted({aliases[loc_id] for loc_id in missing if loc_id in aliases and aliases[loc_id] not in weights})
+            if artifact and parents:
+                for region, row, col, fraction in db.execute(statement, [artifact, parents]).fetchall():
+                    weights[region][(row, col)] = fraction
+    bindings = {loc_id: loc_id if loc_id not in aliases else aliases[loc_id]
+                for loc_id in regions if (loc_id in weights or aliases.get(loc_id) in weights)}
+    if set(bindings) != set(regions):
+        missing = sorted(set(regions) - bindings.keys())
         message = f"These loc_ids are outside this pack's configured crosswalk: {', '.join(missing)}."
-        if not path.endswith(LEGACY_SOLAR_CROSSWALK):
-            alternatives = [f"{loc_id} → {GLOBAL_12_ALTERNATIVES[loc_id]}" for loc_id in missing if loc_id in GLOBAL_12_ALTERNATIVES]
-            if alternatives:
-                message += f" To query the Global 1.2 counterpart, use {', '.join(alternatives)}."
         if any(loc_id.startswith(("USA-", "CAN-")) for loc_id in missing):
             message += (" Use resolve_point with coordinates inside the place, scope_id=GLOBAL and family=administrative. "
-                        "Use the returned Admin 1 loc_id for a state or province, or query the country ID (USA or CAN).")
+                        "Use the returned loc_id at the matching Admin level, or query the country ID (USA or CAN).")
         raise ValueError(message + " See get_pack for indexed spines.")
-    return weights
+    return {loc_id: weights[indexed] for loc_id, indexed in bindings.items()}, bindings
 
 
 def crosswalk_page(pack_id: str, config, loc_id: str, offset: int, limit: int) -> dict:
@@ -247,17 +241,30 @@ def crosswalk_page(pack_id: str, config, loc_id: str, offset: int, limit: int) -
         WHERE loc_id = ? AND shape_fraction > 0
         ORDER BY grid_row, grid_col LIMIT ? OFFSET ?
     """
+    indexed_loc_id = loc_id
     with build_guarded_connection(configure_cloud=path.startswith("s3://")) as db:
-        rows = db.execute(statement, [path, loc_id, limit + 1, offset]).fetchall()
-        if not rows and supplement:
-            primary = db.execute(statement, [path, loc_id, 1, 0]).fetchone() if offset else None
-            if primary is None:
-                rows = db.execute(statement, [supplement, loc_id, limit + 1, offset]).fetchall()
+        def read_page(candidate: str):
+            for artifact in (path, supplement):
+                if artifact:
+                    page = db.execute(statement, [artifact, candidate, limit + 1, offset]).fetchall()
+                    if page or (offset and db.execute(statement, [artifact, candidate, 1, 0]).fetchone()):
+                        return page
+            return None
+
+        rows = read_page(loc_id)
+        if rows is None:
+            alias = administrative_loc_id_aliases([loc_id]).get(loc_id)
+            if alias:
+                rows = read_page(alias)
+                if rows is not None:
+                    indexed_loc_id = alias
+    rows = rows or []
     next_url = None
     if len(rows) > limit:
         params = urlencode({"loc_id": loc_id, "offset": offset + limit, "limit": limit})
         next_url = f"https://app.daedalmap.com/api/v1/packs/{pack_id}/crosswalk?{params}"
-    return {"pack_id": pack_id, "loc_id": loc_id, "grid_resolution": pack.grid, "offset": offset,
+    return {"pack_id": pack_id, "loc_id": loc_id, "indexed_loc_id": indexed_loc_id,
+            "grid_resolution": pack.grid, "offset": offset,
             "weight_definition": "Fraction of the indexed place's area that overlaps this NASA POWER cell. "
                                  "For each metric and period, divide the sum of value times area_weight "
                                  "by the sum of area_weight for cells with valid values.",
@@ -419,7 +426,7 @@ def query_remote(pack_id: str, config, payload: dict) -> dict:
     limit = payload.get("limit", 100)
     if type(limit) is not int or not 1 <= limit <= 500:
         raise ValueError("limit must be an integer from 1 to 500.")
-    weights = _read_weights(path, supplement, regions)
+    weights, bindings = _read_weights(path, supplement, regions)
     cells = set().union(*(set(w) for w in weights.values()))
     plans = _requests(pack, cells, metrics, start, end)
     result = {"request_id": payload.get("request_id"), "pack_id": pack_id, "source_id": source_id,
@@ -428,6 +435,9 @@ def query_remote(pack_id: str, config, payload: dict) -> dict:
               "provenance": {"provider": "NASA POWER", "citation": ATTRIBUTION, "citation_url": REFERENCE,
                              "license": "CC BY 4.0", "grid_resolution": pack.grid, "time_standard": "UTC",
                              "aggregation": "area_weighted_mean", "units": {m: definitions[m][2] for m in metrics}}}
+    translated = {loc_id: indexed for loc_id, indexed in bindings.items() if loc_id != indexed}
+    if translated:
+        result["region_id_bindings"] = translated
     value_count = sum(plan["estimated_values"] for plan in plans)
     crosswalks = {loc_id: f"https://app.daedalmap.com/api/v1/packs/{pack_id}/crosswalk?{urlencode({'loc_id': loc_id})}"
                   for loc_id in regions}

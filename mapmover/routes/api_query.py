@@ -17,6 +17,7 @@ async def remote_crosswalk(pack_id: str, loc_id: str = Query(min_length=1, max_l
                            offset: int = Query(0, ge=0), limit: int = Query(1000, ge=1, le=5000)):
     from duckdb import Error as CrosswalkError
     from mapmover.mcp_execution import MCPExecutionCapacityError, MCPExecutionTimeoutError, run_mcp_blocking
+    from mapmover.runtime.external_reference_adapters import ExternalReferenceUnavailable
     from mapmover.runtime.nasa_power import configured_pack, crosswalk_page
 
     normalized = pack_id.strip().lower()
@@ -25,6 +26,8 @@ async def remote_crosswalk(pack_id: str, loc_id: str = Query(min_length=1, max_l
         return build_api_error_response(None, "remote_crosswalk_not_found", "This pack has no published remote crosswalk.", 404)
     try:
         result = await run_mcp_blocking("get_data", crosswalk_page, normalized, config, loc_id, offset, limit)
+    except ExternalReferenceUnavailable:
+        return build_api_error_response(None, "identity_lookup_unavailable", "The published Global-to-country identity lookup is temporarily unavailable.", 503)
     except (CrosswalkError, MCPExecutionCapacityError, MCPExecutionTimeoutError):
         return build_api_error_response(None, "remote_crosswalk_unavailable", "The remote crosswalk is temporarily unavailable.", 503)
     if not result["cells"] and offset == 0:

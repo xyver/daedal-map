@@ -643,6 +643,51 @@ def _country_geometry_alias(loc_id: str) -> str | None:
     return baseline if baseline != loc_id else None
 
 
+def administrative_loc_id_aliases(loc_ids: list[str]) -> dict[str, str]:
+    """Translate exact Global and preferred country IDs using the admitted identity lookup."""
+    requested = {loc_id for loc_id in loc_ids if re.fullmatch(r"[A-Z]{3}(?:-[A-Z0-9]+)+", loc_id)}
+    if not requested:
+        return {}
+    adapter = get_external_adapter(GERS_SYSTEM)
+    bridge = admitted_bridge(adapter) if adapter else None
+    if bridge is None or not bridge.identity_translation_path:
+        return {}
+    return {loc_id: alias for loc_id, alias in _administrative_alias_pairs(
+        tuple(sorted(requested)), bridge.identity_translation_path, bridge.identity_translation_sha256 or "",
+    )}
+
+
+@lru_cache(maxsize=512)
+def _administrative_alias_pairs(loc_ids: tuple[str, ...], path: str, digest: str) -> tuple[tuple[str, str], ...]:
+    if not is_cloud_mode() and not _artifact_verified(path, digest):
+        raise ExternalReferenceUnavailable("The published Global-to-country identity lookup is unavailable.")
+    try:
+        frame = run_df(
+            """WITH pairs AS (
+                   SELECT DISTINCT baseline_loc_id, preferred_loc_id FROM read_parquet(?)
+                   WHERE baseline_loc_id IS NOT NULL AND preferred_loc_id IS NOT NULL
+               ), unique_pairs AS (
+                   SELECT * FROM pairs
+                   QUALIFY count(*) OVER (PARTITION BY baseline_loc_id) = 1
+                       AND count(*) OVER (PARTITION BY preferred_loc_id) = 1
+               )
+               SELECT baseline_loc_id, preferred_loc_id FROM unique_pairs WHERE baseline_loc_id <> preferred_loc_id
+               AND (baseline_loc_id IN (SELECT unnest(?)) OR preferred_loc_id IN (SELECT unnest(?)))""",
+            [path_to_uri(DATA_ROOT / path), list(loc_ids), list(loc_ids)],
+        )
+    except Exception as exc:
+        raise ExternalReferenceUnavailable("The published Global-to-country identity lookup could not be read.") from exc
+    if frame is None or frame.empty:
+        return ()
+    candidates: dict[str, set[str]] = {loc_id: set() for loc_id in loc_ids}
+    for baseline, preferred in frame.itertuples(index=False, name=None):
+        if baseline in candidates:
+            candidates[baseline].add(preferred)
+        if preferred in candidates:
+            candidates[preferred].add(baseline)
+    return tuple((loc_id, next(iter(matches))) for loc_id, matches in candidates.items() if len(matches) == 1)
+
+
 def country_loc_id_aliases(country: str, bridge_ids: list[str]) -> dict[str, str]:
     """Return the bridge-bundled preferred ID for Global bridge identities."""
     adapter = get_external_adapter(GERS_SYSTEM)
