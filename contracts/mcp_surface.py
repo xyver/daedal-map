@@ -385,7 +385,7 @@ def build_tool_definitions(*, include_paused: bool = False) -> list[dict]:
         {
             "name": "resolve_deep_point",
             "title": "Resolve Point(s) (Deep)",
-            "description": "Second-pass containment only after resolve_point. Supply the original WGS84 coordinate or a bounded point array, one shared shallow_loc_id returned by resolve_point, and one canonical family from get_catalog(catalog='geometry'). family defaults to administrative; shape-backed families use direct bbox-to-exact-shape lookup without crosswalks. Single and bulk requests share this scoped contract.",
+            "description": "Second-pass containment after resolve_point. Pass its deep_scope_loc_id (the Admin 1 ID) as shallow_loc_id, the original WGS84 point or a bounded point array in that partition, and one family from the geometry catalog. family defaults to administrative. Shape-backed families use direct containment.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
@@ -407,7 +407,7 @@ def build_tool_definitions(*, include_paused: bool = False) -> list[dict]:
                         },
                         "description": "Points already known to fall within the supplied shallow_loc_id scope.",
                     },
-                    "shallow_loc_id": {"type": "string", "minLength": 5, "description": "The deepest canonical Admin 1-3 loc_id returned by resolve_point, such as USA-NY-061-009903."},
+                    "shallow_loc_id": {"type": "string", "minLength": 5, "description": "The Admin 1 deep_scope_loc_id returned by resolve_point, such as USA-MN."},
                     "as_of": {"type": "string", "format": "date", "description": "Optional YYYY-MM-DD date selecting a country administrative temporal point edition; omit for the latest layout."},
                     "target_admin_level": {"anyOf": [{"type": "string"}, {"type": "integer"}], "description": "Optional exact Admin 4-6 level. Omit for the deepest available match."},
                     "family": {"type": "string", "pattern": "^[a-z0-9_]+$", "default": "administrative", "description": "One family selector. Defaults to administrative; use marine for the direct Marine resolver, or a canonical country family such as postal_area, watershed, or land_management_region."},

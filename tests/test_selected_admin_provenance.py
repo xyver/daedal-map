@@ -116,6 +116,41 @@ def test_overlap_bank_binding_checks_the_connected_source_edition():
     assert "bank_id" not in older
 
 
+def test_admin_citations_use_returned_editions_from_a_multi_year_bank(monkeypatch):
+    from mapmover.runtime import geography_source_credits as credits
+
+    def source(year):
+        url = f"https://example.test/census/{year}"
+        return {"source_system": "Census office", "source_product": "Administrative boundaries",
+                "source_vintage": str(year), "source_url": url, "citation_url": url,
+                "license": "Public Domain", "attribution": f"Repackaged from edition {year}"}
+
+    catalog = {
+        "geometry_banks": [{"bank_id": "regional", "source_rights": {"attribution": "Credit the Census office"},
+                            "source_licenses": [source(year) for year in (2020, 2022, 2026)]}],
+        "family_edition_index": [
+            {"scope_id": "TST", "family_id": "administrative", "bank_id": "regional",
+             "authority": "Census office", "admin_level": level, "edition_year": year,
+             "source_reference_url": source(year)["source_url"], "publication_status": "published"}
+            for level, year in ((4, 2022), (5, 2020), (5, 2026))
+        ],
+    }
+    payload = {"stack": [
+        {"loc_id": "TST-REGION-4", "admin_level": 4, "source_year": 2022},
+        {"loc_id": "TST-REGION-5", "admin_level": 5, "source_edition": {"source_year": 2020}},
+        {"loc_id": "TST-REGION", "family": "administrative"},
+    ]}
+    credits._catalog_sources.cache_clear()
+    monkeypatch.setattr(credits, "load_geometry_catalog", lambda: catalog)
+    try:
+        actual = credits.geography_source_citations(payload)
+    finally:
+        credits._catalog_sources.cache_clear()
+    assert [(row["source_year"], row["citation_url"], row["attribution"]) for row in actual] == [
+        (year, source(year)["citation_url"], source(year)["attribution"]) for year in (2020, 2022)
+    ]
+
+
 def test_domain_release_licence_summary_is_exposed_without_inventing_identity_citation():
     from mapmover.routes.mcp import _geography_tool_result
     from mapmover.runtime import geography_source_credits as credits

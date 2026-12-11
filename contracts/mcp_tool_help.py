@@ -110,9 +110,9 @@ TOOL_GUIDANCE: dict[str, dict[str, Any]] = {
         ["selected country Admin 1 partition", "equal-area intersection method"],
     ),
     "resolve_deep_point": _g(
-        ["A shallow lookup returned an Admin 1-3 loc_id and one coordinate or scoped point array needs deeper administrative detail or one shape-backed family."],
+        ["Pass deep_scope_loc_id (the Admin 1 ID) from resolve_point as shallow_loc_id to query deeper administrative detail or one shape-backed family."],
         ["First-pass country discovery", "A coordinate without shallow_loc_id", "Multiple families", "Returning polygons", "Cross-scope point arrays"],
-        {"lat": 34.0522, "lon": -118.2437, "shallow_loc_id": "USA-CA-037", "family": "postal_area"},
+        {"lat": 34.0522, "lon": -118.2437, "shallow_loc_id": "USA-CA", "family": "postal_area"},
         ["shallow_loc_id", "family", "family_result"],
         ["get_loc_id_info", "get_shape"]
     ),

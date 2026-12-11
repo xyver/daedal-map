@@ -34,7 +34,7 @@ def _catalog_sources(epoch):
     by_family = defaultdict(set)
     by_bank = defaultdict(set)
     admin = defaultdict(set)
-    default_admin = {}
+    default_admin = defaultdict(set)
     credits = {}
     editions = list(catalog.get("family_edition_index") or [])
     edition_banks = {row.get("bank_id") for row in editions}
@@ -56,6 +56,11 @@ def _catalog_sources(epoch):
             level = row.get("admin_level")
             level = bank.get("admin_level") if level is None else level
             year = row.get("edition_year")
+            if year is not None and not row.get("source_licenses"):
+                # A serving bank can hold several source editions. Use its
+                # year-specific credits only for the edition this row selects.
+                refs = [ref for ref in refs if not re.fullmatch(r"\d{4}", str(ref.get("source_vintage") or ""))
+                        or str(ref.get("source_vintage")) == str(year)]
             for ref in refs or [{}]:
                 credit = {
                     "source_system": ref.get("source_system") or row.get("authority"),
@@ -79,9 +84,11 @@ def _catalog_sources(epoch):
                         if isinstance(label, str) and label:
                             admin[scope, int(level), label].add(key)
                 if rights.get("attribution"):
-                    general = {k: v for k, v in credit.items() if k not in {"url", "source_year"} and v}
-                    default_admin[scope] = tuple(general.values())
-                    credits[default_admin[scope]] = general
+                    general = {k: credit[k] for k in ("source_system", "title", "license") if credit[k]}
+                    general["attribution"] = rights["attribution"]
+                    general_key = tuple(general.values())
+                    credits[general_key] = general
+                    default_admin[scope].add(general_key)
         elif refs and isinstance(edition, str) and re.fullmatch(r"[A-Za-z0-9_.-]+", edition):
             selected = []
             for ref in refs:
@@ -168,14 +175,14 @@ def geography_source_citations(payload: dict) -> list[dict]:
                 dated = set()
                 if level.isdigit():
                     label = node.get("source_vintage")
-                    if isinstance(label, str):
+                    if isinstance(label, str) and not (year and match):
                         dated = admin.get((scope, int(level), label), set())
                     if not dated:
                         dated = admin.get((scope, int(level), int(match[1]) if match else None), set())
                 if len(dated) == 1:
                     selected.update(dated)
-                elif not match and scope in default_admin:
-                    selected.add(default_admin[scope])
+                elif not match and len(default_admin.get(scope, ())) == 1:
+                    selected.update(default_admin[scope])
             elif own_family and not any(value for _, value in fields) and (known := by_family.get((scope, family))) and len(known) == 1:
                 selected.update(known)
         pending.extend((value, scope, family, global_route) for key, value in node.items()

@@ -354,6 +354,7 @@ class ModernProtocolTests(unittest.TestCase):
         self.assertEqual(help_payload["tool_name"], "resolve_deep_point")
         self.assertEqual(help_payload["input_schema"], deep["inputSchema"])
         self.assertEqual(help_payload["available_on_facades"], ["/mcp/free"])
+        self.assertIn("Admin 1 deep_scope_loc_id", help_payload["input_schema"]["properties"]["shallow_loc_id"]["description"])
         rejected = self._modern("tools/call", {"name": "resolve_deep_point", "arguments": {
             "shallow_loc_id": "CAN-NS", "points": [{"lat": 44.65, "lon": -63.58}] * (limit + 1),
         }}, name="resolve_deep_point")

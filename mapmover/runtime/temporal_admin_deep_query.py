@@ -146,6 +146,7 @@ def resolve_points(country: str, owner: str, points: list[dict[str, Any]], *,
                               "geometry_hash": chosen["geometry_hash"]})
         results.append({"country": country, "point": {"lon": lon, "lat": lat},
                         "matched": stack[-1], "stack": stack, "deep_scope_loc_id": owner,
+                        "deepest_resolved_family": "administrative",
                         "shallow_loc_id": owner, "resolution_mode": "selected_source_edition_exact",
                         "as_of": as_of, "query_layout": "country_admin_spine_temporal_deep",
                         "selected_source_years": {**{str(row["admin_level"]): row["source_year"] for row in shallow["stack"]},
