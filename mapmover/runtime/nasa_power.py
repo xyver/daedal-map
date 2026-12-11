@@ -96,7 +96,7 @@ DESCRIPTIONS = {
 
 QUERY_RULES = [
     "Use exact metric IDs, an indexed loc_id, and a bounded historical month or calendar year.",
-    "DaedalMap fetches at most six NASA requests totaling 10,000 upstream values. Queries above either limit return a source query or batch recipe.",
+    "DaedalMap fetches at most six NASA requests totaling 10,000 upstream values. Queries above either limit return a NASA request list and crosswalk links.",
     "Rows are area-weighted means of overlapping grid cells. For a place inside one cell, the result represents that cell; valid_area_fraction reports the share with data.",
 ]
 
@@ -193,7 +193,7 @@ def add_remote_catalog(catalog: dict) -> dict:
                               "summary": "DaedalMap resolves indexed places to NASA grid cells and queries NASA POWER on demand.",
                               "results": {
                                   "remote_fetch": "Use the returned rows as area-weighted values for each loc_id and period. Check units and valid_area_fraction before interpreting them.",
-                                  "remote_handoff": "Run the NASA URLs in next_step.plan.requests for grid-cell data, or narrow the request in get_data to obtain area-weighted rows.",
+                                  "remote_handoff": "Use the NASA request list in next_step.plan.requests for grid-cell data. Follow guidance to see whether a narrower get_data call can return area-weighted rows.",
                               },
                               "community_label": "Hydrology" if pack.community == "HY" else "Renewable Energy",
                               "availability_note": "Last verified is the latest valid month in the reference sample when checked. Newer observations may be available from NASA without a DaedalMap release.",
@@ -264,6 +264,28 @@ def crosswalk_page(pack_id: str, config, loc_id: str, offset: int, limit: int) -
             "cells": [{"grid_row": row, "grid_col": col, "latitude": round(pack.lat0 + row * pack.dy, 6),
                        "longitude": round(pack.lon0 + col * pack.dx, 6), "area_weight": weight}
                       for row, col, weight in rows[:limit]], "next_url": next_url}
+
+
+def indexed_admin1_page(pack_id: str, config, country: str, offset: int, limit: int) -> dict:
+    from mapmover.runtime.reference_graph import identities
+
+    _, path, _ = config
+    with build_guarded_connection(configure_cloud=path.startswith("s3://")) as db:
+        rows = db.execute(
+            """SELECT DISTINCT loc_id FROM read_parquet(?)
+               WHERE admin_level = 1 AND starts_with(loc_id, ?) AND shape_fraction > 0
+               ORDER BY loc_id LIMIT ? OFFSET ?""",
+            [path, country + "-", limit + 1, offset],
+        ).fetchall()
+    ids = [row[0] for row in rows[:limit]]
+    names = {item["loc_id"]: item["name"] for item in identities(ids)}
+    next_url = None
+    if len(rows) > limit:
+        params = urlencode({"country": country, "offset": offset + limit, "limit": limit})
+        next_url = f"https://app.daedalmap.com/api/v1/packs/{pack_id}/admin1?{params}"
+    return {"pack_id": pack_id, "country": country, "admin_level": 1,
+            "regions": [{"loc_id": loc_id, "name": names.get(loc_id)} for loc_id in ids],
+            "next_url": next_url}
 
 
 def _date_bound(value, *, end=False):
@@ -403,11 +425,31 @@ def query_remote(pack_id: str, config, payload: dict) -> dict:
     if len(plans) > DIRECT_REQUESTS or value_count > DIRECT_VALUES:
         limit_note = (f"This selection needs {len(plans)} NASA requests and about {value_count:,} upstream values. "
                       f"Direct fetch supports up to {DIRECT_REQUESTS} requests and {DIRECT_VALUES:,} values in total.")
-        split_note = ("Try one get_data call per place first. " if len(regions) > 1 else "")
+        admin1_url = None
+        if len(regions) > 1:
+            advice = ("Try one get_data call per place first. For a place that still exceeds the budget, "
+                      "choose a smaller indexed area.")
+        else:
+            minimum = plans if len(metrics) == 1 and start.year == end.year else _requests(
+                pack, cells, metrics[:1], start, start,
+            )
+            if len(minimum) > DIRECT_REQUESTS or sum(plan["estimated_values"] for plan in minimum) > DIRECT_VALUES:
+                place = regions[0]
+                advice = f"{place} exceeds this pack's direct-fetch budget even for one metric and one year. Choose a smaller indexed area."
+                if re.fullmatch(r"[A-Z]{3}", place):
+                    admin1_url = f"https://app.daedalmap.com/api/v1/packs/{pack_id}/admin1?country={place}"
+                    advice = (f"{place} exceeds this pack's direct-fetch budget even for one metric and one year. "
+                              "List its indexed Admin 1 regions using next_step.plan.admin1_url and try a region in get_data.")
+            else:
+                reductions = []
+                if len(metrics) > 1:
+                    reductions.append("fewer metrics")
+                if start.year != end.year:
+                    reductions.append("a range covering fewer calendar years")
+                advice = f"Try {' or '.join(reductions)}."
         result.update(query_mode="remote_handoff", guidance={
             "action": "run_source_queries_or_narrow_request",
-            "message": f"{limit_note} {split_note}If a place still exceeds the budget, narrow the time or metrics "
-                       "or select a smaller indexed region. Run the listed NASA requests for grid-cell values.",
+            "message": f"{limit_note} {advice} For the full selection, use the NASA request list below.",
         }, next_step={
             "action": "open_source_query" if len(plans) == 1 else "run_source_queries",
             "url": plans[0]["url"] if len(plans) == 1 else BASE,
@@ -416,7 +458,11 @@ def query_remote(pack_id: str, config, payload: dict) -> dict:
                      "direct_request_limit": DIRECT_REQUESTS, "estimated_values": value_count,
                      "reason": "multiple_provider_requests" if len(plans) > DIRECT_REQUESTS else "upstream_value_limit",
                      "crosswalks": crosswalks,
-                     "note": "Regional responses include padding cells. Keep the cells that overlap each place and apply their area weights before aggregating."},
+                     **({"admin1_url": admin1_url} if admin1_url else {}),
+                     "provider_guidance_url": f"{BASE}/docs/tutorials/service-data-request/api/",
+                     "note": "These URLs run directly against NASA POWER. NASA's rate limits and data terms apply. "
+                             "Regional results include padding cells. Use the crosswalk links to keep the overlapping cells "
+                             "and apply their area weights to calculate place-level values."},
         })
         return result
 

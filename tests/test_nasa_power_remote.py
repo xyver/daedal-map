@@ -27,8 +27,11 @@ def payload(tmp_path, monkeypatch):
     monkeypatch.setenv("NASA_POWER_CROSSWALK_ROOT", str(tmp_path))
     path = tmp_path / power.PACKS[PACK_ID].crosswalk
     with duckdb.connect() as db:
-        db.execute("CREATE TABLE cells(loc_id VARCHAR, grid_row INTEGER, grid_col INTEGER, shape_fraction DOUBLE)")
-        db.execute("INSERT INTO cells VALUES ('USA-CA-075', 1277, 575, .75), ('USA-CA-075', 1277, 576, .25)")
+        db.execute("CREATE TABLE cells(loc_id VARCHAR, grid_row INTEGER, grid_col INTEGER, shape_fraction DOUBLE, admin_level INTEGER)")
+        db.execute("""INSERT INTO cells VALUES
+            ('USA-CA-075', 1277, 575, .75, 2), ('USA-CA-075', 1277, 576, .25, 2),
+            ('BRA-G1Example', 500, 1200, .75, 1), ('BRA-G1Example', 500, 1201, .25, 1),
+            ('BRA-G1Other', 500, 1201, 1, 1), ('BRA-G1Other-G2Child', 500, 1201, 1, 2)""")
         db.execute("COPY cells TO ? (FORMAT PARQUET)", [str(path)])
     return {"pack_id": PACK_ID, "metrics": [METRIC],
             "filters": {"region_ids": ["USA-CA-075"], "time": {"start": "2024-02-01", "end": "2024-02-29"}}}
@@ -141,6 +144,18 @@ def test_crosswalk_paginates_area_weights(payload):
     assert first["cells"][0]["grid_col"] == 575 and second["cells"][0]["grid_col"] == 576
 
 
+def test_admin1_listing_uses_distinct_indexed_ids_and_names(payload, monkeypatch):
+    monkeypatch.setattr("mapmover.runtime.reference_graph.identities",
+                        lambda ids: [{"loc_id": loc_id, "name": "Example Region"} for loc_id in ids])
+    config = power.configured_pack(PACK_ID)
+    first = power.indexed_admin1_page(PACK_ID, config, "BRA", 0, 1)
+    second = power.indexed_admin1_page(PACK_ID, config, "BRA", 1, 1)
+    assert first["regions"] == [{"loc_id": "BRA-G1Example", "name": "Example Region"}]
+    assert "offset=1" in first["next_url"]
+    assert second["regions"] == [{"loc_id": "BRA-G1Other", "name": "Example Region"}]
+    assert second["next_url"] is None
+
+
 def test_oversized_query_hands_off_without_provider_access(payload, monkeypatch):
     payload["filters"]["time"] = {"start": 2020, "end": 2024}
     monkeypatch.setattr(power.requests, "get", lambda *args, **kwargs: pytest.fail("handoff called NASA"))
@@ -151,6 +166,20 @@ def test_oversized_query_hands_off_without_provider_access(payload, monkeypatch)
     assert body["next_step"]["plan"]["result_grain"] == "grid_cell"
     assert body["next_step"]["plan"]["requests"][0]["estimated_values"] == 26_000
     assert "crosswalk?loc_id=USA-CA-075" in body["next_step"]["plan"]["crosswalks"]["USA-CA-075"]
+    assert "a range covering fewer calendar years" in body["guidance"]["message"]
+    assert "fewer metrics" not in body["guidance"]["message"]
+
+
+def test_minimal_country_handoff_links_indexed_admin1(payload, monkeypatch):
+    payload["filters"] = {"region_ids": ["BRA"], "time": {"start": 2023, "end": 2023, "granularity": "yearly"}}
+    monkeypatch.setattr(power, "_read_weights", lambda *args: {"BRA": {(1277, 575): 1}})
+    monkeypatch.setattr(power, "_requests", lambda *args: [{"url": power.BASE, "estimated_values": 30_000}])
+    status, body = execute(payload)
+    assert status == 200 and body["query_mode"] == "remote_handoff"
+    assert "even for one metric and one year" in body["guidance"]["message"]
+    assert "still" not in body["guidance"]["message"]
+    assert body["next_step"]["plan"]["admin1_url"].endswith("/admin1?country=BRA")
+    assert "NASA's rate limits and data terms apply" in body["next_step"]["plan"]["note"]
 
 
 def test_multi_place_handoff_suggests_one_call_per_place(payload, monkeypatch):
