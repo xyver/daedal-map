@@ -3729,8 +3729,16 @@ async def _execute_get_loc_id_info_tool(request: Request, arguments: dict[str, A
 
 
 def _get_loc_id_info_items(loc_ids: list[str], payload: dict[str, Any]) -> list[dict[str, Any]]:
+    from mapmover.runtime.global_country_crosswalk import CONNECTION_FAMILY, lookup
     from mapmover.runtime.loc_id_graph_info import graph_info_items
 
+    if payload.get("connection_family") == CONNECTION_FAMILY:
+        if payload.get("as_of") is not None or payload.get("connection_group", "all") not in {"all", "overlaps"}:
+            return [{"loc_id": loc_id, "error": {"code": "invalid_crosswalk_filter",
+                    "message": "Use connection_group=overlaps and omit as_of for the release-pinned Global-to-country index."}}
+                    for loc_id in loc_ids]
+        return lookup(loc_ids, offset=payload.get("connection_offset", 0),
+                      minimum_share=payload.get("min_overlap_share", 0.0))
     return graph_info_items(loc_ids, connection_offset=payload.get("connection_offset", 0),
                             min_overlap_share=payload.get("min_overlap_share", 0.0),
                             connection_group=payload.get("connection_group", "all"),

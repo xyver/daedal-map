@@ -85,6 +85,36 @@ class ModernProtocolTests(unittest.TestCase):
 
     # --- discovery ------------------------------------------------------------
 
+    def test_global_country_connection_keeps_directional_weights_and_exact_alias_separate(self):
+        import pandas as pd
+        from types import SimpleNamespace
+
+        global_id, native_id = "CAN-G100-G200", "CAN-ON-3520"
+        digest = "a" * 64
+        pointer = {
+            "schema_version": 1, "global_geometry_release": "1.2.0", "area_crs": "EPSG:6933",
+            "countries": {"CAN": {"country_geometry_release": "can_fixture", "global_unit": "Economic region",
+                                  "country_unit": "Census division", "sha256": digest,
+                                  "path": f"geometry/global/crosswalks/country_admin2/objects/{digest}/CAN.parquet"}},
+        }
+        frame = pd.DataFrame([{"source_loc_id": global_id, "target_loc_id": native_id, "source_name": "Toronto region",
+                               "target_name": "Toronto", "source_area_share": .08, "target_area_share": .94,
+                               "intersection_area": 10.0}])
+        with (
+            mock.patch("mapmover.runtime.global_country_crosswalk._selector", return_value=pointer),
+            mock.patch("mapmover.runtime.global_country_crosswalk.artifact_ref", return_value=SimpleNamespace(uri="s3://test/a")),
+            mock.patch("mapmover.runtime.global_country_crosswalk.run_df", return_value=frame),
+            mock.patch("mapmover.runtime.global_country_crosswalk.administrative_loc_id_aliases", return_value={}),
+        ):
+            response = self._modern("tools/call", {"name": "get_loc_id_info", "arguments": {
+                "loc_ids": [global_id, native_id], "connection_group": "overlaps",
+                "connection_family": "global_country_admin",
+            }}, path="/mcp/geography", name="get_loc_id_info")
+        results = response.json()["result"]["structuredContent"]["results"]
+        assert [item["exact_id_alias"] for item in results] == [None, None]
+        assert [item["connections"][0]["loc_id"] for item in results] == [native_id, global_id]
+        assert [item["connections"][0]["share_of_queried_place"] for item in results] == [.08, .94]
+
     def test_power_admin1_accepts_cached_schemas_and_stringified_inputs(self) -> None:
         pack_id = "nasa_power_imerg_precipitation"
         selectors = [

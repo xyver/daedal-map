@@ -228,7 +228,9 @@ def _read_weights(path: str, supplement: str | None, regions: list[str]) -> tupl
         missing = sorted(set(regions) - bindings.keys())
         message = f"These loc_ids are outside this pack's configured crosswalk: {', '.join(missing)}."
         if any("-" in loc_id for loc_id in missing):
-            message += (" No indexed exact counterpart was found. Use resolve_point with coordinates inside the place, "
+            message += (" No indexed exact counterpart was found. Use get_loc_id_info with connection_group=overlaps and "
+                        "connection_family=global_country_admin to check published boundary relationships. "
+                        "Use resolve_point with coordinates inside the place, "
                         "scope_id=GLOBAL and family=administrative to find the Global boundary at that point. "
                         "Check that boundary before using its loc_id, or explicitly query a larger indexed area.")
         raise ValueError(message + " See get_pack for indexed spines.")
