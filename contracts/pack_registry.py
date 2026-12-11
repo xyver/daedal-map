@@ -235,6 +235,21 @@ PACK_REGISTRY: dict[str, dict] = {
         },
         "routing": {"preferred_tool": "get_data"},
     },
+    "nasa_power_solar_radiation": {
+        "display_name": "NASA POWER Solar & Radiation",
+        "pricing": "free",
+        "mcp_tool_allowlist": ("get_catalog", "get_pack", "get_data"),
+    },
+    "nasa_power_meteorology": {
+        "display_name": "NASA POWER Meteorology",
+        "pricing": "free",
+        "mcp_tool_allowlist": ("get_catalog", "get_pack", "get_data"),
+    },
+    "nasa_power_imerg_precipitation": {
+        "display_name": "NASA POWER Precipitation (IMERG)",
+        "pricing": "free",
+        "mcp_tool_allowlist": ("get_catalog", "get_pack", "get_data"),
+    },
     "nws_alerts": {
         "display_name": "NWS Historical Alerts",
         "pricing": "free",

@@ -22,6 +22,8 @@ from mapmover.runtime.published_artifacts import artifact_ref, read_artifact_jso
 
 
 BASE = "https://power.larc.nasa.gov"
+REFERENCE = f"{BASE}/docs/referencing/"
+ATTRIBUTION = "Source: NASA Langley Research Center's Prediction Of Worldwide Energy Resources (POWER) project, supported by NASA's Earth Science Division."
 DIRECT_VALUES = 10_000
 ARTIFACT_ROOT = "geometry/bridges/remote_packs/nasa_power"
 USA_SOLAR_CROSSWALK = "usa_1_4_0_admin0_3_grid1deg.parquet"
@@ -77,6 +79,18 @@ PACKS = {
     ),
 }
 
+DESCRIPTIONS = {
+    "nasa_power_solar_radiation": "Historical global, direct and diffuse sunlight and longwave radiation from NASA solar products. Monthly and annual series begin between 1984 and 2001 depending on the metric.",
+    "nasa_power_meteorology": "MERRA-2 reanalysis of temperature, humidity, wind and pressure, plus corrected modeled precipitation. Monthly and annual series begin in 1981. For satellite-derived precipitation, use POWER IMERG.",
+    "nasa_power_imerg_precipitation": "Satellite-derived IMERG precipitation rates, monthly and annual from 1998. Use POWER Meteorology for MERRA-2 modeled precipitation and related weather variables.",
+}
+
+QUERY_RULES = [
+    "Use exact metric IDs, an indexed loc_id, and a bounded historical month or calendar year.",
+    "NASA POWER is queried live. One request of at most 10,000 values can return rows. Larger requests return a source query or batch recipe.",
+    "Rows are area-weighted means of overlapping grid cells. For a place inside one cell, the result represents that cell; valid_area_fraction reports the share with data.",
+]
+
 
 @lru_cache(maxsize=2)
 def _published_crosswalks(cache_minute: int) -> dict:
@@ -120,7 +134,8 @@ def add_remote_catalog(catalog: dict) -> dict:
         configured = configured_pack(pack_id)
         if pack_id in existing or configured is None:
             continue
-        variants = {code: {"name": name, "units": units, "start": start, "last_verified": end}
+        variants = {code: {"name": name, "units": units, "start": start, "last_verified": end,
+                           "aggregation": "area_weighted_mean"}
                     for code, name, units, start, end in pack.metrics}
         source_id = pack_id + "_monthly"
         solar = pack_id == "nasa_power_solar_radiation"
@@ -132,20 +147,36 @@ def add_remote_catalog(catalog: dict) -> dict:
         coverage = {"type": "global", "levels": [0, 1, 2], "basis": "crosswalk", "indexed_spines": spines}
         source_coverage = {"type": "global", "geometry_type": "grid",
                            "grid": {"latitude_step": pack.dy, "longitude_step": pack.dx, "unit": "degree"}}
+        sample = {"pack_id": pack_id, "source_id": source_id, "metrics": [pack.metrics[0][0]],
+                  "filters": {"region_ids": ["AND"], "time": {"value": 2024, "granularity": "yearly"}}, "limit": 12}
+        rights = {"citation": {"text": ATTRIBUTION, "url": REFERENCE},
+                  "attribution": {"text": ATTRIBUTION},
+                  "license": {"name": "CC BY 4.0", "url": "https://creativecommons.org/licenses/by/4.0/"},
+                  "hosted_access": {"publication_ready": True}}
         record = {
-            "pack_id": pack_id, "pack_name": pack.title, "description": f"{pack.title} on NASA's {pack.grid} grid.",
+            "pack_id": pack_id, "pack_name": pack.title, "description": DESCRIPTIONS[pack_id],
+            "pack_version": "1.0.0", "build_published_at": "2026-12-10",
             "access_mode": "remote", "provider": "NASA POWER", "grid_resolution": pack.grid,
+            "pricing": "free", "downloadable_available": False,
+            "license": "CC BY 4.0", "citation": rights["citation"], "attribution_text": ATTRIBUTION, "material_policy": rights,
+            "source_citations": [{"source_system": "NASA POWER", "source_url": REFERENCE, "citation": ATTRIBUTION}],
+            "supported_query_shapes": ["one or more indexed loc_ids with monthly or calendar-year metric values"],
+            "quick_start": {"first_query_template": sample, "important_rules": QUERY_RULES},
             "source_url": BASE, "scope": "global", "scopes": ["global"], "geographic_coverage": coverage,
             "source_coverage": source_coverage,
             "geographic_levels": [0, 1, 2], "catalog_surfaces": ["api", "mcp"],
             "temporal_coverage": {"start": min(m[3] for m in pack.metrics), "granularity": "monthly"},
             "remote_access": {"cadences": ["monthly", "yearly"], "community": pack.community, "time_standard": "UTC",
+                              "community_label": "Hydrology" if pack.community == "HY" else "Renewable Energy",
+                              "availability_note": "Last verified is the latest valid month in the reference sample when checked. Newer observations may be available from NASA without a DaedalMap release.",
+                              "coverage_note": "Indexed geometry editions follow the validated crosswalks. Only Solar & Radiation currently has the supplemental USA 0–3 crosswalk.",
                               "direct_values": DIRECT_VALUES, "metric_coverage_checked": "2026-12-10",
                               "loc_id_coverage": spines, "metrics": variants},
         }
         packs.append({**record, "source_ids": [source_id], "source_count": 1})
         sources.append({**record, "source_id": source_id, "source_name": pack.title, "time_granularity": "monthly",
-                        "metrics": {code: details["name"] for code, details in variants.items()}})
+                        "metrics": {code: {"name": details["name"], "unit": details["units"],
+                                           "aggregation": details["aggregation"]} for code, details in variants.items()}})
     return {**catalog, "packs": packs, "sources": sources, "total_packs": len(packs), "total_sources": len(sources)}
 
 
@@ -252,7 +283,7 @@ def _fetch(plan, pack, wanted_cells):
         raise PowerUnavailable("invalid_api_response", url, 200) from exc
     if not values:
         raise PowerUnavailable("invalid_api_response", url, 200)
-    return values, fill, sources
+    return values, fill, sources, header.get("api") or {}
 
 
 def query_remote(pack_id: str, config, payload: dict) -> dict:
@@ -300,8 +331,9 @@ def query_remote(pack_id: str, config, payload: dict) -> dict:
     plans = _requests(pack, cells, metrics, start, end)
     result = {"request_id": payload.get("request_id"), "pack_id": pack_id, "source_id": source_id,
               "rows": [], "row_count": 0, "filters_applied": filters,
-              "provenance": {"provider": "NASA POWER", "grid_resolution": pack.grid, "time_standard": "UTC",
-                             "aggregation": "area-weighted mean", "units": {m: definitions[m][2] for m in metrics}}}
+              "provenance": {"provider": "NASA POWER", "citation": ATTRIBUTION, "citation_url": REFERENCE,
+                             "license": "CC BY 4.0", "grid_resolution": pack.grid, "time_standard": "UTC",
+                             "aggregation": "area_weighted_mean", "units": {m: definitions[m][2] for m in metrics}}}
     if len(plans) != 1 or plans[0]["estimated_values"] > DIRECT_VALUES:
         result.update(query_mode="remote_handoff", next_step={
             "action": "open_source_query" if len(plans) == 1 else "run_source_queries",
@@ -311,8 +343,9 @@ def query_remote(pack_id: str, config, payload: dict) -> dict:
         })
         return result
 
-    values, fill, sources = _fetch(plans[0], pack, cells)
-    result["provenance"].update(source_tags=sources, source_request=plans[0]["url"])
+    values, fill, sources, api = _fetch(plans[0], pack, cells)
+    result["provenance"].update(source_tags=sources, source_request=plans[0]["url"],
+                                provider_service="NASA POWER Monthly API", provider_api=api, accessed_on=date.today().isoformat())
     lower, upper = start.strftime("%Y%m"), end.strftime("%Y%m")
     output = []
     for region, overlaps in weights.items():

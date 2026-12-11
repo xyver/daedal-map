@@ -7,7 +7,9 @@ import duckdb
 import pytest
 import requests
 
-from contracts.mcp_discovery import compact_pack_detail
+from contracts.mcp_discovery import compact_pack_detail, mcp_full_pack_detail
+from contracts.pack_registry import free_pack_ids
+from mapmover.api_query_commercial import pack_effective_access
 from mapmover.dataset_query_service import execute_query_dataset_payload
 from mapmover.runtime import nasa_power as power
 
@@ -63,6 +65,16 @@ def test_discovery_and_remote_weighted_result(payload, monkeypatch):
     assert indexed["basis"] == "crosswalk"
     assert indexed["indexed_spines"] == [{"scope": "global", "family_id": "administrative",
                                           "admin_levels": [0, 1, 2], "geometry_release": "1.2.0"}]
+    assert PACK_ID in free_pack_ids()
+    access = pack_effective_access(PACK_ID)
+    assert access["allow"] and not access["settlement_required"]
+    detail = mcp_full_pack_detail({**pack, "sources": catalog["sources"]}, catalog="data")
+    assert detail["next_step"]["arguments"]["filters"] == {
+        "region_ids": ["AND"], "time": {"value": 2024, "granularity": "yearly"},
+    }
+    assert detail["next_step"]["arguments"]["source_id"] == PACK_ID + "_monthly"
+    assert detail["sources"][0]["sortable_fields"] == []
+    assert "download_url" not in detail
 
     def provider(url, **kwargs):
         params = parse_qs(urlparse(url).query)

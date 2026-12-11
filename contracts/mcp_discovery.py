@@ -103,6 +103,7 @@ def _compact_pack_row(pack: dict[str, Any]) -> dict[str, Any]:
             "pack_name",
             "pack_version",
             "build_id",
+            "build_published_at",
             "provenance_fingerprint",
             "title",
             "short_description",
@@ -434,10 +435,11 @@ def compact_pack_detail(payload: Any, *, catalog: str = "data") -> Any:
             "live_fallback_tool",
             "live_fallback_when",
             "pricing",
+            "license",
             "routing",
         ),
     )
-    if payload.get("paid_data_calls") is False:
+    if payload.get("paid_data_calls") is False and payload.get("access_mode") != "remote":
         result.pop("pricing", None)
     material = payload.get("material_policy") or {}
     if isinstance(material, dict):
@@ -518,6 +520,10 @@ def annotate_full_pack_detail(payload: Any, *, catalog: str) -> Any:
         "download_metadata_url": _pack_download_links(payload, pack_id, selected_catalog)[1] if pack_id else None,
         "next_step": _data_query_call(payload),
     })
+    if payload.get("access_mode") == "remote":
+        result.pop("download_url", None)
+        result.pop("download_metadata_url", None)
+        result["downloadable_available"] = False
     return result
 
 
@@ -699,6 +705,9 @@ def _source_summary(entry: dict[str, Any], pack_id: str) -> dict[str, Any]:
         public_aliases = {metric_id for metric_id, record in entry["metrics"].items()
                           if isinstance(record, dict) and record.get("column") in physical}
         summary["filterable_fields"] = sorted(physical | public_aliases)
+    if source.get("access_mode") == "remote":
+        summary["sortable_fields"] = []
+        return summary
     sortable = metadata.get("sortable_fields") or source.get("sortable_fields") or []
     if not sortable:
         sortable = list(summary.get("filterable_fields") or []) + list(entry["metrics"])
@@ -738,6 +747,9 @@ def _pack_base(payload: dict[str, Any], catalog: str, source_metadata: SourceMet
         for key in ("access_mode", "provider", "grid_resolution", "remote_access"):
             if key in payload:
                 result[key] = deepcopy(payload[key])
+        result.pop("download_url", None)
+        result.pop("download_metadata_url", None)
+        result["downloadable_available"] = False
     sources = [source for source in payload.get("sources") or [] if isinstance(source, dict)]
     if payload.get("pack_id") == "floods":
         dfo = _source_metadata("floods", source_metadata) or next(
@@ -870,6 +882,9 @@ def mcp_pack_source_detail(payload: Any, *, source_id: str, source_metadata: Sou
     exclusive_metric = exclusive_metric or next(iter(exclusive), None)
     metric = exclusive_metric or next(iter(entry["metrics"]), None)
     if metric and "mcp" in (entry["source"].get("catalog_surfaces") or []):
+        if result.get("access_mode") == "remote" and result.get("next_step", {}).get("tool") == "get_data":
+            result["next_step"]["arguments"].update(source_id=source_id, metrics=[metric])
+            return result
         result["next_step"] = {"tool": "get_data", "arguments": {
             "pack_id": pack_id, "source_id": source_id, "metrics": [metric], "filters": {}, "limit": 100,
         }}
@@ -916,6 +931,8 @@ def mcp_pack_metric_detail(payload: Any, *, metric_ids: list[str], source_metada
         )
     result["detail"] = "metric_detail"
     result["metrics"] = details
+    if result.get("access_mode") == "remote" and result.get("next_step", {}).get("tool") == "get_data":
+        result["next_step"]["arguments"]["metrics"] = [detail["metric_id"] for detail in details]
     if unknown:
         result["unknown_metrics"] = unknown
     return result

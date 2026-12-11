@@ -6237,7 +6237,7 @@ async def _mcp_endpoint_impl(request: Request, pack_id: str | None = None):
                 "ok": True, "catalog": "data",
                 "packs": [{"pack_id": row.get("pack_id"), "name": row.get("pack_name") or row.get("pack_id"),
                            "description": str(row.get("description") or "")[:200],
-                           **{key: row[key] for key in ("access_mode", "provider", "grid_resolution", "geographic_coverage", "source_coverage")
+                           **{key: row[key] for key in ("access_mode", "pricing", "provider", "grid_resolution", "geographic_coverage", "source_coverage")
                               if row.get(key) is not None and (row.get("access_mode") == "remote" or row.get("source_coverage"))}}
                           for row in source.get("packs") or [] if isinstance(row, dict) and row.get("pack_id")],
                 "download_url": CATALOG_DOWNLOADS["data"]["download_url"],

@@ -411,6 +411,14 @@ def geometry_topic_help_payload(
         ],
         "input_question": str(question or "").strip() or None,
     }
+    if selected in {"data", "overview"}:
+        payload["remote_packs"] = {
+            "summary": "Remote packs read the provider at query time. Catalog discovery uses DaedalMap metadata, and provider fetch latency can vary.",
+            "direct_fetch": "NASA POWER accepts one supported request of up to 10,000 upstream values for direct fetch. Larger requests return remote_handoff with a source URL or batch recipe.",
+            "provider_failure": "api_down indicates an unavailable provider. Rate limits and invalid responses have separate statuses. The response can include the query to retry.",
+            "spatial_aggregation": "POWER rows use area-weighted means of grid-cell values. A location inside a single cell gets the cell's value. valid_area_fraction reports the share covered by valid observations.",
+            "inputs": "Use the exact pack and metric, an indexed loc_id, and a bounded time filter from get_pack.",
+        }
     available = set(available_tool_names)
     if available and "resolve_deep_point" not in available:
         payload["request_rules"] = [rule for rule in payload["request_rules"]
