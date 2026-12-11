@@ -6262,6 +6262,13 @@ async def _mcp_endpoint_impl(request: Request, pack_id: str | None = None):
             summaries = geography_source_license_summaries(payload)
             if summaries:
                 payload["source_license_summaries"] = summaries
+                requested_scope = str(arguments.get("scope_id") or "").strip().upper()
+                selected_summary = next((summary for summary in summaries
+                                         if summary["scope_id"] == requested_scope), None)
+                if selected_summary and selected_summary["source_systems"]:
+                    provenance = _provenance_summary(payload)
+                    provenance["source_systems"] = sorted(set(selected_summary["source_systems"]))
+                    payload["provenance"] = provenance
         return _finish_data_helper(request, tool_name=tool_name, started_at=helper_started_at,
                                    payload=payload, rpc_request_id=request_id, is_error=not payload.get("ok"),
                                    error_code=(payload.get("error") or {}).get("code"))

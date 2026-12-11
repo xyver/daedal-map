@@ -234,6 +234,24 @@ class ModernProtocolTests(unittest.TestCase):
         help_payload = response.json()["result"]["structuredContent"]
         self.assertNotIn("resolve_deep_point", str(help_payload))
 
+    def test_geography_domain_provenance_displays_reviewed_publishers(self) -> None:
+        discovery = {"ok": True, "scope_id": "GLOBAL",
+                     "coverage": [{"scope_id": "GLOBAL", "source_system": "source_registry_key"}]}
+        summary = {"scope_id": "GLOBAL", "source_systems": ["Reviewed publisher"],
+                   "release_id": "global_selected"}
+        with (
+            mock.patch("mapmover.runtime.reference_exchange.geography_detail", return_value=discovery),
+            mock.patch("mapmover.runtime.geography_source_credits.geography_source_license_summaries",
+                       return_value=[summary]),
+            mock.patch("mapmover.routes.mcp.log_api_query_event"),
+        ):
+            response = self._modern("tools/call", {"name": "get_geography", "arguments": {"scope_id": "GLOBAL"}},
+                                    name="get_geography")
+        self.assertEqual(response.status_code, 200, response.text)
+        result = response.json()["result"]["structuredContent"]
+        self.assertEqual(result["provenance"]["source_systems"], ["Reviewed publisher"])
+        self.assertEqual(result["coverage"][0]["source_system"], "source_registry_key")
+
     def test_geography_and_point_help_agree_on_selected_marine_routes(self) -> None:
         from mapmover.routes.mcp import _annotate_geography_point_routes, _marine_point_routes
 
