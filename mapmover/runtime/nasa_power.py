@@ -22,6 +22,7 @@ from mapmover.runtime.published_artifacts import artifact_ref, read_artifact_jso
 
 
 BASE = "https://power.larc.nasa.gov"
+ACCESS_LABEL = "Remote data"
 REFERENCE = f"{BASE}/docs/referencing/"
 ATTRIBUTION = "Source: NASA Langley Research Center's Prediction Of Worldwide Energy Resources (POWER) project, supported by NASA's Earth Science Division."
 DIRECT_VALUES = 10_000
@@ -156,7 +157,7 @@ def add_remote_catalog(catalog: dict) -> dict:
         record = {
             "pack_id": pack_id, "pack_name": pack.title, "description": DESCRIPTIONS[pack_id],
             "pack_version": "1.0.0", "build_published_at": "2026-12-10",
-            "access_mode": "remote", "provider": "NASA POWER", "grid_resolution": pack.grid,
+            "access_mode": "remote", "access_label": ACCESS_LABEL, "provider": "NASA POWER", "grid_resolution": pack.grid,
             "pricing": "free", "downloadable_available": False,
             "license": "CC BY 4.0", "citation": rights["citation"], "attribution_text": ATTRIBUTION, "material_policy": rights,
             "source_citations": [{"source_system": "NASA POWER", "source_url": REFERENCE, "citation": ATTRIBUTION}],
@@ -167,6 +168,11 @@ def add_remote_catalog(catalog: dict) -> dict:
             "geographic_levels": [0, 1, 2], "catalog_surfaces": ["api", "mcp"],
             "temporal_coverage": {"start": min(m[3] for m in pack.metrics), "granularity": "monthly"},
             "remote_access": {"cadences": ["monthly", "yearly"], "community": pack.community, "time_standard": "UTC",
+                              "summary": "DaedalMap resolves indexed places to NASA grid cells and queries NASA POWER on demand.",
+                              "results": {
+                                  "remote_fetch": "Use the returned rows as area-weighted values for each loc_id and period. Check units and valid_area_fraction before interpreting them.",
+                                  "remote_handoff": "Run the NASA URLs in next_step.plan.requests for grid-cell data, or narrow the request in get_data to obtain area-weighted rows.",
+                              },
                               "community_label": "Hydrology" if pack.community == "HY" else "Renewable Energy",
                               "availability_note": "Last verified is the latest valid month in the reference sample when checked. Newer observations may be available from NASA without a DaedalMap release.",
                               "coverage_note": "Indexed geometry editions follow the validated crosswalks. Only Solar & Radiation currently has the supplemental USA 0–3 crosswalk.",
@@ -330,16 +336,22 @@ def query_remote(pack_id: str, config, payload: dict) -> dict:
     cells = set().union(*(set(w) for w in weights.values()))
     plans = _requests(pack, cells, metrics, start, end)
     result = {"request_id": payload.get("request_id"), "pack_id": pack_id, "source_id": source_id,
+              "access_mode": "remote", "access_label": ACCESS_LABEL,
               "rows": [], "row_count": 0, "filters_applied": filters,
               "provenance": {"provider": "NASA POWER", "citation": ATTRIBUTION, "citation_url": REFERENCE,
                              "license": "CC BY 4.0", "grid_resolution": pack.grid, "time_standard": "UTC",
                              "aggregation": "area_weighted_mean", "units": {m: definitions[m][2] for m in metrics}}}
     if len(plans) != 1 or plans[0]["estimated_values"] > DIRECT_VALUES:
-        result.update(query_mode="remote_handoff", next_step={
+        result.update(query_mode="remote_handoff", guidance={
+            "action": "run_source_queries_or_narrow_request",
+            "message": "This is a query plan. Open or run the listed NASA requests for grid-cell data. For area-weighted DaedalMap rows, call get_data with fewer places, metrics, or periods.",
+        }, next_step={
             "action": "open_source_query" if len(plans) == 1 else "run_source_queries",
             "url": plans[0]["url"] if len(plans) == 1 else BASE,
             "plan": {"request_count": len(plans), "target_cells": len(cells), "requests": plans,
-                     "note": "Regional results include padding cells. Apply the selected loc_id crosswalk before aggregating."},
+                     "result_grain": "grid_cell", "direct_value_limit": DIRECT_VALUES,
+                     "reason": "multiple_provider_requests" if len(plans) > 1 else "upstream_value_limit",
+                     "note": "Regional responses include padding cells. Keep the cells that overlap each place and apply their area weights before aggregating."},
         })
         return result
 
@@ -368,4 +380,9 @@ def query_remote(pack_id: str, config, payload: dict) -> dict:
     result.update(query_mode="remote_fetch", rows=output[:limit], row_count=min(limit, len(output)), truncated=len(output) > limit)
     if not output:
         result["warnings"] = [{"code": "no_valid_observations", "message": "NASA POWER returned no valid observations for the selected grid cells and period."}]
+        result["guidance"] = {"action": "check_metric_coverage",
+                              "message": "NASA POWER supplied no usable values for this selection. Inspect the metric's coverage in get_pack or try another place or period."}
+    else:
+        result["guidance"] = {"action": "use_rows",
+                              "message": "Use these area-weighted values by loc_id and period. Units are in provenance.units. valid_area_fraction is the share of each place with usable values for that metric."}
     return result

@@ -1134,6 +1134,10 @@ def _summarize_structured_tool_payload(payload: Any, payload_bytes: int) -> str:
         result_items = payload.get("results") or payload.get("items") or payload.get("rows")
         count = len(result_items) if isinstance(result_items, list) else None
         parts = ["Structured MCP result returned in structuredContent."]
+        if payload.get("access_mode") == "remote" and isinstance(payload.get("guidance"), dict):
+            message = payload["guidance"].get("message")
+            if isinstance(message, str) and message:
+                parts.append(f"Remote data. {message}")
         if payload.get("request_id"):
             parts.append(f"request_id={payload.get('request_id')}")
         if payload.get("pack_id"):
@@ -6236,8 +6240,8 @@ async def _mcp_endpoint_impl(request: Request, pack_id: str | None = None):
             payload = {
                 "ok": True, "catalog": "data",
                 "packs": [{"pack_id": row.get("pack_id"), "name": row.get("pack_name") or row.get("pack_id"),
-                           "description": str(row.get("description") or "")[:200],
-                           **{key: row[key] for key in ("access_mode", "pricing", "provider", "grid_resolution", "geographic_coverage", "source_coverage")
+                           "description": (f"{row['access_label']}. " if row.get("access_label") else "") + str(row.get("description") or "")[:200],
+                           **{key: row[key] for key in ("access_mode", "access_label", "pricing", "provider", "grid_resolution", "geographic_coverage", "source_coverage")
                               if row.get(key) is not None and (row.get("access_mode") == "remote" or row.get("source_coverage"))}}
                           for row in source.get("packs") or [] if isinstance(row, dict) and row.get("pack_id")],
                 "download_url": CATALOG_DOWNLOADS["data"]["download_url"],

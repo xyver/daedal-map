@@ -1942,7 +1942,7 @@ async def execute_query_dataset_payload(req: Request, payload: dict[str, Any]) -
     pack_id = payload.get("pack_id") if isinstance(payload, dict) else None
     if isinstance(pack_id, str) and pack_id.strip().lower().startswith("nasa_power_"):
         from duckdb import Error as CrosswalkError
-        from mapmover.runtime.nasa_power import PowerUnavailable, configured_pack, query_remote
+        from mapmover.runtime.nasa_power import ACCESS_LABEL, PowerUnavailable, configured_pack, query_remote
 
         pack_id = pack_id.strip().lower()
         remote = configured_pack(pack_id)
@@ -1959,9 +1959,11 @@ async def execute_query_dataset_payload(req: Request, payload: dict[str, Any]) -
                 }[exc.status]
                 return JSONResponse({
                     "request_id": request_id, "pack_id": pack_id, "provider": "NASA POWER", "api_status": exc.status,
+                    "access_mode": "remote", "access_label": ACCESS_LABEL,
                     "error": {"code": "remote_" + exc.status, "message": message,
                               "details": {"upstream_status": exc.upstream_status}},
                     "next_step": {"action": "retry_source_query", "url": exc.url},
+                    "guidance": {"action": "retry_source_query", "message": "Retry the provider URL in next_step when NASA POWER is available."},
                 }, status_code=503 if exc.status in {"api_down", "api_rate_limited"} else 502)
             except (CrosswalkError, MCPExecutionCapacityError, MCPExecutionTimeoutError):
                 return build_api_error_response(request_id, "remote_query_unavailable", "The remote grid query is temporarily unavailable.", 503)

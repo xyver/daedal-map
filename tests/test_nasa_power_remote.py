@@ -7,7 +7,7 @@ import duckdb
 import pytest
 import requests
 
-from contracts.mcp_discovery import compact_pack_detail, mcp_full_pack_detail
+from contracts.mcp_discovery import compact_catalog_payload, compact_pack_detail, mcp_full_pack_detail
 from contracts.mcp_tool_help import topic_help_payload
 from contracts.pack_registry import free_pack_ids
 from mapmover.api_query_commercial import pack_effective_access
@@ -70,6 +70,10 @@ def test_discovery_and_remote_weighted_result(payload, monkeypatch):
     access = pack_effective_access(PACK_ID)
     assert access["allow"] and not access["settlement_required"]
     detail = mcp_full_pack_detail({**pack, "sources": catalog["sources"]}, catalog="data")
+    card = compact_catalog_payload(catalog)["packs"][0]
+    assert card["access_label"] == detail["access_label"] == "Remote data"
+    assert "download_url" not in card
+    assert "next_step.plan.requests" in detail["remote_access"]["results"]["remote_handoff"]
     assert detail["next_step"]["arguments"]["filters"] == {
         "region_ids": ["AND"], "time": {"value": 2024, "granularity": "yearly"},
     }
@@ -97,6 +101,7 @@ def test_discovery_and_remote_weighted_result(payload, monkeypatch):
     monkeypatch.setattr(power.requests, "get", provider)
     status, body = execute(payload)
     assert status == 200 and body["query_mode"] == "remote_fetch"
+    assert body["access_label"] == "Remote data" and body["guidance"]["action"] == "use_rows"
     assert body["rows"] == [{"loc_id": "USA-CA-075", "time": "2024-02", METRIC: 6.0,
                              "valid_area_fraction": {METRIC: 1.0}}]
 
@@ -107,6 +112,8 @@ def test_oversized_query_hands_off_without_provider_access(payload, monkeypatch)
     status, body = execute(payload)
     assert status == 200 and body["query_mode"] == "remote_handoff"
     assert body["rows"] == []
+    assert body["guidance"]["action"] == "run_source_queries_or_narrow_request"
+    assert body["next_step"]["plan"]["result_grain"] == "grid_cell"
     assert body["next_step"]["plan"]["requests"][0]["estimated_values"] == 26_000
 
 
@@ -125,4 +132,5 @@ def test_outage_return_contains_status_and_retry_query(payload, monkeypatch, ups
     assert status == (502 if upstream == 200 else 503)
     assert body["api_status"] == api_status and body["error"]["details"]["upstream_status"] == upstream
     assert body["next_step"]["url"].startswith(power.BASE)
+    assert body["guidance"]["action"] == "retry_source_query"
     assert power.add_remote_catalog({})["packs"][0]["access_mode"] == "remote"

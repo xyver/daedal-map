@@ -131,7 +131,10 @@ def _compact_pack_row(pack: dict[str, Any]) -> dict[str, Any]:
             "tool": "get_pack",
             "arguments": {"pack_id": pack_id},
         }
-        row["download_url"], row["download_metadata_url"], _ = _pack_download_links(pack, pack_id)
+        if pack.get("access_mode") == "remote":
+            row.update(_copy_present(pack, ("access_mode", "access_label", "provider", "description")))
+        else:
+            row["download_url"], row["download_metadata_url"], _ = _pack_download_links(pack, pack_id)
     return row
 
 
@@ -745,7 +748,7 @@ def _query_contract(entry: dict[str, Any]) -> dict[str, Any]:
 def _pack_base(payload: dict[str, Any], catalog: str, source_metadata: SourceMetadataLoader = None) -> dict[str, Any]:
     result = compact_pack_detail(payload, catalog=catalog)
     if payload.get("access_mode") == "remote":
-        for key in ("access_mode", "provider", "grid_resolution", "remote_access"):
+        for key in ("access_mode", "access_label", "provider", "grid_resolution", "remote_access"):
             if key in payload:
                 result[key] = deepcopy(payload[key])
         result.pop("download_url", None)
