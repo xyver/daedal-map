@@ -110,6 +110,10 @@ def data_tool_output_schema(tool_name: str) -> dict[str, Any] | None:
                 "access_mode": {"type": "string"},
                 "access_label": {"type": "string"},
                 "api_status": {"type": "string"},
+                "region_id_bindings": {
+                    "type": "object", "additionalProperties": {"type": "string"},
+                    "description": "Translated request loc_ids mapped to the indexed boundaries used. Rows retain the requested loc_ids.",
+                },
                 "filters_applied": {"type": "object"},
                 "sort": {"type": "array"},
                 "limit": {"type": "integer"},
@@ -326,8 +330,11 @@ def normalize_data_tool_error(
 
     pack_id = str(normalized.get("pack_id") or "").strip()
 
-    if (code.startswith("remote_") and isinstance(normalized.get("next_step"), dict)
-            and (normalized.get("api_status") or normalized.get("availability_status"))):
+    details = error.get("details")
+    remote_binding_missing = (code == "invalid_remote_query" and isinstance(details, dict)
+                              and details.get("reason") == "no_indexed_region_binding")
+    remote_unavailable = code.startswith("remote_") and (normalized.get("api_status") or normalized.get("availability_status"))
+    if isinstance(normalized.get("next_step"), dict) and (remote_unavailable or remote_binding_missing):
         next_step = normalized["next_step"]
     elif status == 401:
         next_step = {"action": "sign_in", "url": "https://www.daedalmap.com/login"}

@@ -9,7 +9,7 @@ import requests
 
 from contracts.mcp_discovery import compact_catalog_payload, compact_pack_detail, mcp_full_pack_detail
 from contracts.mcp_data_contract import normalize_data_tool_error
-from contracts.mcp_tool_help import topic_help_payload
+from contracts.mcp_tool_help import tool_help_payload, topic_help_payload
 from contracts.pack_registry import free_pack_ids
 from mapmover.api_query_commercial import pack_effective_access
 from mapmover.dataset_query_service import execute_query_dataset_payload
@@ -81,6 +81,10 @@ def test_discovery_and_remote_weighted_result(payload, monkeypatch):
     assert card["access_label"] == detail["access_label"] == "Remote data"
     assert "download_url" not in card
     assert "next_step.plan.requests" in detail["remote_access"]["results"]["remote_handoff"]
+    binding = detail["remote_access"]["geographic_binding"]
+    assert "published one-to-one administrative ID alias" in binding["indexed_boundary"]
+    assert "independently of measured overlap percentages" in binding["identity_alias"]
+    assert "region_id_bindings" in binding["result_field"]
     assert detail["next_step"]["arguments"]["filters"] == {
         "region_ids": ["AND"], "time": {"value": 2024, "granularity": "yearly"},
     }
@@ -90,6 +94,9 @@ def test_discovery_and_remote_weighted_result(payload, monkeypatch):
     assert detail["build_published_at"] == "2026-12-10"
     data_help = topic_help_payload("data", question="How do remote packs work?")
     assert "remote_handoff" in data_help["remote_packs"]["direct_fetch"]
+    assert "region_id_bindings" in data_help["remote_packs"]["geographic_binding"]
+    help_result = tool_help_payload("get_data", tool_definition={}, available_on_facades=["free"])
+    assert "region_id_bindings" in help_result["important_output_fields"]
     assert topic_help_payload("geometry")["help_topic"] == "geometry"
 
     def provider(url, **kwargs):
@@ -248,6 +255,25 @@ def test_unmapped_native_id_names_global_lookup(payload, monkeypatch, loc_id):
     assert loc_id in body["error"]["message"]
     assert "No indexed exact counterpart" in body["error"]["message"]
     assert "resolve_point" in body["error"]["message"] and "scope_id=GLOBAL" in body["error"]["message"]
+    result = _tool_result(normalize_data_tool_error("get_data", body, status_code=status), is_error=True)["structuredContent"]
+    assert result["error"]["code"] == "invalid_remote_query"
+    assert result["error"]["details"] == {"reason": "no_indexed_region_binding", "loc_ids": [loc_id]}
+    arguments = {"loc_id": loc_id}
+    if loc_id != "USA-CA-075-010101":
+        arguments.update(connection_group="overlaps", connection_family="global_country_admin")
+    assert result["next_step"] == {
+        "action": "inspect_boundary_relationships", "tool": "get_loc_id_info",
+        "endpoint": "/mcp/geography", "arguments": arguments,
+    }
+    assert result["guidance"]["action"] == "inspect_boundary_relationships"
+
+
+def test_invalid_remote_metric_keeps_contract_help(payload):
+    payload["metrics"] = ["UNKNOWN"]
+    status, body = execute(payload)
+    assert status == 400
+    result = normalize_data_tool_error("get_data", body, status_code=status)
+    assert result["next_step"]["tool"] == "get_tool_help"
 
 
 @pytest.mark.parametrize(("exception", "availability"), [

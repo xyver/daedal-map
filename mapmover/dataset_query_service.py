@@ -1943,7 +1943,8 @@ async def execute_query_dataset_payload(req: Request, payload: dict[str, Any]) -
     if isinstance(pack_id, str) and pack_id.strip().lower().startswith("nasa_power_"):
         from duckdb import Error as CrosswalkError
         from mapmover.runtime.external_reference_adapters import ExternalReferenceUnavailable
-        from mapmover.runtime.nasa_power import ACCESS_LABEL, PowerUnavailable, configured_pack, query_remote
+        from mapmover.runtime.global_country_crosswalk import CONNECTION_FAMILY
+        from mapmover.runtime.nasa_power import ACCESS_LABEL, PowerUnavailable, UnindexedPowerRegions, configured_pack, query_remote
 
         pack_id = pack_id.strip().lower()
         remote = configured_pack(pack_id)
@@ -1985,6 +1986,21 @@ async def execute_query_dataset_payload(req: Request, payload: dict[str, Any]) -
                     "guidance": {"action": "wait_then_retry", "message": "Wait briefly, then retry the same get_data call."},
                     "clarification": {"required": False, "reason": availability, "questions": []},
                 }, status_code=503)
+            except UnindexedPowerRegions as exc:
+                admin2 = next((loc_id for loc_id in exc.loc_ids if infer_admin_level_from_loc_id(loc_id) == 2), None)
+                arguments = {"loc_id": admin2 or exc.loc_ids[0]}
+                if admin2:
+                    arguments.update(connection_group="overlaps", connection_family=CONNECTION_FAMILY)
+                return JSONResponse({
+                    "request_id": request_id, "pack_id": pack_id, "access_mode": "remote", "access_label": ACCESS_LABEL,
+                    "error": {"code": "invalid_remote_query", "message": str(exc),
+                              "details": {"reason": "no_indexed_region_binding", "loc_ids": exc.loc_ids}},
+                    "next_step": {"action": "inspect_boundary_relationships", "tool": "get_loc_id_info",
+                                  "endpoint": "/mcp/geography", "arguments": arguments},
+                    "guidance": {"action": "inspect_boundary_relationships",
+                                 "message": "Follow next_step to inspect the requested geography. Confirm any alternative boundary before querying it."},
+                    "clarification": {"required": False, "reason": "no_indexed_region_binding", "questions": []},
+                }, status_code=400)
             except (ValueError, OverflowError) as exc:
                 return build_api_error_response(request_id, "invalid_remote_query", str(exc), 400)
             return JSONResponse(result)

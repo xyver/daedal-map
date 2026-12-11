@@ -191,6 +191,7 @@ TOOL_GUIDANCE: dict[str, dict[str, Any]] = {
     "get_data": _g(
         [
             "You selected a published data pack and need its canonical rows or supported aggregate metrics.",
+            "For NASA POWER, region_id_bindings maps translated request IDs to the indexed boundaries used. Rows keep the original loc_id. See get_pack remote_access.geographic_binding for alias eligibility and overlap guidance.",
             "For a multi-source pack, get_pack first and pass source_id with the same pack_id to select a specific published event or aggregate source. This is required when sources share event_count.",
             "event_count cannot be combined with other metrics; request it alone for counts, or request source metrics alone for event rows and rankings.",
             "For long event queries, narrow the time window or add region_ids. Bounded top-N queries can use longer time windows when the source itself is small.",
@@ -199,7 +200,7 @@ TOOL_GUIDANCE: dict[str, dict[str, Any]] = {
         ],
         ["Calling geometry tool families", "Passing a source_id that was not returned by get_pack for the selected pack", "Passing direct filter fields outside filters.equals or filters.compare", "Guessing metrics without get_pack", "Unbounded event scans"],
         {"pack_id": "world_bank_wdi", "metrics": ["gdp_current_usd"], "filters": {"region_ids": ["CAN"], "time": {"start": "2020-01-01", "end": "2020-12-31"}}, "limit": 3},
-        ["rows", "row_count", "label_fields", "sort", "sort_defaulted", "warnings", "metric_availability", "source_id", "pack_id", "filters_applied", "provenance"], ["get_event", "get_pack"], ["source metadata", "release/freshness", "license"]
+        ["rows", "row_count", "label_fields", "sort", "sort_defaulted", "warnings", "metric_availability", "region_id_bindings", "source_id", "pack_id", "filters_applied", "provenance"], ["get_event", "get_pack"], ["source metadata", "release/freshness", "license"]
     ),
 }
 
@@ -536,7 +537,8 @@ def topic_help_payload(
             "direct_fetch": "DaedalMap can run up to six NASA POWER requests with at most 10,000 upstream values in total. A remote_handoff lists exceeded_limits as request_limit, value_limit, or both. For a country that exceeds the budget even for one metric and one year, follow admin1_tool or admin1_url to find smaller indexed regions.",
             "provider_failure": "api_status=api_down (error.code=remote_api_down) indicates an unavailable provider. Rate limits use api_rate_limited and invalid responses use invalid_api_response. Retry the same call later. A DaedalMap timeout, capacity limit, or crosswalk read error uses remote_query_unavailable and explains the cause in availability_status.",
             "spatial_aggregation": "POWER rows use area-weighted means of grid-cell values. A location inside a single cell gets the cell's value. valid_area_fraction reports the share covered by valid observations.",
-            "inputs": "Use the exact pack and metric, an indexed loc_id, and a bounded time filter from get_pack.",
+            "geographic_binding": "NASA POWER uses a directly indexed loc_id or a published one-to-one identity alias whose counterpart is indexed. Measured overlap helps compare boundaries. region_id_bindings shows which indexed boundaries were used for translated IDs, and the data rows keep the requested IDs. For missing bindings, follow next_step to inspect the geography.",
+            "inputs": "Use the exact pack and metric, a loc_id the pack can bind, and a bounded time filter from get_pack.",
         }
     if selected == "disasters":
         payload["relationship_lookup"] = {

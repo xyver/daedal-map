@@ -43,6 +43,12 @@ class PowerUnavailable(Exception):
         self.upstream_status = upstream_status
 
 
+class UnindexedPowerRegions(ValueError):
+    def __init__(self, loc_ids: list[str], message: str):
+        super().__init__(message)
+        self.loc_ids = loc_ids
+
+
 @dataclass(frozen=True)
 class PowerPack:
     title: str
@@ -188,6 +194,12 @@ def add_remote_catalog(catalog: dict) -> dict:
             "temporal_coverage": {"start": min(m[3] for m in pack.metrics), "granularity": "monthly"},
             "remote_access": {"cadences": ["monthly", "yearly"], "community": pack.community, "time_standard": "UTC",
                               "summary": "DaedalMap resolves indexed places to NASA grid cells and queries NASA POWER on demand.",
+                              "geographic_binding": {
+                                  "indexed_boundary": "POWER uses a directly indexed loc_id when available. Otherwise it uses a published one-to-one administrative ID alias if the counterpart is indexed in this pack.",
+                                  "identity_alias": "A published alias links identifiers for the same administrative entity. Aliases can link different boundary versions or outlines and are assigned independently of measured overlap percentages.",
+                                  "measured_overlap": "Overlap relationships report how much of each boundary is shared and may identify alternatives. POWER uses only direct entries and published identity aliases for automatic binding.",
+                                  "result_field": "region_id_bindings maps each translated input loc_id to the indexed boundary used for retrieval. rows[].loc_id keeps the requested ID.",
+                              },
                               "results": {
                                   "remote_fetch": "Use the returned rows as area-weighted values for each loc_id and period. Check units and valid_area_fraction before interpreting them.",
                                   "remote_handoff": "Use the NASA request list in next_step.plan.requests for grid-cell data. Follow guidance to see whether a narrower get_data call can return area-weighted rows.",
@@ -228,12 +240,11 @@ def _read_weights(path: str, supplement: str | None, regions: list[str]) -> tupl
         missing = sorted(set(regions) - bindings.keys())
         message = f"These loc_ids are outside this pack's configured crosswalk: {', '.join(missing)}."
         if any("-" in loc_id for loc_id in missing):
-            message += (" No indexed exact counterpart was found. Use get_loc_id_info with connection_group=overlaps and "
-                        "connection_family=global_country_admin to check published boundary relationships. "
-                        "Use resolve_point with coordinates inside the place, "
+            message += (" No indexed exact counterpart was found. Inspect published boundary relationships where "
+                        "available, or use resolve_point with coordinates inside the place, "
                         "scope_id=GLOBAL and family=administrative to find the Global boundary at that point. "
                         "Check that boundary before using its loc_id, or explicitly query a larger indexed area.")
-        raise ValueError(message + " See get_pack for indexed spines.")
+        raise UnindexedPowerRegions(missing, message + " See get_pack for indexed spines.")
     return {loc_id: weights[indexed] for loc_id, indexed in bindings.items()}, bindings
 
 
