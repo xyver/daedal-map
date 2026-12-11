@@ -310,7 +310,13 @@ def load_catalog(*, force_refresh: bool = False):
     if _requested_catalog_surface() == "wip":
         return load_full_catalog(force_refresh=force_refresh)
     raw = _load_raw_catalog("published", force_refresh=force_refresh)
-    return build_active_catalog(raw, catalog_surface=_requested_product_surface())
+    surface = _requested_product_surface()
+    catalog = build_active_catalog(raw, catalog_surface=surface)
+    if surface == "api" and os.environ.get("NASA_POWER_CROSSWALK_ROOT"):
+        from mapmover.runtime.nasa_power import add_remote_catalog
+
+        catalog = add_remote_catalog(catalog)
+    return catalog
 
 
 def load_api_catalog(*, force_refresh: bool = False) -> dict:

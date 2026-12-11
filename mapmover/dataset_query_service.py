@@ -1937,4 +1937,33 @@ class _DatasetQueryRun:
 
 async def execute_query_dataset_payload(req: Request, payload: dict[str, Any]) -> Response:
     """Run the paid/agent dataset query; also called in-process by MCP get_data."""
+    pack_id = payload.get("pack_id") if isinstance(payload, dict) else None
+    if isinstance(pack_id, str) and os.getenv("NASA_POWER_CROSSWALK_ROOT"):
+        from duckdb import Error as CrosswalkError
+        from mapmover.runtime.nasa_power import PowerUnavailable, configured_pack, query_remote
+
+        pack_id = pack_id.strip().lower()
+        remote = configured_pack(pack_id)
+        if remote is not None:
+            request_id = normalize_api_request_id(payload)
+            try:
+                result = await run_mcp_blocking("get_data", query_remote, pack_id, remote, {**payload, "request_id": request_id})
+            except PowerUnavailable as exc:
+                message = {
+                    "api_down": "NASA POWER API is unavailable for this request.",
+                    "api_rate_limited": "NASA POWER is limiting requests. Try again later.",
+                    "api_rejected_query": "NASA POWER rejected the generated query.",
+                    "invalid_api_response": "NASA POWER returned an unexpected response.",
+                }[exc.status]
+                return JSONResponse({
+                    "request_id": request_id, "pack_id": pack_id, "provider": "NASA POWER", "api_status": exc.status,
+                    "error": {"code": "remote_" + exc.status, "message": message,
+                              "details": {"upstream_status": exc.upstream_status}},
+                    "next_step": {"action": "retry_source_query", "url": exc.url},
+                }, status_code=503 if exc.status in {"api_down", "api_rate_limited"} else 502)
+            except (CrosswalkError, MCPExecutionCapacityError, MCPExecutionTimeoutError):
+                return build_api_error_response(request_id, "remote_query_unavailable", "The remote grid query is temporarily unavailable.", 503)
+            except (ValueError, OverflowError) as exc:
+                return build_api_error_response(request_id, "invalid_remote_query", str(exc), 400)
+            return JSONResponse(result)
     return await _DatasetQueryRun(req, payload).execute()

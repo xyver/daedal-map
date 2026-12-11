@@ -732,6 +732,10 @@ def _query_contract(entry: dict[str, Any]) -> dict[str, Any]:
 
 def _pack_base(payload: dict[str, Any], catalog: str, source_metadata: SourceMetadataLoader = None) -> dict[str, Any]:
     result = compact_pack_detail(payload, catalog=catalog)
+    if payload.get("access_mode") == "remote":
+        for key in ("access_mode", "provider", "grid_resolution", "remote_access"):
+            if key in payload:
+                result[key] = deepcopy(payload[key])
     sources = [source for source in payload.get("sources") or [] if isinstance(source, dict)]
     if payload.get("pack_id") == "floods":
         dfo = _source_metadata("floods", source_metadata) or next(

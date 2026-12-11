@@ -6236,7 +6236,10 @@ async def _mcp_endpoint_impl(request: Request, pack_id: str | None = None):
             payload = {
                 "ok": True, "catalog": "data",
                 "packs": [{"pack_id": row.get("pack_id"), "name": row.get("pack_name") or row.get("pack_id"),
-                           "description": str(row.get("description") or "")[:200]}
+                           "description": str(row.get("description") or "")[:200],
+                           **({"access_mode": "remote", "provider": row.get("provider"),
+                               "grid_resolution": row.get("grid_resolution"), "geographic_coverage": row.get("geographic_coverage")}
+                              if row.get("access_mode") == "remote" else {})}
                           for row in source.get("packs") or [] if isinstance(row, dict) and row.get("pack_id")],
                 "download_url": CATALOG_DOWNLOADS["data"]["download_url"],
             }
