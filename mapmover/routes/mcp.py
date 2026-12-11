@@ -574,7 +574,7 @@ def _get_data_targets_facade(arguments: dict[str, Any], pack_id: str | None) -> 
 
 def _free_facade_gate(request: Request, tool_name: str, arguments: dict[str, Any]) -> tuple[str, str] | None:
     """Fail closed before any paid tool or pack can enter settlement."""
-    if tool_name in {"resolve_point", "convert_reference"}:
+    if tool_name in {"resolve_point", "resolve_deep_point", "convert_reference"}:
         field = str(tool_profile(tool_name).get("item_field") or "")
         batch = arguments.get(field)
         if batch is not None and not isinstance(batch, list):
@@ -3427,7 +3427,8 @@ def _summarize_geography_coverage(payload: dict[str, Any]) -> dict[str, Any]:
                 "source_authority", "source_edition", "selection_start", "selection_end_exclusive",
             )} for item in entry["dated_point_coverage"]]
         if entry.get("free_shape_access"):
-            row["free_shape_access"] = {key: entry["free_shape_access"][key] for key in ("metadata", "polygon")}
+            row["free_shape_access"] = {key: entry["free_shape_access"][key] for key in
+                                        ("metadata", "polygon", "policy_status") if key in entry["free_shape_access"]}
         authorities = sorted({str(item["authority"]) for item in entry.get("source_editions") or []
                               if item.get("authority")})
         if authorities:
@@ -3435,6 +3436,7 @@ def _summarize_geography_coverage(payload: dict[str, Any]) -> dict[str, Any]:
         rows.append(row)
     return {**payload, "detail": "summary", "coverage": rows,
             "detail_guidance": "Supply both scope_id and family_id to inspect one family in one scope. Use detail='full' for the complete source roster.",
+            "shape_access_guidance": "free_shape_access describes get_shape on the free facade. Catalog discovery and point lookup have separate access rules. A missing bank policy blocks free shape retrieval.",
             "edition_guidance": "Edition years describe held source snapshots. Dated point coverage describes executable effective intervals."}
 
 
@@ -6280,7 +6282,7 @@ async def _mcp_endpoint_impl(request: Request, pack_id: str | None = None):
                 payload["access"]["bulk_shape"].pop("deep_tool", None)
             payload["access"]["limits"] = {
                 "free_item_limit": free_facade_data_row_limit() if target_name == "get_data" else _tool_batch_item_limit(target_name)
-            } if target_name in {"resolve_point", "convert_reference", "get_data"} else payload["access"].get("limits", {})
+            } if target_name in {"resolve_point", "resolve_deep_point", "convert_reference", "get_data"} else payload["access"].get("limits", {})
             if target_name == "get_data":
                 payload["examples"] = [{
                     "pack_id": "<free pack id from get_catalog>",

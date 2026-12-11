@@ -334,6 +334,10 @@ def free_shape_access_summary(banks: list[dict[str, Any]]) -> dict[str, Any]:
 
     facts = [material_access_facts(bank) for bank in banks]
     result: dict[str, Any] = {"bank_count": len(facts), "basis": "selected_geometry_bank_policy"}
+    if facts:
+        missing = sum(fact["source"] == "missing" for fact in facts)
+        if missing:
+            result["policy_status"] = "missing" if missing == len(facts) else "partial"
     for mode, surface in (("metadata", "hosted_results"), ("polygon", "client_geometry")):
         cleared = sum(fact["free_hosted_allowed"] and fact["surface_access"][surface] for fact in facts)
         result[mode] = ("not_reported" if not facts else "none" if not cleared

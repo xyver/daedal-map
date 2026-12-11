@@ -78,7 +78,7 @@ TOOL_GUIDANCE: dict[str, dict[str, Any]] = {
     ),
     "get_geography": _g(
         ["Supply scope_id for a compact country coverage summary. Add family_id to inspect one family and its dated selection windows. Use detail='full' for the complete scope roster. An optional year selects an edition.",
-         "Check point_route_available before direct point lookup and free_shape_access for free-facade metadata and polygon coverage."],
+         "Check point_route_available before direct point lookup. free_shape_access describes get_shape access for selected banks on the free facade. Catalog discovery has separate access rules."],
         ["Fetching shapes", "Treating a vintage label as proven effective coverage"],
         [{"scope_id": "CAN"}, {"scope_id": "CAN", "family_id": "electoral_district"}],
         ["family_id", "scope_id", "coverage", "admin_spine", "edition_years", "selected_year", "double_check"],

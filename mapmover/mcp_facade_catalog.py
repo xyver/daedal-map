@@ -75,7 +75,7 @@ PRODUCT_FACADE_PROFILES = {
 
 PRODUCT_FACADE_TOOL_NAMES = {
     "free": frozenset({
-        "get_tool_help", "get_catalog", "get_pack", "get_geography", "resolve_point", "resolve_bbox", "resolve_deep_bbox", "list_bridges", "get_bridge", "query_bridge",
+        "get_tool_help", "get_catalog", "get_pack", "get_geography", "resolve_point", "resolve_deep_point", "resolve_bbox", "resolve_deep_bbox", "list_bridges", "get_bridge", "query_bridge",
         "get_loc_id_info", "identify_reference_system", "identify_dataset_geography",
         "convert_reference", "compare_geographies", "get_data", "get_shape",
     }),
@@ -152,7 +152,7 @@ def _facade_tool_names(pack_id: str | None) -> set[str] | None:
 
 
 @lru_cache(maxsize=128)
-def _facade_tools_cached(pack_id: str | None, _epoch: int, free_limits: tuple[int, int, int] | None) -> list[dict[str, Any]]:
+def _facade_tools_cached(pack_id: str | None, _epoch: int, free_limits: tuple[tuple[str, int], ...]) -> list[dict[str, Any]]:
     allowed = _facade_tool_names(pack_id)
     tools = _tool_definitions()
     if allowed is None:
@@ -160,15 +160,11 @@ def _facade_tools_cached(pack_id: str | None, _epoch: int, free_limits: tuple[in
     selected = [tool for tool in tools if str(tool.get("name") or "") in allowed]
     if pack_id != "free":
         return selected
+    limits_by_tool = dict(free_limits)
     free_tools = []
     for tool in selected:
         definition = deepcopy(tool)
         name = str(definition.get("name") or "")
-        if name == "resolve_point":
-            definition["description"] = definition["description"].replace(
-                "Use a returned shallow loc_id with resolve_deep_point for Admin 4-6 or one explicit family. ",
-                "Use get_loc_id_info to inspect a returned loc_id. ",
-            )
         if name == "get_data":
             definition["description"] = definition["description"].replace(
                 "For disaster event drill-down and relationships, take the returned IDs to get_event on /mcp/data or the pack endpoint. ",
@@ -179,7 +175,7 @@ def _facade_tools_cached(pack_id: str | None, _epoch: int, free_limits: tuple[in
                 "Free test access to shape metadata and optional polygons for known loc_ids on banks "
                 "cleared for free use. Use USA-ZCTA-80202 with include_polygon=false to check ZIP shape metadata."
             )
-        if name in {"resolve_point", "convert_reference", "get_data"}:
+        if name in limits_by_tool:
             definition["description"] = (
                 f"{definition.get('description', '').rstrip()} On this free endpoint, "
                 "calls above the free ceiling or using paid data material are rejected without a charge."
@@ -191,20 +187,19 @@ def _facade_tools_cached(pack_id: str | None, _epoch: int, free_limits: tuple[in
             )
         schema = definition.get("inputSchema") or {}
         properties = schema.get("properties") or {}
-        if name in {"resolve_point", "convert_reference"}:
+        if name in limits_by_tool and name != "get_data":
             field = str(tool_profile(name).get("item_field") or "")
             if isinstance(properties.get(field), dict):
-                properties[field]["maxItems"] = free_limits[0 if name == "resolve_point" else 1]
+                properties[field]["maxItems"] = limits_by_tool[name]
         if name == "get_data" and isinstance(properties.get("limit"), dict):
-            properties["limit"]["maximum"] = free_limits[2]
+            properties["limit"]["maximum"] = limits_by_tool[name]
         access = (definition.get("_meta") or {}).get("com.daedalmap/access")
         if isinstance(access, dict):
             access.update({
                 "pricing": "free_facade",
                 "pricing_scope": "this facade enforces free execution only",
                 "above_free_limit": "free_facade_limit_exceeded",
-                "limits": {"free": free_limits[2] if name == "get_data" else free_limits[0 if name == "resolve_point" else 1]}
-                if name in {"resolve_point", "convert_reference", "get_data"} else access.get("limits", {}),
+                "limits": {"free": limits_by_tool[name]} if name in limits_by_tool else access.get("limits", {}),
             })
             for key in ("meter", "pricing_version", "price_micro_usd", "pricing_authority"):
                 access.pop(key, None)
@@ -224,10 +219,11 @@ def _facade_tools_cached(pack_id: str | None, _epoch: int, free_limits: tuple[in
 
 def _facade_tools(pack_id: str | None) -> list[dict[str, Any]]:
     free_limits = (
-        _tool_batch_item_limit("resolve_point"),
-        _tool_batch_item_limit("convert_reference"),
-        free_facade_data_row_limit(),
-    ) if pack_id == "free" else None
+        ("resolve_point", _tool_batch_item_limit("resolve_point")),
+        ("resolve_deep_point", _tool_batch_item_limit("resolve_deep_point")),
+        ("convert_reference", _tool_batch_item_limit("convert_reference")),
+        ("get_data", free_facade_data_row_limit()),
+    ) if pack_id == "free" else ()
     return _facade_tools_cached(pack_id, control_catalog_cache_epoch(), free_limits)
 
 

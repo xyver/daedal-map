@@ -318,13 +318,26 @@ class ModernProtocolTests(unittest.TestCase):
             details.assert_called_with(scope_id="CAN", family_id="electoral_district", year=None)
             self.assertEqual(response.json()["result"]["structuredContent"]["coverage"][0]["source_editions"], [source])
 
-    def test_free_point_help_only_recommends_callable_tools(self) -> None:
+    def test_free_point_help_lists_the_bounded_deep_point_tool(self) -> None:
         response = self._modern("tools/call", {"name": "get_tool_help", "arguments": {
             "tool_name": "resolve_point",
         }}, name="get_tool_help")
         self.assertEqual(response.status_code, 200, response.text)
         help_payload = response.json()["result"]["structuredContent"]
-        self.assertNotIn("resolve_deep_point", str(help_payload))
+        self.assertIn("resolve_deep_point", help_payload["recommended_next_calls"])
+        listed = self._modern("tools/list").json()["result"]["tools"]
+        deep = next(tool for tool in listed if tool["name"] == "resolve_deep_point")
+        limit = deep["inputSchema"]["properties"]["points"]["maxItems"]
+        self.assertEqual(deep["_meta"]["com.daedalmap/access"]["limits"]["free"], limit)
+        response = self._modern("tools/call", {"name": "get_tool_help", "arguments": {
+            "tool_name": "resolve_deep_point",
+        }}, name="get_tool_help")
+        self.assertEqual(response.json()["result"]["structuredContent"]["tool_name"], "resolve_deep_point")
+        rejected = self._modern("tools/call", {"name": "resolve_deep_point", "arguments": {
+            "shallow_loc_id": "CAN-NS", "points": [{"lat": 44.65, "lon": -63.58}] * (limit + 1),
+        }}, name="resolve_deep_point")
+        self.assertEqual(rejected.json()["result"]["structuredContent"]["error"]["code"],
+                         "free_facade_limit_exceeded")
 
     def test_geography_domain_provenance_displays_reviewed_publishers(self) -> None:
         discovery = {"ok": True, "scope_id": "GLOBAL",
@@ -367,6 +380,10 @@ class ModernProtocolTests(unittest.TestCase):
                     "surface_access": {"hosted_results": True, "client_geometry": True}}}]
         self.assertEqual(free_shape_access_summary(banks), {
             "bank_count": 2, "basis": "selected_geometry_bank_policy", "metadata": "some", "polygon": "none",
+        })
+        self.assertEqual(free_shape_access_summary([{}]), {
+            "bank_count": 1, "basis": "selected_geometry_bank_policy", "metadata": "none", "polygon": "none",
+            "policy_status": "missing",
         })
 
     def test_conversion_labels_ranked_rows_using_one_exact_identity_read(self) -> None:
