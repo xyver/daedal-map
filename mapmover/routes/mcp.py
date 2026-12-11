@@ -8,6 +8,7 @@ import math
 import numbers
 import os
 import re
+import reprlib
 import secrets
 import time
 import threading
@@ -1391,6 +1392,30 @@ def _jsonrpc_response(result: dict[str, Any], request_id: Any) -> JSONResponse:
     response.headers["MCP-Protocol-Version"] = MCP_PROTOCOL_VERSION
     response.headers["Cache-Control"] = "no-store"
     return response
+
+
+def _indexed_admin1_selection(value: Any) -> tuple[str, int, int]:
+    if isinstance(value, str):
+        text = value.strip()
+        search = re.fullmatch(r"admin1:([A-Za-z]{3})(?::([0-9]{1,19}):([0-9]{1,3}))?", text, re.IGNORECASE)
+        if search:
+            country, offset, limit = search.groups()
+            value = {"country": country, "offset": int(offset or 0), "limit": int(limit or 100)}
+        elif re.fullmatch(r"[A-Za-z]{3}", text):
+            value = {"country": text}
+        elif text.startswith("{") and len(text) <= 1024:
+            try:
+                value = json.loads(text)
+            except (ValueError, RecursionError):
+                raise ValueError("indexed_admin1 could not decode the JSON object.") from None
+    if not isinstance(value, dict) or set(value) - {"country", "offset", "limit"}:
+        raise ValueError("Use indexed_admin1 with an ISO3 country string or an object containing country and optional offset and limit.")
+    country, offset, limit = value.get("country"), value.get("offset", 0), value.get("limit", 100)
+    if (not isinstance(country, str) or not re.fullmatch(r"[A-Za-z]{3}", country.strip())
+            or type(offset) is not int or not 0 <= offset < 2**63
+            or type(limit) is not int or not 1 <= limit <= 300):
+        raise ValueError("Use a three-letter country ID, a nonnegative integer offset, and an integer limit from 1 to 300.")
+    return country.strip().upper(), offset, limit
 
 
 def _jsonrpc_error(request_id: Any, code: int, message: str, *, data: dict[str, Any] | None = None, status_code: int = 200) -> JSONResponse:
@@ -6300,17 +6325,22 @@ async def _mcp_endpoint_impl(request: Request, pack_id: str | None = None):
             return _jsonrpc_error(request_id, -32602, "Geometry families use get_geography(family_id=...) instead of get_pack")
         if normalized_pack_id and normalized_pack_id not in PRODUCT_FACADE_PROFILES and normalized_pack_id not in set(tool_family_ids()) | set(tool_family_alias_ids()) and pack_id.lower() != normalized_pack_id:
             return _jsonrpc_error(request_id, -32602, f"Pack '{pack_id}' is not available on this MCP facade")
-        if "indexed_admin1" in arguments:
+        admin_search = arguments.get("search", "").strip()
+        if ("indexed_admin1" in arguments
+                or (pack_id.lower().startswith("nasa_power_") and admin_search.lower().startswith("admin1:"))):
             from duckdb import Error as CrosswalkError
             from mapmover.runtime.nasa_power import configured_pack, indexed_admin1_page
 
-            selection = arguments["indexed_admin1"]
-            if not isinstance(selection, dict) or set(selection) - {"country", "offset", "limit"}:
-                return _jsonrpc_error(request_id, -32602, "indexed_admin1 takes country and optional offset and limit")
-            country, offset, limit = selection.get("country"), selection.get("offset", 0), selection.get("limit", 100)
-            if (not isinstance(country, str) or not re.fullmatch(r"[A-Z]{3}", country)
-                    or type(offset) is not int or offset < 0 or type(limit) is not int or not 1 <= limit <= 300):
-                return _jsonrpc_error(request_id, -32602, "Use a three-letter uppercase country ID, a nonnegative offset, and limit from 1 to 300")
+            selection = arguments.get("indexed_admin1", admin_search)
+            try:
+                country, offset, limit = _indexed_admin1_selection(selection)
+            except ValueError as exc:
+                return _jsonrpc_error(
+                    request_id, -32602, str(exc),
+                    data={"received_type": type(selection).__name__,
+                          "received_value": selection[:120] if isinstance(selection, str) else reprlib.repr(selection)[:120],
+                          "example": {"search": "admin1:MEX"}},
+                )
             config = configured_pack(pack_id.lower())
             if config is None:
                 return _jsonrpc_error(request_id, -32602, "indexed_admin1 requires a published NASA POWER pack")

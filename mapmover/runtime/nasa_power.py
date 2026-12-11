@@ -267,9 +267,10 @@ def crosswalk_page(pack_id: str, config, loc_id: str, offset: int, limit: int) -
 
 
 def indexed_admin1_tool_step(pack_id: str, country: str, *, offset: int = 0, limit: int = 100) -> dict:
-    return {"tool": "get_pack", "arguments": {"pack_id": pack_id, "indexed_admin1": {
-        "country": country, "offset": offset, "limit": limit,
-    }}}
+    search = f"admin1:{country}"
+    if offset or limit != 100:
+        search += f":{offset}:{limit}"
+    return {"tool": "get_pack", "arguments": {"pack_id": pack_id, "search": search}}
 
 
 def indexed_admin1_page(pack_id: str, config, country: str, offset: int, limit: int) -> dict:

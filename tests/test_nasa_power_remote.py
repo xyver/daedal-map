@@ -153,7 +153,7 @@ def test_admin1_listing_uses_distinct_indexed_ids_and_names(payload, monkeypatch
     assert first["regions"] == [{"loc_id": "BRA-G1Example", "name": "Example Region"}]
     assert "offset=1" in first["next_url"]
     assert first["next_tool"] == {"tool": "get_pack", "arguments": {
-        "pack_id": PACK_ID, "indexed_admin1": {"country": "BRA", "offset": 1, "limit": 1},
+        "pack_id": PACK_ID, "search": "admin1:BRA:1:1",
     }}
     assert second["regions"] == [{"loc_id": "BRA-G1Other", "name": "Example Region"}]
     assert second["next_url"] is None
@@ -186,7 +186,7 @@ def test_minimal_country_handoff_links_indexed_admin1(payload, monkeypatch):
     assert "still" not in body["guidance"]["message"]
     assert body["next_step"]["plan"]["admin1_url"].endswith("/admin1?country=BRA")
     assert body["next_step"]["plan"]["admin1_tool"] == {"tool": "get_pack", "arguments": {
-        "pack_id": PACK_ID, "indexed_admin1": {"country": "BRA", "offset": 0, "limit": 100},
+        "pack_id": PACK_ID, "search": "admin1:BRA",
     }}
     assert body["next_step"]["plan"]["reason"] == "value_limit"
     assert body["next_step"]["plan"]["exceeded_limits"] == ["request_limit", "value_limit"]

@@ -76,6 +76,36 @@ class ModernProtocolTests(unittest.TestCase):
 
     # --- discovery ------------------------------------------------------------
 
+    def test_power_admin1_accepts_cached_schemas_and_stringified_inputs(self) -> None:
+        pack_id = "nasa_power_imerg_precipitation"
+        selectors = [
+            ({"indexed_admin1": "MEX"}, 0, 100),
+            ({"indexed_admin1": {"country": "MEX"}}, 0, 100),
+            ({"indexed_admin1": '{"country":"MEX","offset":2,"limit":3}'}, 2, 3),
+            ({"search": "admin1:MEX"}, 0, 100),
+            ({"search": "admin1:MEX:2:3"}, 2, 3),
+        ]
+        config = object()
+        with (
+            mock.patch("mapmover.runtime.nasa_power.configured_pack", return_value=config),
+            mock.patch("mapmover.runtime.nasa_power.indexed_admin1_page",
+                       return_value={"country": "MEX", "regions": []}) as listing,
+        ):
+            for selector, offset, limit in selectors:
+                with self.subTest(selector=selector):
+                    response = self._modern("tools/call", {
+                        "name": "get_pack", "arguments": {"pack_id": pack_id, **selector},
+                    }, name="get_pack")
+                    self.assertEqual(response.json()["result"]["structuredContent"]["country"], "MEX")
+                    listing.assert_called_with(pack_id, config, "MEX", offset, limit)
+        response = self._modern("tools/call", {
+            "name": "get_pack", "arguments": {"pack_id": pack_id, "indexed_admin1": "[object Object]"},
+        }, name="get_pack")
+        error = response.json()["error"]
+        self.assertEqual(error["code"], -32602)
+        self.assertEqual(error["data"]["received_type"], "str")
+        self.assertEqual(error["data"]["received_value"], "[object Object]")
+
     def test_server_discover_advertises_both_eras_with_cache_hints(self) -> None:
         response = self._modern("server/discover")
         self.assertEqual(response.status_code, 200)

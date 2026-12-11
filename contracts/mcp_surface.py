@@ -223,13 +223,15 @@ def build_tool_definitions(*, include_paused: bool = False) -> list[dict]:
                 "properties": {
                     "pack_id": {"type": "string", "description": _pack_id_description()},
                     "indexed_admin1": {
-                        "type": "object", "description": "List this POWER pack's Global Admin 1 IDs for one country.",
-                        "properties": {
-                            "country": {"type": "string", "pattern": "^[A-Z]{3}$"},
-                            "offset": {"type": "integer", "minimum": 0},
-                            "limit": {"type": "integer", "minimum": 1, "maximum": 300},
-                        },
-                        "required": ["country"], "additionalProperties": False,
+                        "description": "List this POWER pack's Global Admin 1 IDs. Accepts an ISO3 country string, an object, or the same object encoded as JSON.",
+                        "anyOf": [
+                            {"type": "string", "minLength": 3, "maxLength": 1024},
+                            {"type": "object", "properties": {
+                                "country": {"type": "string", "pattern": "^[A-Z]{3}$"},
+                                "offset": {"type": "integer", "minimum": 0},
+                                "limit": {"type": "integer", "minimum": 1, "maximum": 300},
+                            }, "required": ["country"], "additionalProperties": False},
+                        ],
                     },
                     "source_id": {
                         "type": "string", "minLength": 1,
@@ -237,7 +239,7 @@ def build_tool_definitions(*, include_paused: bool = False) -> list[dict]:
                     },
                     "search": {
                         "type": "string", "minLength": 2, "maxLength": 100,
-                        "description": "Optional. Terms matched against metric ids, names, descriptions, and keywords across this pack's sources; every term must match. Returns up to 25 compact metric lines.",
+                        "description": "Optional. Search metric IDs and descriptions. For NASA POWER, admin1:MEX lists indexed Global Admin 1 IDs. To page, pass the search value from next_tool.",
                     },
                     "metrics": {
                         "type": "array", "minItems": 1, "maxItems": 10, "uniqueItems": True,
