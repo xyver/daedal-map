@@ -203,7 +203,15 @@ def resolve_family_points(
                 else:
                     for path in selected_paths:
                         record_mcp_file(str(path.relative_to(DATA_ROOT)))
-                    outcomes = resolve_selected_family_points(selected_paths, family, point_rows)
+                    bounds_route = ((catalog.get("runtime_query_layouts") or {}).get("family_bounds") or {}).get(country, {}).get(family) or {}
+                    snapshots = {row["source_release_id"]: row for row in catalog.get("family_edition_index") or []
+                                 if row.get("scope_id") == country and row.get("family_id") == family
+                                 and row.get("bank_id") == bounds_route.get("bank_id")
+                                 and row.get("publication_status") in {"published", "approved_for_publication"}
+                                 and row.get("edition_basis") == "source_release_applicability"
+                                 and type(row.get("edition_year")) is int and row.get("source_release_id")}
+                    outcomes = resolve_selected_family_points(selected_paths, family, point_rows,
+                                                               snapshot_editions=snapshots)
             except ValueError as exc:
                 outcomes = [{
                     "family": family, "status": "family_lookup_error", "matches": [],

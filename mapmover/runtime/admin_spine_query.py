@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from pathlib import Path
+from hashlib import sha256
 import os
 from typing import Any
 from functools import lru_cache
@@ -307,9 +308,12 @@ def _row_dict(row: tuple) -> dict[str, Any]:
     return dict(zip(META_COLUMN_NAMES, row))
 
 
-def _row_without_geometry(row) -> dict[str, Any]:
+def _row_without_geometry(row, shape_hashes: dict[str, str]) -> dict[str, Any]:
     """Return a matched row as metadata only; WKB is needed to match, not to return."""
-    return row.drop(labels="geometry").to_dict()
+    loc_id = row["loc_id"]
+    if loc_id not in shape_hashes:
+        shape_hashes[loc_id] = sha256(bytes(row["geometry"])).hexdigest()
+    return {**row.drop(labels="geometry").to_dict(), "geometry_hash": shape_hashes[loc_id]}
 
 
 def _geometry_review(rows_by_level: dict[int, list[str]]) -> dict[str, Any] | None:
@@ -417,7 +421,8 @@ def resolve_point(
         return {
             "country": iso3,
             "stack": [
-                dict(_row_dict(item[0]), **({"identity_only": True} if str(item[0][0] or "").strip() in identity_ids else {}))
+                dict(_row_dict(item[0]), geometry_hash=sha256(item[1]).hexdigest() if item[1] else None,
+                     **({"identity_only": True} if str(item[0][0] or "").strip() in identity_ids else {}))
                 for item in ordered
             ],
             "matched": _row_dict(final[0]),
@@ -458,6 +463,7 @@ def resolve_points(
     shallow_maximum = 3 if target is None else min(3, target)
     connection = lease_query_connection()
     try:
+        shape_hashes = {}
         matches: list[dict[int, dict[str, Any]]] = [dict() for _ in point_items]
         shallow_path = root / "admin_0_3.parquet"
         shallow = _candidates_for_points(
@@ -473,7 +479,7 @@ def resolve_points(
                 level_matches = index.match_points(point_items) if index is not None else [None] * len(point_items)
                 for position, match in enumerate(level_matches):
                     if match is not None:
-                        row = _row_without_geometry(match.row)
+                        row = _row_without_geometry(match.row, shape_hashes)
                         if len(match.candidate_loc_ids) > 1:
                             row["__covering_loc_ids"] = list(match.candidate_loc_ids)
                         matches[position][level] = row
@@ -536,7 +542,7 @@ def resolve_points(
                     for owned_position, match in enumerate(level_matches):
                         if match is not None:
                             original_position = owned[owned_position][0]
-                            row = _row_without_geometry(match.row)
+                            row = _row_without_geometry(match.row, shape_hashes)
                             if len(match.candidate_loc_ids) > 1:
                                 row["__covering_loc_ids"] = list(match.candidate_loc_ids)
                             matches[original_position][level] = row

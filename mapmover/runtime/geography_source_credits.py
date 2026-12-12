@@ -9,6 +9,26 @@ from contracts.material_policy import public_source_license
 from .geometry_catalog import _catalog_cache_epoch, load_geometry_catalog
 
 
+def _present_credit(credit: dict) -> dict:
+    title = str(credit.get("title") or "").replace("census_subdivision", "Census Subdivision")
+    url = credit.get("url")
+    if isinstance(url, str) and "/lpr_" in url and "country Boundary File" in title:
+        title = title.replace("country Boundary File", "Boundary File for Provinces and Territories")
+    credit = {**credit, "title": title}
+    year = credit.get("source_year")
+    attribution = credit.get("attribution")
+    if isinstance(attribution, str) and title:
+        product = f"{title}, {year} source edition" if year and str(year) not in title else title
+        credit["attribution"] = attribution.replace("name of product, reference date", product).replace(
+            "product and reference date", product,
+        )
+    if isinstance(url, str) and url.startswith("https://"):
+        credit["citation_url"] = credit.get("citation_url") or url
+        if url.split("?", 1)[0].lower().endswith(".pdf"):
+            credit["citation_resource"] = "reference_document"
+    return credit
+
+
 def _is_global_route(node: dict) -> bool:
     """Recognize the selected Global reader without inferring it from an ID.
 
@@ -122,6 +142,7 @@ def _catalog_sources(epoch):
 def geography_source_citations(payload: dict) -> list[dict]:
     by_edition, by_family, by_bank, admin, default_admin, credits = _catalog_sources(_catalog_cache_epoch())
     selected = set()
+    routed_credits = {}
     pending = [(payload, None, None, False)]
     while pending:
         node, scope, family, global_route = pending.pop()
@@ -164,6 +185,20 @@ def geography_source_citations(payload: dict) -> list[dict]:
                      if isinstance(value, str) and not (bank_credits and (bank_bound_identity or idx == int(outgoing)))
                      for key in by_edition.get((own_scope, value), ()))
         selected.update(exact)
+        evidence_url = node.get("source_evidence_url")
+        if (not exact and isinstance(related_bank, str) and isinstance(source, str)
+                and isinstance(evidence_url, str) and evidence_url.startswith("https://")
+                and node.get("source_evidence_basis") in {"selected_source_edition", "selected_geometry_bank"}
+                and node.get("source_authority")):
+            authority = node["source_authority"]
+            title = node.get("source_product") or str(family or "boundary").replace("_", " ").capitalize()
+            reviewed = [credits[key] for key in by_bank.get(related_bank, ())
+                        if str(credits[key].get("source_system") or "").split(" / ")[0] == authority]
+            credit = {"source_system": authority, "title": title, "url": evidence_url, "edition": source}
+            if len(reviewed) == 1:
+                credit.update({name: reviewed[0][name] for name in ("license", "license_url", "attribution")
+                               if name in reviewed[0]})
+            routed_credits[related_bank, source, evidence_url] = credit
         if not exact and isinstance(loc_id, str):
             edition = node.get("source_edition")
             year = node.get("source_year") or (edition.get("source_year") if isinstance(edition, dict) else None)
@@ -188,7 +223,7 @@ def geography_source_citations(payload: dict) -> list[dict]:
         pending.extend((value, scope, family, global_route) for key, value in node.items()
                        if key not in {"provenance", "source_edition", "geometry", "coordinates"}
                        and isinstance(value, (dict, list)))
-    rows = [credits[key] for key in selected]
+    rows = [_present_credit(credit) for credit in [*[credits[key] for key in selected], *routed_credits.values()]]
     dated = {(row.get("source_system"), row.get("title"), row.get("license")) for row in rows
              if row.get("source_year") or row.get("edition")}
     return sorted((row for row in rows if row.get("source_year") or row.get("edition") or

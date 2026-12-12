@@ -276,11 +276,26 @@ def resolve_routed_family_points(
             for found in matches]
 
 
-def resolve_selected_family_points(paths: tuple[Path, Path], family: str, points: list[dict]) -> list[dict]:
+def resolve_selected_family_points(paths: tuple[Path, Path], family: str, points: list[dict], *,
+                                   snapshot_editions: dict[str, dict] | None = None) -> list[dict]:
     index, shapes = paths
     if not parquet_available(index):
         raise ValueError("Selected family bounds are unavailable")
     candidates = read_bbox_candidates_for_points(index, points, columns=_ATTRIBUTES).to_dict("records")
+    editions = snapshot_editions or {}
+    years = {key: row["edition_year"] for key, row in editions.items()}
+    if len(set(years.values())) > 1 and candidates:
+        loc_ids = sorted({row["loc_id"] for row in candidates})
+        if len(loc_ids) > MAX_BBOX_CANDIDATES:
+            raise ValueError("Too many family candidates. Split the point batch.")
+        held = run_rows("SELECT DISTINCT loc_id, source_edition FROM read_parquet(?) WHERE loc_id IN (SELECT UNNEST(?))",
+                        [path_to_uri(index), loc_ids])
+        latest = {}
+        for loc_id, edition in held:
+            if edition in years:
+                latest[loc_id] = max(latest.get(loc_id, 0), years[edition])
+        candidates = [row for row in candidates if row["source_edition"] not in years
+                      or years[row["source_edition"]] == latest.get(row["loc_id"], years[row["source_edition"]])]
     exact = _exact_shapes(shapes, candidates)
     points_geo = [Point(float(row["lon"]), float(row["lat"])) for row in points]
     matches: list[list[dict]] = [[] for _ in points]
@@ -288,7 +303,11 @@ def resolve_selected_family_points(paths: tuple[Path, Path], family: str, points
         position = int(row["point_position"])
         key = row["loc_id"], row["source_edition"]
         if exact[key].covers(points_geo[position]):
-            matches[position].append({"family": family, **{key: row[key] for key in _ATTRIBUTES}})
+            evidence = editions.get(row["source_edition"])
+            matches[position].append({"family": family, **{key: row[key] for key in _ATTRIBUTES},
+                                      **({"source_year": evidence["edition_year"],
+                                          "selection_basis": "latest_held_source_edition_for_loc_id"}
+                                         if evidence else {})})
     return [{"family": family, "status": "matched" if found else "no_point_overlap",
              "matches": sorted(found, key=lambda row: (row["loc_id"], row["source_edition"]))}
             for found in matches]

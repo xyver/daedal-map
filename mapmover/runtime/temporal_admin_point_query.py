@@ -73,6 +73,9 @@ def _open_index(relative: str, expected_sha: str, source_sha: str, country: str)
 def _presented_name(shape: dict[str, Any], country: str) -> dict[str, str | None]:
     """Keep an official bilingual source name while offering a stable English label."""
     source_name = shape.get("name")
+    if country == "USA" and shape.get("admin_level") == 5 and isinstance(source_name, str):
+        if source_name.startswith("Block") and source_name[5:].isdigit():
+            return {"name": f"Block {source_name[5:]}", "source_name": source_name}
     if shape.get("admin_level") == 0 and source_name == country:
         profile = next((row for row in load_geometry_catalog().get("country_profiles") or []
                         if str(row.get("country_code") or "").upper() == country), {})
@@ -143,7 +146,7 @@ def resolve_points(country: str, points: list[dict[str, Any]], *, as_of: str) ->
             if matches:
                 chosen = sorted(matches, key=lambda row: row["loc_id"])[0]
                 stack.append({"loc_id": chosen["loc_id"], "admin_level": level,
-                              **_presented_name(chosen, country), "parent_id": chosen["parent_loc_id"],
+                              **_presented_name(chosen, country), "parent_id": chosen["parent_loc_id"] or None,
                               "source_year": chosen["source_year"],
                               "source_edition": chosen["source_edition"],
                               "geometry_hash": chosen["geometry_hash"]})
@@ -168,7 +171,8 @@ def resolve_points(country: str, points: list[dict[str, Any]], *, as_of: str) ->
 
 
 def resolve_bbox(country: str, corners: list[dict[str, Any]], *, as_of: str,
-                 owner: str | None = None, owner_shape: dict | None = None) -> dict[str, Any]:
+                 owner: str | None = None, owner_shape: dict | None = None,
+                 matched_geometries: dict | None = None) -> dict[str, Any]:
     """Rank selected historical Admin 0-3 Detail polygons against one viewport."""
     country = str(country or "").strip().upper()
     release_match = selected(country)
@@ -199,17 +203,22 @@ def resolve_bbox(country: str, corners: list[dict[str, Any]], *, as_of: str,
         else:
             shapes = read_bbox_shapes(release, level, list(candidates.loc_id), as_of=as_of)
         for shape in shapes:
-            percentages = overlap_percentages(from_wkb(shape["geometry"]), viewport)
+            geometry = from_wkb(shape["geometry"])
+            percentages = overlap_percentages(geometry, viewport)
             if percentages is None:
                 continue
+            if matched_geometries is not None and level == 3:
+                matched_geometries[shape["loc_id"]] = geometry
             matches.append({"loc_id": shape["loc_id"], **_presented_name(shape, country),
-                            "admin_level": level, "parent_loc_id": shape["parent_loc_id"],
+                            "admin_level": level, "parent_loc_id": shape["parent_loc_id"] or None,
                             "source_year": shape["source_year"], "source_edition": shape["source_edition"],
                             "geometry_hash": shape["geometry_hash"], **percentages})
     matches.sort(key=lambda row: (-row["intersection_over_union_pct"],
                                   -row["view_coverage_pct"], row["loc_id"]))
     return {"bbox": {"west": west, "south": south, "east": east, "north": north},
             "scope_id": country, "as_of": as_of,
+            **({"as_of_after_latest_edition": True} if any(
+                row.get("as_of_after_latest_edition") for row in editions.values()) else {}),
             "selected_source_years": {str(level): edition["source_year"] for level, edition in editions.items()},
             "best_match": matches[0] if matches else None,
             "matches_by_admin_level": {str(level): [row for row in matches if row["admin_level"] == level][:5]

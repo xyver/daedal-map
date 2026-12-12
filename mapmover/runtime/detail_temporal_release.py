@@ -226,7 +226,12 @@ def select_edition(selected: dict, level: int, *, source_year: int | None = None
         raise ValueError("source edition unavailable")
     basis = ("exact_source_year" if source_year is not None else
              "as_of_source_edition" if as_of is not None else "latest_held_source_edition")
+    start = date.fromisoformat(result["selection_start"])
+    end = date.fromisoformat(result["selection_end_exclusive"]) if result["selection_end_exclusive"] else None
     return {**result, "selection_basis": basis, "as_of": as_of,
+            "selection_start_precision": "month" if start.month != 1 else "year",
+            "selection_end_precision": ("month" if end.month != 1 else "year") if end else None,
+            **({"as_of_after_latest_edition": True} if as_of is not None and end is None and when > date.today() else {}),
             "latest_held_edition": result["selection_end_exclusive"] is None}
 
 

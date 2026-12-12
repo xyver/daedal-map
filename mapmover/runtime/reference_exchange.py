@@ -1684,6 +1684,7 @@ def administrative_temporal_coverage(profile: dict[str, Any]) -> dict[str, Any]:
         "dated_resolve_deep_point_levels": sorted(int(level) for level in levels if int(level) >= 4)
         if profile.get("temporal_deep_index") else [],
         "selection_basis": "latest_available_source_edition_at_or_before_requested_date",
+        "selection_note": "Use each source edition’s selection_start and selection_end_exclusive. An edition may start after January 1 of its source year.",
     }
 
 
@@ -1734,17 +1735,22 @@ def geography_directory() -> dict[str, Any]:
 
 def _scope_spine_metadata(profile: dict[str, Any], coverage: dict[str, Any]) -> dict[str, Any]:
     """Shared country/domain spine contract; domain profiles carry their own coverage."""
+    from .geometry_catalog import administrative_level_label
+
     spine = profile.get("spine_coverage") if isinstance(profile.get("spine_coverage"), dict) else coverage
     family_id = spine.get("spine_family_id") or (
         "administrative" if profile.get("country_code") else None)
     active = profile.get("active_release") if isinstance(profile.get("active_release"), dict) else {}
+    levels = profile.get("admin_levels") or spine.get("admin_levels") or []
+    scope = profile.get("country_code") or ""
     result = {
         "spine_family_id": family_id,
         "release_unit_kind": profile.get("release_unit_kind") or (
             "country" if profile.get("country_code") else None),
         "description": profile.get("description"),
         "release_version": active.get("release_version") or profile.get("release_version"),
-        "admin_levels": profile.get("admin_levels") or spine.get("admin_levels") or [],
+        "admin_levels": [{**row, "label": administrative_level_label(scope, int(row["level"]), row.get("label"))}
+                         if isinstance(row, dict) and str(row.get("level", "")).isdigit() else row for row in levels],
         "active_admin_depth": spine.get("active_admin_depth"),
         "max_admin_level": spine.get("max_admin_level"),
         "hierarchy_levels": spine.get("admin_hierarchy_levels"),

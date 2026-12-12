@@ -1371,6 +1371,9 @@ def _compact_point_stack_entry(row) -> dict:
         "name": row.get("name"),
         "admin_level": int(row.get("admin_level", 0)),
     }
+    if "parent_id" in row:
+        entry["parent_id"] = row.get("parent_id") or None
+        entry["geometry_hash"] = row.get("geometry_hash") or None
     vintage = _geometry_metadata_value(
         row,
         "reference_date",

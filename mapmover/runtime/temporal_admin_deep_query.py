@@ -89,6 +89,35 @@ def _context(country: str, owner: str):
     return release, index
 
 
+def _link_returned_parents(rows, source_years, geometries, parent_field):
+    """Bind mixed-edition rows only when a returned parent covers the whole child."""
+    by_level = {}
+    for row in rows:
+        by_level.setdefault(row["admin_level"], []).append(row)
+    for row in rows:
+        level = row["admin_level"]
+        source_parent = row.get(parent_field)
+        parent_year = source_years.get(str(level - 1))
+        if not source_parent or not parent_year or parent_year == row.get("source_year"):
+            continue
+        parents = by_level.get(level - 1, [])
+        if any(parent["loc_id"] == source_parent for parent in parents):
+            continue
+        row["source_parent_loc_id"] = source_parent
+        child = geometries.get(row["loc_id"])
+        if child is None or not child.is_valid:
+            row["parent_link_status"] = "source_parent_not_in_result"
+            continue
+        verified = [parent["loc_id"] for parent in parents
+                    if parent["loc_id"] in geometries and geometries[parent["loc_id"]].is_valid
+                    and geometries[parent["loc_id"]].covers(child)]
+        if len(verified) == 1:
+            row[parent_field] = verified[0]
+            row["parent_link_status"] = "selected_parent_contains_shape"
+        else:
+            row["parent_link_status"] = "source_parent_not_in_result"
+
+
 def resolve_points(country: str, owner: str, points: list[dict[str, Any]], *,
                    as_of: str, target_admin_level: int | None = None) -> list[dict[str, Any]]:
     upper = resolve_shallow_points(country, points, as_of=as_of)
@@ -105,6 +134,7 @@ def resolve_points(country: str, owner: str, points: list[dict[str, Any]], *,
               for level, edition in editions.items()}
     results = []
     shape_cache: dict[tuple[int, int, str], dict] = {}
+    parent_geometries = {}
     for point_row, shallow in zip(points, upper):
         if shallow.get("error"):
             results.append(shallow)
@@ -117,6 +147,7 @@ def resolve_points(country: str, owner: str, points: list[dict[str, Any]], *,
         lon, lat = float(point_row["lon"]), float(point_row["lat"])
         point = Point(lon, lat)
         stack = list(shallow["stack"])
+        geometries = {}
         review = list((shallow.get("geometry_review") or {}).get("issues") or [])
         for level, rows in slices.items():
             candidates = rows.loc[(rows.bbox_min_lon <= lon) & (rows.bbox_max_lon >= lon)
@@ -140,17 +171,29 @@ def resolve_points(country: str, owner: str, points: list[dict[str, Any]], *,
                                "loc_ids": sorted(row["loc_id"] for row in matches)})
             if matches:
                 chosen = sorted(matches, key=lambda row: row["loc_id"])[0]
+                geometries[chosen["loc_id"]] = from_wkb(chosen["geometry"])
+                previous = next((row for row in stack if row["admin_level"] == level - 1), None)
+                if (previous and previous["loc_id"] != chosen["parent_loc_id"]
+                        and previous["source_year"] != chosen["source_year"]
+                        and previous["loc_id"] not in geometries):
+                    parent_id = previous["loc_id"]
+                    if parent_id not in parent_geometries:
+                        parent = read_shape(release, level - 1, parent_id, as_of=as_of,
+                                            include_spatial_metadata=False)
+                        parent_geometries[parent_id] = from_wkb(parent["geometry"])
+                    geometries[parent_id] = parent_geometries[parent_id]
                 stack.append({"loc_id": chosen["loc_id"], "admin_level": level,
                               **_presented_name(chosen, country), "parent_id": chosen["parent_loc_id"],
                               "source_year": chosen["source_year"], "source_edition": chosen["source_edition"],
                               "geometry_hash": chosen["geometry_hash"]})
+        source_years = {str(row["admin_level"]): row["source_year"] for row in stack}
+        _link_returned_parents(stack, source_years, geometries, "parent_id")
         results.append({"country": country, "point": {"lon": lon, "lat": lat},
                         "matched": stack[-1], "stack": stack, "deep_scope_loc_id": owner,
                         "deepest_resolved_family": "administrative",
                         "shallow_loc_id": owner, "resolution_mode": "selected_source_edition_exact",
                         "as_of": as_of, "query_layout": "country_admin_spine_temporal_deep",
-                        "selected_source_years": {**{str(row["admin_level"]): row["source_year"] for row in shallow["stack"]},
-                                                  **{str(level): edition["source_year"] for level, edition in editions.items()}},
+                        "selected_source_years": source_years,
                         **({"geometry_review": {"issues": review}} if review else {})})
     return results
 
@@ -170,7 +213,9 @@ def resolve_bbox(country: str, owner: str, corners: list[dict[str, Any]], *, as_
     except KeyError:
         return {"error": {"code": "selected_scope_unavailable", "message": "Admin 1 owner is absent from the selected source edition"}}
     mark_mcp_stage("temporal_deep_bbox_shallow")
-    shallow = resolve_shallow_bbox(country, corners, as_of=as_of, owner=owner, owner_shape=owner_shape)
+    geometries = {}
+    shallow = resolve_shallow_bbox(country, corners, as_of=as_of, owner=owner, owner_shape=owner_shape,
+                                   matched_geometries=geometries)
     if shallow.get("error"):
         return shallow
     matches = [row for rows in shallow["matches_by_admin_level"].values() for row in rows]
@@ -186,21 +231,29 @@ def resolve_bbox(country: str, owner: str, corners: list[dict[str, Any]], *, as_
                     "candidate_limit": MAX_BBOX_CANDIDATES}
         mark_mcp_stage(f"temporal_deep_bbox_admin_{level}")
         for shape in read_bbox_shapes(release, level, list(candidates.loc_id), as_of=as_of):
-            percentages = overlap_percentages(from_wkb(shape["geometry"]), viewport)
+            geometry = from_wkb(shape["geometry"])
+            percentages = overlap_percentages(geometry, viewport)
             if percentages is None:
                 continue
+            geometries[shape["loc_id"]] = geometry
             matches.append({"loc_id": shape["loc_id"], **_presented_name(shape, country),
                             "admin_level": level, "parent_loc_id": shape["parent_loc_id"],
                             "source_year": shape["source_year"], "source_edition": shape["source_edition"],
                             "geometry_hash": shape["geometry_hash"], **percentages})
     matches.sort(key=lambda row: (-row["intersection_over_union_pct"],
                                   -row["view_coverage_pct"], row["loc_id"]))
+    by_level = {str(level): [row for row in matches if row["admin_level"] == level][:5]
+                for level in range(1, 6)}
+    source_years = {**shallow["selected_source_years"],
+                    **{str(level): edition["source_year"] for level, edition in editions.items()}}
+    _link_returned_parents([row for group in by_level.values() for row in group], source_years,
+                           geometries, "parent_loc_id")
     return {"bbox": {"west": west, "south": south, "east": east, "north": north},
             "shallow_loc_id": owner, "admin_1_scope": owner, "as_of": as_of,
-            "selected_source_years": {**shallow["selected_source_years"],
-                                      **{str(level): edition["source_year"] for level, edition in editions.items()}},
+            **({"as_of_after_latest_edition": True} if shallow.get("as_of_after_latest_edition") or any(
+                row.get("as_of_after_latest_edition") for row in editions.values()) else {}),
+            "selected_source_years": source_years,
             "best_match": matches[0] if matches else None,
-            "matches_by_admin_level": {str(level): [row for row in matches if row["admin_level"] == level][:5]
-                                       for level in range(1, 6)},
+            "matches_by_admin_level": by_level,
             "ranking": "highest equal-area intersection-over-union",
             "query_layout": "country_admin_spine_temporal_deep"}

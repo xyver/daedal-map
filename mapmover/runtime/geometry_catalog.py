@@ -34,6 +34,15 @@ CROSSWALK_CATALOG_PATH = GEOMETRY_DIR / "crosswalk_catalog.json"
 _geometry_catalog_prefetch: tuple[int, dict[str, Any]] | None = None
 
 
+def administrative_level_label(scope: str, level: int, declared: str | None = None) -> str:
+    if scope == "CAN":
+        names = ("Country", "Province or territory", "Census division", "Census subdivision",
+                 "Dissemination area", "Dissemination block")
+        if 0 <= level < len(names):
+            return names[level]
+    return declared or f"Admin {level}"
+
+
 def _empty_country_catalog(country: str) -> dict[str, Any]:
     return {
         "schema_version": "1.0.0",

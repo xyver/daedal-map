@@ -2174,9 +2174,11 @@ async def _execute_live_earthquake_tool(arguments: dict[str, Any], rpc_request_i
     return _jsonrpc_response(_tool_result(result), rpc_request_id)
 
 
-def _point_tool_contract_error(request_id: str, rpc_request_id: Any, *, code: str, message: str) -> Response:
+def _point_tool_contract_error(request_id: str, rpc_request_id: Any, *, code: str, message: str,
+                               guidance: dict | None = None) -> Response:
     return _jsonrpc_response(
-        _tool_result({"request_id": request_id, "error": {"code": code, "message": message}}, is_error=True),
+        _tool_result({"request_id": request_id, "error": {"code": code, "message": message},
+                      **({"guidance": guidance} if guidance else {})}, is_error=True),
         rpc_request_id,
     )
 
@@ -2294,12 +2296,13 @@ async def _execute_resolve_point_tool(request: Request, arguments: dict[str, Any
             date_supported = _catalog_index(scope) is not None
         else:
             route = selected_family_point_route(scope, family)
-            if route is None:
+            if route is None or not route.supports_as_of:
+                message = f"{family} in {scope} has no dated point lookup. Omit as_of to query its current shapes."
                 return _point_tool_contract_error(
-                    request_id, rpc_request_id, code="temporal_point_scope_unavailable",
-                    message="Dated point lookup requires a selected temporal country point index.",
+                    request_id, rpc_request_id, code="dated_point_family_unavailable", message=message,
+                    guidance={"action": "omit_as_of", "message": message},
                 )
-            date_supported = route.supports_as_of
+            date_supported = True
         if not date_supported:
             return _point_tool_contract_error(
                 request_id, rpc_request_id, code="temporal_point_index_unavailable",
@@ -2394,6 +2397,8 @@ async def _execute_resolve_deep_point_tool(request: Request, arguments: dict[str
 
 
 def _shape_resolve_point_payload(raw: Any, request_id: str) -> dict[str, Any]:
+    from mapmover.runtime.geometry_catalog import administrative_level_label
+
     if not isinstance(raw, dict):
         return {
             "request_id": request_id,
@@ -2420,7 +2425,7 @@ def _shape_resolve_point_payload(raw: Any, request_id: str) -> dict[str, Any]:
         return {
             "request_id": request_id,
             "point": raw.get("point"),
-            "country": raw.get("country"),
+            "country": {"loc_id": raw["country"]} if isinstance(raw.get("country"), str) else raw.get("country"),
             "matched": raw.get("matched"),
             "target_admin_level": raw.get("target_admin_level"),
             "max_available_admin_level": raw.get("max_available_admin_level"),
@@ -2449,9 +2454,6 @@ def _shape_resolve_point_payload(raw: Any, request_id: str) -> dict[str, Any]:
         country = {"loc_id": iso3, "name": country_name}
     level_names = {int(row["level"]): row.get("label") for row in profile.get("admin_levels") or []
                    if isinstance(row, dict) and str(row.get("level", "")).isdigit()}
-    if iso3 == "CAN":
-        level_names.update({0: "Country", 1: "Province or territory", 2: "Census division",
-                            3: "Census subdivision", 4: "Dissemination area", 5: "Dissemination block"})
     source_years = raw.get("selected_source_years") or {}
     source_provenance = {}
     # The selected Global point reader emits ``global_admin0_point`` when it
@@ -2487,7 +2489,7 @@ def _shape_resolve_point_payload(raw: Any, request_id: str) -> dict[str, Any]:
         except (TypeError, ValueError):
             level = None
         if level is not None:
-            row["level_label"] = level_names.get(level) or f"Admin {level}"
+            row["level_label"] = administrative_level_label(iso3, level, level_names.get(level))
             if row.get("source_year") is None and raw.get("as_of") is None:
                 selected_year = source_years.get(str(level))
                 if selected_year is not None:
@@ -2512,10 +2514,12 @@ def _shape_resolve_point_payload(raw: Any, request_id: str) -> dict[str, Any]:
     matched = dict(raw.get("matched") or {})
     if stack and matched.get("loc_id") == stack[-1].get("loc_id"):
         matched.update({key: stack[-1][key] for key in (
-            "name", "level_label", "source_year", "source_edition", "source_product", "source_evidence_url",
+            "name", "source_name", "level_label", "source_year", "source_edition", "source_product", "source_evidence_url",
+            "parent_id", "geometry_hash",
         ) if key in stack[-1]})
     if country_name:
         matched["country_name"] = country_name
+        matched["iso3"] = iso3
     deep_scope_loc_id = str(raw.get("deep_scope_loc_id") or "")
     if not deep_scope_loc_id:
         for row in raw.get("stack") or []:
@@ -2529,6 +2533,8 @@ def _shape_resolve_point_payload(raw: Any, request_id: str) -> dict[str, Any]:
         matched_level = int(str(matched_level).removeprefix("admin_"))
     except (TypeError, ValueError):
         matched_level = None
+    family = (raw.get("deepest_resolved_family") or matched.get("family")
+              or ("administrative" if matched_level is not None else None))
     deeper_country_scope = (
         {"scope_id": iso3, "max_admin_level": max(country_levels),
          "next_call": {"tool": "resolve_point", "arguments": {"scope_id": iso3,
@@ -2548,7 +2554,7 @@ def _shape_resolve_point_payload(raw: Any, request_id: str) -> dict[str, Any]:
         "matched": matched,
         "deepest_resolved_loc_id": raw.get("deepest_resolved_loc_id") or (raw.get("matched") or {}).get("loc_id"),
         "deepest_resolved_admin_level": raw.get("deepest_resolved_admin_level") or (raw.get("matched") or {}).get("admin_level"),
-        "deepest_resolved_family": raw.get("deepest_resolved_family") or (raw.get("matched") or {}).get("family"),
+        "deepest_resolved_family": family,
         "stack": stack,
         **({"selected_source_years": selected_years, "mixed_source_years": mixed_years,
             **({"source_year_note": "Administrative levels use different source years; see each stack level."}
@@ -2560,9 +2566,12 @@ def _shape_resolve_point_payload(raw: Any, request_id: str) -> dict[str, Any]:
         "join_grain": raw.get("join_grain") or raw.get("deepest_resolved_admin_level"),
         "resolution_mode": raw.get("resolution_mode") or "latest_available_per_depth",
         **({"as_of": raw["as_of"]} if raw.get("as_of") else {}),
+        **({"as_of_after_latest_edition": True} if any(
+            isinstance(row.get("source_edition"), dict) and row["source_edition"].get("as_of_after_latest_edition")
+            for row in stack) else {}),
         "query_layout": raw.get("query_layout"),
         **({"admin2_systems": raw["admin2_systems"]} if raw.get("admin2_systems") else {}),
-        "resolution_family": raw.get("resolution_family"),
+        "resolution_family": raw.get("resolution_family") or family,
         "target_admin_level": raw.get("target_admin_level"),
         "deeper_available": bool(raw.get("deeper_available")),
         "available_deeper_admin_levels": raw.get("available_deeper_admin_levels") or [],
