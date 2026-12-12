@@ -30,7 +30,7 @@ def test_scoped_alias_values_resolve_in_one_batched_read(monkeypatch):
     monkeypatch.setattr(reference_exchange, "resolve_reference",
                         lambda **kwargs: (_ for _ in ()).throw(AssertionError("per-item path used")))
 
-    def aliases(values, *, iso3, reference_system, limit):
+    def aliases(values, *, iso3, reference_system, limit, as_of=None):
         calls.append((tuple(values), iso3, reference_system))
         return [{"external_id": v, "reference_system": reference_system, "loc_id": f"USA-X-{v}"}
                 for v in values if v != "9999"]

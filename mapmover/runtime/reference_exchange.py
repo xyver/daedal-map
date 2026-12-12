@@ -2907,9 +2907,17 @@ def resolve_reference(
             from .reference_graph import identity as graph_identity, resolve_alias
 
             normalized_alias = _normalize_source_loc_id(system, text, iso3 or "")
-            graph_matches = resolve_alias(system, normalized_alias, limit=limit or 10, iso3=iso3)
+            graph_matches = resolve_alias(system, normalized_alias, limit=limit or 10, iso3=iso3, as_of=as_of)
         except Exception:
             graph_matches = []
+        ended = [match for match in graph_matches if match.get("in_force") is False]
+        graph_matches = [match for match in graph_matches if match.get("in_force") is not False]
+        if ended and not graph_matches:
+            return _clean_json({
+                "ok": False, "from_system": system, "input": value,
+                "normalized_input": normalized_alias,
+                "error": _dated_alias_not_in_force_error(ended),
+            })
         if graph_matches:
             primary = graph_matches[0]
             graph_node = graph_identity(str(primary.get("loc_id") or "")) or {}
@@ -2921,6 +2929,7 @@ def resolve_reference(
                 "resolved_loc_id": primary.get("loc_id"),
                 "resolved_family": graph_node.get("family") or classify_loc_id_family(primary.get("loc_id")),
                 "match_type": "reference_graph_alias",
+                **_dated_alias_fields(primary),
                 "matches": graph_matches,
                 "match_count": len(graph_matches),
             })
@@ -2965,6 +2974,33 @@ def resolve_reference(
     })
 
 
+def _dated_alias_fields(match: dict[str, Any]) -> dict[str, Any]:
+    """Edition-selection evidence for a match from a dated alias system."""
+    if not match.get("year_selection"):
+        return {}
+    return {
+        "year_selection": match.get("year_selection"),
+        "double_check": bool(match.get("double_check")),
+        "edition_start": match.get("edition_start"),
+        "source_vintage": match.get("source_vintage"),
+        **({"requested_as_of": match["requested_as_of"]} if match.get("requested_as_of") else {}),
+    }
+
+
+def _dated_alias_not_in_force_error(ended: list[dict[str, Any]]) -> dict[str, Any]:
+    last = ended[0]
+    return {
+        "code": "reference_alias_not_in_force",
+        "message": (
+            "The code is absent from the source edition in force on the requested date; "
+            f"it last appeared in {last.get('source_vintage')}, selected until {last.get('valid_to')}."
+        ),
+        "last_loc_ids": sorted({str(row.get("loc_id") or "") for row in ended if row.get("loc_id")}),
+        "last_source_vintage": last.get("source_vintage"),
+        "selected_until": last.get("valid_to"),
+    }
+
+
 def _scoped_alias_batchable(system: str, iso3: str, cache: dict[tuple[str, str], bool]) -> bool:
     """True when the single-request path would answer this system by exact graph alias.
 
@@ -3004,10 +3040,10 @@ def resolve_references_batch(requests: list[dict[str, Any]]) -> list[dict[str, A
     un_m49_candidates: list[tuple[int, dict[str, Any], str]] = []
     external_groups: dict[tuple[Any, ...], list[tuple[int, dict[str, Any], str]]] = {}
     native_admin_groups: dict[str, list[tuple[int, dict[str, Any], str]]] = {}
-    unscoped_alias_groups: dict[str, list[tuple[int, dict[str, Any], str]]] = {}
+    unscoped_alias_groups: dict[tuple[str, str | None], list[tuple[int, dict[str, Any], str]]] = {}
     # Country-scoped exact alias systems with no relationship artifact join the
     # same batched alias read instead of one routed identity lookup per value.
-    scoped_alias_groups: dict[tuple[str, str], list[tuple[int, dict[str, Any], str]]] = {}
+    scoped_alias_groups: dict[tuple[str, str, str | None], list[tuple[int, dict[str, Any], str]]] = {}
     scoped_alias_admitted: dict[tuple[str, str], bool] = {}
     for index, request in enumerate(requests):
         if request.get("to_system"):
@@ -3058,7 +3094,7 @@ def resolve_references_batch(requests: list[dict[str, Any]]) -> list[dict[str, A
             # codes). Resolve those exact graph aliases in one batched scan;
             # never invent a USA scope in the transport layer.
             value = str(request.get("value") or "").strip()
-            unscoped_alias_groups.setdefault(system, []).append((index, request, value))
+            unscoped_alias_groups.setdefault((system, request.get("as_of")), []).append((index, request, value))
             continue
         level = admin_level_name(request.get("target_admin_level") or "admin_2")
         iso3 = requested_country
@@ -3071,7 +3107,7 @@ def resolve_references_batch(requests: list[dict[str, Any]]) -> list[dict[str, A
         if not artifact:
             if _scoped_alias_batchable(system, iso3, scoped_alias_admitted):
                 value = _normalize_source_loc_id(system, str(request.get("value") or "").strip(), iso3)
-                scoped_alias_groups.setdefault((system, iso3), []).append((index, request, value))
+                scoped_alias_groups.setdefault((system, iso3, request.get("as_of")), []).append((index, request, value))
                 continue
             results[index] = resolve_reference(**request)
             continue
@@ -3192,7 +3228,7 @@ def resolve_references_batch(requests: list[dict[str, Any]]) -> list[dict[str, A
             # index retains the graph route. Delete when all supported local
             # and hosted layouts require the published compact identity index.
             for index, request, value in global_admin0_candidates:
-                unscoped_alias_groups.setdefault("geoboundaries.code", []).append(
+                unscoped_alias_groups.setdefault(("geoboundaries.code", None), []).append(
                     (index, request, value)
                 )
         else:
@@ -3275,21 +3311,25 @@ def resolve_references_batch(requests: list[dict[str, Any]]) -> list[dict[str, A
     if unscoped_alias_groups or scoped_alias_groups:
         from .reference_graph import identify_aliases, identities
 
-        alias_groups = [((system, None), members) for system, members in unscoped_alias_groups.items()]
+        alias_groups = [((system, None, as_of), members)
+                        for (system, as_of), members in unscoped_alias_groups.items()]
         alias_groups += list(scoped_alias_groups.items())
-        for (system, alias_country), members in alias_groups:
+        for (system, alias_country, as_of), members in alias_groups:
             values = list(dict.fromkeys(value for _, _, value in members if value))
             aliases = identify_aliases(
                 values,
                 iso3=alias_country,
                 reference_system=system,
                 limit=max(500, len(values) * 10),
+                as_of=as_of,
             )
             by_value: dict[str, list[dict[str, Any]]] = {}
+            ended_by_value: dict[str, list[dict[str, Any]]] = {}
             for alias in aliases:
                 if str(alias.get("reference_system") or "").lower() != system:
                     continue
-                by_value.setdefault(str(alias.get("external_id") or ""), []).append(alias)
+                target = ended_by_value if alias.get("in_force") is False else by_value
+                target.setdefault(str(alias.get("external_id") or ""), []).append(alias)
             candidate_ids = list(dict.fromkeys(
                 str(alias.get("loc_id") or "")
                 for matches in by_value.values()
@@ -3319,6 +3359,15 @@ def resolve_references_batch(requests: list[dict[str, Any]]) -> list[dict[str, A
                         "resolved_family": node.get("family") or classify_loc_id_family(loc_id),
                         "admin_level": admin_level_name(node.get("admin_level")),
                         "match_type": "reference_graph_alias",
+                        **_dated_alias_fields(matches[0]),
+                    }
+                elif not loc_ids and ended_by_value.get(value):
+                    results[index] = {
+                        "ok": False,
+                        "from_system": system,
+                        "input": request.get("value"),
+                        "normalized_input": value,
+                        "error": _dated_alias_not_in_force_error(ended_by_value[value]),
                     }
                 else:
                     results[index] = {

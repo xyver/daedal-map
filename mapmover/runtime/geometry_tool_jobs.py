@@ -669,7 +669,7 @@ def _conversion_row(payload: dict[str, Any], item: dict[str, Any]) -> dict[str, 
 def _conversion_cache_key(row: dict[str, Any]) -> str:
     fields = (
         "from_system", "value", "to_system", "iso3", "target_admin_level",
-        "relationship_vintage", "min_share", "limit",
+        "relationship_vintage", "min_share", "limit", "as_of",
     )
     return json.dumps({field: row.get(field) for field in fields}, sort_keys=True, default=str)
 
@@ -686,6 +686,7 @@ def _run_conversion_row(row: dict[str, Any], *, default_limit: int) -> dict[str,
             relationship_vintage=row.get("relationship_vintage"),
             min_share=row.get("min_share"),
             limit=int(row.get("limit") or default_limit),
+            as_of=row.get("as_of"),
         )
     return resolve_reference(
         from_system=str(row.get("from_system") or ""),
@@ -695,6 +696,7 @@ def _run_conversion_row(row: dict[str, Any], *, default_limit: int) -> dict[str,
         relationship_vintage=row.get("relationship_vintage"),
         min_share=row.get("min_share"),
         limit=int(row.get("limit") or default_limit),
+        as_of=row.get("as_of"),
     )
 
 
@@ -707,6 +709,7 @@ def _conversion_reference_request(row: dict[str, Any], *, default_limit: int) ->
         "relationship_vintage": row.get("relationship_vintage"),
         "min_share": row.get("min_share"),
         "limit": int(row.get("limit") or default_limit),
+        "as_of": row.get("as_of"),
     }
     if row.get("to_system"):
         request["to_system"] = str(row.get("to_system"))
