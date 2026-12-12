@@ -2965,6 +2965,30 @@ def resolve_reference(
     })
 
 
+def _scoped_alias_batchable(system: str, iso3: str, cache: dict[tuple[str, str], bool]) -> bool:
+    """True when the single-request path would answer this system by exact graph alias.
+
+    That holds when the country's pinned alias route exists and no direct or
+    measured relationship artifact names the system, so the batched alias read
+    reaches the same identities as ``resolve_reference``.
+    """
+    key = (system, iso3)
+    if key not in cache:
+        from .reference_graph import ReferenceRouteUnavailable, exact_alias_system_route_available
+
+        try:
+            routed = bool(iso3) and exact_alias_system_route_available(system, iso3)
+        except ReferenceRouteUnavailable:
+            routed = False
+        related = routed and any(
+            record.get("execution_strategy") in {"direct_relationship_artifact", "measured_relationship_artifact"}
+            and system in {str(record.get("source_system") or ""), str(record.get("target_system") or "")}
+            for record in _catalog_crosswalks(country_scope=iso3)
+        )
+        cache[key] = routed and not related
+    return cache[key]
+
+
 def resolve_references_batch(requests: list[dict[str, Any]]) -> list[dict[str, Any]]:
     """Resolve reference requests with one lookup per shared identity source.
 
@@ -2981,6 +3005,10 @@ def resolve_references_batch(requests: list[dict[str, Any]]) -> list[dict[str, A
     external_groups: dict[tuple[Any, ...], list[tuple[int, dict[str, Any], str]]] = {}
     native_admin_groups: dict[str, list[tuple[int, dict[str, Any], str]]] = {}
     unscoped_alias_groups: dict[str, list[tuple[int, dict[str, Any], str]]] = {}
+    # Country-scoped exact alias systems with no relationship artifact join the
+    # same batched alias read instead of one routed identity lookup per value.
+    scoped_alias_groups: dict[tuple[str, str], list[tuple[int, dict[str, Any], str]]] = {}
+    scoped_alias_admitted: dict[tuple[str, str], bool] = {}
     for index, request in enumerate(requests):
         if request.get("to_system"):
             results[index] = convert_reference(**request)
@@ -3041,6 +3069,10 @@ def resolve_references_batch(requests: list[dict[str, Any]]) -> list[dict[str, A
             relationship_vintage=request.get("relationship_vintage"),
         )
         if not artifact:
+            if _scoped_alias_batchable(system, iso3, scoped_alias_admitted):
+                value = _normalize_source_loc_id(system, str(request.get("value") or "").strip(), iso3)
+                scoped_alias_groups.setdefault((system, iso3), []).append((index, request, value))
+                continue
             results[index] = resolve_reference(**request)
             continue
         key = (
@@ -3240,14 +3272,16 @@ def resolve_references_batch(requests: list[dict[str, Any]]) -> list[dict[str, A
                         },
                     }
 
-    if unscoped_alias_groups:
+    if unscoped_alias_groups or scoped_alias_groups:
         from .reference_graph import identify_aliases, identities
 
-        for system, members in unscoped_alias_groups.items():
+        alias_groups = [((system, None), members) for system, members in unscoped_alias_groups.items()]
+        alias_groups += list(scoped_alias_groups.items())
+        for (system, alias_country), members in alias_groups:
             values = list(dict.fromkeys(value for _, _, value in members if value))
             aliases = identify_aliases(
                 values,
-                iso3=None,
+                iso3=alias_country,
                 reference_system=system,
                 limit=max(500, len(values) * 10),
             )
