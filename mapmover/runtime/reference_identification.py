@@ -1381,8 +1381,10 @@ def identify_reference_system(
         "next_call": next_call,
         "needed_context": ["system", "geo_level", "vintage"] if status == "ambiguous" else [],
         "warnings": warnings,
-        "guidance": guidance,
-        "clarification": clarification,
+        # The output schema types these as objects; omit them when there is
+        # nothing to say instead of emitting null.
+        **({"guidance": guidance} if guidance is not None else {}),
+        **({"clarification": clarification} if clarification is not None else {}),
     }
 
 

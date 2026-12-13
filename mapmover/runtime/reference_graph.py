@@ -100,6 +100,8 @@ FULL_GRAPH_FILES = (
 )
 IDENTITY_ROUTE_INDEX = "identity_routes.parquet"
 ALIAS_SYSTEM_ROUTE_INDEX = "alias_system_routes.parquet"
+# v2 adds valid_from/valid_to for dated alias systems; v1 indexes have none.
+DISCOVERY_INDEX_SCHEMAS = frozenset({"reference_discovery_index_v1", "reference_discovery_index_v2"})
 COUNTRY_DISCOVERY_DIRECTORY = Path("reference_discovery")
 
 #: Identity columns read from partitions. Partitions span countries and
@@ -460,7 +462,7 @@ def _country_discovery_index_current(country: str, cloud_mode: bool, root_text: 
     except (OSError, ValueError):
         return False
     if (str(manifest.get("status") or "").upper() != "PASS"
-            or manifest.get("schema_version") != "reference_discovery_index_v1"
+            or manifest.get("schema_version") not in DISCOVERY_INDEX_SCHEMAS
             or manifest.get("artifact") != "identifier_index.parquet"):
         return False
     source_graphs = manifest.get("source_graphs") or {}
@@ -1084,6 +1086,101 @@ def _identity_row_covers_date(row: dict[str, Any], as_of: date) -> bool:
     return (start is None or start <= as_of) and (end is None or as_of < end)
 
 
+def parse_as_of(value: Any) -> date | None:
+    """Parse a caller date given as YYYY, YYYY-MM, or an ISO date."""
+    if value is None or str(value).strip() == "":
+        return None
+    if isinstance(value, date):
+        return value
+    text = str(value).strip()
+    if re.fullmatch(r"[0-9]{4}", text):
+        text += "-01-01"
+    elif re.fullmatch(r"[0-9]{4}-[0-9]{2}", text):
+        text += "-01"
+    try:
+        return date.fromisoformat(text[:10])
+    except ValueError as exc:
+        raise ValueError("as_of must be YYYY, YYYY-MM, or YYYY-MM-DD") from exc
+
+
+def _is_dated_alias(row: dict[str, Any]) -> bool:
+    return str(row.get("valid_from") or "").strip() != ""
+
+
+def select_dated_aliases(rows: list[dict[str, Any]], as_of: Any = None) -> list[dict[str, Any]]:
+    """Choose the alias rows in force for each dated (system, code) group.
+
+    A dated alias system stores one row per held source edition; valid_from
+    and valid_to are edition-selection boundaries (half-open), not legal
+    validity. Rows without valid_from are undated and pass through. For a
+    dated group:
+
+    * with ``as_of``: the rows whose edition is in force on that date
+      (``exact`` when the edition year equals the requested year, otherwise
+      ``previous_available``); when the code is absent from the in-force
+      edition but present later, the earliest later edition
+      (``next_available``); when it last appeared earlier, one row per last
+      holder marked ``in_force=False`` and ``no_edition``.
+    * without ``as_of``: the rows of the newest edition (``current``), or,
+      for a code absent from the newest edition, its last edition
+      (``previous_available``).
+
+    Selected dated rows carry ``year_selection``, ``double_check``, and the
+    requested date. Callers must not match rows marked ``in_force=False``.
+    """
+    when = parse_as_of(as_of)
+    groups: dict[tuple[str, str], list[dict[str, Any]]] = {}
+    output: list[dict[str, Any]] = []
+    for row in rows:
+        if _is_dated_alias(row):
+            key = (str(row.get("reference_system") or "").lower(), str(row.get("external_id") or ""))
+            groups.setdefault(key, []).append(row)
+        else:
+            output.append(row)
+
+    def start(row: dict[str, Any]) -> date:
+        return date.fromisoformat(str(row["valid_from"])[:10])
+
+    def end(row: dict[str, Any]) -> date | None:
+        value = str(row.get("valid_to") or "").strip()
+        return date.fromisoformat(value[:10]) if value else None
+
+    def annotate(selected: list[dict[str, Any]], status: str, *, in_force: bool = True) -> None:
+        for row in selected:
+            item = dict(row)
+            item["year_selection"] = status
+            item["double_check"] = status not in {"exact", "current"}
+            item["in_force"] = in_force
+            item["edition_start"] = str(row["valid_from"])[:10]
+            if when is not None:
+                item["requested_as_of"] = when.isoformat()
+            output.append(item)
+
+    for members in groups.values():
+        if when is None:
+            current = [row for row in members if end(row) is None]
+            if current:
+                annotate(current, "current")
+            else:
+                last = max(end(row) for row in members)
+                annotate([row for row in members if end(row) == last], "previous_available")
+            continue
+        covering = [row for row in members
+                    if start(row) <= when and (end(row) is None or when < end(row))]
+        if covering:
+            exact = all(start(row).year == when.year for row in covering)
+            annotate(covering, "exact" if exact else "previous_available")
+            continue
+        later = [row for row in members if start(row) > when]
+        if later:
+            first = min(start(row) for row in later)
+            annotate([row for row in later if start(row) == first], "next_available")
+            continue
+        last = max(end(row) for row in members)
+        annotate([row for row in members if end(row) == last], "no_edition", in_force=False)
+    return output
+
+
 @lru_cache(maxsize=32)
 def _source_selection_bindings(root_text: str, cloud_mode: bool) -> dict[str, tuple[str, str | None, str]]:
     """Bind graph namespace rows to hash-pinned Full source-edition windows."""
@@ -1410,7 +1507,9 @@ def resolve_alias(
     *,
     limit: int = 25,
     iso3: str | None = None,
+    as_of: Any = None,
 ) -> list[dict[str, Any]]:
+    """Exact alias rows for one code; dated systems return the edition in force."""
     if not reference_graph_available():
         return []
     roots = reference_graph_roots()
@@ -1433,10 +1532,13 @@ def resolve_alias(
             f"""SELECT * FROM read_parquet({source}, union_by_name=True)
                 WHERE lower(reference_system) = lower(?) AND external_id = ?
                 ORDER BY loc_id LIMIT ?""",
-            [str(reference_system), str(external_id), max(1, int(limit))],
+            # Dated systems hold one row per edition; read them all before
+            # selecting the edition in force.
+            [str(reference_system), str(external_id), max(1, int(limit)) * 8],
         )
         columns = [item[0] for item in cursor.description]
-        return [dict(zip(columns, row)) for row in cursor.fetchall()]
+        rows = select_dated_aliases([dict(zip(columns, row)) for row in cursor.fetchall()], as_of)
+        return sorted(rows, key=lambda row: str(row.get("loc_id") or ""))[:max(1, int(limit))]
     finally:
         connection.close()
 
@@ -1904,8 +2006,13 @@ def identify_aliases(
     external_ids: list[str], *, limit: int = 500, iso3: str | None = None,
     reference_system: str | None = None,
     cancelled: Callable[[], bool] | None = None,
+    as_of: Any = None,
 ) -> list[dict[str, Any]]:
-    """Return exact aliases from country indexes, one file at a time."""
+    """Return exact aliases from country indexes, one file at a time.
+
+    Dated alias systems (schema v2 indexes) return the edition in force at
+    ``as_of``, or the current edition; see ``select_dated_aliases``.
+    """
     requested = list(dict.fromkeys(str(item).strip() for item in external_ids if str(item).strip()))
     if not requested or not reference_graph_available():
         return []
@@ -1942,7 +2049,7 @@ def identify_aliases(
             parameters.append(selected_country)
             if reference_system:
                 parameters.append(str(reference_system).strip().lower().replace("-", "_").replace(" ", "_"))
-            parameters.append(maximum)
+            parameters.append(maximum * 8)
             cursor = connection.execute(
                 f"""SELECT * FROM read_parquet(?)
                     WHERE external_id IN ({placeholders}) AND country_scope = ?{system_filter}
@@ -1951,6 +2058,7 @@ def identify_aliases(
             )
             columns = [item[0] for item in cursor.description]
             rows.extend(dict(zip(columns, row)) for row in cursor.fetchall())
+        rows = select_dated_aliases(rows, as_of)
         rows.sort(key=lambda row: (
             str(row.get("reference_system") or ""),
             str(row.get("external_id") or ""),
