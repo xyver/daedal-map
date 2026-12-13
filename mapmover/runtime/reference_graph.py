@@ -585,6 +585,15 @@ def _partition_paths(root: Path, table: str) -> list[Path]:
     ))
 
 
+def table_paths_for_roots(table: str, roots: list[Path]) -> list[Path]:
+    """Return readable partitions for a logical table in the selected graphs."""
+    cloud_mode = is_cloud_mode()
+    return list(dict.fromkeys(
+        path for root in roots for path in _partition_paths(root, table)
+        if cloud_mode or path.is_file()
+    ))
+
+
 def _route_paths(
     root: Path, index_name: str, key: str, values: list[str], *, strict: bool = False,
 ) -> list[Path] | None:

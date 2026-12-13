@@ -67,6 +67,27 @@ class ExploreTransportTests(unittest.TestCase):
         self.assertEqual(result["error_code"], "anthropic_connection_error")
         self.assertEqual(result["retry_hint"], "Retry later")
 
+    def test_explore_source_discovery_exposes_published_filter_choices(self):
+        from mapmover.llm_tools import execute_tool, format_tool_result_for_llm
+
+        source = {
+            "source_id": "wildfires_events",
+            "source_name": "Historical wildfire events",
+            "description": "Published fire origins",
+            "temporal_coverage": {"start": 1930, "end": 2026, "field": "year"},
+            "filterable_fields": ["loc_id", "year"],
+            "metrics": {"reported_area_ha": {"name": "Reported area (ha)"}},
+        }
+        with (
+            patch("mapmover.llm_tools.load_catalog", return_value={"sources": [source]}),
+            patch("mapmover.llm_tools.load_source_metadata", return_value={}),
+        ):
+            result = format_tool_result_for_llm(execute_tool("get_source_details", {"source_id": "wildfires_events"}))
+        self.assertIn("Published fire origins", result)
+        self.assertIn("1930", result)
+        self.assertIn("Filter fields: loc_id, year", result)
+        self.assertIn("reported_area_ha", result)
+
 
 if __name__ == "__main__":
     unittest.main()

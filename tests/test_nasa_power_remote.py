@@ -1,11 +1,13 @@
 import asyncio
 import json
+from types import SimpleNamespace
 from urllib.parse import parse_qs, urlparse
 
 import duckdb
 import pytest
 import requests
 
+from contracts.mcp_discovery import compact_pack_detail
 from mapmover.dataset_query_service import execute_query_dataset_payload
 from mapmover.runtime import nasa_power as power
 
@@ -31,10 +33,36 @@ def execute(payload):
     return response.status_code, json.loads(response.body)
 
 
+def test_hosted_catalog_admits_only_manifest_bound_crosswalks(monkeypatch):
+    monkeypatch.delenv("NASA_POWER_CROSSWALK_ROOT", raising=False)
+    monkeypatch.setattr(power, "get_data_plane_mode", lambda: "cloud")
+    crosswalk = power.PACKS[PACK_ID].crosswalk
+    fingerprint = "a" * 64
+    monkeypatch.setattr(power, "read_artifact_json", lambda _: {"schema_version": 1, "files": {
+        crosswalk: {"sha256": fingerprint}, power.PACKS["nasa_power_meteorology"].crosswalk: {"sha256": "../unsafe"},
+    }})
+    monkeypatch.setattr(power, "artifact_ref", lambda path: SimpleNamespace(uri=f"s3://test/published/{path}"))
+    power._published_crosswalks.cache_clear()
+    try:
+        packs = power.add_remote_catalog({})["packs"]
+        assert [entry["pack_id"] for entry in packs] == [PACK_ID]
+        assert power.configured_pack(PACK_ID)[1].endswith(f"/objects/{fingerprint}/{crosswalk}")
+    finally:
+        power._published_crosswalks.cache_clear()
+
+
 def test_discovery_and_remote_weighted_result(payload, monkeypatch):
     catalog = power.add_remote_catalog({"packs": [], "sources": []})
     assert [row["pack_id"] for row in catalog["packs"]] == [PACK_ID]
-    assert catalog["packs"][0]["remote_access"]["metrics"][METRIC]["units"] == "mm/day"
+    pack = catalog["packs"][0]
+    assert pack["remote_access"]["metrics"][METRIC]["units"] == "mm/day"
+    detail = compact_pack_detail(pack)
+    assert detail["source_coverage"] == {"type": "global", "geometry_type": "grid",
+                                         "grid": {"latitude_step": .1, "longitude_step": .1, "unit": "degree"}}
+    indexed = detail["geographic_coverage"]
+    assert indexed["basis"] == "crosswalk"
+    assert indexed["indexed_spines"] == [{"scope": "global", "family_id": "administrative",
+                                          "admin_levels": [0, 1, 2], "geometry_release": "1.2.0"}]
 
     def provider(url, **kwargs):
         params = parse_qs(urlparse(url).query)

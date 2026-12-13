@@ -83,7 +83,7 @@ class RequestBodyLimitMiddleware:
         async def replay_receive():
             if messages:
                 return messages.popleft()
-            return {"type": "http.request", "body": b"", "more_body": False}
+            return await receive()
 
         await self.app(scope, replay_receive, send)
 

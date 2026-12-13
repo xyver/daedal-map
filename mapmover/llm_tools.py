@@ -126,6 +126,14 @@ TOOLS = [
                 "required": True
             }
         }
+    },
+    {
+        "name": "resolve_admin_area",
+        "description": "Look up a named administrative area in the published geography. Use the returned location ID for map orders about named subdivisions.",
+        "parameters": {
+            "name": {"type": "string", "description": "Area name, such as British Columbia", "required": True},
+            "country_code": {"type": "string", "description": "Three-letter country code, such as CAN", "required": True},
+        },
     }
 ]
 
@@ -152,6 +160,7 @@ def execute_tool(name: str, params: dict) -> dict:
         "list_multiple_sources_metrics": _exec_list_multiple_sources_metrics,
         "list_packs": _exec_list_packs,
         "get_pack_details": _exec_get_pack_details,
+        "resolve_admin_area": _exec_resolve_admin_area,
     }
 
     executor = executors.get(name)
@@ -163,6 +172,24 @@ def execute_tool(name: str, params: dict) -> dict:
         return {"success": True, "data": result}
     except Exception as e:
         return {"success": False, "error": str(e)}
+
+
+def _exec_resolve_admin_area(params: dict) -> dict:
+    from .runtime.loc_id_resolution import resolve_admin_text_to_loc_id
+
+    name = str(params.get("name") or "").strip()
+    country = str(params.get("country_code") or "").strip().upper()
+    if not name or len(country) != 3 or not country.isascii() or not country.isalpha():
+        raise ValueError("An area name and three-letter country code are required")
+    result = resolve_admin_text_to_loc_id(name, country_hint=country)
+    return {
+        "area": name,
+        "country_code": country,
+        "loc_id": result.get("deepest_resolved_loc_id"),
+        "admin_level": result.get("deepest_resolved_admin_level"),
+        "candidates": result.get("candidates") or [],
+        "error_code": result.get("error_code"),
+    }
 
 
 def _exec_get_source_details(params: dict) -> dict:
@@ -198,6 +225,7 @@ def _exec_get_source_details(params: dict) -> dict:
         "category": metadata.get("category", ""),
         "geographic_level": metadata.get("geographic_level", ""),
         "temporal_coverage": metadata.get("temporal_coverage", {}),
+        "filterable_fields": metadata.get("filterable_fields") or [],
         "metric_count": len(metrics),
         "metrics": metric_list,
         "row_count": metadata.get("row_count", 0),
@@ -600,8 +628,13 @@ def _format_tool_result_for_llm(result: dict) -> str:
             lines.append(
                 f"- {source.get('source_name', source.get('source_id'))} "
                 f"[{source.get('source_id')} | {source.get('scope') or 'unknown scope'}]"
-                f"; {source.get('metric_count', 0)} metrics"
+                f"; {source.get('data_type') or 'data'}, {source.get('metric_count', 0)} metrics"
             )
+            source_time = source.get("temporal_coverage")
+            if isinstance(source_time, dict):
+                start, end = source_time.get("start"), source_time.get("end")
+                if start is not None or end is not None:
+                    lines.append(f"  Time coverage: {start if start is not None else '?'} to {end if end is not None else '?'}")
             if source.get("description"):
                 lines.append(f"  About: {str(source['description'])[:180]}")
             if source.get("default_question"):
@@ -628,6 +661,15 @@ def _format_tool_result_for_llm(result: dict) -> str:
     elif "metrics" in data:
         # Metric list - format nicely
         lines = [f"[Source: {data.get('source_name', data.get('source_id'))}]"]
+        if data.get("description"):
+            lines.append(f"About: {str(data['description'])[:400]}")
+        if data.get("geographic_level"):
+            lines.append(f"Geography level: {data['geographic_level']}")
+        coverage = data.get("temporal_coverage")
+        if isinstance(coverage, dict) and coverage:
+            lines.append(f"Time coverage: {json.dumps(coverage, default=str)}")
+        if data.get("filterable_fields"):
+            lines.append("Filter fields: " + ", ".join(str(field) for field in data["filterable_fields"]))
         lines.append(f"Metrics ({data.get('metric_count', len(data['metrics']))} available):")
 
         for m in data["metrics"]:
