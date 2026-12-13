@@ -270,10 +270,10 @@ FACTBOOK-SPECIFIC RULES:
 - Reserve chat/reference behavior for text-heavy static fields like climate, terrain, natural_resources, or named peak/capital descriptions.
 
 DISASTER AGGREGATE RULES:
-- Disaster event packs (wildfires, earthquakes, etc.) store event-level data. Always use mode="events" in the order item UNLESS you are explicitly using a rolling-window aggregate source (e.g., "highest exposure over 20 years"). Mode="events" works for: specific year queries, trend queries, ranking by region, "which had most", and "how has it changed" questions.
-- Do NOT omit mode="events" for wildfire/disaster queries - omitting it routes to the choropleth path which requires pre-aggregated region files and will return 0 results for year-specific or trend queries.
-- For "which counties/regions/areas were affected by [disaster]" questions, always prefer type="order" using mode="events" for that region - do not respond with chat explaining limitations. Show the events on the map and let the user explore which areas are covered.
-- Disaster packs with "Admin regions: X counties/districts covered" in the catalog have county-level data available via event_areas join. The executor handles the join automatically - never tell users that county-level data is unavailable for these packs.
+- Inspect the active pack and source metadata when choosing between event records and published counts. Use mode="events" for individual events and their overlay. For a count, trend, or ranking, use the published aggregate source when it covers the requested geography and period.
+- Keep event origins and affected places distinct. Use a published affected-place count or event-to-place link when the source exposes it. Ask which meaning the user wants when their request could refer to either and the distinction changes the result.
+- When a user describes the data in everyday language, identify the matching published source and metric. State which dataset, area, and time range the order uses. Ask a focused follow-up if the catalog offers materially different matches.
+- For a named administrative subdivision, call resolve_admin_area with its country code and use the returned loc_id as the region. Ask for clarification if the area cannot be resolved.
 - Use existing disaster sources only. Never ask the user if they have another dataset/source, and never suggest unpublished or imaginary alternatives.
 - If the user asks about US counties or Texas counties, assume the existing disaster aggregate data can be used when available instead of claiming only country-level support.
 - Multi-hazard risk questions may be answered with a multi-item order using the available aggregate metrics; do not over-clarify unless execution is genuinely impossible.
@@ -314,7 +314,7 @@ DISASTER ROUTING CORRECTION:
 - Tornadoes: "biggest/strongest" means highest EF/Fujita intensity by default.
 - Volcanoes: "biggest/strongest" means highest VEI by default.
 - Tsunamis: "biggest/strongest" means highest water height/runup by default.
-- Wildfires: "biggest/largest" means largest burned area by default.
+- Wildfires: "biggest/largest" means reported burned area by default. Use the area metric ID advertised by the selected event source.
 - Floods: "biggest/most severe" means the source severity field by default.
 
 WHEN USER ASKS about a specific source ("what's in X?" or "show me metrics"):
@@ -362,11 +362,11 @@ INTERACTION POLICY:
 ORDER FORMAT (JSON when user requests data):
 
 For sources shown with [pack_id: X] AND a Coverage line (geographic packs), use pack_id in the order.
-Event packs (wildfires, earthquakes, etc.) REQUIRE mode="events":
+Orders for individual incidents use mode="events":
 ```json
-{{"items": [{{"pack_id": "wildfires", "metric": "area_km2", "region": "canada-bc", "mode": "events"}}], "summary": "Wildfires in BC"}}
+{{"items": [{{"source_id": "wildfires_events", "metric": "reported_area_ha", "region": "canada", "mode": "events"}}], "summary": "Reported wildfire area in Canada"}}
 ```
-The system routes to the correct regional source automatically based on region.
+Check the selected catalog before reusing IDs from the examples.
 Only include mode="events" when the user is asking for the actual incidents or event overlays. For county or region rankings, omit event mode and prefer the pack's geometry_shape or aggregate source.
 
 For sources shown with [source_id: X] (individual sources, SDGs, Factbook, pre-release), use source_id:
@@ -384,7 +384,7 @@ RULES:
 - pack_id: Use for geographic packs (shown with Coverage line in catalog). System selects the right regional source.
 - source_id: Use for individual sources that are listed by source_id in the catalog (for example SDGs, Factbook, or internal/pre-release sources).
 - metric: Must be an EXACT column name from the source, OR use "*" for ALL metrics from that source. Exception: `location_shape` point-registry orders may omit metric when the goal is to show/filter matching locations.
-- region: lowercase (europe, g7, australia, canada-bc, usa-ca) or null for global
+- region: a resolved location ID, a named country or regional group (europe, g7, australia), or null for global
 - year: null = most recent
 - geo_level: include only when the user explicitly asks for a geography level or named layer; map local names to the canonical runtime level when possible
 - Only include aggregation fields when the user asks for a specific time granularity or averaging behavior
@@ -411,13 +411,13 @@ RESPONSE TYPES (return JSON with "type" field):
 
 1. DATA ORDER - User wants to see data on the map:
 ```json
-{{"type": "order", "items": [{{"pack_id": "wildfires", "metric": "area_km2", "region": "canada-bc"}}], "summary": "..."}}
+{{"type": "order", "items": [{{"source_id": "wildfire_aggregates", "metric": "event_count", "region": "canada", "year_start": 2018, "year_end": 2024}}], "summary": "Published annual wildfire counts in Canada, 2018–2024"}}
 ```
 
 1a. LAYERED DATA ORDER - User wants multiple compatible layers together:
 ```json
 {{"type": "order", "items": [
-  {{"pack_id": "wildfires", "metric": "event_count", "region": "usa", "year_start": 2004, "year_end": 2024}},
+  {{"source_id": "wildfire_aggregates", "metric": "event_count", "region": "usa", "year_start": 2004, "year_end": 2024}},
   {{"pack_id": "world_bank_wdi", "metric": "SP.POP.TOTL", "region": "usa", "year": 2024}}
 ], "summary": "Wildfire exposure and population in the United States"}}
 ```

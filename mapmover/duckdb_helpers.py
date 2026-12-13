@@ -49,8 +49,9 @@ DUCKDB_EVENT_SOURCES = {
     "earthquakes_events",
     "tsunamis_events",
     "volcanoes_events",
-    # Wildfire event sources remain split by upstream family rather than a single
-    # shared events parquet, so keep the concrete event-capable ids here.
+    "wildfires_events",
+    "wildfire_reviewed_events",
+    # Legacy upstream wildfire source ids.
     "global_fire_atlas",
     "wildfires_usa",
     "can_wildfires",

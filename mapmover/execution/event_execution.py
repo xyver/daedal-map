@@ -357,8 +357,8 @@ def get_significance_column(source_id: str, *, get_source_from_catalog_func) -> 
 
 
 def get_coordinate_columns(df: pd.DataFrame) -> tuple:
-    lat_candidates = ["lat", "latitude", "centroid_lat"]
-    lon_candidates = ["lon", "longitude", "centroid_lon"]
+    lat_candidates = ["lat", "latitude", "centroid_lat", "source_lat"]
+    lon_candidates = ["lon", "longitude", "centroid_lon", "source_lon"]
 
     lat_col = None
     lon_col = None

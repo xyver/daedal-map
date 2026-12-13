@@ -9,6 +9,37 @@ from starlette.requests import Request
 from mapmover.routes import chat as chat_route
 
 
+def test_body_limit_allows_stream_to_finish(monkeypatch):
+    from fastapi import FastAPI
+    from starlette.responses import StreamingResponse
+    from starlette.testclient import TestClient
+    from mapmover.msgpack_transport import encode_stream_frame
+    from mapmover.request_body_limit import RequestBodyLimitMiddleware
+
+    monkeypatch.setenv("LOCAL_MAX_REQUEST_BODY_BYTES", "1024")
+    app = FastAPI()
+
+    @app.middleware("http")
+    async def downstream(request, call_next):
+        return await call_next(request)
+
+    @app.post("/chat/stream")
+    async def stream(request: Request):
+        assert msgpack.unpackb(await request.body(), raw=False) == {"query": "earthquakes"}
+
+        async def frames():
+            yield encode_stream_frame({"stage": "starting"})
+            await asyncio.sleep(0)
+            yield encode_stream_frame({"stage": "complete", "result": {"type": "order"}})
+
+        return StreamingResponse(frames(), media_type="application/msgpack")
+
+    app.add_middleware(RequestBodyLimitMiddleware)
+    response = TestClient(app).post("/chat/stream", content=msgpack.packb({"query": "earthquakes"}))
+    assert response.status_code == 200
+    assert response.content.endswith(encode_stream_frame({"stage": "complete", "result": {"type": "order"}}))
+
+
 def test_stream_passes_force_metrics_to_finalizer(monkeypatch):
     observed = {}
     body = {"query": "all", "force_metrics": True}
