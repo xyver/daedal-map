@@ -3650,8 +3650,8 @@ def get_display_geometries(loc_ids: list):
             features.extend(df_to_geojson(rows, polygon_only=True).get("features", []))
             found.update(rows["loc_id"].astype(str))
 
-    # Overlay/reference families are already visual banks and are not members
-    # of a country's Admin Display release.
+    # Preserve exact graph selection and use only hash-matched visual derivatives.
+    from .runtime.family_display import apply_family_display
     sidechain_ids = [
         value for value in requested_ids
         if value not in found and classify_loc_id_family(value) not in {"admin_geometry", "admin_local"}
@@ -3662,6 +3662,7 @@ def get_display_geometries(loc_ids: list):
     for iso3, family_ids in sidechains_by_country.items():
         rows = load_geometry_rows_by_loc_ids(iso3, family_ids, columns=[FILE_SCHEMA])
         if rows is not None and not rows.empty:
+            rows = apply_family_display(iso3, rows)
             features.extend(df_to_geojson(rows, polygon_only=True).get("features", []))
 
     return {"type": "FeatureCollection", "features": features}
