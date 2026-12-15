@@ -107,8 +107,10 @@ def apply_family_display(country, frame):
         allowed = row.get("editions") or []
         requested = {}
         for i, (loc, value, wkb) in enumerate(zip(frame.loc_id, [None]*len(frame) if domain else frame[edition], frame.geometry)):
-            if domain and row.get("prefixes") and not str(loc).startswith(tuple(row["prefixes"])):
-                continue
+            if domain and row.get("prefixes"):
+                # A SeaVoX root (MARINE-XON) owns both itself and MARINE-XON-*.
+                if not any(str(loc) == p.rstrip("-") or str(loc).startswith(p) for p in row["prefixes"]):
+                    continue
             if (not domain and str(value) not in allowed) or not isinstance(wkb, (bytes, memoryview, bytearray)):
                 continue
             identity = json.dumps([loc] if domain else [loc, value], default=str, ensure_ascii=False, separators=(",", ":"))

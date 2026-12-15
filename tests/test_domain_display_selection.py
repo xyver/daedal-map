@@ -9,7 +9,7 @@ from mapmover.runtime import family_display as display
 
 @pytest.mark.parametrize("unit", ["GLOBAL", "MARINE"])
 @pytest.mark.parametrize("case", ["valid", "stale", "wrong_owner", "wrong_source", "changed", "duplicate",
-                                  "wrong_output", "mixed_root", "bad_prefix"])
+                                  "wrong_output", "mixed_root", "bad_prefix", "root"])
 def test_domain_after_detail_selection(tmp_path, monkeypatch, unit, case):
     def sha(b):
         return hashlib.sha256(b).hexdigest()
@@ -23,7 +23,7 @@ def test_domain_after_detail_selection(tmp_path, monkeypatch, unit, case):
     exact = {"water_body": source}
     bank = dict(path=path, sha256="a"*64, family="water_body", identity=["loc_id"],
                 source=source["path"], source_sha256="c"*64 if case=="wrong_source" else "b"*64,
-                prefixes=[None] if case=="bad_prefix" else [unit+"-"], representation="display")
+                prefixes=[None] if case=="bad_prefix" else [unit+"-WATER-"], representation="display")
     manifest = dict(contract="geometry_domain_release_v2", unit=unit, release_version=version,
                     release_id=release, version=version, release_unit=dict(id="USA" if case=="wrong_owner" else unit),
                     runtime=dict(display_selection=dict(contract="domain_display_selection_v1", families=[bank])),
@@ -39,7 +39,7 @@ def test_domain_after_detail_selection(tmp_path, monkeypatch, unit, case):
                    release_profile="selected_display", release_unit_id=unit, family_ids=["water_body"])
     monkeypatch.setattr(display.loader, "GEOMETRY_DIR", tmp_path/"geometry")
     monkeypatch.setattr(display.loader, "load_geometry_catalog", lambda: dict(domain_profiles=[profile]))
-    loc = unit+"-WATER-1"
+    loc = unit+"-WATER" if case=="root" else unit+"-WATER-1"
     frame = pd.DataFrame(dict(loc_id=[loc],geometry=[b"exact"]))
     def query(file, fields, in_filters):
         assert file==tmp_path/path and in_filters=={"identity":[json.dumps([loc])]}
@@ -48,5 +48,5 @@ def test_domain_after_detail_selection(tmp_path, monkeypatch, unit, case):
         return pd.DataFrame([row]*(2 if case=="duplicate" else 1))
     monkeypatch.setattr(display.geometry, "select_bank", query)
     result = display.apply_family_display(unit, frame)
-    assert result.geometry[0] == (b"display" if case=="valid" else b"exact")
+    assert result.geometry[0] == (b"display" if case in ("valid","root") else b"exact")
     assert frame.geometry[0] == b"exact"
