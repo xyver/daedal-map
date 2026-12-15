@@ -92,6 +92,39 @@ def test_selected_country_prewarm_admits_small_pinned_controls_only(release_unit
     assert release_path in pin.call_args.args[0]
 
 
+def test_display_successor_uses_pinned_unit_detail_with_its_own_graph(tmp_path):
+    profile, content, path = _selected_controls()
+    manifest = json.loads(content[path])
+    graph = path.replace("manifest.json", "reference_graph/manifest.json")
+    old = manifest["runtime"]["reference_graph"]
+    manifest["runtime"]["reference_graph"] = graph
+    content[graph] = content.pop(old)
+    for obj in manifest["objects"]:
+        if obj["source_paths"] == [old]:
+            obj["source_paths"] = [graph]
+    manifest.update(release_id="successor", detail_release_id="tst_release")
+    content[path] = json.dumps(manifest).encode()
+    profile.update(release_profile="selected_display", release_id="successor",
+                   detail_release_id="tst_release", reference_graph_manifest=graph,
+                   release_manifest_sha256=hashlib.sha256(content[path]).hexdigest())
+    catalog = {"country_profiles": [profile]}
+    assert country_admin_spine_root(tmp_path, "TST", profile) == (tmp_path / profile["query_layout_manifest"]).parent
+    with (patch.object(admin_spine_query, 'is_cloud_mode', return_value=True),
+          patch.object(admin_spine_query, 'load_geometry_catalog', return_value=catalog),
+          patch.object(admin_spine_query, '_published_layout_manifest_available', return_value=True) as admitted):
+        assert admin_spine_query.layout_available("TST")
+        admitted.assert_called_once_with("TST", profile["query_layout_manifest"])
+    with (patch('mapmover.runtime.published_artifacts.artifact_ref', return_value=SimpleNamespace(prefix='published/')),
+          patch('mapmover.runtime.published_artifacts.artifact_prefix', return_value='published/'),
+          patch('mapmover.runtime.published_artifacts.artifact_cache_enabled', return_value=True),
+          patch('mapmover.runtime.published_artifacts.read_artifact_bytes', side_effect=lambda path, lane: content[path]),
+          patch('mapmover.runtime.published_artifacts.pin_artifact_paths', return_value=0)):
+        assert reference_prewarm.prewarm_country_routing_indexes(catalog)["countries"] == ["TST"]
+        content[path] += b" "
+        with pytest.raises(ValueError, match="predecessor mismatch"):
+            reference_prewarm.prewarm_country_routing_indexes(catalog)
+
+
 def test_selected_country_prewarm_rejects_changed_control_bytes():
     profile, content, _ = _selected_controls()
     content[profile['reference_graph_manifest']] = b'changed after pin'

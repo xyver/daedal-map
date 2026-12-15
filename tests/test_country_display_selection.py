@@ -43,6 +43,33 @@ def current(tmp_path, monkeypatch):
     loader.resolve_country_display_release.cache_clear()
 
 
+def test_owner_partitioned_detail_requires_matching_layout_and_owner(current):
+    profile, doc, save = current
+    directory = "geometry/units/CAN/releases/detail_a/selected/serving_layout/"
+    layout = directory + "manifest.json"
+    profile.update(detail_release_id="detail_a", query_layout_manifest=layout)
+    doc["detail_release_id"] = "detail_a"
+    doc["runtime"]["spatial_query_layout"] = layout
+    doc["objects"].append(dict(sha256="c"*64, size_bytes=80, source_paths=[layout]))
+    for row in doc["runtime"]["display_selection"]["admin"]:
+        obj, = [o for o in doc["objects"] if row["source"] in o["source_paths"]]
+        row["source"] = directory + row["owner"]
+        obj["source_paths"] = [row["source"]]
+        if row["representation"] == "exact":
+            row["path"] = row["source"]
+    save()
+    assert loader.resolve_country_display_release("CAN")
+    profile["detail_release_id"] = "different"
+    assert loader.resolve_country_display_release("CAN") is None
+    profile["detail_release_id"] = "detail_a"
+    profile["query_layout_manifest"] = layout.replace("CAN", "USA")
+    assert loader.resolve_country_display_release("CAN") is None
+    profile["query_layout_manifest"] = layout
+    doc["objects"].pop()
+    save()
+    assert loader.resolve_country_display_release("CAN") is None
+
+
 def test_selected_and_catalog_refresh(current):
     profile, doc, save = current
     assert "exact" in loader.resolve_country_display_geometry_sources("CAN", admin_level=2)[0].parts

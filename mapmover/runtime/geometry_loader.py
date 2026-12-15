@@ -63,17 +63,22 @@ def resolve_country_display_release(iso3: str) -> dict[str, Any] | None:
     # Pre-selection packs still use their independent legacy visual layer.
     # Never use that layer to fill a missing or corrupt selected release.
     selected = profile.get("release_profile") == "selected_display" or "release_manifest_sha256" in profile
+    if selected and any(profile.get(k) is not None and not isinstance(profile[k], str)
+                        for k in ("detail_release_id", "query_layout_manifest")):
+        return None
     try:
         return _resolve_display(country, profile.get("release_version"), profile.get("release_id"),
                                 profile.get("release_manifest_path"), profile.get("release_manifest_sha256"),
-                                selected)
+                                selected, profile.get("detail_release_id") if selected else None,
+                                profile.get("query_layout_manifest") if selected else None)
     except OSError:
         # A transient read failure must not become a cached negative result.
         return None
 
 
 @lru_cache(maxsize=64)
-def _resolve_display(country, version, release_id, manifest_ref, manifest_pin, selected):
+def _resolve_display(country, version, release_id, manifest_ref, manifest_pin, selected,
+                     detail_release_id=None, layout_manifest=None):
     if not selected:
         return _legacy_display(country)
     if (not re.fullmatch(r"\d+\.\d+\.\d+", str(version))
@@ -108,15 +113,24 @@ def _resolve_display(country, version, release_id, manifest_ref, manifest_pin, s
                 objects[ref] = item
         artifacts = []
         owners = set()
+        unit_root = None
+        if isinstance(detail_release_id, str) and re.fullmatch(r"[A-Za-z0-9_-]+", detail_release_id):
+            directory = f"geometry/units/{country}/releases/{detail_release_id}/selected/serving_layout/"
+            if (layout_manifest == directory + "manifest.json" == doc["runtime"].get("spatial_query_layout")
+                    and layout_manifest in objects and doc.get("detail_release_id") == detail_release_id):
+                unit_root = directory
         for row in selection["admin"]:
             owner = row["owner"]
             if owner != "admin_0_3.parquet" and not re.fullmatch(
                     rf"deep/{country}-[A-Z0-9_]+\.parquet", owner):
                 return None
             src, dest = row["source"], row["path"]
-            if (owner in owners or not re.fullmatch(
+            if unit_root:
+                valid_source = src == unit_root + owner
+            else:
+                valid_source = re.fullmatch(
                     rf"geometry/countries/{country}/admin_spine/exact/[a-zA-Z0-9_-]+/{re.escape(owner)}", src)
-                    or objects[src]["sha256"] != row["source_sha256"]):
+            if owner in owners or not valid_source or objects[src]["sha256"] != row["source_sha256"]:
                 return None
             owners.add(owner)
             levels = row["levels"]

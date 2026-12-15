@@ -18,7 +18,7 @@ from ..duckdb_helpers import is_cloud_mode, lease_query_connection
 from ..paths import COUNTRY_GEOMETRY_DIR, DATA_ROOT
 from ..queries import points as point_queries
 from .geometry_catalog import load_geometry_catalog
-from .geometry_storage_layout import country_admin_spine_root
+from .geometry_storage_layout import country_admin_spine_root, selected_unit_detail
 from .published_artifacts import read_artifact_json
 from .geometry_spine import geometry_spine_index_for_frame
 
@@ -95,7 +95,7 @@ def layout_available(iso3: str) -> bool:
         and str(p.get("release_status") or "") in {"approved_for_publication", "published"}
     ]
     selected_root = (
-        f"geometry/units/{country}/releases/{profiles[0].get('release_id')}/selected/"
+        f"geometry/units/{country}/releases/{selected_unit_detail(country, profiles[0]) or profiles[0].get('release_id')}/selected/"
         if len(profiles) == 1 else ""
     )
     if not (

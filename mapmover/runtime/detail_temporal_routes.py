@@ -52,10 +52,11 @@ def selected_admin_provenance(release: dict, catalog: dict | None = None) -> dic
 
     if catalog is None:
         catalog = load_geometry_catalog()
+    from .geometry_storage_layout import selected_unit_detail
     unit, release_id = release["unit"], release["release_id"]
     selected = next((row for row in catalog.get("country_profiles") or []
                      if isinstance(row, dict) and row.get("country_code") == unit
-                     and row.get("release_id") == release_id
+                     and (selected_unit_detail(unit, row) or row.get("release_id")) == release_id
                      and row.get("release_status") in {"approved_for_publication", "published"}), None)
     if selected is None:
         return {}

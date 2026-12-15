@@ -36,12 +36,25 @@ def catalog_artifact_path(data_root: Path, record: Any) -> Path | None:
     return data_root.joinpath(*normalized.parts)
 
 
+def selected_unit_detail(country: str, profile: dict[str, Any]) -> str | None:
+    """Allow a Display successor to retain its explicitly selected unit layout."""
+    owner = profile.get("detail_release_id")
+    if (profile.get("release_profile") == "selected_display"
+            and profile.get("country_code", country) == country
+            and re.fullmatch(r"[a-f0-9]{64}", str(profile.get("release_manifest_sha256") or ""))
+            and isinstance(owner, str) and re.fullmatch(r"[a-z0-9_]+", owner)
+            and profile.get("query_layout_manifest") ==
+            f"geometry/units/{_country(country)}/releases/{owner}/selected/serving_layout/manifest.json"):
+        return owner
+    return None
+
+
 def country_admin_spine_root(data_root: Path, country: str, profile: dict[str, Any]) -> Path:
     code = _country(country)
     release_id = country_release_id(profile)
     declared = catalog_artifact_path(data_root, {"path": profile.get("query_layout_manifest")})
     release_root = (data_root / "geometry" / "units" / code / "releases"
-                    / release_id / "selected")
+                    / (selected_unit_detail(code, profile) or release_id) / "selected")
     country_spine = data_root / "geometry" / "countries" / code / "admin_spine"
     if (declared is not None and declared.name == "manifest.json"
             and declared.parent.is_relative_to(release_root)):

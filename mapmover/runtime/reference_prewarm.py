@@ -11,6 +11,7 @@ from typing import Any
 from ..foundation_helpers import load_country_crosswalk, load_reference_dict
 from .admin_spine_query import prewarm_shallow_identity_index
 from .global_admin0_query import load_global_admin0_identities
+from .geometry_storage_layout import selected_unit_detail
 
 
 logger = logging.getLogger(__name__)
@@ -82,16 +83,21 @@ def prewarm_country_routing_indexes(catalog: dict[str, Any] | None = None) -> di
             raise ValueError("Invalid published country code")
         base = f"geometry/countries/{country}"
         release_id = str(profile.get("release_id") or "")
-        selected_prefix = f"geometry/units/{country}/releases/{release_id}/selected/"
+        owner = selected_unit_detail(country, profile)
+        selected_prefix = f"geometry/units/{country}/releases/{owner or release_id}/selected/"
         layout_path = str(profile.get("query_layout_manifest") or "")
         graph_path = str(profile.get("reference_graph_manifest") or "")
-        if layout_path.startswith(selected_prefix) and graph_path.startswith(selected_prefix):
+        if owner or (layout_path.startswith(selected_prefix) and graph_path.startswith(selected_prefix)):
             # New country releases carry a bounded set of small, release-pinned
             # controls. Their large spatial and identity partitions are read on
             # demand; prewarming them would exceed the resident cache budget.
             manifest_path = country_release_manifest_relative(country, profile)
             manifest_bytes = read_artifact_bytes(manifest_path, lane="active")
             manifest = json.loads(manifest_bytes)
+            if owner and (hashlib.sha256(manifest_bytes).hexdigest() != profile["release_manifest_sha256"]
+                          or manifest.get("detail_release_id") != owner
+                          or graph_path != manifest_path.removesuffix("manifest.json") + "reference_graph/manifest.json"):
+                raise ValueError(f"Country Display predecessor mismatch: {country}")
             if (_release_unit_id(manifest) != country
                     or manifest.get("release_id") != release_id
                     or manifest.get("version") != str(profile.get("release_version") or "")):
@@ -109,7 +115,8 @@ def prewarm_country_routing_indexes(catalog: dict[str, Any] | None = None) -> di
                 for path in item.get("source_paths") or []
             }
             for role, relative in controls.items():
-                if (not relative.startswith(selected_prefix) or not relative.endswith("/manifest.json")
+                prefix = graph_path if owner and role == "reference_graph" else selected_prefix
+                if (not relative.startswith(prefix) or not relative.endswith("/manifest.json")
                         or runtime.get(role) != relative
                         or not re.fullmatch(r"[0-9a-f]{64}", pins.get(relative, ""))):
                     raise ValueError(f"Country selected control lacks a release pin: {country} {role}")
