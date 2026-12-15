@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import hashlib
 import json
 import re
 from functools import lru_cache
@@ -11,7 +12,7 @@ from ..foundation_helpers import load_country_crosswalk
 from .geometry_catalog import load_geometry_catalog
 from ..paths import COUNTRY_GEOMETRY_DIR, GEOMETRY_DIR
 from .read_posture import prefer_local_geometry_reads
-from .published_artifacts import read_artifact_json
+from .published_artifacts import read_artifact_json, read_artifact_bytes
 
 
 def parquet_accessible(path: Path | None) -> bool:
@@ -49,8 +50,106 @@ def _read_active_json(relative_path: str) -> dict[str, Any] | None:
     return None
 
 
-@lru_cache(maxsize=256)
 def resolve_country_display_release(iso3: str) -> dict[str, Any] | None:
+    """Key the derivative cache by the catalog selection, including same-version corrections."""
+    country = str(iso3 or "").strip().upper()
+    if not re.fullmatch(r"[A-Z]{3}", country):
+        return None
+    profiles = [p for p in load_geometry_catalog().get("country_profiles", [])
+                if p.get("country_code") == country]
+    if len(profiles) != 1:
+        return None
+    profile = profiles[0]
+    # Pre-selection packs still use their independent legacy visual layer.
+    # Never use that layer to fill a missing or corrupt selected release.
+    selected = profile.get("release_profile") == "selected_display" or "release_manifest_sha256" in profile
+    try:
+        return _resolve_display(country, profile.get("release_version"), profile.get("release_id"),
+                                profile.get("release_manifest_path"), profile.get("release_manifest_sha256"),
+                                selected)
+    except OSError:
+        # A transient read failure must not become a cached negative result.
+        return None
+
+
+@lru_cache(maxsize=64)
+def _resolve_display(country, version, release_id, manifest_ref, manifest_pin, selected):
+    if not selected:
+        return _legacy_display(country)
+    if (not re.fullmatch(r"\d+\.\d+\.\d+", str(version))
+            or not re.fullmatch(r"[A-Za-z0-9_-]+", str(release_id))
+            or manifest_ref != f"geometry/countries/{country}/releases/{version}/manifest.json"
+            or not re.fullmatch("[a-f0-9]{64}", str(manifest_pin))):
+        return None
+    try:
+        local = GEOMETRY_DIR.parent / manifest_ref
+        if local.is_file():
+            body = local.read_bytes()
+        elif not prefer_local_geometry_reads() and is_cloud_mode():
+            try:
+                body = read_artifact_bytes(manifest_ref, lane="active")
+            except Exception as exc:
+                raise OSError("Unavailable Display manifest") from exc
+        else:
+            raise FileNotFoundError(manifest_ref)
+        if hashlib.sha256(body).hexdigest() != manifest_pin:
+            raise OSError("Display manifest digest mismatch")
+        doc = json.loads(body)
+        if (doc["release_unit"], doc["version"], doc["release_id"]) != (country, version, release_id):
+            return None
+        selection = doc["runtime"]["display_selection"]
+        if selection["contract"] != "country_display_selection_v1":
+            return None
+        objects = {}
+        for item in doc["objects"]:
+            for ref in item["source_paths"]:
+                if ref in objects:
+                    return None
+                objects[ref] = item
+        artifacts = []
+        owners = set()
+        for row in selection["admin"]:
+            owner = row["owner"]
+            if owner != "admin_0_3.parquet" and not re.fullmatch(
+                    rf"deep/{country}-[A-Z0-9_]+\.parquet", owner):
+                return None
+            src, dest = row["source"], row["path"]
+            if (owner in owners or not re.fullmatch(
+                    rf"geometry/countries/{country}/admin_spine/exact/[a-zA-Z0-9_-]+/{re.escape(owner)}", src)
+                    or objects[src]["sha256"] != row["source_sha256"]):
+                return None
+            owners.add(owner)
+            levels = row["levels"]
+            valid_levels = {"0", "1", "2", "3"} if "/" not in owner else {"4", "5", "6"}
+            if (not levels or not levels.keys() <= valid_levels
+                    or any(type(n) is not int or n <= 0 for n in levels.values())
+                    or not re.fullmatch("[a-f0-9]{64}", row["source_sha256"])):
+                return None
+            if row["representation"] == "exact":
+                if src != dest:
+                    return None
+            elif (row["representation"] != "display" or dest !=
+                  f"geometry/countries/{country}/admin_spine/serving/display/{release_id}/{owner}"
+                  or not re.fullmatch("[a-f0-9]{64}", row["sha256"])
+                  or objects[dest]["sha256"] != row["sha256"]):
+                return None
+            artifacts.append(dict(role="display_simplified_geometry", relative_path=dest,
+                                  path=GEOMETRY_DIR.parent / dest, sha256=objects[dest]["sha256"],
+                                  size_bytes=objects[dest]["size_bytes"],
+                                  admin_levels=sorted(int(l) for l in row["levels"]),
+                                  physical_owner="national" if "/" not in owner else Path(owner).stem))
+        if "admin_0_3.parquet" not in owners or sorted(owners) != selection["expected_owners"]:
+            return None
+        return dict(country=country, release_id=release_id, manifest=doc, artifacts=artifacts,
+                    pointer={"current": {"manifest": {"path": manifest_ref, "sha256": manifest_pin}}})
+    except (KeyError, ValueError, TypeError, AttributeError):
+        return None
+
+
+resolve_country_display_release.cache_clear = _resolve_display.cache_clear
+
+
+def _legacy_display(iso3: str) -> dict[str, Any] | None:
     """Resolve Display banks from the one contained country release."""
     country = str(iso3 or "").strip().upper()
     if not re.fullmatch(r"[A-Z]{3}", country):

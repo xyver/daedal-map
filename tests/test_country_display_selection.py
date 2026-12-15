@@ -1,0 +1,102 @@
+"""Verify catalog-selected country Display without relying on the old country index."""
+import hashlib
+import json
+
+import pytest
+
+from mapmover.runtime import geometry_loader as loader
+
+
+@pytest.fixture
+def current(tmp_path, monkeypatch):
+    monkeypatch.setattr(loader, "GEOMETRY_DIR", tmp_path / "geometry")
+    monkeypatch.setattr(loader, "prefer_local_geometry_reads", lambda: True)
+    ref = "geometry/countries/CAN/releases/1.4.0/manifest.json"
+    profile = dict(country_code="CAN", release_id="can_display", release_version="1.4.0",
+                   release_manifest_path=ref)
+    monkeypatch.setattr(loader, "load_geometry_catalog", lambda: {"country_profiles": [profile]})
+    national = "admin_0_3.parquet"
+    deep = "deep/CAN-ON.parquet"
+    rows, objects = [], []
+    for owner in [national, deep]:
+        source = "geometry/countries/CAN/admin_spine/exact/old/" + owner
+        path = source if owner == national else "geometry/countries/CAN/admin_spine/serving/display/can_display/" + owner
+        rows.append(dict(owner=owner, path=path, source=source, source_sha256="a"*64,
+                         representation="exact" if path == source else "display", sha256="b"*64,
+                         levels={"2": 1} if owner == national else {"5": 1}))
+        objects.append(dict(sha256="a"*64, size_bytes=12, source_paths=[source]))
+        if path != source:
+            objects.append(dict(sha256="b"*64, size_bytes=10, source_paths=[path]))
+    doc = dict(release_id="can_display", release_unit="CAN", version="1.4.0", objects=objects,
+               runtime=dict(display_selection=dict(contract="country_display_selection_v1", admin=rows,
+                                                    expected_owners=[national, deep])))
+    dest = tmp_path / ref
+    dest.parent.mkdir(parents=True)
+
+    def save():
+        dest.write_bytes(json.dumps(doc).encode())
+        profile["release_manifest_sha256"] = hashlib.sha256(dest.read_bytes()).hexdigest()
+
+    save()
+    loader.resolve_country_display_release.cache_clear()
+    yield profile, doc, save
+    loader.resolve_country_display_release.cache_clear()
+
+
+def test_selected_and_catalog_refresh(current):
+    profile, doc, save = current
+    assert "exact" in loader.resolve_country_display_geometry_sources("CAN", admin_level=2)[0].parts
+    assert "display" in loader.resolve_country_display_geometry_sources("CAN", admin_level=5)[0].parts
+    profile["release_manifest_sha256"] = "c"*64
+    assert loader.resolve_country_display_release("CAN") is None
+    doc["runtime"]["display_selection"]["admin"][1]["source_sha256"] = "d"*64
+    save()
+    assert loader.resolve_country_display_release("CAN") is None
+
+
+def test_missing_owner_or_wrong_edition(current):
+    profile, doc, save = current
+    doc["runtime"]["display_selection"]["admin"].pop()
+    save()
+    assert loader.resolve_country_display_release("CAN") is None
+    profile["release_version"] = "1.3.9"
+    assert loader.resolve_country_display_release("CAN") is None
+
+
+def test_legacy_only_before_opt_in(current, monkeypatch):
+    profile, _, _ = current
+    old = {"release_id": "legacy"}
+    monkeypatch.setattr(loader, "_legacy_display", lambda country: old)
+    del profile["release_manifest_sha256"]
+    assert loader.resolve_country_display_release("CAN") is old
+    profile["release_profile"] = "selected_display"
+    assert loader.resolve_country_display_release("CAN") is None
+
+
+def test_selected_cloud_retries(current, monkeypatch):
+    profile, _, _ = current
+    path = loader.GEOMETRY_DIR.parent / profile["release_manifest_path"]
+    body = path.read_bytes()
+    path.rename(path.with_suffix(".unavailable"))
+    monkeypatch.setattr(loader, "is_cloud_mode", lambda: True)
+    monkeypatch.setattr(loader, "prefer_local_geometry_reads", lambda: False)
+    attempts = []
+
+    def read(ref, *, lane):
+        attempts.append((ref, lane))
+        if len(attempts) == 1:
+            raise RuntimeError("unavailable")
+        return body
+
+    monkeypatch.setattr(loader, "read_artifact_bytes", read)
+    assert loader.resolve_country_display_release("CAN") is None
+    assert loader.resolve_country_display_release("CAN")["release_id"] == "can_display"
+    assert attempts == [(profile["release_manifest_path"], "active")] * 2
+
+
+@pytest.mark.parametrize("levels", [{"5": 1}, {"2": 0}, {}, {"2": True}])
+def test_invalid_national_levels(current, levels):
+    _, doc, save = current
+    doc["runtime"]["display_selection"]["admin"][0]["levels"] = levels
+    save()
+    assert loader.resolve_country_display_release("CAN") is None
