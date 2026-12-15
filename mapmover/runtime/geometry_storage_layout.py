@@ -49,6 +49,13 @@ def country_admin_spine_root(data_root: Path, country: str, profile: dict[str, A
     if profile.get("canonical_runtime_namespace_required") is True:
         return country_spine / "serving" / "exact"
     legacy_root = country_spine / "exact"
+    # A Display-only successor may retain its pinned Detail edition.
+    owner = profile.get("detail_release_id")
+    if (profile.get("release_profile") == "selected_display"
+            and re.fullmatch(r"[a-f0-9]{64}", str(profile.get("release_manifest_sha256") or ""))
+            and isinstance(owner, str) and re.fullmatch(r"[a-z0-9_]+", owner)
+            and declared == legacy_root / owner / "manifest.json"):
+        return declared.parent
     if (declared is not None and declared.name == "manifest.json" and declared.parent.parent == legacy_root
             and re.fullmatch(re.escape(release_id) + r"(?:_v[0-9]+)?", declared.parent.name)):
         return declared.parent

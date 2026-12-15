@@ -100,3 +100,17 @@ def test_invalid_national_levels(current, levels):
     doc["runtime"]["display_selection"]["admin"][0]["levels"] = levels
     save()
     assert loader.resolve_country_display_release("CAN") is None
+
+
+def test_selected_display_reuses_pinned_detail_owner(tmp_path):
+    from mapmover.runtime.geometry_storage_layout import country_admin_spine_root
+
+    parent = "geometry/countries/CAN/admin_spine/exact/"
+    profile = dict(release_id="new", release_profile="selected_display",
+                   release_manifest_sha256="a"*64, detail_release_id="old",
+                   query_layout_manifest=parent+"old/manifest.json")
+    assert country_admin_spine_root(tmp_path, "CAN", profile) == tmp_path / parent / "old"
+    for change in ({"release_profile": "detail_primary"}, {"detail_release_id": "other"},
+                   {"release_manifest_sha256": ""}, {"detail_release_id": "../old"},
+                   {"query_layout_manifest": parent+"other/manifest.json"}):
+        assert country_admin_spine_root(tmp_path, "CAN", {**profile, **change}) == tmp_path / parent / "new"
