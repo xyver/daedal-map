@@ -58,7 +58,10 @@ def selection(root, epoch):
               for p in bridge["coverage"]["partitions"] if p["grid_sha256"] == grid}
     check(set(routes) == {("USA", y) for y in (2010, 2020, 2026)} | {("GLOBAL", None), ("MARINE", None)})
     check(all(re.fullmatch("[0-9a-f]{64}", h) for h in routes.values()))
-    return years, routes, bridge["geometries"]
+    # Non-temporal manifests can omit source_year entirely.
+    geometries = [dict(g, source_year=g.get("source_year")) for g in bridge["geometries"]]
+    check({(g["scope"], g["source_year"]) for g in geometries} == set(routes))
+    return years, routes, geometries
 
 
 def active():

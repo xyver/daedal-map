@@ -7,6 +7,20 @@ from mapmover.runtime import gdex as g
 from mapmover.dataset_query_service import execute_query_dataset_payload
 
 
+def test_non_temporal_manifests_can_omit_year(monkeypatch):
+    pin = "a"*64
+    geos = [{"scope": "GLOBAL"}, {"scope": "MARINE"}] + [
+        {"scope": "USA", "source_year": y} for y in (2010, 2020, 2026)]
+    bridge = dict(bindings={"0.25deg-centered": {"grid_sha256": pin}}, geometries=geos,
+                  coverage=dict(partitions=[dict(g, source_year=g.get("source_year"), grid_sha256=pin,
+                                                 output_sha256=pin) for g in geos]))
+    documents = iter([dict(pack_id=g.PACK, dataset="d633001", source_sha256=pin, shared_sha256=pin),
+                      [dict(year=2020, grid=pin)], bridge])
+    monkeypatch.setattr(g, "document", lambda *args: next(documents))
+    _, _, normalized = g.selection("test", 0)
+    assert [geo["source_year"] for geo in normalized] == [None, None, 2010, 2020, 2026]
+
+
 def sample():
     return """VAR_2T.VAR_2T[1][1][2]
 [0][0], 273.15, 293.15
