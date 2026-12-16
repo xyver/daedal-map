@@ -601,7 +601,10 @@ def _free_facade_gate(request: Request, tool_name: str, arguments: dict[str, Any
             return "invalid_free_limit", f"limit must be an integer between 1 and {row_limit}"
         if not 1 <= limit <= row_limit:
             return "free_facade_limit_exceeded", f"get_data accepts at most {row_limit} rows on /mcp/free"
-        arguments.setdefault("limit", row_limit)
+        # Bulletin lookup derives its row count from the exact product IDs.
+        # An injected search limit would override its smaller per-call ceiling.
+        if pack_id != "nws_alerts" or arguments.get("metrics") != ["bulletin_text"]:
+            arguments.setdefault("limit", row_limit)
     return None
 
 

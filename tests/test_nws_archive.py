@@ -152,6 +152,19 @@ def test_hosted_search_uses_catalog_siblings_and_enriched_lifecycle(source, monk
                         "spatial/county_intersections.parquet", "spatial/native_polygons.parquet"}
 
 
+def test_free_facade_retains_bulletin_limit(monkeypatch):
+    from mapmover.routes import mcp
+    monkeypatch.setattr(mcp, "_free_pack_ids", lambda: {"nws_alerts"})
+    monkeypatch.setattr(mcp, "_pack_material_effective_access",
+                        lambda *_: {"allow": True, "publication_cleared": True})
+    args = dict(pack_id="nws_alerts", metrics=["bulletin_text"], filters=dict(equals=dict(product_id=ID)))
+    assert mcp._free_facade_gate(None, "get_data", args) is None
+    assert "limit" not in args
+    args["metrics"] = ["alerts"]
+    assert mcp._free_facade_gate(None, "get_data", args) is None
+    assert args["limit"] == mcp.free_facade_data_row_limit()
+
+
 def test_service_local_only(source, monkeypatch):
     from mapmover import api_query_runtime as api, dataset_query_service as service
 
