@@ -1877,10 +1877,10 @@ async def download_v1_catalog():
 @router.get("/api/v1/agent/catalog")
 async def get_v1_agent_catalog():
     """Return the public Agent/API/MCP catalog for sources carrying the mcp surface."""
-    from mapmover.data_loading import load_api_catalog
+    from mapmover.data_loading import discovery_catalog, load_api_catalog
     from contracts.pack_registry import tool_family_catalog_entry, tool_family_ids
 
-    payload = load_api_catalog() or {"packs": []}
+    payload = discovery_catalog(load_api_catalog() or {"packs": []})
     if isinstance(payload, dict):
         # Surface free utility tool families (e.g. geography) alongside the data
         # packs, tagged by kind. Mirrors MCP get_catalog; aliases stay registry-only.

@@ -60,12 +60,41 @@ def test_month(mock_source):
     assert response.status_code == 200
 
 
+def test_archive_remains_addressable_when_grouped(mock_source):
+    from mapmover.data_loading import discovery_catalog
+    from mapmover.routes.mcp import _filter_catalog_payload_for_facade
+
+    base = {"packs": [{"pack_id": g.ARCHIVE}], "sources": []}
+    assert discovery_catalog(base) is base
+    full = g.add_remote_catalog(base)
+    for facade in (None, "free", "data"):
+        view = _filter_catalog_payload_for_facade(full, facade)
+        assert [row["pack_id"] for row in view["packs"]] == [g.PACK]
+        assert view["packs"][0]["remote_access"]["archive"]["arguments"]["pack_id"] == g.ARCHIVE
+    assert len(full["packs"]) == 2
+    assert _filter_catalog_payload_for_facade(full, g.ARCHIVE)["packs"] == base["packs"]
+
+
 @pytest.mark.parametrize("change", [{"boundary_year": 2011}, {"time": {"value": "2020-13"}},
-                                    {"time": {"value": 2018}}, {"region_ids": []}])
+                                    {"time": {"value": 1939}}, {"region_ids": []}])
 def test_invalid(mock_source, change):
     mock_source["filters"].update(change)
     with pytest.raises(ValueError):
         g.query(mock_source)
+
+
+@pytest.mark.parametrize("grain", ["hourly", "daily", "weekly", "monthly"])
+def test_provider_guide_without_fetch(mock_source, monkeypatch, grain):
+    from mapmover.routes.mcp import _get_data_input_error
+    mock_source["filters"]["time"] = {"value": 2024, "granularity": grain}
+    mock_source["metrics"] = [g.METRIC]
+    assert _get_data_input_error(mock_source) is None
+    monkeypatch.setattr(g, "fetch", lambda url: pytest.fail("unexpected provider fetch"))
+    result = g.query(mock_source)
+    assert result["query_mode"] == "remote_handoff" and result["rows"] == []
+    assert result["next_step"]["url"] == g.PROVIDER_GUIDES[grain]["url"]
+    if grain == "weekly":
+        assert "seven" in result["guidance"]["message"]
 
 
 def test_decode():

@@ -16,6 +16,7 @@ from mapmover.duckdb_helpers import build_guarded_connection
 from mapmover.runtime.published_artifacts import read_artifact_bytes, resolve_artifact_path
 
 PACK = "gdex_era5_monthly"
+ARCHIVE = "era5_land_temperature"
 SOURCE = PACK + "_2t"
 METRIC = "air_temperature_2m_c"
 REFERENCE = "https://doi.org/10.5065/P8GT-0R61"
@@ -26,6 +27,25 @@ SHARED = "geometry/bridges/shared_grids"
 BASE = ("https://tds.gdex.ucar.edu/thredds/dodsC/files/d633001/e5.moda.an.sfc/{y}/"
         "e5.moda.an.sfc.128_167_2t.ll025sc.{y}010100_{y}120100.nc")
 MAX_VALUES = 20000
+CDS = "https://cds.climate.copernicus.eu/datasets/"
+DAILY = CDS + "derived-era5-single-levels-daily-statistics"
+PROVIDER_GUIDES = {
+    "hourly": dict(url=CDS + "reanalysis-era5-single-levels",
+                   message="Select 2m temperature, UTC hours, dates and a geographic subset. Convert kelvin to °C by subtracting 273.15."),
+    "daily": dict(url=DAILY, message="Select 2m temperature, daily mean, UTC and hourly sampling. Choose dates and area."),
+    "weekly": dict(url=DAILY, message="Derive weekly means from daily mean 2m temperature. Use seven complete UTC days "
+                   "per week, Monday through Sunday, and flag incomplete weeks."),
+    "monthly": dict(url=CDS + "reanalysis-era5-single-levels-monthly-means",
+                    message="Select monthly averaged reanalysis, 2m temperature, years, months and area."),
+}
+
+
+def handoff(payload, cadence, **fields):
+    guide = PROVIDER_GUIDES[cadence]
+    return dict(request_id=payload.get("request_id"), pack_id=PACK, source_id=SOURCE, access_mode="remote",
+                query_mode="remote_handoff", rows=[], row_count=0, truncated=False,
+                requested_cadence=cadence, next_step=dict(action="subset_at_source", **guide),
+                guidance=dict(action="subset_at_source", **guide), **fields)
 
 
 class Unavailable(RuntimeError):
@@ -85,8 +105,8 @@ def add_remote_catalog(catalog):
     citation = dict(text=CREDIT, url=REFERENCE)
     record = dict(pack_id=PACK, pack_name=title, pack_version="1.0.0", access_mode="remote",
                   access_label="Remote index", provider="NSF NCAR GDEX", pricing="free",
-                  description="Area-weighted ERA5 monthly means over midpoint cells, including water. "
-                              "USA defaults to 2026 boundaries. Set filters.boundary_year to 2010, 2020 or 2026.",
+                  description=f"Monthly ERA5 air temperature, {years[0]}–{years[-1]}, including water. "
+                              "See get_pack for hourly, daily and derived weekly instructions, country history and anomalies.",
                   downloadable_available=False, source_url=REFERENCE, citation=citation, attribution_text=CREDIT,
                   license="CC BY 4.0", material_policy=dict(citation=citation, attribution=dict(text=CREDIT),
                       license=dict(name="CC BY 4.0", url="https://creativecommons.org/licenses/by/4.0/"),
@@ -94,10 +114,21 @@ def add_remote_catalog(catalog):
                   scope="global", scopes=["global", "USA", "MARINE"], geographic_levels=[0, 1, 2, 3, 4, 5],
                   geographic_coverage=dict(type="global", basis="crosswalk", indexed_spines=spines),
                   catalog_surfaces=["api", "mcp"], grid_resolution="0.25 degree",
-                  quick_start={"first_query_template": sample},
+                  quick_start={"first_query_template": sample, "important_rules": [
+                      "Select one place and YYYY-MM or YYYY. A year returns monthly rows.",
+                      "For USA places set filters.boundary_year to 2010, 2020 or 2026 independently of observation time.",
+                      "Above 20,000 upstream values, use the source link or select a smaller area or period."]},
                   temporal_coverage=dict(start=f"{years[0]}-01", end=f"{years[-1]}-12", granularity="monthly"),
                   remote_access=dict(cadences=["monthly"], direct_values=MAX_VALUES, loc_id_coverage=spines,
+                                     provider_guides=PROVIDER_GUIDES,
                                      summary="One indexed place and one YYYY-MM or YYYY. A year returns monthly rows."))
+    if any(p.get("pack_id") == ARCHIVE for p in catalog["packs"]):
+        record["remote_access"]["archive"] = dict(
+            pack_id=ARCHIVE, tool="get_pack", arguments={"pack_id": ARCHIVE},
+            summary="Country series for 1940–2025, including anomalies and 1991–2020 normals. "
+                    "The historical grid and weighting differ from the remote estimates. Keep series separate.")
+        record["quick_start"]["important_rules"].insert(2,
+            f"For historical country series, normals or anomalies, call get_pack with pack_id {ARCHIVE}.")
     packs = catalog["packs"] + [dict(record, source_ids=[SOURCE], source_count=1)]
     sources = catalog["sources"] + [dict(record, source_id=SOURCE, source_name=title, time_granularity="monthly",
                                          metrics={METRIC: dict(name=title, unit="°C", aggregation="area_weighted_mean")})]
@@ -212,6 +243,12 @@ def query(payload):
     limit = payload.get("limit", 12)
     if type(limit) is not int or not 1 <= limit <= 500:
         raise ValueError("Use a limit of 1 to 500.")
+    cadence = period.get("granularity", "monthly") if isinstance(period, dict) else "monthly"
+    if cadence in ("hourly", "daily", "weekly", "timestamp"):
+        active()
+        return handoff(payload, "hourly" if cadence == "timestamp" else cadence)
+    if cadence not in ("monthly", "yearly"):
+        raise ValueError("Use monthly rows or request hourly, daily or weekly source guidance.")
     if not isinstance(period, dict) or set(period) - {"value", "granularity"} or not re.fullmatch(
             r"\d{4}(-(0[1-9]|1[0-2]))?", str(period.get("value"))):
         raise ValueError("Use time.value YYYY or YYYY-MM for monthly rows.")
@@ -221,6 +258,8 @@ def query(payload):
     loc = ids[0].strip().upper()
     years, pin, geometry = binding(loc, filters.get("boundary_year"))
     if year not in years:
+        if 1940 <= year <= datetime.now().year:
+            return handoff(payload, "monthly", direct_years=[years[0], years[-1]])
         raise ValueError(f"Use a verified year from {years[0]} through {years[-1]}.")
     cells = weights(pin, loc)
     boxes = rectangles(cells)
@@ -234,6 +273,8 @@ def query(payload):
     base = BASE.format(y=year)
     if count > MAX_VALUES:
         return dict(result, query_mode="remote_handoff", upstream_values=count,
+                    next_step=dict(action="subset_at_source", url=base+".html", variable="VAR_2T",
+                                   value_limit=MAX_VALUES, crosswalk_url=result["crosswalk_url"]),
                     guidance=dict(action="subset_at_source", url=base+".html",
                                   message="Try one month or a smaller place, or subset the ERA5 file at GDEX."))
     sums = {m: [] for m in months}

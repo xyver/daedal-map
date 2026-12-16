@@ -33,7 +33,7 @@ from contracts.pack_registry import (
     tool_family_alias_ids,
     tool_family_ids,
 )
-from mapmover.data_loading import load_api_catalog, load_api_pack_detail, load_source_metadata
+from mapmover.data_loading import discovery_catalog, load_api_catalog, load_api_pack_detail, load_source_metadata
 from mapmover.live_earthquake_usgs import fetch_live_earthquakes
 from mapmover.live_volcano_smithsonian import fetch_live_volcanoes
 from mapmover.mcp_execution import (
@@ -545,8 +545,10 @@ def _facade_resources(pack_id: str | None) -> list[dict[str, Any]]:
 
 def _filter_catalog_payload_for_facade(payload: Any, pack_id: str | None) -> Any:
     normalized = _normalize_pack_id(pack_id)
-    if not normalized or normalized in PRODUCT_FACADE_PROFILES or not isinstance(payload, dict):
+    if not isinstance(payload, dict):
         return payload
+    if not normalized or normalized in PRODUCT_FACADE_PROFILES:
+        return discovery_catalog(payload)
     filtered = dict(payload)
     for key in ("packs", "items", "data", "sources"):
         value = filtered.get(key)
@@ -1852,7 +1854,7 @@ def _resource_definitions() -> list[dict[str, Any]]:
     ]
     catalog_pack_ids = {
         str(pack.get("pack_id") or "").strip().lower()
-        for pack in (load_api_catalog() or {}).get("packs") or []
+        for pack in discovery_catalog(load_api_catalog() or {}).get("packs") or []
         if isinstance(pack, dict) and str(pack.get("pack_id") or "").strip()
     }
     pack_resources = []
@@ -2038,8 +2040,11 @@ def _get_data_input_error(arguments: dict[str, Any]) -> str | None:
         if any(type(value) not in {str, int} or (isinstance(value, str) and not value.strip())
                for key, value in time_filter.items() if key in {"value", "start", "end"}):
             return "filters.time values must be nonempty dates or integer years"
+        grains = {"daily", "weekly", "monthly", "yearly", "timestamp"}
+        if arguments["pack_id"].strip().lower() == "gdex_era5_monthly":
+            grains.add("hourly")
         if "granularity" in time_filter and (not isinstance(time_filter["granularity"], str)
-                                             or time_filter["granularity"] not in {"daily", "weekly", "monthly", "yearly", "timestamp"}):
+                                             or time_filter["granularity"] not in grains):
             return "filters.time.granularity is unsupported"
     equals = filters.get("equals")
     if equals is not None and not isinstance(equals, dict):

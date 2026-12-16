@@ -323,6 +323,18 @@ def load_catalog(*, force_refresh: bool = False):
     return catalog
 
 
+def discovery_catalog(payload: dict) -> dict:
+    """Group the temperature archive under its admitted remote successor only in listings."""
+    packs = payload.get("packs") or []
+    if not any(isinstance(p, dict) and p.get("pack_id") == "gdex_era5_monthly"
+               and p.get("access_mode") == "remote" for p in packs):
+        return payload
+    visible = [p for p in packs if not isinstance(p, dict) or p.get("pack_id") != "era5_land_temperature"]
+    if len(visible) == len(packs):
+        return payload
+    return {**payload, "packs": visible, "pack_count": len(visible)}
+
+
 def load_api_catalog(*, force_refresh: bool = False) -> dict:
     global _api_catalog_cache, _api_catalog_cache_time, _api_catalog_missing_time
 
