@@ -23,6 +23,7 @@ def source(tmp_path, monkeypatch):
     monkeypatch.setattr(display, "get_api_source_columns", lambda _spec: set(pd.read_parquet(path).columns))
     monkeypatch.setattr(display, "load_source_metadata", lambda _source: metadata)
     with duckdb.connect() as connection:
+        connection.execute("SET TimeZone='UTC'")  # Match the runtime connection.
         monkeypatch.setattr(duckdb_helpers, "is_cloud_mode", lambda: False)
         monkeypatch.setattr(duckdb_helpers, "_get_thread_connection", lambda: connection)
         yield spec, path, metadata
@@ -191,11 +192,15 @@ def test_event_count_synthetic_display_and_physical_aggregate(tmp_path, monkeypa
                                                exact_filters={"year": 2024})
         assert displayed.iloc[0]["event_count"] == 2
 
-def test_source_time_bounds_preserve_pre_epoch_and_year_columns(source):
+def test_source_time_bounds_preserve_pre_epoch_and_year_columns(source, monkeypatch):
     from dataclasses import replace
 
     spec, path, _ = source
     assert api.get_api_source_time_bounds(spec) == (2023, 2024)
+    # A pooled DuckDB connection can retain the first file's footer and size.
+    # Give the second schema its own path, as in an immutable published build.
+    path = path.with_name("timestamps.parquet")
+    monkeypatch.setattr(api, "get_source_parquet_path", lambda _spec: path)
     with duckdb.connect() as connection:
         connection.execute(
             "COPY (SELECT TIMESTAMPTZ '55500-01-01 (BC) 00:00:00+00' AS timestamp "
