@@ -33,8 +33,6 @@ PROVIDER_GUIDES = {
     "hourly": dict(url=CDS + "reanalysis-era5-single-levels",
                    message="Select 2m temperature, UTC hours, dates and a geographic subset. Convert kelvin to °C by subtracting 273.15."),
     "daily": dict(url=DAILY, message="Select 2m temperature, daily mean, UTC and hourly sampling. Choose dates and area."),
-    "weekly": dict(url=DAILY, message="Derive weekly means from daily mean 2m temperature. Use seven complete UTC days "
-                   "per week, Monday through Sunday, and flag incomplete weeks."),
     "monthly": dict(url=CDS + "reanalysis-era5-single-levels-monthly-means",
                     message="Select monthly averaged reanalysis, 2m temperature, years, months and area."),
 }
@@ -106,7 +104,7 @@ def add_remote_catalog(catalog):
     record = dict(pack_id=PACK, pack_name=title, pack_version="1.0.0", access_mode="remote",
                   access_label="Remote index", provider="NSF NCAR GDEX", pricing="free",
                   description=f"Monthly ERA5 air temperature, {years[0]}–{years[-1]}, including water. "
-                              "See get_pack for hourly, daily and derived weekly instructions, country history and anomalies.",
+                              "See get_pack for hourly and daily sources, country history and anomalies.",
                   downloadable_available=False, source_url=REFERENCE, citation=citation, attribution_text=CREDIT,
                   license="CC BY 4.0", material_policy=dict(citation=citation, attribution=dict(text=CREDIT),
                       license=dict(name="CC BY 4.0", url="https://creativecommons.org/licenses/by/4.0/"),
@@ -244,11 +242,11 @@ def query(payload):
     if type(limit) is not int or not 1 <= limit <= 500:
         raise ValueError("Use a limit of 1 to 500.")
     cadence = period.get("granularity", "monthly") if isinstance(period, dict) else "monthly"
-    if cadence in ("hourly", "daily", "weekly", "timestamp"):
+    if cadence in ("hourly", "daily", "timestamp"):
         active()
         return handoff(payload, "hourly" if cadence == "timestamp" else cadence)
     if cadence not in ("monthly", "yearly"):
-        raise ValueError("Use monthly rows or request hourly, daily or weekly source guidance.")
+        raise ValueError("Use monthly rows or request hourly or daily source guidance.")
     if not isinstance(period, dict) or set(period) - {"value", "granularity"} or not re.fullmatch(
             r"\d{4}(-(0[1-9]|1[0-2]))?", str(period.get("value"))):
         raise ValueError("Use time.value YYYY or YYYY-MM for monthly rows.")

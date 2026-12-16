@@ -59,7 +59,7 @@ def _data_filters_schema() -> dict:
                     "start": {"anyOf": [{"type": "string", "format": "date-time"}, {"type": "string", "format": "date"}, {"type": "integer"}]},
                     "end": {"anyOf": [{"type": "string", "format": "date-time"}, {"type": "string", "format": "date"}, {"type": "integer"}]},
                     "granularity": {"type": "string", "enum": ["hourly", "daily", "weekly", "monthly", "yearly", "timestamp"],
-                                    "description": "ERA5 returns monthly rows. Hourly, daily and weekly requests give source instructions."},
+                                    "description": "ERA5 returns monthly rows. Hourly and daily requests give source instructions."},
                 },
                 "anyOf": [
                     {"required": ["value"]},

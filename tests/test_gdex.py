@@ -83,7 +83,7 @@ def test_invalid(mock_source, change):
         g.query(mock_source)
 
 
-@pytest.mark.parametrize("grain", ["hourly", "daily", "weekly", "monthly"])
+@pytest.mark.parametrize("grain", ["hourly", "daily", "monthly"])
 def test_provider_guide_without_fetch(mock_source, monkeypatch, grain):
     from mapmover.routes.mcp import _get_data_input_error
     mock_source["filters"]["time"] = {"value": 2024, "granularity": grain}
@@ -93,8 +93,13 @@ def test_provider_guide_without_fetch(mock_source, monkeypatch, grain):
     result = g.query(mock_source)
     assert result["query_mode"] == "remote_handoff" and result["rows"] == []
     assert result["next_step"]["url"] == g.PROVIDER_GUIDES[grain]["url"]
-    if grain == "weekly":
-        assert "seven" in result["guidance"]["message"]
+
+
+def test_weekly_is_not_an_era5_product(mock_source):
+    mock_source["filters"]["time"]["granularity"] = "weekly"
+    with pytest.raises(ValueError, match="monthly"):
+        g.query(mock_source)
+    assert "weekly" not in g.PROVIDER_GUIDES
 
 
 def test_decode():
