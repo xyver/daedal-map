@@ -324,15 +324,31 @@ def load_catalog(*, force_refresh: bool = False):
 
 
 def discovery_catalog(payload: dict) -> dict:
-    """Group the temperature archive under its admitted remote successor only in listings."""
+    """Keep drafts and superseded listings out of public discovery, preserving direct lookup."""
     packs = payload.get("packs") or []
-    if not any(isinstance(p, dict) and p.get("pack_id") == "gdex_era5_monthly"
-               and p.get("access_mode") == "remote" for p in packs):
+    hidden = {p["pack_id"] for p in packs if isinstance(p, dict) and p.get("pack_id")
+              and p.get("release_state") == "draft"}
+    if "gdex_era5_monthly" not in hidden and any(
+        isinstance(p, dict) and p.get("pack_id") == "gdex_era5_monthly"
+        and p.get("access_mode") == "remote" for p in packs
+    ):
+        hidden.add("era5_land_temperature")
+    if not hidden:
         return payload
-    visible = [p for p in packs if not isinstance(p, dict) or p.get("pack_id") != "era5_land_temperature"]
-    if len(visible) == len(packs):
-        return payload
+    visible = [p for p in packs if not isinstance(p, dict) or p.get("pack_id") not in hidden]
     return {**payload, "packs": visible, "pack_count": len(visible)}
+
+
+def load_download_catalog() -> dict:
+    """Export API-admitted packs with full source records, independent of the UI surface."""
+    catalog = discovery_catalog(_load_agent_api_catalog())
+    packs = catalog.get("packs") or []
+    ids = {p["pack_id"] for p in packs if p.get("pack_id")}
+    sources = [s for s in catalog.get("sources", []) if s.get("pack_id") in ids]
+    result = {**catalog, "total_packs": len(packs), "sources": sources, "total_sources": len(sources)}
+    if "runtime_pack_state" in catalog:
+        result["runtime_pack_state"] = {**catalog["runtime_pack_state"], "active_pack_ids": sorted(ids)}
+    return result
 
 
 def load_api_catalog(*, force_refresh: bool = False) -> dict:

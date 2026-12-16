@@ -1868,10 +1868,10 @@ async def get_v1_catalog():
 
 @router.get("/api/v1/catalog/download")
 async def download_v1_catalog():
-    """Download the complete published data catalog from warmed memory."""
-    from mapmover.data_loading import load_catalog
+    """Download the public API catalog including source records and remote packs."""
+    from mapmover.data_loading import load_download_catalog
 
-    return _catalog_download_response(load_catalog() or {}, "catalog.json")
+    return _catalog_download_response(load_download_catalog(), "catalog.json")
 
 
 @router.get("/api/v1/agent/catalog")

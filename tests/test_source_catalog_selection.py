@@ -8,6 +8,32 @@ from mapmover import data_loading as loader
 from mapmover.catalog_surface import catalog_surface_scope
 
 
+def test_catalog_download_uses_api_selection_and_keeps_sources_aligned(catalogs, monkeypatch):
+    import asyncio
+    from mapmover.routes.system import download_v1_catalog
+    from mapmover.runtime import gdex, nasa_power
+
+    _, _, _, _, put = catalogs
+    ids = ["un_sdg", "global_resources", "nws_alerts", gdex.ARCHIVE, "explore_only"]
+    packs = [dict(pack_id=k, release_state="draft" if k == "nws_alerts" else "published",
+                  catalog_surfaces=["explore"] if k == "explore_only" else ["api"]) for k in ids]
+    sources = [dict(p, source_id=p["pack_id"] + "_source") for p in packs]
+    put("catalog.json", dict(packs=packs, sources=sources))
+    monkeypatch.setenv("GDEX_INDEX_ROOT", "fixture")
+    monkeypatch.setattr(nasa_power, "add_remote_catalog", lambda c: c)
+    monkeypatch.setattr(gdex, "active", lambda: ([2020], {}, []))
+    with catalog_surface_scope("wip"):
+        response = asyncio.run(download_v1_catalog())
+    exported = json.loads(response.body)
+    expected = {"un_sdg", "global_resources", gdex.PACK}
+    assert {p["pack_id"] for p in exported["packs"]} == expected
+    assert {s["pack_id"] for s in exported["sources"]} == expected
+    assert exported["total_packs"] == exported["total_sources"] == 3
+    assert exported["runtime_pack_state"]["active_pack_ids"] == sorted(expected)
+    assert "attachment" in response.headers["content-disposition"]
+    assert len(loader._load_agent_api_catalog()["packs"]) == 5
+
+
 @pytest.fixture(params=["local", "cloud"])
 def catalogs(request, tmp_path, monkeypatch):
     loader.clear_catalog_cache()
