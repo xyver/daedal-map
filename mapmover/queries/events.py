@@ -486,7 +486,7 @@ def select_nws_events_overlapping(
     return _select_nws_events(
         parquet_path,
         columns,
-        "start_time < ? AND end_time >= ? AND end_time > start_time",
+        "start_time < ? AND end_time > ? AND end_time > start_time",
         [range_end, range_start],
     )
 

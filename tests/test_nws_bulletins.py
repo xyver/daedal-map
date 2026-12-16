@@ -50,6 +50,34 @@ def test_cross_year_and_late_group_in_request_order(archive):
         assert not unavailable["truncated"]
 
 
+def test_hosted_pages_use_active_index_and_only_the_indexed_year(archive, monkeypatch):
+    from mapmover.runtime import nws_archive, nws_bulletins, published_artifacts
+
+    source, records = archive
+    root = source / "missing-local-data"
+    calls = []
+
+    def resolve(path, *, data_root, lane, max_bytes):
+        assert lane == "active"
+        relative = path.relative_to(root / "text_hydration").as_posix()
+        calls.append((relative, max_bytes))
+        return str(source / "text_hydration" / relative)
+
+    monkeypatch.setattr(nws_archive, "is_cloud_mode", lambda: True)
+    monkeypatch.setattr(nws_bulletins, "is_cloud_mode", lambda: True)
+    monkeypatch.setattr(published_artifacts, "resolve_data_artifact_uri", resolve)
+    first, last, unknown, missing = read_bulletins(root, [FIRST, LAST, UNKNOWN, MISSING])
+    assert first["next_offset"] == MAX_TEXT_BYTES - 1
+    assert last["raw_text"] == "Last record"
+    assert (unknown["status"], missing["status"]) == ("unknown", "upstream_404")
+    assert calls == [("bulletin_index.parquet", 32 * 1024 * 1024), (ANNUAL, 0)]
+    second, = read_bulletins(root, [FIRST], offset=first["next_offset"])
+    assert TEXT.startswith(first["raw_text"] + second["raw_text"])
+    _write_index(source, [{**records[0], "row_index": 514}])
+    with pytest.raises(OSError, match="disagree"):
+        read_bulletins(root, [FIRST])
+
+
 def test_pages_are_byte_bounded_and_lossless(archive):
     root, _ = archive
     offset = 0

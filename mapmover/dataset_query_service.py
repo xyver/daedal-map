@@ -972,8 +972,14 @@ class _DatasetQueryRun:
         metadata = load_source_metadata(self.spec.source_id) or {}
         if metadata.get("archive_query_version") != 1:
             return self.spec_error("source_not_api_ready", "Missing archive query contract.", 503)
-        if metadata.get("release_state") != "published" and not is_local_loopback_request(self.req):
-            return self.spec_error("source_access_blocked", "Draft archive requires local access.", 403)
+        if not is_local_loopback_request(self.req):
+            # The immutable source metadata predates promotion. Only the active
+            # catalog selector can admit the matching edition to hosted queries.
+            from .api_query_runtime import _catalog_api_source
+            active = _catalog_api_source(self.spec.source_id) or {}
+            if (active.get("release_state") != "published" or active.get("archive_query_version") != 1
+                    or not active.get("pack_version") or active["pack_version"] != metadata.get("pack_version")):
+                return self.spec_error("source_access_blocked", "Draft archive requires local access.", 403)
         self.filters = self.payload.get("filters", {})
         try:
             if len(self.metrics) != 1 or self.payload.get("sort") or self.payload.get("aggregation"):

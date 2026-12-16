@@ -113,6 +113,45 @@ def test_reject_ambiguous_or_invalid(filters):
         archive.prepare("alerts", filters, COVERAGE)
 
 
+def test_hosted_search_uses_catalog_siblings_and_enriched_lifecycle(source, monkeypatch):
+    from types import SimpleNamespace
+
+    from mapmover import api_query_runtime as api, duckdb_helpers
+    from mapmover.runtime import published_artifacts
+
+    expected = read(source, region_ids=["USA-CO", PLACE])
+    point = read(source, point={"lat": .1, "lon": .1})
+    lifecycle = source / "lifecycle.parquet"
+    states = pq.read_table(lifecycle)
+    events = pq.read_table(source / "events_with_zones.parquet")
+    for column in ("event", "loc_id", "geometry_mode"):
+        states = states.append_column(column, events[column])
+    pq.write_table(states, lifecycle)
+    assert read(source, region_ids=["USA-CO", PLACE]) == expected
+
+    root = source / "absent-hosted-root"
+    accessed = set()
+
+    def resolve(path, *, data_root, lane, max_bytes):
+        assert lane == "active" and max_bytes == 0
+        relative = path.relative_to(root).as_posix()
+        accessed.add(relative)
+        return str(source / relative)
+
+    monkeypatch.setattr(api, "get_source_path", lambda sid: root)
+    monkeypatch.setattr(duckdb_helpers, "is_cloud_mode", lambda: True)
+    monkeypatch.setattr(archive, "is_cloud_mode", lambda: True)
+    monkeypatch.setattr(duckdb_helpers, "_configure_httpfs", lambda db: None)
+    monkeypatch.setattr(published_artifacts, "resolve_data_artifact_uri", resolve)
+    spec = SimpleNamespace(source_id=archive.SOURCE, parquet_name="events_with_zones.parquet",
+                           local_parquet_path=source / "events_with_zones.parquet")
+    assert api.get_source_parquet_path(spec) == root / spec.parquet_name
+    assert read(root, region_ids=["USA-CO", PLACE]) == expected
+    assert read(root, point={"lat": .1, "lon": .1}) == point
+    assert accessed == {"lifecycle.parquet", "spatial/explicit_areas.parquet",
+                        "spatial/county_intersections.parquet", "spatial/native_polygons.parquet"}
+
+
 def test_service_local_only(source, monkeypatch):
     from mapmover import api_query_runtime as api, dataset_query_service as service
 

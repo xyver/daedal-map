@@ -22,6 +22,7 @@ from mapmover.queries.events import (
 from mapmover.queries.tables import select_rows
 from mapmover.geometry_handlers import get_selection_geometries
 from mapmover.paths import GLOBAL_DIR
+from mapmover.data_loading import get_source_path, load_source_metadata
 from mapmover.msgpack_transport import msgpack_error, msgpack_response
 
 router = APIRouter()
@@ -30,8 +31,8 @@ V2_EVENTS = GLOBAL_DIR / "disasters" / "nws_alerts_v2" / "events.parquet"
 YEARLY_TEXT_ROOT = GLOBAL_DIR / "disasters" / "nws_alerts" / "text_hydration" / "yearly"
 _events_df: pd.DataFrame | None = None
 _v2_events_df: pd.DataFrame | None = None
-_history_payloads: dict[tuple[int, int], dict] = {}
-_v2_history_payloads: dict[tuple[int, int], dict] = {}
+_history_payloads: dict[tuple, dict] = {}
+_v2_history_payloads: dict[tuple, dict] = {}
 _PRODUCT_ID_RE = re.compile(r"^(?P<year>\d{4})\d{8}-[A-Z0-9-]+$")
 _TEXT_COVERAGE_YEARS = list(range(1986, 2026))
 
@@ -40,7 +41,24 @@ _TEXT_COVERAGE_YEARS = list(range(1986, 2026))
 # Heavy per-event polygon string; only frame and history payloads draw it.
 
 
+def _events_path():
+    folder = get_source_path("nws_alerts_historical")
+    if folder and (load_source_metadata("nws_alerts_historical") or {}).get("archive_query_version") == 1:
+        return folder / "playback.parquet"
+    return EVENTS
+
+
+def _marker(row):
+    if pd.isna(row.get("longitude")) or pd.isna(row.get("latitude")):
+        return None
+    return [float(row["longitude"]), float(row["latitude"])]
+
+
 def _available_years() -> list[int]:
+    if _events_path() != EVENTS:
+        meta = load_source_metadata("nws_alerts_historical")
+        return sorted(int(name.split("/")[-1][:4]) for name in meta["support_files"]
+                      if name.startswith("text_hydration/yearly/"))
     """Discover years whose optional on-click bulletin text is hydrated."""
     if is_cloud_mode():
         return _TEXT_COVERAGE_YEARS
@@ -56,8 +74,8 @@ def _available_years() -> list[int]:
 
 def _playback_years() -> list[int]:
     """Return continuous event-playback coverage, independent of detail text."""
-    if is_cloud_mode():
-        return select_nws_playback_years(EVENTS)
+    if is_cloud_mode() or _events_path() != EVENTS:
+        return select_nws_playback_years(_events_path())
     events = _load_events()
     timestamps = events.get("_start_at")
     if timestamps is None:
@@ -95,10 +113,10 @@ def _prepare_events_frame(frame: pd.DataFrame) -> pd.DataFrame:
 def _events_for_range(start_year: int, end_year: int, *, include_geometry: bool = True) -> pd.DataFrame:
     range_start = pd.Timestamp(f"{start_year}-01-01T00:00:00Z")
     range_end = pd.Timestamp(f"{end_year + 1}-01-01T00:00:00Z")
-    if is_cloud_mode():
+    if is_cloud_mode() or _events_path() != EVENTS:
         return _prepare_events_frame(
             select_nws_events_overlapping(
-                EVENTS,
+                _events_path(),
                 columns=NWS_EVENT_GEOMETRY_COLUMNS if include_geometry else NWS_EVENT_COLUMNS,
                 range_start=_timestamp_utc_text(range_start),
                 range_end=_timestamp_utc_text(range_end),
@@ -113,10 +131,10 @@ def _events_for_range(start_year: int, end_year: int, *, include_geometry: bool 
 
 
 def _events_active_at(moment: pd.Timestamp) -> pd.DataFrame:
-    if is_cloud_mode():
+    if is_cloud_mode() or _events_path() != EVENTS:
         return _prepare_events_frame(
             select_nws_events_active_at(
-                EVENTS,
+                _events_path(),
                 columns=NWS_EVENT_GEOMETRY_COLUMNS,
                 moment=_timestamp_utc_text(moment),
             )
@@ -157,13 +175,13 @@ def _check_access(req: Request, *, require_wip: bool) -> bool:
 
 
 @lru_cache(maxsize=512)
-def _load_yearly_text(product_id: str) -> dict:
+def _load_yearly_text(product_id: str, events_path) -> dict:
     """Return one hydrated bulletin without preloading annual text into playback."""
     match = _PRODUCT_ID_RE.fullmatch(product_id)
     if not match:
         return {"product_id": product_id, "fetch_status": "invalid"}
     year = int(match.group("year"))
-    path = YEARLY_TEXT_ROOT / f"{year}_finished.parquet"
+    path = events_path.parent / "text_hydration" / "yearly" / f"{year}_finished.parquet"
     if year not in _available_years() or (not is_cloud_mode() and not path.exists()):
         return {"product_id": product_id, "fetch_status": "not_materialized"}
     columns = list(NWS_YEARLY_TEXT_COLUMNS)
@@ -181,7 +199,7 @@ async def _historical_nws_alert_availability(req: Request, *, require_wip: bool)
     """Return event playback coverage and optional hydrated-detail coverage."""
     if not _check_access(req, require_wip=require_wip):
         return msgpack_error("WIP catalog access is limited to admin accounts.", 403)
-    if not parquet_available(EVENTS):
+    if not parquet_available(_events_path()):
         return msgpack_error("Historical NWS data is not installed.", 404)
     playback_years = _playback_years()
     if not playback_years:
@@ -203,7 +221,7 @@ async def _active_historical_nws_alerts(req: Request, at: str, *, require_wip: b
     """Return one historical NWS frame."""
     if not _check_access(req, require_wip=require_wip):
         return msgpack_error("WIP catalog access is limited to admin accounts.", 403)
-    if not parquet_available(EVENTS):
+    if not parquet_available(_events_path()):
         return msgpack_error("Historical NWS data is not installed.", 404)
     moment = pd.to_datetime(at, utc=True, errors="coerce")
     if pd.isna(moment):
@@ -217,7 +235,7 @@ async def _active_historical_nws_alerts(req: Request, at: str, *, require_wip: b
         # Cached frame columns are pandas Timestamps. They are query helpers,
         # not source data, and MessagePack cannot serialize them.
         props = _event_properties(row)
-        props.update({"alert_id": row["event_id"], "severity": "Extreme" if row.get("is_emergency") else "Severe", "urgency": "Immediate"})
+        props["alert_id"] = row["event_id"]
         raw = row.get("native_geometry_geojson")
         if raw:
             features.append({"type": "Feature", "geometry": json.loads(raw), "properties": {**props, "display": "polygon"}})
@@ -225,7 +243,8 @@ async def _active_historical_nws_alerts(req: Request, at: str, *, require_wip: b
             for loc_id in str(row.get("affected_loc_ids") or "").split("|"):
                 if county_by_id.get(loc_id):
                     features.append({"type": "Feature", "geometry": county_by_id[loc_id], "properties": {**props, "display": "county"}})
-        features.append({"type": "Feature", "geometry": {"type": "Point", "coordinates": [float(row["longitude"]), float(row["latitude"])]}, "properties": {**props, "display": "marker"}})
+        if _marker(row) is not None:
+            features.append({"type": "Feature", "geometry": {"type": "Point", "coordinates": _marker(row)}, "properties": {**props, "display": "marker"}})
     return msgpack_response({"type": "FeatureCollection", "features": features, "active_alert_count": len(active)})
 
 
@@ -245,7 +264,7 @@ async def _historical_nws_alerts(
     """Return one selected local playback range, with shared counties deduplicated."""
     if not _check_access(req, require_wip=require_wip):
         return msgpack_error("WIP catalog access is limited to admin accounts.", 403)
-    if not parquet_available(EVENTS):
+    if not parquet_available(_events_path()):
         return msgpack_error("Historical NWS data is not installed.", 404)
     available_years = _playback_years()
     if not available_years:
@@ -254,8 +273,8 @@ async def _historical_nws_alerts(
     # The timeline is a continuous requested domain. Sparse archive years are
     # valid empty spans, not a reason to reject the whole request.
     if start_year < available_years[0] or end_year > available_years[-1]:
-        return msgpack_error("Requested NWS history is outside the installed 1986-2025 event coverage.", 404)
-    cache_key = (start_year, end_year)
+        return msgpack_error("Requested NWS history is outside the installed event coverage.", 404)
+    cache_key = (_events_path(), start_year, end_year)
     if cache_key not in _history_payloads:
         range_start = pd.Timestamp(f"{start_year}-01-01T00:00:00Z")
         range_end = pd.Timestamp(f"{end_year + 1}-01-01T00:00:00Z")
@@ -296,7 +315,7 @@ async def _historical_nws_alerts(
                 "id": str(row.get("event_id") or ""),
                 "start": int(starts_at.timestamp() * 1000),
                 "end": int(ends_at.timestamp() * 1000),
-                "point": [float(row["longitude"]), float(row["latitude"])],
+                "point": _marker(row),
                 "geometry": json.loads(raw_geometry) if raw_geometry else None,
                 "county_ids": [loc for loc in str(row.get("affected_loc_ids") or "").split("|") if loc],
                 "properties": _event_properties(row),
@@ -343,7 +362,7 @@ async def _historical_nws_alert_text(req: Request, product_id: str, *, require_w
     if not _PRODUCT_ID_RE.fullmatch(product_id):
         return msgpack_error("Invalid NWS product ID.", 400)
     try:
-        return msgpack_response(_load_yearly_text(product_id))
+        return msgpack_response(_load_yearly_text(product_id, _events_path()))
     except Exception:
         return msgpack_error("Historical NWS bulletin text is unavailable.", 500)
 

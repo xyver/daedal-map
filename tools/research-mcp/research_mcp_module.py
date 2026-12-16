@@ -5,6 +5,7 @@ import os
 import re
 import sys
 import inspect
+import tempfile
 from copy import deepcopy
 from pathlib import Path
 from typing import Any, Callable
@@ -818,7 +819,15 @@ def _build_research_query_contract(
         if isinstance(reference_guidance, dict) and reference_guidance:
             contract["reference_guidance"] = deepcopy(reference_guidance)
         try:
-            if _local_override_active():
+            if source.get("archive_query") and source_id == "nws_alerts_historical":
+                from mapmover.api_query_runtime import SUPPORTED_DYNAMIC_SOURCES
+                from mapmover.runtime import nws_archive
+                defaults = SUPPORTED_DYNAMIC_SOURCES[source_id]
+                contract.update(archive_query=deepcopy(source["archive_query"]),
+                                filterable_fields=sorted(nws_archive.FIELDS), sortable_fields=[],
+                                default_limit=defaults["default_limit"], max_limit=defaults["max_limit"])
+                spec = None
+            elif _local_override_active():
                 spec = _local_source_spec(source_id)
             else:
                 from mapmover.api_query_runtime import get_api_source_spec
@@ -1253,6 +1262,121 @@ def _execute_source_data_query(*, payload: dict[str, Any], boundary_source_ids: 
     return _execute_source_data_query_impl(payload=payload, boundary_source_ids=boundary_source_ids)
 
 
+def _read_nws_members(source, directory, metadata, plan, limit, offset):
+    """Run the archive reader over selected, declared members of a single installation."""
+    from contextlib import nullcontext
+    from mapmover.runtime import nws_archive, nws_bulletins
+
+    cloud = source.kind == "cloud"
+    # Cloud cache names are ETag digests. Give the reader a private view of just
+    # this query's members on the cache volume, without copying the whole pack.
+    if cloud:
+        source.cache_dir.mkdir(parents=True, exist_ok=True)
+    view = tempfile.TemporaryDirectory(dir=source.cache_dir) if cloud else nullcontext(directory)
+    with view as folder:
+        root = Path(folder).resolve(strict=True)
+        if any(char in str(root) for char in "*?[") or (
+                not cloud and (root != directory or not root.is_relative_to(source.root))):
+            raise OSError("Invalid archive directory")
+        declared = set(metadata.get("support_files", [])) | {metadata["runtime_primary_file"]}
+
+        def require(name):
+            if name not in declared:
+                raise OSError("Undeclared archive member")
+            member = directory / name
+            path = source.local_file((member if cloud else member.relative_to(source.root)).as_posix())
+            if cloud:
+                if not path.resolve(strict=True).is_relative_to(source.cache_dir):
+                    raise OSError("Invalid cache member")
+                target = root / name
+                target.parent.mkdir(parents=True, exist_ok=True)
+                target.hardlink_to(path)
+            elif path != member:
+                raise OSError("Archive member resolves outside its installed location")
+
+        if plan["metric"] == "bulletin_text":
+            require("text_hydration/bulletin_index.parquet")
+            # The index, not the timestamp prefix, determines the file year.
+            with nws_archive.build_guarded_connection(configure_cloud=False) as db:
+                records = nws_bulletins._lookup(db, root, plan["ids"])
+            for annual in records:
+                require("text_hydration/" + annual)
+        else:
+            require("events_with_zones.parquet")
+            require("lifecycle.parquet")
+            if plan["point"]:
+                require("spatial/native_polygons.parquet")
+            elif plan["regions"] and "USA" not in plan["regions"]:
+                if plan["spatial"] != "overlap":
+                    require("spatial/explicit_areas.parquet")
+                if plan["spatial"] != "targeted" and any(not r.startswith("USA-NWS") for r in plan["regions"]):
+                    require("spatial/county_intersections.parquet")
+        return nws_archive.execute(root, plan, limit, offset)
+
+
+def _query_installed_nws(payload, boundary, request_id):
+    from mapmover.api_query_runtime import SUPPORTED_DYNAMIC_SOURCES
+    from mapmover.api_query_shared import request_fingerprint
+    from mapmover.runtime import nws_archive
+
+    tool = "query_research_source_data"
+    sid = nws_archive.SOURCE
+    defaults = SUPPORTED_DYNAMIC_SOURCES[sid]
+    entries = [item for item in _local_source_entries() if item.get("source_id") == sid]
+    if len(entries) != 1 or entries[0].get("pack_id") != defaults["pack_id"]:
+        return _error_result(tool, "unknown_source", "Select one installed NWS archive.")
+    entry = entries[0]
+    metadata = _local_source_metadata(entry)
+    coverage = metadata.get("temporal_coverage")
+    if (metadata.get("source_id") != sid or metadata.get("pack_id") != defaults["pack_id"]
+            or metadata.get("archive_query_version") != 1
+            or metadata.get("runtime_primary_file") != defaults["parquet_name"]
+            or not isinstance(coverage, dict) or not coverage.get("start") or not coverage.get("end")):
+        return _error_result(tool, "source_not_api_ready", "Missing installed archive contract.")
+    filters = payload.get("filters", {})
+    metrics = payload.get("metrics")
+    try:
+        if (not isinstance(metrics, list) or len(metrics) != 1 or not isinstance(metrics[0], str)
+                or metrics[0] not in (metadata.get("metrics") or {})
+                or payload.get("sort") or payload.get("aggregation")):
+            raise ValueError("Choose one installed archive metric. Results have a fixed order.")
+        plan = nws_archive.prepare(metrics[0], filters, coverage)
+        bulletin = plan["metric"] == "bulletin_text"
+        limit = payload.get("limit", len(plan["ids"]) if bulletin else defaults["default_limit"])
+        offset = payload.get("offset", 0)
+        if (type(limit) is not int or not 1 <= limit <= defaults["max_limit"]
+                or type(offset) is not int or not 0 <= offset < 2**63):
+            raise ValueError("Invalid archive limit or offset.")
+        if bulletin and (offset or limit != len(plan["ids"])):
+            raise ValueError("Omit limit and offset. Continue text with filters.bulletin_offset.")
+        if plan["metric"] == "event_count" and offset:
+            raise ValueError("A warning count has one row.")
+    except (ValueError, OverflowError) as exc:
+        return _error_result(tool, "invalid_archive_query", str(exc))
+    try:
+        rows = _read_nws_members(_LOCAL_DATA_SOURCE["source"], _local_source_dir(entry),
+                                 metadata, plan, limit, offset)
+    except Exception:
+        return _error_result(tool, "archive_unavailable", "Archive index or data unavailable.")
+    result = dict(tool_name=tool, outcome=OUTCOME_OK, request_id=request_id, capability_id="dataset_query",
+                  source_id=sid, pack_id=defaults["pack_id"], source_boundary=list(boundary),
+                  rows=rows[:limit], row_count=min(len(rows), limit), warnings=[], limit=limit, offset=offset,
+                  has_more=len(rows) > limit, next_offset=offset + limit if len(rows) > limit else None,
+                  available_time=None if bulletin else coverage, server_llm_used=False, reasoning_owner="client_llm")
+    nws_archive.annotate(result, plan, filters)
+    contract = collect_metric_response_contract(
+        sid, metrics, normalized_time=result.get("searched_utc"), load_source_metadata_func=lambda _: metadata)
+    result["warnings"].extend(contract["warnings"])
+    result["metric_availability"] = contract["metric_availability"]
+    result["response_obligations"] = contract["response_obligations"]
+    result["request_fingerprint"] = request_fingerprint(dict(
+        source_id=sid, metrics=metrics, filters=result["filters_applied"], limit=limit, offset=offset))
+    result["zero_result_boundary"] = None if rows else dict(
+        outcome="confirmed_data_boundary", source_id=sid, filters_applied=result["filters_applied"],
+        message="No matching records in this archive scope. Check time, geography and coverage warnings.")
+    return result
+
+
 def _execute_source_data_query_impl(*, payload: dict[str, Any], boundary_source_ids: list[str]) -> dict[str, Any]:
     try:
         from mapmover.api_query_runtime import get_api_source_spec
@@ -1286,6 +1410,8 @@ def _execute_source_data_query_impl(*, payload: dict[str, Any], boundary_source_
     request_id = normalize_api_request_id(payload)
     source_id = str(payload.get("source_id") or "").strip()
     if _local_override_active():
+        if source_id == "nws_alerts_historical":
+            return _query_installed_nws(payload, boundary_source_ids, request_id)
         # Local folder is the only surface while the override is active; the
         # public API lane is never consulted, so no local spec can leak into
         # its process-wide caches.
@@ -1860,8 +1986,16 @@ def _local_pack_detail(pack_id: str) -> dict[str, Any] | None:
         )
         source_ids.append(source_id)
         reference_guidance = _catalog_entry_reference_guidance(entry)
+        archive = {}
+        if source_id == "nws_alerts_historical" and metadata.get("archive_query_version") == 1:
+            archive = deepcopy(metadata.get("archive_query") or {})
+            for example in ("search", "detail"):
+                if isinstance(archive.get(example), dict):
+                    archive[example].pop("pack_id", None)
+                    archive[example]["source_id"] = source_id
         sources.append(
             {
+                **({"archive_query": archive} if archive else {}),
                 "source_id": source_id,
                 "source_name": str(
                     entry.get("source_name") or metadata.get("source_name") or source_id

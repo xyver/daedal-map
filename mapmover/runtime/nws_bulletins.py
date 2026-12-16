@@ -3,9 +3,10 @@ from collections import defaultdict
 from pathlib import Path
 import re
 
-import pyarrow as pa
-import pyarrow.dataset as ds
-import pyarrow.parquet as pq
+import duckdb
+
+from mapmover.duckdb_helpers import build_guarded_connection, is_cloud_mode
+from .nws_archive import archive_uri
 
 MAX_PRODUCTS = 5
 MAX_TEXT_BYTES = 16 * 1024
@@ -14,65 +15,52 @@ _PRODUCT = re.compile(r"[0-9]{12}-[A-Za-z0-9-]{1,64}")
 _ANNUAL = re.compile(r"yearly/[0-9]{4}_finished\.parquet")
 
 
-def _member(root: Path, name: str) -> Path:
-    path = (root / "text_hydration" / name).resolve(strict=True)
+def _member(root: Path, name: str) -> str:
+    path = root / "text_hydration" / name
+    if is_cloud_mode():
+        return archive_uri(path)
+    path = path.resolve(strict=True)
     if not path.is_relative_to(root) or not path.is_file():
         raise OSError("Invalid NWS bulletin member")
-    return path
+    return str(path)
 
 
-def _lookup(root, product_ids):
-    table = ds.dataset(str(_member(root, "bulletin_index.parquet")), format="parquet")
-    matches = {}
-    for batch in table.to_batches(
-        columns=["product_id", "file", "row_index", "fetch_status"],
-        filter=ds.field("product_id").isin(product_ids),
-        batch_size=8192, batch_readahead=0, fragment_readahead=0, use_threads=False,
-    ):
-        for row in batch.to_pylist():
-            pid, name, index = row["product_id"], row["file"], row["row_index"]
-            if (pid in matches or not isinstance(name, str) or not _ANNUAL.fullmatch(name)
-                    or type(index) is not int or index < 0
-                    or row["fetch_status"] not in ("ok", "upstream_404")):
-                raise OSError("Invalid NWS bulletin index")
-            matches[pid] = row
-    return matches
+def _lookup(db, root, product_ids):
+    path = _member(root, "bulletin_index.parquet")
+    placeholders = ", ".join("?" for _ in product_ids)
+    rows = db.execute(f"""
+        select product_id, file, row_index, fetch_status from read_parquet(?)
+        where product_id in ({placeholders}) limit ?
+    """, [path, *product_ids, len(product_ids) + 1]).fetchall()
+    files = defaultdict(dict)
+    seen = set()
+    for pid, name, index, status in rows:
+        if (pid in seen or not isinstance(name, str) or not _ANNUAL.fullmatch(name)
+                or type(index) is not int or index < 0 or index in files[name]
+                or status not in ("ok", "upstream_404")):
+            raise OSError("Invalid NWS bulletin index")
+        files[name][index] = (pid, status)
+        seen.add(pid)
+    return files
 
 
-def _read_year(path, targets):
-    # Row offsets are file-relative. Some older annual files have just one
-    # very large row group. Stream it once, stopping at the final requested ID.
-    with pq.ParquetFile(path) as reader:
-        cursor = 0
-        for group in range(reader.num_row_groups):
-            end = cursor + reader.metadata.row_group(group).num_rows
-            if not any(index < end for index in targets):
-                cursor = end
-                continue
-            for batch in reader.iter_batches(
-                row_groups=[group], columns=["product_id", "fetch_status", "raw_text"],
-                batch_size=256, use_threads=False,
-            ):
-                for index in list(targets):
-                    local = index - cursor
-                    if not 0 <= local < batch.num_rows:
-                        continue
-                    expected = targets.pop(index)
-                    pid = batch.column("product_id")[local].as_py()
-                    status = batch.column("fetch_status")[local].as_py()
-                    missing = expected["fetch_status"] == "upstream_404"
-                    if pid != expected["product_id"] or status != ("error:HTTPError" if missing else "ok"):
-                        raise OSError("NWS bulletin index and annual record disagree")
-                    text = None if missing else batch.column("raw_text")[local].as_py()
-                    if not missing and (not isinstance(text, str) or not text):
-                        raise OSError("NWS bulletin text missing from indexed record")
-                    yield pid, text
-                if not targets:
-                    return
-                cursor += batch.num_rows
-                if min(targets) >= end:
-                    break
-            cursor = end
+def _read_year(db, path, targets):
+    # Filter on physical file ordinals to prune unrelated annual row groups.
+    # The index year can differ from the UTC year encoded in a product ID.
+    placeholders = ", ".join("?" for _ in targets)
+    rows = db.execute(f"""
+        select file_row_number, product_id, fetch_status, raw_text
+        from read_parquet(?, file_row_number=true)
+        where file_row_number in ({placeholders})
+    """, [path, *targets]).fetchall()
+    for index, pid, status, text in rows:
+        expected_pid, expected_status = targets.pop(index)
+        missing = expected_status == "upstream_404"
+        if pid != expected_pid or status != ("error:HTTPError" if missing else "ok"):
+            raise OSError("NWS bulletin index and annual record disagree")
+        if not missing and (not isinstance(text, str) or not text):
+            raise OSError("NWS bulletin text missing from indexed record")
+        yield pid, None if missing else text
     if targets:
         raise OSError("NWS bulletin row beyond end of file")
 
@@ -107,18 +95,14 @@ def read_bulletins(root: Path, product_ids: list[str], *, offset: int = 0) -> li
     Resume an individual product with its character next_offset.
     """
     validate_request(product_ids, offset)
-    root = Path(root).resolve(strict=True)
+    root = Path(root) if is_cloud_mode() else Path(root).resolve(strict=True)
+    pages = {}
     try:
-        files = defaultdict(dict)
-        for record in _lookup(root, product_ids).values():
-            targets = files[record["file"]]
-            if record["row_index"] in targets:
-                raise OSError("Duplicate NWS bulletin row reference")
-            targets[record["row_index"]] = record
-        pages = {}
-        for name, targets in files.items():
-            for pid, text in _read_year(_member(root, name), targets):
-                pages[pid] = _page(pid, "original" if text is not None else "upstream_404", text, offset)
-    except (pa.ArrowException, KeyError) as error:
+        with build_guarded_connection() as db:
+            for name, targets in _lookup(db, root, product_ids).items():
+                for pid, text in _read_year(db, _member(root, name), targets):
+                    status = "original" if text is not None else "upstream_404"
+                    pages[pid] = _page(pid, status, text, offset)
+    except (duckdb.Error, KeyError) as error:
         raise OSError("Unreadable NWS bulletin archive") from error
     return [pages[pid] if pid in pages else _page(pid, "unknown", None, offset) for pid in product_ids]

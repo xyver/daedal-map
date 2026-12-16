@@ -5,7 +5,7 @@ import re
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
-from mapmover.duckdb_helpers import build_guarded_connection
+from mapmover.duckdb_helpers import build_guarded_connection, is_cloud_mode
 
 SOURCE = "nws_alerts_historical"
 MODES = ("alerts", "revisions", "event_count", "bulletin_text")
@@ -88,13 +88,28 @@ def prepare(metric, filters, coverage):
                 equals=normalized)
 
 
+def archive_uri(path: Path) -> str:
+    """Use the active catalog lane, never a local draft fallback on a hosted node."""
+    if not is_cloud_mode():
+        return str(path)
+    from mapmover.paths import DATA_ROOT
+    from .published_artifacts import resolve_data_artifact_uri
+    # Cache only the reusable ID index. Keep annual text and spatial objects
+    # on range reads even if a small edition fits the default cache budget.
+    budget = 32 * 1024 * 1024 if path.name == "bulletin_index.parquet" else 0
+    try:
+        return resolve_data_artifact_uri(path, data_root=DATA_ROOT, lane="active", max_bytes=budget)
+    except ValueError as exc:
+        raise OSError("Invalid published NWS archive path") from exc
+
+
 def _point_ids(db, root, point):
     import shapely
     lon, lat = point["lon"], point["lat"]
     cursor = db.execute("""
         select event_id, geometry from read_parquet(?)
         where bbox_min_lon <= ? and bbox_max_lon >= ? and bbox_min_lat <= ? and bbox_max_lat >= ?
-    """, [str(root / "spatial/native_polygons.parquet"), lon, lon, lat, lat])
+    """, [archive_uri(root / "spatial/native_polygons.parquet"), lon, lon, lat, lat])
     matches = []
     while batch := cursor.fetchmany(512):
         shapes = shapely.from_wkb([bytes(row[1]) for row in batch])
@@ -116,19 +131,29 @@ def _spatial(db, root, plan):
         regions = [r for r in plan["regions"] if (len(r) == 6) == states]
         if not regions:
             continue
+        # Give Parquet explicit bounds on the sorted physical column. The join
+        # alone, especially left(column,6), cannot reliably prune row groups.
+        def region_filter(column):
+            if states:
+                return " or ".join(f"({column} >= ? and {column} < ?)" for _ in regions)
+            return " or ".join(f"{column} = ?" for _ in regions)
+
+        bounds = [v for r in regions for v in (r, r + "~")] if states else regions
         if plan["spatial"] != "overlap":
             key = "left(loc_id,6)" if states else "loc_id"
             parts.append(f"""select event_id, evidence, boundary_year, matched_region from read_parquet(?)
-                join (select unnest(?::varchar[]) matched_region) on {key}=matched_region""")
-            args += [str(root / "spatial/explicit_areas.parquet"), regions]
+                join (select unnest(?::varchar[]) matched_region) on {key}=matched_region
+                where {region_filter("loc_id")}""")
+            args += [archive_uri(root / "spatial/explicit_areas.parquet"), regions, *bounds]
         if plan["spatial"] != "targeted" and any(not r.startswith("USA-NWS") for r in regions):
             key = "left(county_loc_id,6)" if states else "county_loc_id"
             parts.append(f"""select event_id,
                 case when small_overlap then 'polygon_small_overlap' else 'polygon_overlap' end
                 || case when boundary_basis='fixed_2026_comparison' then '_fixed_2026' else '' end as evidence,
                 boundary_year, matched_region from read_parquet(?)
-                join (select unnest(?::varchar[]) matched_region) on {key}=matched_region""")
-            args += [str(root / "spatial/county_intersections.parquet"), regions]
+                join (select unnest(?::varchar[]) matched_region) on {key}=matched_region
+                where {region_filter("county_loc_id")}""")
+            args += [archive_uri(root / "spatial/county_intersections.parquet"), regions, *bounds]
     return " union all ".join(parts), args
 
 
@@ -154,7 +179,22 @@ def search(db, root, plan, limit, offset):
     else:
         match = ""
         evidence = "['archive'] as matched_via, []::integer[] as boundary_years, ['USA'] as matched_region_ids"
-    args += [str(root / "lifecycle.parquet"), str(root / "events_with_zones.parquet")] + bounds
+    lifecycle = archive_uri(root / "lifecycle.parquet")
+    args.append(lifecycle)
+    # Published lifecycle groups are sorted by issuance. These are necessary
+    # conditions for both active and started, even when validity predates issue.
+    prune = ""
+    if plan["mode"] != "issued":
+        prune = " and product_issued_at <= ? and effective_end > ?"
+        args += [plan["hi"], plan["lo"]]
+    event_alias, event_join = "l", ""
+    if not is_cloud_mode():
+        # Earlier local drafts kept these fields in a separate event table.
+        import pyarrow.parquet as pq
+        if not {"event", "loc_id", "geometry_mode"}.issubset(pq.read_schema(lifecycle).names):
+            event_alias, event_join = "e", "join read_parquet(?) e using(event_id)"
+            args.append(archive_uri(root / "events_with_zones.parquet"))
+    args += bounds
     # Join on native state keys. Only the selected light columns are projected.
     # The spatial subquery comes first so point IDs and requested places bind first.
     prefix = ("with hits as (" + match + "), " if spatial else "with ")
@@ -163,12 +203,12 @@ def search(db, root, plan, limit, offset):
             select * exclude(effective_start), effective_start as validity_start,
                    case when effective_start is not null and product_issued_at < effective_end
                         then greatest(effective_start, product_issued_at) end as effective_start
-            from read_parquet(?) where in_map
+            from read_parquet(?) where in_map {prune}
         ), selected as (
-            select l.event_id, l.warning_id, l.identity_status, l.product_id, e.event, l.status,
-                   e.loc_id, e.geometry_mode, l.validity_start, l.effective_start, l.effective_end, l.product_issued_at,
+            select l.event_id, l.warning_id, l.identity_status, l.product_id, {event_alias}.event, l.status,
+                   {event_alias}.loc_id, {event_alias}.geometry_mode, l.validity_start, l.effective_start, l.effective_end, l.product_issued_at,
                    l.interval_basis, l.wfo, l.phenomenon_code, l.significance_code, {evidence}
-            from lifecycle l join read_parquet(?) e using(event_id)
+            from lifecycle l {event_join}
             {"join hits m using(event_id)" if spatial else ""}
             where {" and ".join(where)}
         ), filtered as (select * from selected where true"""
@@ -208,7 +248,7 @@ def execute(root: Path, plan, limit, offset):
     if plan["metric"] == "bulletin_text":
         from .nws_bulletins import read_bulletins
         return read_bulletins(root, plan["ids"], offset=plan["offset"])
-    with build_guarded_connection(configure_cloud=False) as db:
+    with build_guarded_connection() as db:
         db.execute("set timezone='UTC'")
         return search(db, root, plan, limit, offset)
 

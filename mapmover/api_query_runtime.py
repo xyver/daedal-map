@@ -1691,6 +1691,12 @@ def resolve_pack_source_for_query(
 
 
 def get_source_parquet_path(spec: ApiSourceSpec) -> Path:
+    # The hosted NWS archive has several siblings under its catalog root.
+    # Local fallback candidates can belong to a different (draft) edition.
+    if spec.source_id == "nws_alerts_historical":
+        from .duckdb_helpers import is_cloud_mode
+        if is_cloud_mode():
+            return Path(get_source_path(spec.source_id)) / spec.parquet_name
     local_parquet_path = getattr(spec, "local_parquet_path", None)
     if local_parquet_path:
         return Path(local_parquet_path)
