@@ -18,6 +18,7 @@ from urllib.parse import urlencode
 import requests
 
 from mapmover.duckdb_helpers import build_guarded_connection
+from mapmover.runtime.grid_requests import Budget, plan_grid
 from mapmover.paths import get_data_plane_mode
 from mapmover.runtime.external_reference_adapters import administrative_loc_id_aliases
 from mapmover.runtime.published_artifacts import artifact_ref, read_artifact_json
@@ -355,13 +356,31 @@ def _request(pack, cells, metrics, start, end):
 def _requests(pack, cells, metrics, start, end):
     single = _request(pack, cells, metrics, start, end)
     if single:
-        return [single]
-    dy, dx = floor(10 / pack.dy), floor(10 / pack.dx)
-    tiles = defaultdict(set)
-    for row, col in cells:
-        tiles[row // dy, col // dx].add((row, col))
-    return [_request(pack, group, [metric], start, end)
-            for _, group in sorted(tiles.items()) for metric in metrics]
+        baseline = [single]
+    else:
+        dy, dx = floor(10 / pack.dy), floor(10 / pack.dx)
+        tiles = defaultdict(set)
+        for row, col in cells:
+            tiles[row // dy, col // dx].add((row, col))
+        baseline = [_request(pack, group, [metric], start, end)
+                    for _, group in sorted(tiles.items()) for metric in metrics]
+    if len(baseline) <= DIRECT_REQUESTS and sum(p["estimated_values"] for p in baseline) <= DIRECT_VALUES:
+        return baseline
+    # Retain NASA's point/region rules and its own padded, whole-year cost.
+    # Only optimize sparse selections. A dense region has no empty strips to cut.
+    factor = len(metrics) * 13 * (end.year - start.year + 1)
+    if cells and len(cells) * factor <= DIRECT_VALUES and len(metrics) <= DIRECT_REQUESTS:
+        budget = Budget(DIRECT_VALUES, DIRECT_REQUESTS // len(metrics), DIRECT_VALUES)
+        candidate = plan_grid(cells, budget, values_per_cell=factor, min_saving=1)
+        if candidate.fits and len(candidate.boxes) > 1:
+            requests = []
+            for top, bottom, left, right in candidate.boxes:
+                group = {cell for cell in cells if top <= cell[0] <= bottom and left <= cell[1] <= right}
+                for metric in metrics:
+                    requests.append(_request(pack, group, [metric], start, end))
+            if all(requests) and sum(p["estimated_values"] for p in requests) <= DIRECT_VALUES:
+                return requests
+    return baseline
 
 
 def _fetch(plan, pack, wanted_cells):

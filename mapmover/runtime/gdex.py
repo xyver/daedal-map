@@ -8,11 +8,13 @@ import os
 from pathlib import Path
 import re
 import time
+from threading import Lock
 from urllib.parse import urlencode
 
 import requests
 
 from mapmover.duckdb_helpers import build_guarded_connection
+from mapmover.runtime.grid_requests import Budget, plan_grid
 from mapmover.runtime.published_artifacts import read_artifact_bytes, resolve_artifact_path
 
 PACK = "gdex_era5_monthly"
@@ -26,7 +28,10 @@ ROOT = "geometry/bridges/remote_packs/gdex"
 SHARED = "geometry/bridges/shared_grids"
 BASE = ("https://tds.gdex.ucar.edu/thredds/dodsC/files/d633001/e5.moda.an.sfc/{y}/"
         "e5.moda.an.sfc.128_167_2t.ll025sc.{y}010100_{y}120100.nc")
-MAX_VALUES = 20000
+BUDGET = Budget(per_request=20_000, requests=8, total=50_000)
+MAX_PLACES = 100
+_pace_lock = Lock()
+_next_fetch = 0.0
 CDS = "https://cds.climate.copernicus.eu/datasets/"
 DAILY = CDS + "derived-era5-single-levels-daily-statistics"
 PROVIDER_GUIDES = {
@@ -48,6 +53,12 @@ def handoff(payload, cadence, **fields):
 
 class Unavailable(RuntimeError):
     pass
+
+
+class RateLimited(Unavailable):
+    def __init__(self, seconds):
+        self.seconds = seconds
+        super().__init__("GDEX rate limit")
 
 
 def check(ok):
@@ -113,13 +124,14 @@ def add_remote_catalog(catalog):
                   geographic_coverage=dict(type="global", basis="crosswalk", indexed_spines=spines),
                   catalog_surfaces=["api", "mcp"], grid_resolution="0.25 degree",
                   quick_start={"first_query_template": sample, "important_rules": [
-                      "Select one place and YYYY-MM or YYYY. A year returns monthly rows.",
+                      "Select up to 100 places in one scope and edition. A year returns monthly rows, ordered by month then place.",
                       "For USA places set filters.boundary_year to 2010, 2020 or 2026 independently of observation time.",
-                      "Above 20,000 upstream values, use the source link or select a smaller area or period."]},
+                      "Up to 8 requests, 20,000 values each and 50,000 total. Larger queries get a source link."]},
                   temporal_coverage=dict(start=f"{years[0]}-01", end=f"{years[-1]}-12", granularity="monthly"),
-                  remote_access=dict(cadences=["monthly"], direct_values=MAX_VALUES, loc_id_coverage=spines,
+                  remote_access=dict(cadences=["monthly"], direct_values=BUDGET.total, direct_requests=BUDGET.requests,
+                                     values_per_request=BUDGET.per_request, max_places=MAX_PLACES, loc_id_coverage=spines,
                                      provider_guides=PROVIDER_GUIDES,
-                                     summary="One indexed place and one YYYY-MM or YYYY. A year returns monthly rows."))
+                                     summary="Up to 100 places in one scope and boundary edition. Use YYYY-MM or YYYY for monthly rows."))
     if any(p.get("pack_id") == ARCHIVE for p in catalog["packs"]):
         record["remote_access"]["archive"] = dict(
             pack_id=ARCHIVE, tool="get_pack", arguments={"pack_id": ARCHIVE},
@@ -134,6 +146,10 @@ def add_remote_catalog(catalog):
 
 
 def weights(pin, loc):
+    return weights_many(pin, [loc])[loc]
+
+
+def weights_many(pin, places):
     key = f"{SHARED}/objects/{pin}.parquet"
     root = os.getenv("GDEX_INDEX_ROOT")
     path = Path(root) / key if root else resolve_artifact_path(key, max_bytes=96 * 1024**2)
@@ -141,21 +157,17 @@ def weights(pin, loc):
     with path.open("rb") as f:
         check(hashlib.file_digest(f, "sha256").hexdigest() == pin)
     with build_guarded_connection(configure_cloud=False) as db:
-        rows = db.execute("SELECT grid_row, grid_col, shape_fraction FROM read_parquet(?) WHERE loc_id=?",
-                          [str(path), loc]).fetchall()
-    if not rows:
-        raise ValueError("No exact indexed boundary for this loc_id and boundary year.")
-    cells = {(720-r, (c+720) % 1440): w for r, c, w in rows}
-    check(len(cells) == len(rows) and abs(math.fsum(cells.values())-1) < 1e-8)
-    return cells
-
-
-def rectangles(cells):
-    rows, cols = zip(*cells)
-    cols = sorted(set(cols))
-    _, a, b = max((b-a, a, b) for a, b in zip(cols, cols[1:] + [cols[0]+1440]))
-    bounds = [(cols[0], cols[-1])] if b >= 1440 else [(0, a), (b, 1439)]
-    return [(min(rows), max(rows), left, right) for left, right in bounds]
+        rows = db.execute("SELECT loc_id, grid_row, grid_col, shape_fraction FROM read_parquet(?) "
+                          "WHERE loc_id IN (SELECT unnest(?))", [str(path), places]).fetchall()
+    groups = {loc: {} for loc in places}
+    for loc, row, col, weight in rows:
+        groups[loc][720-row, (col+720) % 1440] = weight
+    check(sum(map(len, groups.values())) == len(rows))
+    for loc, cells in groups.items():
+        if not cells:
+            raise ValueError(f"No exact indexed boundary for {loc} and this boundary year.")
+        check(abs(math.fsum(cells.values())-1) < 1e-8)
+    return groups
 
 
 def decode(text, year, months, box):
@@ -182,9 +194,23 @@ def decode(text, year, months, box):
 
 @lru_cache(maxsize=16)
 def fetch(url):
+    global _next_fetch
+    # Pace only cache misses, across all queries on this worker. Do not block
+    # an interactive request for the duration of a provider cooldown.
+    with _pace_lock:
+        delay = _next_fetch - time.monotonic()
+        if delay > 1.1:
+            raise RateLimited(math.ceil(delay))
+        if delay > 0:
+            time.sleep(delay)
+        _next_fetch = time.monotonic() + 1
     with requests.get(url, stream=True, timeout=(4, 12), allow_redirects=False) as response:
         if response.status_code == 429:
-            raise Unavailable("GDEX rate limit")
+            header = response.headers.get("Retry-After", "")
+            seconds = max(1, int(header)) if header.isdigit() else 60
+            with _pace_lock:
+                _next_fetch = max(_next_fetch, time.monotonic() + seconds)
+            raise RateLimited(seconds)
         check(response.status_code == 200)
         body = bytearray()
         for chunk in response.iter_content(65536):
@@ -234,11 +260,15 @@ def query(payload):
     if not isinstance(filters, dict) or set(filters) - {"region_ids", "time", "boundary_year"}:
         raise ValueError("Use filters.region_ids, time and optional USA boundary_year.")
     ids, period = filters.get("region_ids"), filters.get("time")
-    if not isinstance(ids, list) or len(ids) != 1 or not isinstance(ids[0], str):
-        raise ValueError("Supply one indexed loc_id.")
+    if (not isinstance(ids, list) or not 1 <= len(ids) <= MAX_PLACES
+            or not all(isinstance(i, str) and 0 < len(i.strip()) <= 150 for i in ids)):
+        raise ValueError(f"Supply 1 to {MAX_PLACES} indexed loc_ids.")
+    places = [i.strip().upper() for i in ids]
+    if len(set(places)) != len(places):
+        raise ValueError("Supply unique loc_ids.")
     if payload.get("source_id", SOURCE) != SOURCE or payload.get("metrics", [METRIC]) != [METRIC]:
         raise ValueError(f"Use {SOURCE} and {METRIC}.")
-    limit = payload.get("limit", 12)
+    limit = payload.get("limit", 100)
     if type(limit) is not int or not 1 <= limit <= 500:
         raise ValueError("Use a limit of 1 to 500.")
     cadence = period.get("granularity", "monthly") if isinstance(period, dict) else "monthly"
@@ -253,45 +283,65 @@ def query(payload):
     stamp = str(period["value"])
     year = int(stamp[:4])
     months = [int(stamp[5:])] if len(stamp) > 4 else list(range(1, 13))
-    loc = ids[0].strip().upper()
+    loc = places[0]
     years, pin, geometry = binding(loc, filters.get("boundary_year"))
+    if any(binding(item, filters.get("boundary_year"))[1] != pin for item in places[1:]):
+        raise ValueError("Use a single geographic scope and boundary edition per request.")
     if year not in years:
         if 1940 <= year <= datetime.now().year:
             return handoff(payload, "monthly", direct_years=[years[0], years[-1]])
         raise ValueError(f"Use a verified year from {years[0]} through {years[-1]}.")
-    cells = weights(pin, loc)
-    boxes = rectangles(cells)
-    count = sum((b-t+1)*(r-l+1) for t, b, l, r in boxes)*len(months)
+    groups = {loc: weights(pin, loc)} if len(places) == 1 else weights_many(pin, places)
+    cells = set().union(*groups.values())
+    # Avoid spending a second provider call on small reductions in padding.
+    plan = plan_grid(cells, BUDGET, values_per_cell=len(months),
+                     min_saving=max(64, min(10_000, 2 * len(cells) * len(months))))
+    links = {item: crosswalk_url(item, geometry["source_year"]) for item in places}
     result = dict(request_id=payload.get("request_id"), pack_id=PACK, source_id=SOURCE, access_mode="remote",
-                  crosswalk_url=crosswalk_url(loc, geometry["source_year"]),
+                  crosswalks=links,
                   filters_applied=filters, rows=[], row_count=0, truncated=False,
                   provenance=dict(provider="NSF NCAR GDEX", citation=CREDIT, citation_url=REFERENCE,
                                   units={METRIC: "°C"}, time_standard="UTC", geometry=geometry, weights_sha256=pin,
                                   aggregation="Area-weighted midpoint cells including water", cells=len(cells)))
+    if len(places) == 1:
+        result["crosswalk_url"] = links[loc]
+    result["provenance"].update(planned_requests=len(plan.boxes), upstream_values=plan.values,
+                                largest_request=plan.largest, cells_by_place={k: len(v) for k,v in groups.items()})
     base = BASE.format(y=year)
-    if count > MAX_VALUES:
-        return dict(result, query_mode="remote_handoff", upstream_values=count,
+    if not plan.fits:
+        return dict(result, query_mode="remote_handoff", upstream_values=plan.values,
                     next_step=dict(action="subset_at_source", url=base+".html", variable="VAR_2T",
-                                   value_limit=MAX_VALUES, crosswalk_url=result["crosswalk_url"]),
+                                   value_limit=BUDGET.total, request_limit=BUDGET.requests, crosswalks=links,
+                                   **({"crosswalk_url": links[loc]} if len(places) == 1 else {})),
                     guidance=dict(action="subset_at_source", url=base+".html",
                                   message="Try one month or a smaller place, or subset the ERA5 file at GDEX."))
-    sums = {m: [] for m in months}
-    for box in boxes:
+    observations = {m: {} for m in months}
+    deadline = time.monotonic() + 32
+    for box in plan.boxes:
+        if time.monotonic() >= deadline:
+            raise Unavailable("ERA5 request deadline exceeded")
         t, b, l, r = box
         url = base + f".ascii?VAR_2T[{months[0]-1}:{months[-1]-1}][{t}:{b}][{l}:{r}]"
+        body = fetch(url)
         try:
-            for m, row, col, value in decode(fetch(url), year, months, box):
+            for m, row, col, value in decode(body, year, months, box):
                 if (row, col) in cells:
-                    sums[m].append((value, cells[row, col]))
+                    observations[m][row, col] = value
         except (ValueError, Unavailable) as exc:
             fetch.cache_clear()
             raise Unavailable("Invalid response or provider unavailable") from exc
-    for month in months[:limit]:
-        coverage = math.fsum(w for _, w in sums[month])
-        value = math.fsum(k*w for k, w in sums[month])/coverage - 273.15 if coverage else None
+    for month in months:
+        values = observations[month]
         label = f"{year}-{month:02}"
-        result["rows"].append({"loc_id": loc, "time": label, "timestamp": label+"-01", METRIC: value,
-                               "valid_area_fraction": {METRIC: round(coverage, 9)}})
+        for item, overlaps in groups.items():
+            if len(result["rows"]) >= limit:
+                break
+            coverage = math.fsum(w for key, w in overlaps.items() if key in values)
+            mean = math.fsum(values[k]*w for k,w in overlaps.items() if k in values) / coverage if coverage else None
+            result["rows"].append({"loc_id": item, "time": label, "timestamp": label+"-01",
+                                   METRIC: mean - 273.15 if mean is not None else None,
+                                   "valid_area_fraction": {METRIC: round(coverage, 9)}})
     if any(r["valid_area_fraction"][METRIC] < 1 for r in result["rows"]):
         result["warnings"] = [dict(code="partial_coverage", message="Only valid cells contribute to each mean.")]
-    return dict(result, query_mode="remote_fetch", row_count=len(result["rows"]), truncated=limit < len(months))
+    return dict(result, query_mode="remote_fetch", row_count=len(result["rows"]),
+                truncated=limit < len(months)*len(places))

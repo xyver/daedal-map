@@ -1956,6 +1956,11 @@ async def execute_query_dataset_payload(req: Request, payload: dict[str, Any]) -
         try:
             result = await run_mcp_blocking("get_data", gdex.query, {**payload, "request_id": request_id},
                                             timeout_seconds=45)
+        except gdex.RateLimited as exc:
+            response = build_api_error_response(request_id, "remote_rate_limited",
+                                                f"GDEX rate limit. Retry in {exc.seconds} seconds.", 503)
+            response.headers["Retry-After"] = str(exc.seconds)
+            return response
         except ValueError as exc:
             return build_api_error_response(request_id, "invalid_remote_query", str(exc), 400)
         except Exception:

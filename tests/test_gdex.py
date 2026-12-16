@@ -113,7 +113,7 @@ def test_decode():
 
 
 def test_seam_and_limit(monkeypatch, mock_source):
-    assert g.rectangles([(5, 1439), (6, 0)]) == [(5, 6, 0, 0), (5, 6, 1439, 1439)]
+    monkeypatch.setattr(g, "BUDGET", g.Budget(20_000, 1, 20_000))
     monkeypatch.setattr(g, "weights", lambda *args: {(0, 0): .5, (720, 500): .5})
     result = g.query(mock_source)
     assert result["query_mode"] == "remote_handoff" and not result["rows"]
