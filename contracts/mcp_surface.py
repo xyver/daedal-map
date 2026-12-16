@@ -40,6 +40,10 @@ def _data_filters_schema() -> dict:
     return {
         "type": "object",
         "properties": {
+            "boundary_year": {
+                "type": "integer", "enum": [2010, 2020, 2026],
+                "description": "USA edition for gdex_era5_monthly only. Defaults to 2026 independently of observation time.",
+            },
             "region_ids": {
                 "type": "array",
                 "minItems": 1,
@@ -50,7 +54,8 @@ def _data_filters_schema() -> dict:
             "time": {
                 "type": "object",
                 "properties": {
-                    "value": {"anyOf": [{"type": "string", "format": "date-time"}, {"type": "string", "format": "date"}, {"type": "integer"}]},
+                    "value": {"anyOf": [{"type": "string", "format": "date-time"}, {"type": "string", "format": "date"},
+                                        {"type": "string", "pattern": "^[0-9]{4}-(0[1-9]|1[0-2])$"}, {"type": "integer"}]},
                     "start": {"anyOf": [{"type": "string", "format": "date-time"}, {"type": "string", "format": "date"}, {"type": "integer"}]},
                     "end": {"anyOf": [{"type": "string", "format": "date-time"}, {"type": "string", "format": "date"}, {"type": "integer"}]},
                     "granularity": {"type": "string", "enum": ["daily", "weekly", "monthly", "yearly", "timestamp"]},

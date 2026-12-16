@@ -1962,6 +1962,9 @@ async def execute_query_dataset_payload(req: Request, payload: dict[str, Any]) -
             return build_api_error_response(request_id, "remote_unavailable",
                                             "ERA5 index or GDEX unavailable. Retry later.", 503)
         return JSONResponse(result)
+    if isinstance(payload, dict) and isinstance(payload.get("filters"), dict) and "boundary_year" in payload["filters"]:
+        return build_api_error_response(normalize_api_request_id(payload), "invalid_filter",
+                                        "filters.boundary_year applies only to gdex_era5_monthly.", 400)
     if isinstance(pack_id, str) and pack_id.strip().lower().startswith("nasa_power_"):
         from duckdb import Error as CrosswalkError
         from mapmover.runtime.external_reference_adapters import ExternalReferenceUnavailable

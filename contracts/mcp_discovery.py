@@ -368,7 +368,7 @@ def _data_query_call(payload: dict[str, Any]) -> dict[str, Any]:
         filters = arguments["filters"]
         if isinstance(filters, dict):
             direct = {key: filters.pop(key) for key in list(filters)
-                      if key not in {"time", "region_ids", "equals", "compare"}}
+                      if key not in {"time", "region_ids", "boundary_year", "equals", "compare"}}
             if direct:
                 equals = filters.get("equals")
                 if not isinstance(equals, dict):

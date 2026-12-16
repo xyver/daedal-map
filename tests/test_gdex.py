@@ -44,6 +44,11 @@ def mock_source(monkeypatch):
 
 
 def test_month(mock_source):
+    from contracts.mcp_surface import _data_filters_schema
+
+    assert _data_filters_schema()["properties"]["boundary_year"]["enum"] == [2010, 2020, 2026]
+    other = dict(mock_source, pack_id="nasa_power_meteorology")
+    assert asyncio.run(execute_query_dataset_payload(SimpleNamespace(), other)).status_code == 400
     page = g.crosswalk("USA-CO-013", 2010, 0, 1)
     assert page["cells"][0]["area_weight"] == .75
     assert "boundary_year=2010" in page["next_url"] and "offset=1" in page["next_url"]
