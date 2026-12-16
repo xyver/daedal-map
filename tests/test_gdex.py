@@ -102,6 +102,21 @@ def test_weekly_is_not_an_era5_product(mock_source):
     assert "weekly" not in g.PROVIDER_GUIDES
 
 
+def test_limited_tile_returns_retry_without_partial_average(mock_source, monkeypatch):
+    from contracts.mcp_data_contract import normalize_data_tool_error
+    import json
+
+    def limited(url):
+        raise g.RateLimited(42)
+
+    monkeypatch.setattr(g, "fetch", limited)
+    response = asyncio.run(execute_query_dataset_payload(SimpleNamespace(), mock_source))
+    assert response.status_code == 503 and response.headers["Retry-After"] == "42"
+    error = normalize_data_tool_error("get_data", json.loads(response.body), status_code=503)
+    assert error["next_step"] == {"action": "retry_source_query", "retry_after_seconds": 42}
+    assert not error.get("rows")
+
+
 def test_decode():
     def decode(text):
         return list(g.decode(text, 2020, [1], (360, 360, 0, 1)))

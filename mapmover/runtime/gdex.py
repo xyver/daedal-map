@@ -32,6 +32,7 @@ BUDGET = Budget(per_request=20_000, requests=8, total=50_000)
 MAX_PLACES = 100
 _pace_lock = Lock()
 _next_fetch = 0.0
+_REQUEST_INTERVAL = 2.5
 CDS = "https://cds.climate.copernicus.eu/datasets/"
 DAILY = CDS + "derived-era5-single-levels-daily-statistics"
 PROVIDER_GUIDES = {
@@ -199,11 +200,11 @@ def fetch(url):
     # an interactive request for the duration of a provider cooldown.
     with _pace_lock:
         delay = _next_fetch - time.monotonic()
-        if delay > 1.1:
+        if delay > _REQUEST_INTERVAL:
             raise RateLimited(math.ceil(delay))
         if delay > 0:
             time.sleep(delay)
-        _next_fetch = time.monotonic() + 1
+        _next_fetch = time.monotonic() + _REQUEST_INTERVAL
     with requests.get(url, stream=True, timeout=(4, 12), allow_redirects=False) as response:
         if response.status_code == 429:
             header = response.headers.get("Retry-After", "")
