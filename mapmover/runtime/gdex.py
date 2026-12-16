@@ -1,0 +1,255 @@
+"""Bounded monthly ERA5 queries against NSF NCAR GDEX and the shared grid index."""
+from datetime import datetime
+from functools import lru_cache
+import hashlib
+import json
+import math
+import os
+from pathlib import Path
+import re
+import time
+from urllib.parse import urlencode
+
+import requests
+
+from mapmover.duckdb_helpers import build_guarded_connection
+from mapmover.runtime.published_artifacts import read_artifact_bytes, resolve_artifact_path
+
+PACK = "gdex_era5_monthly"
+SOURCE = PACK + "_2t"
+METRIC = "air_temperature_2m_c"
+REFERENCE = "https://doi.org/10.5065/P8GT-0R61"
+CREDIT = ("Contains modified Copernicus Climate Change Service information. ERA5 by ECMWF, "
+          "accessed via NSF NCAR GDEX. Neither the European Commission nor ECMWF is responsible for this use.")
+ROOT = "geometry/bridges/remote_packs/gdex"
+SHARED = "geometry/bridges/shared_grids"
+BASE = ("https://tds.gdex.ucar.edu/thredds/dodsC/files/d633001/e5.moda.an.sfc/{y}/"
+        "e5.moda.an.sfc.128_167_2t.ll025sc.{y}010100_{y}120100.nc")
+MAX_VALUES = 20000
+
+
+class Unavailable(RuntimeError):
+    pass
+
+
+def check(ok):
+    if not ok:
+        raise Unavailable("Unexpected index or upstream response")
+
+
+def document(root, key, pin=None):
+    raw = (Path(root) / key).read_bytes() if root else read_artifact_bytes(key)
+    check(not pin or hashlib.sha256(raw).hexdigest() == pin)
+    return json.loads(raw)
+
+
+@lru_cache(maxsize=2)
+def selection(root, epoch):
+    index = document(root, ROOT + "/index.json")
+    check(index["pack_id"] == PACK and index["dataset"] == "d633001")
+    pin = index["source_sha256"]
+    check(re.fullmatch("[0-9a-f]{64}", pin))
+    sources = document(root, f"{ROOT}/sources/{pin}.json", pin)
+    bridge = document(root, SHARED + "/index.json", index["shared_sha256"])
+    grid = bridge["bindings"]["0.25deg-centered"]["grid_sha256"]
+    years = [s["year"] for s in sources]
+    check(years and years == list(range(years[0], years[-1]+1)) and all(s["grid"] == grid for s in sources))
+    routes = {(p["scope"], p["source_year"]): p["output_sha256"]
+              for p in bridge["coverage"]["partitions"] if p["grid_sha256"] == grid}
+    check(set(routes) == {("USA", y) for y in (2010, 2020, 2026)} | {("GLOBAL", None), ("MARINE", None)})
+    check(all(re.fullmatch("[0-9a-f]{64}", h) for h in routes.values()))
+    return years, routes, bridge["geometries"]
+
+
+def active():
+    return selection(os.getenv("GDEX_INDEX_ROOT"), int(time.monotonic() // 300))
+
+
+def add_remote_catalog(catalog):
+    try:
+        years, _, geos = active()
+    except Exception:
+        # A missing remote selection must not affect installed packs.
+        return catalog
+    if any(p["pack_id"] == PACK for p in catalog["packs"]):
+        return catalog
+    title = "ERA5 monthly 2 m air temperature"
+    sample = dict(pack_id=PACK, source_id=SOURCE, metrics=[METRIC], limit=12,
+                  filters=dict(region_ids=["AND"], time={"value": 2020}))
+    spines = [dict(scope=g["scope"], geometry_release=g["version"], boundary_year=g["source_year"],
+                   family_id="water_bodies" if g["scope"] == "MARINE" else "administrative",
+                   admin_levels=list(range({"GLOBAL": 3, "USA": 4, "MARINE": 6}[g["scope"]]))) for g in geos]
+    citation = dict(text=CREDIT, url=REFERENCE)
+    record = dict(pack_id=PACK, pack_name=title, pack_version="1.0.0", access_mode="remote",
+                  access_label="Remote index", provider="NSF NCAR GDEX", pricing="free",
+                  description="Area-weighted ERA5 monthly means over midpoint cells, including water. "
+                              "USA defaults to 2026 boundaries. Set filters.boundary_year to 2010, 2020 or 2026.",
+                  downloadable_available=False, source_url=REFERENCE, citation=citation, attribution_text=CREDIT,
+                  license="CC BY 4.0", material_policy=dict(citation=citation, attribution=dict(text=CREDIT),
+                      license=dict(name="CC BY 4.0", url="https://creativecommons.org/licenses/by/4.0/"),
+                      hosted_access=dict(publication_ready=True)),
+                  scope="global", scopes=["global", "USA", "MARINE"], geographic_levels=[0, 1, 2, 3, 4, 5],
+                  geographic_coverage=dict(type="global", basis="crosswalk", indexed_spines=spines),
+                  catalog_surfaces=["api", "mcp"], grid_resolution="0.25 degree",
+                  quick_start={"first_query_template": sample},
+                  temporal_coverage=dict(start=f"{years[0]}-01", end=f"{years[-1]}-12", granularity="monthly"),
+                  remote_access=dict(cadences=["monthly"], direct_values=MAX_VALUES, loc_id_coverage=spines,
+                                     summary="One indexed place and one YYYY-MM or YYYY. A year returns monthly rows."))
+    packs = catalog["packs"] + [dict(record, source_ids=[SOURCE], source_count=1)]
+    sources = catalog["sources"] + [dict(record, source_id=SOURCE, source_name=title, time_granularity="monthly",
+                                         metrics={METRIC: dict(name=title, unit="°C", aggregation="area_weighted_mean")})]
+    return dict(catalog, packs=packs, sources=sources, total_packs=len(packs), total_sources=len(sources))
+
+
+def weights(pin, loc):
+    key = f"{SHARED}/objects/{pin}.parquet"
+    root = os.getenv("GDEX_INDEX_ROOT")
+    path = Path(root) / key if root else resolve_artifact_path(key, max_bytes=96 * 1024**2)
+    check(path is not None)
+    with path.open("rb") as f:
+        check(hashlib.file_digest(f, "sha256").hexdigest() == pin)
+    with build_guarded_connection(configure_cloud=False) as db:
+        rows = db.execute("SELECT grid_row, grid_col, shape_fraction FROM read_parquet(?) WHERE loc_id=?",
+                          [str(path), loc]).fetchall()
+    if not rows:
+        raise ValueError("No exact indexed boundary for this loc_id and boundary year.")
+    cells = {(720-r, (c+720) % 1440): w for r, c, w in rows}
+    check(len(cells) == len(rows) and abs(math.fsum(cells.values())-1) < 1e-8)
+    return cells
+
+
+def rectangles(cells):
+    rows, cols = zip(*cells)
+    cols = sorted(set(cols))
+    _, a, b = max((b-a, a, b) for a, b in zip(cols, cols[1:] + [cols[0]+1440]))
+    bounds = [(cols[0], cols[-1])] if b >= 1440 else [(0, a), (b, 1439)]
+    return [(min(rows), max(rows), left, right) for left, right in bounds]
+
+
+def decode(text, year, months, box):
+    top, bottom, left, right = box
+    def axis(name, expected):
+        found = re.findall(r"^VAR_2T\." + name + r"\[(\d+)\]\s*\n([^\n]+)", text, re.M)
+        check(len(found) == 1 and int(found[0][0]) == len(expected))
+        check(list(map(float, found[0][1].split(","))) == expected)
+    axis("latitude", [90-r/4 for r in range(top, bottom+1)])
+    axis("longitude", [c/4 for c in range(left, right+1)])
+    axis("time", [(datetime(year, m, 1)-datetime(1900, 1, 1)).days*24 for m in months])
+    data = re.findall(r"^\[(\d+)\]\[(\d+)\], (.*)$", text, re.M)
+    height = bottom-top+1
+    check(len(data) == height*len(months))
+    for i, (m, r, line) in enumerate(data):
+        check((int(m), int(r)) == divmod(i, height))
+        values = list(map(float, line.split(",")))
+        check(len(values) == right-left+1)
+        for col, value in enumerate(values, left):
+            check(150 <= value <= 360 or value == 9.999e20)
+            if value != 9.999e20:
+                yield months[int(m)], top+int(r), col, value
+
+
+@lru_cache(maxsize=16)
+def fetch(url):
+    with requests.get(url, stream=True, timeout=(4, 12), allow_redirects=False) as response:
+        if response.status_code == 429:
+            raise Unavailable("GDEX rate limit")
+        check(response.status_code == 200)
+        body = bytearray()
+        for chunk in response.iter_content(65536):
+            body.extend(chunk)
+            check(len(body) <= 1500000)
+        return body.decode("ascii")
+
+
+def binding(loc, boundary=None):
+    scope = "GLOBAL"
+    if loc.startswith("MARINE-"):
+        scope = "MARINE"
+    elif loc == "USA" or re.match(r"USA-[A-Z]{2}(-|$)", loc):
+        scope = "USA"
+        if boundary is None:
+            boundary = 2026
+    if boundary is not None and (scope != "USA" or type(boundary) is not int or boundary not in (2010, 2020, 2026)):
+        raise ValueError("USA boundary_year must be 2010, 2020 or 2026. Omit it elsewhere.")
+    years, routes, geos = active()
+    geom = next(g for g in geos if g["scope"] == scope and g["source_year"] == boundary)
+    return years, routes[scope, boundary], geom
+
+
+def crosswalk_url(loc, boundary, offset=0, limit=1000):
+    params = dict(loc_id=loc, offset=offset, limit=limit)
+    if boundary is not None:
+        params["boundary_year"] = boundary
+    return f"https://app.daedalmap.com/api/v1/packs/{PACK}/crosswalk?" + urlencode(params)
+
+
+def crosswalk(loc, boundary, offset, limit):
+    loc = loc.strip().upper()
+    _, pin, geom = binding(loc, boundary)
+    cells = weights(pin, loc)
+    page = sorted(cells)[offset:offset+limit]
+    return dict(pack_id=PACK, loc_id=loc, indexed_loc_id=loc, geometry=geom, weights_sha256=pin,
+                offset=offset, grid_resolution="0.25 degree", index_order="GDEX north to south, 0 to 359.75 east",
+                weight_definition="Fraction of boundary area in each midpoint cell, including water.",
+                cells=[dict(grid_row=r, grid_col=c, latitude=90-r/4, longitude=c/4,
+                            area_weight=cells[r,c]) for r,c in page],
+                next_url=crosswalk_url(loc, geom["source_year"], offset+limit, limit)
+                if offset+limit < len(cells) else None)
+
+
+def query(payload):
+    filters = payload.get("filters")
+    if not isinstance(filters, dict) or set(filters) - {"region_ids", "time", "boundary_year"}:
+        raise ValueError("Use filters.region_ids, time and optional USA boundary_year.")
+    ids, period = filters.get("region_ids"), filters.get("time")
+    if not isinstance(ids, list) or len(ids) != 1 or not isinstance(ids[0], str):
+        raise ValueError("Supply one indexed loc_id.")
+    if payload.get("source_id", SOURCE) != SOURCE or payload.get("metrics", [METRIC]) != [METRIC]:
+        raise ValueError(f"Use {SOURCE} and {METRIC}.")
+    limit = payload.get("limit", 12)
+    if type(limit) is not int or not 1 <= limit <= 500:
+        raise ValueError("Use a limit of 1 to 500.")
+    if not isinstance(period, dict) or set(period) - {"value", "granularity"} or not re.fullmatch(
+            r"\d{4}(-(0[1-9]|1[0-2]))?", str(period.get("value"))):
+        raise ValueError("Use time.value YYYY or YYYY-MM for monthly rows.")
+    stamp = str(period["value"])
+    year = int(stamp[:4])
+    months = [int(stamp[5:])] if len(stamp) > 4 else list(range(1, 13))
+    loc = ids[0].strip().upper()
+    years, pin, geometry = binding(loc, filters.get("boundary_year"))
+    if year not in years:
+        raise ValueError(f"Use a verified year from {years[0]} through {years[-1]}.")
+    cells = weights(pin, loc)
+    boxes = rectangles(cells)
+    count = sum((b-t+1)*(r-l+1) for t, b, l, r in boxes)*len(months)
+    result = dict(request_id=payload.get("request_id"), pack_id=PACK, source_id=SOURCE, access_mode="remote",
+                  crosswalk_url=crosswalk_url(loc, geometry["source_year"]),
+                  filters_applied=filters, rows=[], row_count=0, truncated=False,
+                  provenance=dict(provider="NSF NCAR GDEX", citation=CREDIT, citation_url=REFERENCE,
+                                  units={METRIC: "°C"}, time_standard="UTC", geometry=geometry, weights_sha256=pin,
+                                  aggregation="Area-weighted midpoint cells including water", cells=len(cells)))
+    base = BASE.format(y=year)
+    if count > MAX_VALUES:
+        return dict(result, query_mode="remote_handoff", upstream_values=count,
+                    guidance=dict(action="subset_at_source", url=base+".html",
+                                  message="Try one month or a smaller place, or subset the ERA5 file at GDEX."))
+    sums = {m: [] for m in months}
+    for box in boxes:
+        t, b, l, r = box
+        url = base + f".ascii?VAR_2T[{months[0]-1}:{months[-1]-1}][{t}:{b}][{l}:{r}]"
+        try:
+            for m, row, col, value in decode(fetch(url), year, months, box):
+                if (row, col) in cells:
+                    sums[m].append((value, cells[row, col]))
+        except (ValueError, Unavailable) as exc:
+            fetch.cache_clear()
+            raise Unavailable("Invalid response or provider unavailable") from exc
+    for month in months[:limit]:
+        coverage = math.fsum(w for _, w in sums[month])
+        value = math.fsum(k*w for k, w in sums[month])/coverage - 273.15 if coverage else None
+        label = f"{year}-{month:02}"
+        result["rows"].append({"loc_id": loc, "time": label, "timestamp": label+"-01", METRIC: value,
+                               "valid_area_fraction": {METRIC: round(coverage, 9)}})
+    if any(r["valid_area_fraction"][METRIC] < 1 for r in result["rows"]):
+        result["warnings"] = [dict(code="partial_coverage", message="Only valid cells contribute to each mean.")]
+    return dict(result, query_mode="remote_fetch", row_count=len(result["rows"]), truncated=limit < len(months))

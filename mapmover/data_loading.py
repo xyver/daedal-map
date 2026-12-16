@@ -316,6 +316,10 @@ def load_catalog(*, force_refresh: bool = False):
         from mapmover.runtime.nasa_power import add_remote_catalog
 
         catalog = add_remote_catalog(catalog)
+    if surface == "api" and (get_data_plane_mode() == "cloud" or os.environ.get("GDEX_INDEX_ROOT")):
+        from mapmover.runtime.gdex import add_remote_catalog as add_gdex
+
+        catalog = add_gdex(catalog)
     return catalog
 
 

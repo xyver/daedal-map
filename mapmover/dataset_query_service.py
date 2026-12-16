@@ -1949,6 +1949,19 @@ class _DatasetQueryRun:
 async def execute_query_dataset_payload(req: Request, payload: dict[str, Any]) -> Response:
     """Run the paid/agent dataset query; also called in-process by MCP get_data."""
     pack_id = payload.get("pack_id") if isinstance(payload, dict) else None
+    if isinstance(pack_id, str) and pack_id.strip().lower() == "gdex_era5_monthly":
+        from mapmover.runtime import gdex
+
+        request_id = normalize_api_request_id(payload)
+        try:
+            result = await run_mcp_blocking("get_data", gdex.query, {**payload, "request_id": request_id},
+                                            timeout_seconds=45)
+        except ValueError as exc:
+            return build_api_error_response(request_id, "invalid_remote_query", str(exc), 400)
+        except Exception:
+            return build_api_error_response(request_id, "remote_unavailable",
+                                            "ERA5 index or GDEX unavailable. Retry later.", 503)
+        return JSONResponse(result)
     if isinstance(pack_id, str) and pack_id.strip().lower().startswith("nasa_power_"):
         from duckdb import Error as CrosswalkError
         from mapmover.runtime.external_reference_adapters import ExternalReferenceUnavailable

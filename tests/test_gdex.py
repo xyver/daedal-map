@@ -1,0 +1,68 @@
+import asyncio
+from types import SimpleNamespace
+
+import pytest
+
+from mapmover.runtime import gdex as g
+from mapmover.dataset_query_service import execute_query_dataset_payload
+
+
+def sample():
+    return """VAR_2T.VAR_2T[1][1][2]
+[0][0], 273.15, 293.15
+VAR_2T.time[1]
+1051896
+VAR_2T.latitude[1]
+0.0
+VAR_2T.longitude[2]
+0.0, 0.25
+"""
+
+
+@pytest.fixture
+def mock_source(monkeypatch):
+    monkeypatch.setattr(g, "active", lambda: ([2020], {("USA", 2010): "pin"},
+                                             [dict(scope="USA", source_year=2010, version="1.4.4")]))
+    monkeypatch.setattr(g, "weights", lambda pin, loc: {(360, 0): .75, (360, 1): .25})
+    monkeypatch.setattr(g, "fetch", g.lru_cache()(lambda url: sample()))
+    return dict(pack_id=g.PACK, filters=dict(region_ids=["USA-CO-013"], boundary_year=2010,
+                                             time={"value": "2020-01"}))
+
+
+def test_month(mock_source):
+    page = g.crosswalk("USA-CO-013", 2010, 0, 1)
+    assert page["cells"][0]["area_weight"] == .75
+    assert "boundary_year=2010" in page["next_url"] and "offset=1" in page["next_url"]
+    result = g.query(mock_source)
+    assert result["rows"][0][g.METRIC] == pytest.approx(5)
+    assert result["provenance"]["geometry"]["source_year"] == 2010
+    assert result["rows"][0]["valid_area_fraction"][g.METRIC] == 1
+    response = asyncio.run(execute_query_dataset_payload(SimpleNamespace(), mock_source))
+    assert response.status_code == 200
+
+
+@pytest.mark.parametrize("change", [{"boundary_year": 2011}, {"time": {"value": "2020-13"}},
+                                    {"time": {"value": 2018}}, {"region_ids": []}])
+def test_invalid(mock_source, change):
+    mock_source["filters"].update(change)
+    with pytest.raises(ValueError):
+        g.query(mock_source)
+
+
+def test_decode():
+    def decode(text):
+        return list(g.decode(text, 2020, [1], (360, 360, 0, 1)))
+    assert len(decode(sample().replace("293.15", "9.999E20"))) == 1
+    for text in [sample().replace("1051896", "0"), sample().replace("0.25", "0.5"),
+                 sample().replace("293.15", "nan"), sample().replace("[0][0]", "[0][1]")]:
+        with pytest.raises(g.Unavailable):
+            decode(text)
+
+
+def test_seam_and_limit(monkeypatch, mock_source):
+    assert g.rectangles([(5, 1439), (6, 0)]) == [(5, 6, 0, 0), (5, 6, 1439, 1439)]
+    monkeypatch.setattr(g, "weights", lambda *args: {(0, 0): .5, (720, 500): .5})
+    result = g.query(mock_source)
+    assert result["query_mode"] == "remote_handoff" and not result["rows"]
+    catalog = g.add_remote_catalog({"packs": [], "sources": []})
+    assert g.add_remote_catalog(catalog) == catalog
