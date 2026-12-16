@@ -31,10 +31,11 @@ def _sha(path: Path) -> str:
     return hashlib.sha256(_bytes(path)).hexdigest()
 
 
-def _parquet_rows(path: Path, *, filters: dict, columns: list[str] | None = None) -> list[dict]:
+def _parquet_rows(path: Path, *, filters: dict, columns: list[str] | None = None,
+                  limit: int = 2) -> list[dict]:
     if is_cloud_mode():
         frame = select_rows(path, columns=columns or parquet_columns(path, raw_geoparquet=True),
-                            exact_filters=filters, limit=2, raw_geoparquet=True, require_columns=True)
+                            exact_filters=filters, limit=limit, raw_geoparquet=True, require_columns=True)
         return [{key: value.tolist() if hasattr(value, "tolist") else value
                  for key, value in row.items()}
                 for row in frame.to_dict("records")]

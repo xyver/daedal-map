@@ -23,6 +23,64 @@ def sha(path):
 
 
 class CountryRouteTests(unittest.TestCase):
+    def test_tract_owner_coverage_and_national_bank_binding(self):
+        from mapmover.runtime.detail_temporal_mcp import _route_banks
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            selected = {"route_based": True, "root": root, "records": {3: []}, "routes": {},
+                        "release": {"gate_control": "edition_run_readback"}}
+            for year, key in [(2010, "TST-AA-01-A"), (2020, "TST-AA-01-B")]:
+                identity = root / f"{year}.parquet"
+                pq.write_table(pa.table({"loc_id": [key]}), identity)
+                selected["routes"][3, year, "TST-AA"] = dict(identity=identity.name, identity_sha256=sha(identity))
+                selected["records"][3].append(dict(source_year=year, selection_start=f"{year}-01-01",
+                                                   selection_end_exclusive=None if year == 2020 else "2020-01-01"))
+            with patch("mapmover.runtime.detail_temporal_mcp.selected", return_value=(selected, {})):
+                self.assertEqual(coverage("TST-AA-01-B", 3)["source_years"], [2020])
+                self.assertEqual(coverage("TST-AA-01-A", 3)["source_years"], [2010])
+                self.assertIsNone(coverage("TST-ZZ-01-A", 3))
+        bank = dict(bank_id="national", family_id="administrative", scope="TST")
+        edition = dict(bank, scope_id="TST", geometry_owner="TST-AA", admin_level=3,
+                       edition_year=2010, source_release_id="package", source_package_manifest_sha256="a"*64)
+        result = _route_banks(dict(geometry_banks=[bank], family_edition_index=[edition]))
+        self.assertEqual(result["package", "a"*64, 3, 2010, "TST-AA"], "national")
+
+    def test_explicit_edition_runs_and_gaps(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            years = [2010, 2020, 2021, 2022, 2026]
+            key = "TST-AA-001-002"
+            def shape(a, z, x):
+                blob = dumps(box(x, 0, x+1, 1))
+                return dict(loc_id=key, first_y=a, last_y=z, geometry=blob,
+                            geometry_hash=hashlib.sha256(blob).hexdigest(),
+                            bbox_min_lon=x, bbox_min_lat=0., bbox_max_lon=x+1, bbox_max_lat=1.)
+            rows = [shape(2010, 2020, 0), shape(2021, 2021, 1), shape(2026, 2026, 0)]
+            path = root / "runs.parquet"
+            pq.write_table(pa.Table.from_pylist(rows), path)
+            identity = root / "identity.parquet"
+            pq.write_table(pa.Table.from_pylist([dict(loc_id=key,parent_loc_id="TST-AA-001",name="Test")]),identity)
+            selected = dict(records={3:[dict(source_year=y, selection_start=f"{y}-01-01",
+                selection_end_exclusive=None) for y in years]}, routes={})
+            for year in years:
+                selected["routes"][3,year,"TST-AA"] = dict(storage_backend=routes.RUNS,
+                    owner="TST-AA",source_package_manifest="package",source_package_manifest_sha256="a"*64)
+            package = dict(edition_years=years,release_id="test")
+            with patch.object(routes,"members",return_value=(identity,path,package)):
+                def get(y):
+                    return routes.read(selected,3,dict(source_year=y),key,geometry=True)
+                self.assertEqual(get(2010)["geometry"],get(2020)["geometry"])
+                self.assertEqual(get(2026)["geometry"],rows[2]["geometry"])
+                self.assertEqual(get(2021)["geometry"],rows[1]["geometry"])
+                with self.assertRaises(KeyError):
+                    get(2022)
+                pq.write_table(pa.Table.from_pylist(rows+[shape(2020,2021,2)]),path)
+                with self.assertRaisesRegex(ValueError,"overlapping"):
+                    get(2020)
+                package["edition_years"] = years[:-1]
+                with self.assertRaisesRegex(ValueError,"roster"):
+                    get(2026)
+
     def test_coverage_uses_exact_identity_membership(self):
         with tempfile.TemporaryDirectory() as temp:
             root = Path(temp)

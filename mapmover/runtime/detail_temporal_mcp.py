@@ -72,7 +72,8 @@ def coverage(loc_id: str, level: int | str | None, *, valid_to: str | None = Non
     number = _level(level)
     if match is None or number is None:
         return None
-    if match[0].get("route_based") and number in (0, 1, 2):
+    if match[0].get("route_based") and (number in (0, 1, 2) or (
+            number == 3 and match[0].get("release", {}).get("gate_control") == "edition_run_readback")):
         from .detail_temporal_routes import identity_coverage
         return identity_coverage(match[0], number, loc_id)
     if valid_to:
@@ -172,7 +173,7 @@ def _route_banks(catalog: dict) -> dict[tuple, str]:
                 or bank.get("scope") != row.get("scope_id") or bank.get("owner") != row.get("owner")):
             continue
         key = (row["source_release_id"], row["source_package_manifest_sha256"], row.get("admin_level"),
-               row.get("edition_year"), row.get("owner"))
+               row.get("edition_year"), row.get("geometry_owner", row.get("owner")))
         matches.setdefault(key, set()).add(bank_id)
     return {key: next(iter(ids)) for key, ids in matches.items() if len(ids) == 1}
 

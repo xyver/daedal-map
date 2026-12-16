@@ -81,6 +81,9 @@ def selected_admin_provenance(release: dict, catalog: dict | None = None) -> dic
             if len(sources) == 1 and all(next(iter(sources)))}
 
 
+RUNS = "geometry_edition_runs_v1"
+
+
 def load_routes(release: dict) -> dict:
     unit = release.get("unit")
     if (release.get("contract") != "geometry_redo_detail_temporal_release_v1"
@@ -91,13 +94,16 @@ def load_routes(release: dict) -> dict:
     if not isinstance(routes, list) or not routes or release.get("route_count") != len(routes):
         raise ValueError("temporal route roster differs")
     root = Path(DATA_ROOT).resolve(strict=not is_cloud_mode())
-    by_key, years, owners = {}, {}, {}
+    by_key, years, owners, series = {}, {}, {}, {}
     for route in routes:
         level, year, owner = route.get("admin_level"), route.get("source_year"), route.get("owner") or ""
+        backend = route.get("storage_backend", "direct")
+        if backend not in ("direct", RUNS):
+            raise ValueError("unknown temporal storage backend")
         if (type(level) is not int or not 0 <= level <= 5
                 or type(year) is not int or not 1800 <= year <= 2200
-                or (level <= 3 and owner)
-                or (level >= 4 and (not isinstance(owner, str) or not owner.startswith(unit + "-")))):
+                or (level <= 3 and owner and (level != 3 or backend != RUNS))
+                or ((level >= 4 or owner) and (not isinstance(owner, str) or not owner.startswith(unit + "-")))):
             raise ValueError("temporal route level, year, or owner differs")
         key = level, year, owner
         if key in by_key:
@@ -109,6 +115,10 @@ def load_routes(release: dict) -> dict:
                 raise ValueError("temporal route pin is absent")
             safe_path(root, route.get(name))
         by_key[key] = route
+        if backend == RUNS:
+            pin = (route["geometry_index"], route["geometry_index_sha256"])
+            if series.setdefault((level, owner), pin) != pin:
+                raise ValueError("inconsistent temporal run bank")
         years.setdefault(level, set()).add(year)
         owners.setdefault((level, year), set()).add(owner)
     if sorted(years) != list(range(max(years) + 1)):
@@ -118,6 +128,14 @@ def load_routes(release: dict) -> dict:
     if declared != years:
         raise ValueError("temporal source years differ from routes")
     for (level, _year), roster in owners.items():
+        if level == 3 and roster != owners[level, min(years[level])]:
+            raise ValueError("inconsistent temporal tract owner roster")
+        if level == 3 and "" not in roster:
+            # Owner geometry routes share a single national identity file for each edition.
+            if len({(by_key[level, _year, o]["identity"], by_key[level, _year, o]["identity_sha256"])
+                    for o in roster}) != 1:
+                raise ValueError("inconsistent temporal owner or identity roster")
+            continue
         if level <= 3 and roster != {""}:
             raise ValueError("temporal shallow route must be national")
     provenance = selected_admin_provenance(release)
@@ -153,6 +171,7 @@ def members(selected: dict, route: dict) -> tuple[Path, Path, dict]:
     package = selected_package(manifest, route["source_package_manifest_sha256"])
     pins = package.get("output_hashes") or {}
     if (pins.get(route["identity"]) != route["identity_sha256"]
+            or package.get("storage_backend", "direct") != route.get("storage_backend", "direct")
             or pins.get(route["geometry_index"]) != route["geometry_index_sha256"]
             or package.get("admin_level") != route["admin_level"]
             or package.get("source_year") != route["source_year"]
@@ -175,7 +194,13 @@ def identity_coverage(selected: dict, level: int, loc_id: str) -> dict | None:
     editions = selected["records"].get(level) or []
     held = []
     for edition in editions:
-        route = selected["routes"][(level, edition["source_year"], "")]
+        year = edition["source_year"]
+        route = selected["routes"].get((level, year, ""))
+        if route is None:
+            try:
+                route = route_for(selected, level, year, loc_id)
+            except KeyError:
+                continue
         path = safe_path(selected["root"], route["identity"])
         if loc_id in _national_identity_roster(path, route["identity_sha256"]):
             held.append(edition)
@@ -197,7 +222,22 @@ def read(selected: dict, level: int, edition: dict, loc_id: str, *,
     identities = _parquet_rows(identity_path, filters={"loc_id": loc_id})
     if len(identities) != 1:
         raise KeyError(f"identity unavailable: {loc_id}")
-    shapes = _parquet_rows(geometry_path, filters={"loc_id": loc_id})
+    if route.get("storage_backend") == RUNS:
+        years = [item["source_year"] for item in selected["records"][level]]
+        if package.get("edition_years") != years or year not in years:
+            raise ValueError("temporal run edition roster drift")
+        runs = _parquet_rows(geometry_path, filters={"loc_id": loc_id}, limit=len(years) + 1)
+        previous = 0
+        shapes = []
+        for row in sorted(runs, key=lambda r: r["first_y"]):
+            start, end = row["first_y"], row["last_y"]
+            if start not in years or end not in years or not previous < start <= end:
+                raise ValueError("invalid or overlapping temporal geometry runs")
+            previous = end
+            if start <= year <= end:
+                shapes.append(row)
+    else:
+        shapes = _parquet_rows(geometry_path, filters={"loc_id": loc_id})
     if len(shapes) != 1:
         raise KeyError(f"shape unavailable: {loc_id}")
     identity, shape = identities[0], shapes[0]
@@ -258,7 +298,8 @@ def find_name(selected: dict, name: str, *, as_of: str,
             if str(exc) == "source edition unavailable":
                 continue
             raise
-        route = selected["routes"][(level, edition["source_year"], "")]
+        route = next(r for (l, y, _), r in selected["routes"].items()
+                     if l == level and y == edition["source_year"])
         identity_path, _, _ = members(selected, route)
         if is_cloud_mode():
             rows = select_rows(identity_path, columns=["loc_id", "name"],
