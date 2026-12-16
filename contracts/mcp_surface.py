@@ -51,6 +51,24 @@ def _data_filters_schema() -> dict:
                 "items": {"type": "string", "minLength": 1},
                 "description": "Canonical country or hierarchical loc_ids from get_pack, such as JPN or USA-TX.",
             },
+            "time_mode": {
+                "type": "string", "enum": ["active", "issued", "started"],
+                "description": "NWS archive only. Match active intervals (default), product issuance, or effective starts.",
+            },
+            "spatial_mode": {
+                "type": "string", "enum": ["any", "targeted", "overlap"],
+                "description": "NWS archive only. Use source and zone links, native polygon overlap, or both (any).",
+            },
+            "point": {
+                "type": "object", "required": ["lat", "lon"], "additionalProperties": False,
+                "properties": {"lat": {"type": "number", "minimum": -90, "maximum": 90},
+                               "lon": {"type": "number", "minimum": -180, "maximum": 180}},
+                "description": "NWS archive only. Match a point against native warning polygons instead of region_ids.",
+            },
+            "bulletin_offset": {
+                "type": "integer", "minimum": 0,
+                "description": "NWS bulletin_text only. Continue one product at its next_offset character position.",
+            },
             "time": {
                 "type": "object",
                 "properties": {

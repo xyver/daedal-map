@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 from contextlib import AsyncExitStack
+from dataclasses import replace
 from datetime import date, datetime, timezone
 import hashlib
 import json
@@ -185,6 +186,8 @@ class _DatasetQueryRun:
     Each stage returns a Response when it rejects the request and None when
     the request may continue. Stages run in the order listed in ``execute``.
     """
+
+    archive_plan: dict[str, Any] | None = None
 
     def __init__(self, req: Request, payload: dict[str, Any]) -> None:
         self.req = req
@@ -635,7 +638,10 @@ class _DatasetQueryRun:
                     source_id=self.source_id,
                 )
 
-        metrics, metrics_error = validate_metrics(spec, self.payload.get("metrics"), request_id=self.request_id)
+        requested = self.payload.get("metrics")
+        if not requested and spec.source_id == "nws_alerts_historical" and "alerts" in spec.metrics:
+            requested = ["alerts"]
+        metrics, metrics_error = validate_metrics(spec, requested, request_id=self.request_id)
         if metrics_error:
             self.log_event(
                 pack_id=spec.pack_id,
@@ -939,6 +945,11 @@ class _DatasetQueryRun:
         return None
 
     def parse_filters(self) -> JSONResponse | None:
+        if self.spec.source_id == "nws_alerts_historical" and "bulletin_text" in self.spec.metrics:
+            return self._prepare_nws()
+        filters = self.payload.get("filters")
+        if isinstance(filters, dict) and {"time_mode", "spatial_mode", "point", "bulletin_offset"}.intersection(filters):
+            return self.spec_error("invalid_filter", "These filters require the NWS archive.", 400)
         rejection = self._validate_region_and_time_shape()
         if rejection is not None:
             return rejection
@@ -953,6 +964,35 @@ class _DatasetQueryRun:
             if rejection is not None:
                 return rejection
         self._apply_disaster_admin_grain()
+        return None
+
+    def _prepare_nws(self):
+        from .runtime import nws_archive
+
+        metadata = load_source_metadata(self.spec.source_id) or {}
+        if metadata.get("archive_query_version") != 1:
+            return self.spec_error("source_not_api_ready", "Missing archive query contract.", 503)
+        if metadata.get("release_state") != "published" and not is_local_loopback_request(self.req):
+            return self.spec_error("source_access_blocked", "Draft archive requires local access.", 403)
+        self.filters = self.payload.get("filters", {})
+        try:
+            if len(self.metrics) != 1 or self.payload.get("sort") or self.payload.get("aggregation"):
+                raise ValueError("Choose one archive metric. Results have a fixed chronological order.")
+            plan = nws_archive.prepare(self.metrics[0], self.filters, metadata["temporal_coverage"])
+            if plan["metric"] == "bulletin_text":
+                if self.payload.get("offset") or self.payload.get("limit", len(plan["ids"])) != len(plan["ids"]):
+                    raise ValueError("Omit limit and offset. Use filters.bulletin_offset for continued text.")
+                self.spec = replace(self.spec, query_mode="bulletin_lookup", time_field=None,
+                                    default_limit=len(plan["ids"]), max_limit=5)
+            else:
+                self.normalized_region_ids = plan["regions"]
+                self.normalized_time = {"start": plan["lo"].isoformat(), "end": plan["hi"].isoformat()}
+                if plan["metric"] == "event_count" and self.payload.get("offset"):
+                    raise ValueError("A warning count has one row.")
+            self.equals_filters = self.filters.get("equals", {})
+            self.archive_plan = plan
+        except (ValueError, OverflowError) as exc:
+            return self.spec_error("invalid_archive_query", str(exc), 400)
         return None
 
     def _apply_disaster_admin_grain(self) -> None:
@@ -1079,6 +1119,8 @@ class _DatasetQueryRun:
         return None
 
     def parse_sort(self) -> JSONResponse | None:
+        if self.archive_plan:
+            return None
         spec = self.spec
         raw_sort = self.payload.get("sort") or []
         if raw_sort and isinstance(raw_sort, dict):
@@ -1169,6 +1211,8 @@ class _DatasetQueryRun:
         )
 
     def check_time_bounds(self) -> JSONResponse | None:
+        if self.archive_plan:
+            return None  # Clipped against the observation cutoff in prepare(), including partial years.
         spec = self.spec
         self.available_columns = get_api_source_columns(spec)
         if spec.time_field not in self.available_columns:
@@ -1307,6 +1351,8 @@ class _DatasetQueryRun:
             limit=self.limit,
             output_format=output_format,
         )
+        if self.archive_plan:
+            request_fingerprint_payload.update(archive_filters=self.filters, offset=self.offset)
         self.request_fingerprint = build_request_fingerprint_hash(request_fingerprint_payload)
         return None
 
@@ -1550,6 +1596,18 @@ class _DatasetQueryRun:
             async with AsyncExitStack() as concurrency_stack:
                 for concurrency_key in dict.fromkeys(concurrency_keys):
                     await concurrency_stack.enter_async_context(acquire_query_slot(concurrency_key))
+                if self.archive_plan:
+                    from duckdb import Error as DuckDBError
+                    from .api_query_runtime import get_source_parquet_path
+                    from .runtime import nws_archive
+                    try:
+                        return await run_mcp_blocking(
+                            "get_data", nws_archive.execute, get_source_parquet_path(spec).parent,
+                            self.archive_plan, self.limit, self.offset)
+                    except ValueError as exc:
+                        return self.spec_error("invalid_archive_query", str(exc), 400)
+                    except (OSError, DuckDBError):
+                        return self.spec_error("archive_unavailable", "Archive index or data unavailable.", 503)
                 if self.selective_scope_rejection:
                     candidates = await run_mcp_blocking(
                         "get_data", execute_dataset_query, spec,
@@ -1928,11 +1986,12 @@ class _DatasetQueryRun:
         rejection = await self.authorize_access()
         if rejection is not None:
             return rejection
-        self.plan_select_columns()
+        if not self.archive_plan:
+            self.plan_select_columns()
         rows = await self.run_query()
         if isinstance(rows, Response):
             return rows
-        response_rows, null_only_rows_omitted = self.shape_rows(rows)
+        response_rows, null_only_rows_omitted = (rows, 0) if self.archive_plan else self.shape_rows(rows)
         self.truncated = len(response_rows) > self.limit
         response_rows = response_rows[:self.limit]
         self.next_offset = (
@@ -1940,6 +1999,9 @@ class _DatasetQueryRun:
             if self.truncated and self.offset + len(response_rows) <= 10000 else None
         )
         payload_out, warnings = self.build_response_payload(response_rows, null_only_rows_omitted)
+        if self.archive_plan:
+            from .runtime.nws_archive import annotate
+            annotate(payload_out, self.archive_plan, self.filters)
         rejection = await self.settle()
         if rejection is not None:
             return rejection
