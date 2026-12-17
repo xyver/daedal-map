@@ -110,7 +110,7 @@ def add_remote_catalog(catalog):
     sample = dict(pack_id=PACK, source_id=SOURCE, metrics=[METRIC], limit=12,
                   filters=dict(region_ids=["AND"], time={"value": 2020}))
     spines = [dict(scope=g["scope"], geometry_release=g["version"], boundary_year=g["source_year"],
-                   family_id="water_bodies" if g["scope"] == "MARINE" else "administrative",
+                   family_id="water_body" if g["scope"] == "MARINE" else "administrative",
                    admin_levels=list(range({"GLOBAL": 3, "USA": 4, "MARINE": 6}[g["scope"]]))) for g in geos]
     citation = dict(text=CREDIT, url=REFERENCE)
     record = dict(pack_id=PACK, pack_name=title, pack_version="1.0.0", access_mode="remote",

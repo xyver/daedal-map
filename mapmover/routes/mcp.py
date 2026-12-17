@@ -2513,7 +2513,16 @@ def _shape_resolve_point_payload(raw: Any, request_id: str) -> dict[str, Any]:
                         )
                     except ValueError:
                         pass
-        if level == 0 and str(row.get("name") or "").upper() == iso3:
+        if (not global_route and not raw.get("as_of") and row.get("vintage")
+                and not row.get("source_edition") and not profile.get("detail_temporal_release")
+                and raw.get("query_layout") in {"admin_0_3", "admin_0_3_plus_admin_1_deep"}):
+            row["source_edition"] = {"selection_basis": "selected_snapshot", "source_vintage": row["vintage"]}
+            if re.fullmatch(r"[0-9]{4}(-[0-9]{2}){0,2}", str(row["vintage"])):
+                row.setdefault("source_year", int(str(row["vintage"])[:4]))
+        if level == 0 and (str(row.get("name") or "").upper() == iso3
+                           or (not global_route and profile.get("label") and row.get("loc_id") == iso3)):
+            if row.get("name") and row["name"] != country_name:
+                row.setdefault("source_name", row["name"])
             row["name"] = country_name
         stack.append(row)
     selected_years = {str(row["admin_level"]): row["source_year"] for row in stack
@@ -2523,7 +2532,7 @@ def _shape_resolve_point_payload(raw: Any, request_id: str) -> dict[str, Any]:
     if stack and matched.get("loc_id") == stack[-1].get("loc_id"):
         matched.update({key: stack[-1][key] for key in (
             "name", "source_name", "level_label", "source_year", "source_edition", "source_product", "source_evidence_url",
-            "parent_id", "geometry_hash",
+            "parent_id", "source_parent_loc_id", "parent_link_status", "geometry_hash",
         ) if key in stack[-1]})
     if country_name:
         matched["country_name"] = country_name
@@ -2543,6 +2552,17 @@ def _shape_resolve_point_payload(raw: Any, request_id: str) -> dict[str, Any]:
         matched_level = None
     family = (raw.get("deepest_resolved_family") or matched.get("family")
               or ("administrative" if matched_level is not None else None))
+    deep_call = raw.get("deep_point_call")
+    point = raw.get("point") or {}
+    if (not deep_call and not global_route and raw.get("query_layout") == "admin_0_3"
+            and family == "administrative" and deep_scope_loc_id and raw.get("deeper_available")
+            and any(level in {"admin_4", "admin_5", "admin_6"}
+                    for level in raw.get("available_deeper_admin_levels") or [])
+            and point.get("lat") is not None and point.get("lon") is not None and not raw.get("as_of")):
+        deep_call = {"tool": "resolve_deep_point", "arguments": {
+            "shallow_loc_id": deep_scope_loc_id, "family": family,
+            "lat": point["lat"], "lon": point["lon"],
+        }}
     deeper_country_scope = (
         {"scope_id": iso3, "max_admin_level": max(country_levels),
          "next_call": {"tool": "resolve_point", "arguments": {"scope_id": iso3,
@@ -2583,7 +2603,7 @@ def _shape_resolve_point_payload(raw: Any, request_id: str) -> dict[str, Any]:
         "target_admin_level": raw.get("target_admin_level"),
         "deeper_available": bool(raw.get("deeper_available")),
         "available_deeper_admin_levels": raw.get("available_deeper_admin_levels") or [],
-        **({"deep_point_call": raw["deep_point_call"]} if raw.get("deep_point_call") else {}),
+        **({"deep_point_call": deep_call} if deep_call else {}),
         **({"deeper_country_scope": deeper_country_scope} if deeper_country_scope else {}),
     }
 
@@ -3431,8 +3451,8 @@ def _annotate_geography_point_routes(payload: dict[str, Any]) -> dict[str, Any]:
 
 def _summarize_geography_coverage(payload: dict[str, Any]) -> dict[str, Any]:
     fields = {"family_id", "scope_id", "label", "coverage_status", "available_levels", "known_vintage_years",
-              "edition_years", "edition_index_status", "has_shapes", "selected_shape_count", "selected_shape_count_status",
-              "point_route_available", "point_as_of_available", "dated_point_coverage_status",
+              "edition_years", "edition_index_status", "has_shapes", "selected_shape_count", "selected_shape_count_basis", "selected_shape_count_status",
+              "coverage_note", "point_route_available", "point_as_of_available", "dated_point_coverage_status",
               "source_years_by_admin_level", "release_version", "country_associations"}
     rows = []
     for entry in payload["coverage"]:
@@ -4573,6 +4593,13 @@ async def _execute_compare_geographies_tool(request: Request, arguments: dict[st
     return _jsonrpc_response(_geography_tool_result(result, is_error=not ok), rpc_request_id)
 
 
+def _is_country_shape_request(row: dict[str, Any]) -> bool:
+    """Missing levels also occur on family identities and failed metadata reads."""
+    loc_id = str(row.get("loc_id") or "").strip().upper()
+    level = row.get("admin_level")
+    return (len(loc_id) == 3 and loc_id.isalpha()) or level in (0, "0")
+
+
 @_guard_mcp_execution("get_shape")
 async def _execute_get_geometry_tool(request: Request, arguments: dict[str, Any], rpc_request_id: Any) -> Response:
     started_at = time.perf_counter()
@@ -4729,7 +4756,7 @@ async def _execute_get_geometry_tool(request: Request, arguments: dict[str, Any]
         )
 
         for row in access_rows or []:
-            if declaration(row.get("loc_id") or "") and int(row.get("admin_level") or 0) == 0:
+            if _is_country_shape_request(row) and declaration(row.get("loc_id") or ""):
                 return _jsonrpc_error(rpc_request_id, -32602, "exact temporal Admin 0 is too large for inline MCP response")
             country_id = str(row.get("loc_id") or "").strip().upper()
             if (len(country_id) != 3 or not country_id.isalpha()
@@ -6360,7 +6387,7 @@ async def _mcp_endpoint_impl(request: Request, pack_id: str | None = None):
             payload = {
                 "ok": True, "catalog": "data",
                 "packs": [{"pack_id": row.get("pack_id"), "name": row.get("pack_name") or row.get("pack_id"),
-                           "description": (f"{row['access_label']}. " if row.get("access_label") else "") + str(row.get("description") or "")[:200],
+                           "description": (f"{row['access_label']}. " if row.get("access_label") else "") + str(row.get("description") or ""),
                            **{key: row[key] for key in ("access_mode", "access_label", "pricing", "provider", "grid_resolution", "geographic_coverage", "source_coverage")
                               if row.get(key) is not None and (row.get("access_mode") == "remote" or row.get("source_coverage"))}}
                           for row in source.get("packs") or [] if isinstance(row, dict) and row.get("pack_id")],

@@ -547,7 +547,12 @@ def resolve_points(
                                 row["__covering_loc_ids"] = list(match.candidate_loc_ids)
                             matches[original_position][level] = row
 
-        selected_source_years = _layout_manifest(country).get("source_years_by_level") or {}
+        layout = _layout_manifest(country)
+        selected_source_years = layout.get("source_years_by_level") or {}
+        from .snapshot_shape_counts import SNAPSHOTS
+        snapshot = SNAPSHOTS.get(layout.get("representation_fingerprint"), {})
+        if snapshot.get("scope") != country:
+            snapshot = {}
         outputs: list[dict[str, Any]] = []
         missing_identity_ids: set[str] = set()
         for levels in matches:
@@ -592,8 +597,16 @@ def resolve_points(
                         if identity is not None:
                             ordered.append(dict(identity, identity_only=True))
                 ordered.sort(key=lambda row: int(row.get("admin_level", 0)))
+            if snapshot:
+                for row in ordered:
+                    level = int(row["admin_level"])
+                    if level == 0 and row["loc_id"] == country and not row.get("geometry_hash"):
+                        row["geometry_hash"] = snapshot["country_hash"]
+                    if not row.get("identity_only") and snapshot["vintages"][level]:
+                        row["source_vintage"] = snapshot["vintages"][level]
             outputs.append({
                 "country": country,
+                "snapshot_levels": [i for i, count in enumerate(snapshot.get("counts", ())) if i >= 4 and count],
                 "stack": ordered,
                 "matched": ordered[-1] if ordered else None,
                 "query_layout": True,

@@ -1793,6 +1793,23 @@ def _scope_spine_metadata(profile: dict[str, Any], coverage: dict[str, Any]) -> 
     return result
 
 
+def _snapshot_levels(banks, scope):
+    """Read shape totals only for a complete, fingerprint-matched set of levels."""
+    from .snapshot_shape_counts import SNAPSHOTS
+
+    if not banks:
+        return []
+    snapshot = SNAPSHOTS.get(banks[0].get("representation_fingerprint"), {})
+    counts = snapshot.get("counts") or ()
+    if (snapshot.get("scope") != scope or len(counts) != len(banks)
+            or {b.get("admin_level") for b in banks} != set(range(len(counts)))
+            or len({b.get("representation_fingerprint") for b in banks}) != 1):
+        return []
+    return [{"admin_level": level, "node_count": count,
+             **({"source_year": int(vintage[:4])} if vintage else {})}
+            for level, (count, vintage) in enumerate(zip(counts, snapshot["vintages"]))]
+
+
 def geography_detail(*, family_id: str | None = None, scope_id: str | None = None,
                      year: int | None = None) -> dict[str, Any]:
     """Bounded metadata projection from the selected public catalog only."""
@@ -1892,6 +1909,14 @@ def geography_detail(*, family_id: str | None = None, scope_id: str | None = Non
                      and (str(bank.get("family_id") or "") == fid
                           or MANIFEST_FAMILY_ALIASES.get(str(bank.get("family") or ""), str(bank.get("family") or "")) == fid
                           or fid == "administrative" and re.fullmatch(r"admin_[0-6]", str(bank.get("family") or "")))]
+            # Snapshot countries store multiple disjoint level selectors in
+            # one file. Historical admin_N banks are separate collections.
+            spine_banks = [bank for bank in public_banks
+                           if fid == "administrative" and bank.get("scope") == unit
+                           and bank.get("family") == "admin_boundary"
+                           and bank.get("bank_role") == "adopted_country_spine"]
+            if spine_banks:
+                banks = spine_banks
             active_release = (domain_profile or {}).get("active_release") or {}
             active_artifacts = active_release.get("runtime_artifacts") or {}
             selected_family_banks = active_artifacts.get("family_shape_banks") or {}
@@ -1918,11 +1943,17 @@ def geography_detail(*, family_id: str | None = None, scope_id: str | None = Non
                 "selected_release_parquet_footer" if selected_bank_count is not None else
                 "sum_of_distinct_selected_bank_feature_counts" if legacy_bank_count is not None else None
             )
+            snapshot_levels = _snapshot_levels(spine_banks, unit)
+            if spine_banks:
+                shape_count = sum(item["node_count"] for item in snapshot_levels) if snapshot_levels else None
+                shape_count_basis = "selected_spine_has_shape_by_level" if snapshot_levels else None
             vintage_years: set[int] = set()
             for bank in banks:
                 match = re.search(r"(?:19|20)\d{2}", str(bank.get("vintage") or ""))
                 if match:
                     vintage_years.add(int(match.group()))
+            if snapshot_levels:
+                vintage_years = {item["source_year"] for item in snapshot_levels if "source_year" in item}
             family_coverage = next((item for item in country_coverage.get(unit, {}).get("families") or []
                                     if item.get("family_id") == fid), {})
             if domain_profile:
@@ -1930,7 +1961,7 @@ def geography_detail(*, family_id: str | None = None, scope_id: str | None = Non
             row = {"family_id": fid, "scope_id": unit, "label": entry["label"],
                    "publication_revision": scope_revisions[unit],
                    "coverage_status": family_coverage.get("coverage_status"),
-                   "available_levels": family_coverage.get("hierarchy_levels") or family_coverage.get("native_tier_names"),
+                   "available_levels": snapshot_levels or family_coverage.get("hierarchy_levels") or family_coverage.get("native_tier_names"),
                    "known_vintage_years": sorted(vintage_years),
                    "known_vintage_years_basis": "source_bank_vintage_hint_not_admitted_edition",
                    "effective_year_ranges": None,
@@ -1953,6 +1984,11 @@ def geography_detail(*, family_id: str | None = None, scope_id: str | None = Non
                 row["electoral_authority_scopes"] = sorted(authority_scopes, key=lambda item: (item["scope"], item["bank_id"]))
             if domain_profile:
                 row["source_editions"] = family_coverage.get("source_editions") or []
+                if (unit == "GLOBAL" and fid == "named_feature" and row["source_editions"]
+                        and all(item.get("source_system") == "natural_earth_playas"
+                                for item in row["source_editions"])):
+                    row["label"] = "Named features (Natural Earth playas)"
+                    row["coverage_note"] = "Only Natural Earth playas are included in this GLOBAL selection."
                 row["release_version"] = domain_profile.get("release_version")
                 associations = active_artifacts.get("country_associations")
                 if fid == "maritime_zone" and isinstance(associations, dict) and associations.get("sha256"):
@@ -2109,6 +2145,15 @@ def geography_detail(*, family_id: str | None = None, scope_id: str | None = Non
                 profile = next((item for item in _public_catalog_records(catalog, "country_profiles")
                                 if str(item.get("country_code") or "").upper() == scope), {})
                 result["admin_spine"] = _scope_spine_metadata(profile, coverage)
+                levels = _snapshot_levels([bank for bank in public_banks if bank.get("scope") == scope
+                                           and bank.get("family") == "admin_boundary"
+                                           and bank.get("bank_role") == "adopted_country_spine"], scope)
+                if levels:
+                    result["admin_spine"].update(
+                        hierarchy_levels=levels, hierarchy_node_count=sum(item["node_count"] for item in levels),
+                        hierarchy_count_basis="selected_spine_has_shape_by_level",
+                        hierarchy_count_note="Counts shaped areas in the selected snapshot. Virtual gaps are excluded.",
+                    )
     return _clean_json(result)
 
 

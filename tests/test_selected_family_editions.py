@@ -89,3 +89,24 @@ def test_geometry_directory_uses_selected_admin_years_and_depths():
     assert country["release_version"] == "1.0.0"
     assert country["admin_temporal_coverage"]["source_years_by_admin_level"] == {"0": [2006, 2008], "4": [2006]}
     assert country["admin_temporal_coverage"]["dated_resolve_deep_point_levels"] == [4]
+
+
+def test_adopted_spine_omits_placeholders_and_historical_banks(monkeypatch):
+    from mapmover.runtime.snapshot_shape_counts import SNAPSHOTS
+    pin, facts = next((k, v) for k, v in SNAPSHOTS.items() if v["scope"] == "FRA")
+    banks = [dict(scope="FRA", family="admin_boundary", bank_role="adopted_country_spine",
+                  bank_id=str(level), admin_level=level, representation_fingerprint=pin,
+                  feature_count=count + int(level == 3)) for level, count in enumerate(facts["counts"])]
+    banks.append(dict(scope="FRA", family="admin_1", bank_id="historical", feature_count=171))
+    catalog = dict(schema_version="test", geometry_banks=banks)
+    index = {"administrative": {"label": "Admin", "countries": [{"country_code": "FRA"}]}}
+    monkeypatch.setattr(reference_exchange, "load_geometry_catalog", lambda: catalog)
+    monkeypatch.setattr(reference_exchange, "_public_catalog_records", lambda data, key: data.get(key, []))
+    monkeypatch.setattr(reference_exchange, "_published_geometry_family_index", lambda _: index)
+    with patch("mapmover.runtime.bridge_mcp.country_bridge_coverage", return_value={}):
+        def detail():
+            return reference_exchange.geography_detail(scope_id="FRA", family_id="administrative")["coverage"][0]
+        assert detail()["selected_shape_count"] == 35328
+        assert detail()["selected_geometry_bank_count"] == 5
+        banks[0]["representation_fingerprint"] = "different"
+        assert detail()["selected_shape_count"] is None

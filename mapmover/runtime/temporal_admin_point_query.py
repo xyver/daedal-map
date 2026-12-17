@@ -87,6 +87,49 @@ def _presented_name(shape: dict[str, Any], country: str) -> dict[str, str | None
     return {"name": source_name}
 
 
+# Census 2015 name/code changes only. Splits and mergers require geometry.
+# https://www.census.gov/programs-surveys/geography/technical-documentation/county-changes/2010.html
+_COUNTY_RECODES = {"USA-SD-113": "USA-SD-102", "USA-AK-270": "USA-AK-158"}
+
+
+def _link_returned_parents(rows, source_years, geometries, parent_field):
+    """Bind mixed-edition rows by documented recode or unique whole-shape containment."""
+    by_level = {}
+    for row in rows:
+        by_level.setdefault(row["admin_level"], []).append(row)
+    for row in rows:
+        level = row["admin_level"]
+        source_parent = row.get(parent_field)
+        parent_year = source_years.get(str(level - 1))
+        if ("parent_link_status" in row or not source_parent or not parent_year
+                or parent_year == row.get("source_year")):
+            continue
+        parents = by_level.get(level - 1, [])
+        if any(parent["loc_id"] == source_parent for parent in parents):
+            continue
+        row["source_parent_loc_id"] = source_parent
+        # A pure name/code change preserves identity even when later TIGER
+        # boundaries differ slightly. Never infer a successor from overlap.
+        successor = _COUNTY_RECODES.get(source_parent) if level == 3 else None
+        if (successor and row["source_year"] == 2010 and parent_year >= 2015
+                and any(parent["loc_id"] == successor for parent in parents)):
+            row[parent_field] = successor
+            row["parent_link_status"] = "selected_parent_county_recode"
+            continue
+        child = geometries.get(row["loc_id"])
+        if child is None or not child.is_valid:
+            row["parent_link_status"] = "source_parent_not_in_result"
+            continue
+        verified = [parent["loc_id"] for parent in parents
+                    if parent["loc_id"] in geometries and geometries[parent["loc_id"]].is_valid
+                    and geometries[parent["loc_id"]].covers(child)]
+        if len(verified) == 1:
+            row[parent_field] = verified[0]
+            row["parent_link_status"] = "selected_parent_contains_shape"
+        else:
+            row["parent_link_status"] = "source_parent_not_in_result"
+
+
 def resolve_points(country: str, points: list[dict[str, Any]], *, as_of: str) -> list[dict[str, Any]]:
     country = str(country or "").strip().upper()
     if not as_of:
@@ -97,7 +140,7 @@ def resolve_points(country: str, points: list[dict[str, Any]], *, as_of: str) ->
         raise ValueError(f"selected {country} release has no temporal point index")
     release, declaration = match
     try:
-        editions = {level: select_edition(release, level, as_of=as_of) for level in range(4)}
+        editions = {level: select_edition(release, level, as_of=as_of) for level in sorted(release["records"]) if level <= 3}
     except AsOfBeforeCoverage as exc:
         return [{"country": country, "point": {"lon": float(item["lon"]), "lat": float(item["lat"])},
                  "as_of": as_of, "error": exc.error} for item in points]
@@ -122,6 +165,7 @@ def resolve_points(country: str, points: list[dict[str, Any]], *, as_of: str) ->
         lon, lat = float(item["lon"]), float(item["lat"])
         point = Point(lon, lat)
         stack = []
+        geometries = {}
         review = []
         for level, rows in slices.items():
             candidates = rows.loc[(rows.bbox_min_lon <= lon) & (rows.bbox_max_lon >= lon)
@@ -138,7 +182,9 @@ def resolve_points(country: str, points: list[dict[str, Any]], *, as_of: str) ->
                     except KeyError:
                         continue
                 shape = shape_cache.get(key)
-                if shape is not None and from_wkb(shape["geometry"]).covers(point):
+                geometry = from_wkb(shape["geometry"]) if shape is not None else None
+                if geometry is not None and geometry.covers(point):
+                    geometries[shape["loc_id"]] = geometry
                     matches.append(shape)
             if len(matches) > 1:
                 review.append({"admin_level": level, "reason": "multiple_exact_matches",
@@ -154,6 +200,8 @@ def resolve_points(country: str, points: list[dict[str, Any]], *, as_of: str) ->
             results.append({"country": country, "point": {"lon": lon, "lat": lat},
                             "error": {"code": "selected_scope_no_match", "message": "No selected historical Admin polygon covers the point"}})
             continue
+        _link_returned_parents(stack, {str(k): v["source_year"] for k, v in editions.items()},
+                               geometries, "parent_id")
         matched = stack[-1]
         owner = next((row["loc_id"] for row in stack if row["admin_level"] == 1), None)
         results.append({"country": country, "point": {"lon": lon, "lat": lat},
@@ -185,8 +233,9 @@ def resolve_bbox(country: str, corners: list[dict[str, Any]], *, as_of: str,
     viewport = transform(_AREA_TRANSFORM, box(west, south, east, north))
     if viewport.area <= 0:
         raise ValueError("viewport has zero projected area")
-    editions = {level: select_edition(release, level, as_of=as_of) for level in range(4)}
+    editions = {level: select_edition(release, level, as_of=as_of) for level in sorted(release["records"]) if level <= 3}
     matches: list[dict[str, Any]] = []
+    geometries = matched_geometries if matched_geometries is not None else {}
     candidate_count = 0
     for level, edition in editions.items():
         rows = index.loc[(index.admin_level == level) & (index.source_year == edition["source_year"])]
@@ -207,21 +256,24 @@ def resolve_bbox(country: str, corners: list[dict[str, Any]], *, as_of: str,
             percentages = overlap_percentages(geometry, viewport)
             if percentages is None:
                 continue
-            if matched_geometries is not None and level == 3:
-                matched_geometries[shape["loc_id"]] = geometry
+            geometries[shape["loc_id"]] = geometry
             matches.append({"loc_id": shape["loc_id"], **_presented_name(shape, country),
                             "admin_level": level, "parent_loc_id": shape["parent_loc_id"] or None,
                             "source_year": shape["source_year"], "source_edition": shape["source_edition"],
                             "geometry_hash": shape["geometry_hash"], **percentages})
     matches.sort(key=lambda row: (-row["intersection_over_union_pct"],
                                   -row["view_coverage_pct"], row["loc_id"]))
+    by_level = {str(level): [row for row in matches if row["admin_level"] == level][:5]
+                for level in editions}
+    years = {str(level): edition["source_year"] for level, edition in editions.items()}
+    _link_returned_parents([row for group in by_level.values() for row in group], years,
+                           geometries, "parent_loc_id")
     return {"bbox": {"west": west, "south": south, "east": east, "north": north},
             "scope_id": country, "as_of": as_of,
             **({"as_of_after_latest_edition": True} if any(
                 row.get("as_of_after_latest_edition") for row in editions.values()) else {}),
-            "selected_source_years": {str(level): edition["source_year"] for level, edition in editions.items()},
+            "selected_source_years": years,
             "best_match": matches[0] if matches else None,
-            "matches_by_admin_level": {str(level): [row for row in matches if row["admin_level"] == level][:5]
-                                       for level in range(4)},
+            "matches_by_admin_level": by_level,
             "ranking": "highest equal-area intersection-over-union",
             "query_layout": "country_admin_spine_temporal_shallow"}

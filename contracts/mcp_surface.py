@@ -42,7 +42,7 @@ def _data_filters_schema() -> dict:
         "properties": {
             "boundary_year": {
                 "type": "integer", "enum": [2010, 2020, 2026],
-                "description": "USA edition for gdex_era5_monthly only. Defaults to 2026 independently of observation time.",
+                "description": "USA edition for remote packs listing boundary years in get_pack. Defaults to 2026 independently of observation time.",
             },
             "region_ids": {
                 "type": "array",

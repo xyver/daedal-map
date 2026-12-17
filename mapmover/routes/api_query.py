@@ -32,13 +32,13 @@ async def remote_crosswalk(pack_id: str, loc_id: str = Query(min_length=1, max_l
         except Exception:
             return build_api_error_response(None, "remote_crosswalk_unavailable", "ERA5 index unavailable.", 503)
         return JSONResponse(page)
-    if boundary_year is not None:
-        return build_api_error_response(None, "invalid_remote_query", "This pack has no boundary_year option.", 400)
     config = configured_pack(normalized)
     if config is None:
         return build_api_error_response(None, "remote_crosswalk_not_found", "This pack has no published remote crosswalk.", 404)
     try:
-        result = await run_mcp_blocking("get_data", crosswalk_page, normalized, config, loc_id, offset, limit)
+        result = await run_mcp_blocking("get_data", crosswalk_page, normalized, config, loc_id, offset, limit, boundary_year)
+    except ValueError as exc:
+        return build_api_error_response(None, "invalid_remote_query", str(exc), 400)
     except ExternalReferenceUnavailable:
         return build_api_error_response(None, "identity_lookup_unavailable", "The published Global-to-country identity lookup is temporarily unavailable.", 503)
     except (CrosswalkError, MCPExecutionCapacityError, MCPExecutionTimeoutError):

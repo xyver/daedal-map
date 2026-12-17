@@ -71,11 +71,11 @@ def country_bridge_coverage(country_scope: str) -> list[dict[str, Any]]:
                                                       if part["source_family"]}),
                            "internal_releases": releases,
                            **({"internal_release": releases[0]} if len(releases) == 1 else {}),
-                           "internal_releases_meaning": "Geometry releases used to build these frozen bridge partitions; these are provenance, not the current selected country release.",
+                           "internal_releases_meaning": "Geometry releases used to build the frozen partitions. These can differ from the current country release. internal_release is the single-release alias.",
                            "row_count": sum(int(part["row_count"] or 0) for part in selected)
                                         if all(part["row_count"] is not None for part in selected) else None,
                            "coverage_status": "admitted_partition_present",
-                           "coverage_note": "Country coverage does not guarantee a correspondence for every loc_id or external feature type. Use get_bridge and query_bridge for an exact ID.",
+                           "coverage_note": "Coverage can use GLOBAL boundaries within a country. Local municipalities and deeper IDs may have no match. Check the partition release and use query_bridge for the exact ID.",
                            "mcp_endpoint": "https://app.daedalmap.com/mcp/bridges"})
     return result
 

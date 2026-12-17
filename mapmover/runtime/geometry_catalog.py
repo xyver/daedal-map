@@ -40,6 +40,18 @@ def administrative_level_label(scope: str, level: int, declared: str | None = No
                  "Dissemination area", "Dissemination block")
         if 0 <= level < len(names):
             return names[level]
+    if not declared or declared == f"Admin {level}":
+        names = {
+            "AUS": ("Country", "State or territory", "Statistical area 4", "Statistical area 3",
+                    "Statistical area 2", "Statistical area 1", "Mesh block"),
+            "BRA": ("Country", "State or federal district", "Municipality", "District", "Subdistrict"),
+            "DEU": ("Country", "State", "Government region", "District", "Municipal association", "Municipality"),
+            "FRA": ("Country", "Region", "Department", "Arrondissement", "Commune"),
+            "GBR": ("Country", "Constituent country", "Local authority district", "Ward or equivalent"),
+            "MEX": ("Country", "Federal entity", "Municipality or territorial demarcation"),
+        }.get(scope, ())
+        if 0 <= level < len(names):
+            return names[level]
     return declared or f"Admin {level}"
 
 

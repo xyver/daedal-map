@@ -7,6 +7,8 @@ from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 from datetime import date
 from functools import lru_cache
+import hashlib
+import json
 import logging
 from math import ceil, floor, isfinite
 import os
@@ -120,11 +122,80 @@ def _published_crosswalks(cache_minute: int) -> dict:
         return {}
 
 
+@lru_cache(maxsize=6)
+def _grid_files(root: str | None, pin: str, pack_id: str, lane=None):
+    """Keep the hosted collection independent of the GDEX index and local files."""
+    if not re.fullmatch(r"[a-f0-9]{64}", pin):
+        raise ValueError("Invalid POWER selection digest")
+    base = "geometry/bridges/shared_grids"
+    folder = Path(root).resolve(strict=True) if root else None
+    if folder:
+        doc = json.loads((folder / "bridge.json").read_bytes())
+    else:
+        doc = dict(read_artifact_json(f"{base}/collections/{pin}/index.json", lane="active"))
+    embedded = doc.pop("bridge_sha256")
+    raw = json.dumps(doc, sort_keys=True, separators=(",", ":"), allow_nan=False).encode()
+    if (doc["schema"] != "local_grid_collection_v1" or embedded != pin
+            or hashlib.sha256(raw).hexdigest() != pin):
+        raise ValueError("Unexpected POWER grid selection")
+    grid = doc["bindings"][pack_id]["grid_sha256"]
+    files = {}
+    for part in doc["coverage"]["partitions"]:
+        if part["grid_sha256"] != grid or part["scope"] not in {"GLOBAL", "USA"}:
+            continue
+        key = part["scope"], part.get("source_year")
+        geo, = [g for g in doc["geometries"] if (g["scope"], g.get("source_year")) == key
+                and g["release"] == part["release"]]
+        digest = part["output_sha256"]
+        if key in files or not re.fullmatch("[0-9a-f]{64}", digest):
+            raise ValueError("Invalid POWER partition")
+        if folder is None:
+            files[key] = artifact_ref(f"{base}/objects/{digest}.parquet", lane="active").uri, geo["version"]
+            continue
+        path = (folder / "objects" / f"{digest}.parquet").resolve(strict=True)
+        if not path.is_relative_to(folder):
+            raise ValueError("Invalid POWER partition path")
+        with path.open("rb") as stream:
+            if hashlib.file_digest(stream, "sha256").hexdigest() != digest:
+                raise ValueError("POWER grid content differs from the selected release")
+        files[key] = str(path), geo["version"]
+    if set(files) != {("GLOBAL", None), ("USA", 2010), ("USA", 2020), ("USA", 2026)}:
+        raise ValueError("Incomplete POWER grid collection")
+    return files
+
+
+def _selected_grids(pack_id):
+    if get_data_plane_mode() == "cloud":
+        pin = os.getenv("NASA_POWER_CLOUD_GRID_PIN")
+        if not pin:
+            return None
+        lane = artifact_ref("geometry/bridges/shared_grids/index.json", lane="active").uri
+        return _grid_files(None, pin, pack_id, lane)
+    root = os.getenv("NASA_POWER_GRID_ROOT")
+    return _grid_files(root, os.environ["NASA_POWER_GRID_PIN"], pack_id) if root else None
+
+
+def _grid_pin():
+    return os.environ["NASA_POWER_CLOUD_GRID_PIN" if get_data_plane_mode() == "cloud" else "NASA_POWER_GRID_PIN"]
+
+
+def _boundary_config(pack_id, config, year):
+    if year is None:
+        return config
+    files = _selected_grids(pack_id)
+    if not files or type(year) is not int or ("USA", year) not in files:
+        raise ValueError("Select an indexed USA boundary_year from get_pack.")
+    return config[0], files["USA", year][0], None
+
+
 def configured_pack(pack_id: str) -> tuple[PowerPack, str, str | None] | None:
     root = os.environ.get("NASA_POWER_CROSSWALK_ROOT")
     pack = PACKS.get(pack_id)
     if pack is None:
         return None
+    grids = _selected_grids(pack_id)
+    if grids:
+        return pack, grids["GLOBAL", None][0], grids["USA", 2026][0]
     if root:
         crosswalk = Path(root) / pack.crosswalk
         if not crosswalk.is_file() and pack_id == "nasa_power_solar_radiation":
@@ -171,6 +242,12 @@ def add_remote_catalog(catalog: dict) -> dict:
         if configured[2]:
             spines.append({"scope": "USA", "family_id": "administrative", "admin_levels": [0, 1, 2, 3],
                            "geometry_release": "1.4.0"})
+        grids = _selected_grids(pack_id)
+        if grids:
+            spines = [{"scope": scope, "family_id": "administrative", "geometry_release": version,
+                       "admin_levels": [0, 1, 2, 3] if year else [0, 1, 2],
+                       **({"boundary_year": year} if year else {})}
+                      for (scope, year), (_, version) in sorted(grids.items())]
         coverage = {"type": "global", "levels": [0, 1, 2], "basis": "crosswalk", "indexed_spines": spines}
         source_coverage = {"type": "global", "geometry_type": "grid",
                            "grid": {"latitude_step": pack.dy, "longitude_step": pack.dx, "unit": "degree"}}
@@ -211,6 +288,11 @@ def add_remote_catalog(catalog: dict) -> dict:
                               "direct_values": DIRECT_VALUES, "direct_requests": DIRECT_REQUESTS, "metric_coverage_checked": "2026-12-10",
                               "loc_id_coverage": spines, "metrics": variants},
         }
+        if grids:
+            record["remote_access"]["coverage_note"] = (
+                "GLOBAL Admin 0-2 and USA Admin 0-3. USA defaults to 2026. "
+                "Use filters.boundary_year for exact USA IDs on 2010, 2020 or 2026 boundaries."
+            )
         packs.append({**record, "source_ids": [source_id], "source_count": 1})
         sources.append({**record, "source_id": source_id, "source_name": pack.title, "time_granularity": "monthly",
                         "metrics": {code: {"name": details["name"], "unit": details["units"],
@@ -218,7 +300,7 @@ def add_remote_catalog(catalog: dict) -> dict:
     return {**catalog, "packs": packs, "sources": sources, "total_packs": len(packs), "total_sources": len(sources)}
 
 
-def _read_weights(path: str, supplement: str | None, regions: list[str]) -> tuple[dict, dict[str, str]]:
+def _read_weights(path: str, supplement: str | None, regions: list[str], *, exact=False) -> tuple[dict, dict[str, str]]:
     statement = """SELECT loc_id, grid_row, grid_col, shape_fraction FROM read_parquet(?)
                    WHERE loc_id IN (SELECT unnest(?)) AND shape_fraction > 0"""
     weights = defaultdict(dict)
@@ -229,7 +311,7 @@ def _read_weights(path: str, supplement: str | None, regions: list[str]) -> tupl
                 for region, row, col, fraction in db.execute(statement, [artifact, missing]).fetchall():
                     weights[region][(row, col)] = fraction
         missing = sorted(set(regions) - weights.keys())
-        aliases = administrative_loc_id_aliases(missing) if missing else {}
+        aliases = administrative_loc_id_aliases(missing) if missing and not exact else {}
         for artifact in (path, supplement):
             parents = sorted({aliases[loc_id] for loc_id in missing if loc_id in aliases and aliases[loc_id] not in weights})
             if artifact and parents:
@@ -239,6 +321,8 @@ def _read_weights(path: str, supplement: str | None, regions: list[str]) -> tupl
                 for loc_id in regions if (loc_id in weights or aliases.get(loc_id) in weights)}
     if set(bindings) != set(regions):
         missing = sorted(set(regions) - bindings.keys())
+        if exact:
+            raise UnindexedPowerRegions(missing, "No exact USA ID on the selected boundary_year: " + ", ".join(missing))
         message = f"These loc_ids are outside this pack's configured crosswalk: {', '.join(missing)}."
         if any("-" in loc_id for loc_id in missing):
             message += (" No indexed exact counterpart was found. Inspect published boundary relationships where "
@@ -249,8 +333,12 @@ def _read_weights(path: str, supplement: str | None, regions: list[str]) -> tupl
     return {loc_id: weights[indexed] for loc_id, indexed in bindings.items()}, bindings
 
 
-def crosswalk_page(pack_id: str, config, loc_id: str, offset: int, limit: int) -> dict:
-    pack, path, supplement = config
+def crosswalk_page(pack_id: str, config, loc_id: str, offset: int, limit: int, boundary_year=None) -> dict:
+    pack, path, supplement = _boundary_config(pack_id, config, boundary_year)
+    selected_grids = _selected_grids(pack_id)
+    if boundary_year is None and selected_grids:
+        path, supplement = supplement, path
+    selection = {"boundary_year": boundary_year} if boundary_year is not None else {}
     statement = """
         SELECT grid_row, grid_col, shape_fraction FROM read_parquet(?)
         WHERE loc_id = ? AND shape_fraction > 0
@@ -267,7 +355,7 @@ def crosswalk_page(pack_id: str, config, loc_id: str, offset: int, limit: int) -
             return None
 
         rows = read_page(loc_id)
-        if rows is None:
+        if rows is None and boundary_year is None:
             alias = administrative_loc_id_aliases([loc_id]).get(loc_id)
             if alias:
                 rows = read_page(alias)
@@ -276,9 +364,10 @@ def crosswalk_page(pack_id: str, config, loc_id: str, offset: int, limit: int) -
     rows = rows or []
     next_url = None
     if len(rows) > limit:
-        params = urlencode({"loc_id": loc_id, "offset": offset + limit, "limit": limit})
-        next_url = f"https://app.daedalmap.com/api/v1/packs/{pack_id}/crosswalk?{params}"
-    return {"pack_id": pack_id, "loc_id": loc_id, "indexed_loc_id": indexed_loc_id,
+        params = urlencode({"loc_id": loc_id, "offset": offset + limit, "limit": limit, **selection})
+        base = "" if selected_grids and get_data_plane_mode() != "cloud" else "https://app.daedalmap.com"
+        next_url = f"{base}/api/v1/packs/{pack_id}/crosswalk?{params}"
+    return {**selection, "pack_id": pack_id, "loc_id": loc_id, "indexed_loc_id": indexed_loc_id,
             "grid_resolution": pack.grid, "offset": offset,
             "weight_definition": "Fraction of the indexed place's area that overlaps this NASA POWER cell. "
                                  "For each metric and period, divide the sum of value times area_weight "
@@ -298,7 +387,9 @@ def indexed_admin1_tool_step(pack_id: str, country: str, *, offset: int = 0, lim
 def indexed_admin1_page(pack_id: str, config, country: str, offset: int, limit: int) -> dict:
     from mapmover.runtime.reference_graph import identities
 
-    _, path, _ = config
+    _, path, supplement = config
+    if country == "USA" and _selected_grids(pack_id):
+        path = supplement
     with build_guarded_connection(configure_cloud=path.startswith("s3://")) as db:
         rows = db.execute(
             """SELECT DISTINCT loc_id FROM read_parquet(?)
@@ -433,7 +524,7 @@ def query_remote(pack_id: str, config, payload: dict) -> dict:
     if payload.get("source_id", source_id) != source_id:
         raise ValueError("The selected source does not belong to this remote pack.")
     filters = payload.get("filters")
-    if not isinstance(filters, dict) or set(filters) - {"region_ids", "time"} or payload.get("sort"):
+    if not isinstance(filters, dict) or set(filters) - {"region_ids", "time", "boundary_year"} or payload.get("sort"):
         raise ValueError("POWER supports region_ids and time filters in this release.")
     regions = filters.get("region_ids")
     if not isinstance(regions, list) or not 1 <= len(regions) <= 50 or not all(isinstance(r, str) and 0 < len(r) <= 150 for r in regions):
@@ -459,7 +550,18 @@ def query_remote(pack_id: str, config, payload: dict) -> dict:
     limit = payload.get("limit", 100)
     if type(limit) is not int or not 1 <= limit <= 500:
         raise ValueError("limit must be an integer from 1 to 500.")
-    weights, bindings = _read_weights(path, supplement, regions)
+    selected_grids = _selected_grids(pack_id)
+    year = filters.get("boundary_year")
+    if "boundary_year" in filters and type(year) is not int:
+        raise ValueError("Supply a USA boundary_year as an integer.")
+    if year is not None:
+        _, path, supplement = _boundary_config(pack_id, config, year)
+    elif selected_grids:
+        path, supplement = supplement, path
+    if year is None:
+        weights, bindings = _read_weights(path, supplement, regions)
+    else:
+        weights, bindings = _read_weights(path, supplement, regions, exact=True)
     cells = set().union(*(set(w) for w in weights.values()))
     plans = _requests(pack, cells, metrics, start, end)
     result = {"request_id": payload.get("request_id"), "pack_id": pack_id, "source_id": source_id,
@@ -472,7 +574,13 @@ def query_remote(pack_id: str, config, payload: dict) -> dict:
     if translated:
         result["region_id_bindings"] = translated
     value_count = sum(plan["estimated_values"] for plan in plans)
-    crosswalks = {loc_id: f"https://app.daedalmap.com/api/v1/packs/{pack_id}/crosswalk?{urlencode({'loc_id': loc_id})}"
+    selection = {"boundary_year": year} if year is not None else {}
+    base = "" if selected_grids and get_data_plane_mode() != "cloud" else "https://app.daedalmap.com"
+    if selected_grids:
+        result["provenance"]["grid_collection_sha256"] = _grid_pin()
+        result["provenance"]["boundary_selection"] = {
+            "USA": year or 2026, **({"GLOBAL": "undated"} if year is None else {})}
+    crosswalks = {loc_id: f"{base}/api/v1/packs/{pack_id}/crosswalk?{urlencode({'loc_id': loc_id, **selection})}"
                   for loc_id in regions}
     exceeded_limits = []
     if len(plans) > DIRECT_REQUESTS:
@@ -493,8 +601,8 @@ def query_remote(pack_id: str, config, payload: dict) -> dict:
             if len(minimum) > DIRECT_REQUESTS or sum(plan["estimated_values"] for plan in minimum) > DIRECT_VALUES:
                 place = regions[0]
                 advice = f"{place} exceeds this pack's direct-fetch budget even for one metric and one year. Choose a smaller indexed area."
-                if re.fullmatch(r"[A-Z]{3}", place):
-                    admin1_url = f"https://app.daedalmap.com/api/v1/packs/{pack_id}/admin1?country={place}"
+                if year is None and re.fullmatch(r"[A-Z]{3}", place):
+                    admin1_url = f"{base}/api/v1/packs/{pack_id}/admin1?country={place}"
                     advice = (f"{place} exceeds this pack's direct-fetch budget even for one metric and one year. "
                               "List its indexed Admin 1 regions using next_step.plan.admin1_tool or admin1_url, then try a region in get_data.")
             else:

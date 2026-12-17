@@ -22,7 +22,10 @@ from .detail_temporal_mcp import selected
 from .detail_temporal_release import AsOfBeforeCoverage, read_shape, read_bbox_shapes, select_edition
 from .geometry_catalog import load_geometry_catalog
 from .published_artifacts import read_artifact_bytes, relative_data_path
-from .temporal_admin_point_query import _presented_name, resolve_bbox as resolve_shallow_bbox, resolve_points as resolve_shallow_points
+from .temporal_admin_point_query import (
+    _link_returned_parents, _presented_name, resolve_bbox as resolve_shallow_bbox,
+    resolve_points as resolve_shallow_points,
+)
 
 
 def _catalog_deep_index(country: str) -> tuple[str, str] | None:
@@ -87,35 +90,6 @@ def _context(country: str, owner: str):
     release, declaration = match
     index = _open_owner_index(spec[0], spec[1], declaration["sha256"], country, owner)
     return release, index
-
-
-def _link_returned_parents(rows, source_years, geometries, parent_field):
-    """Bind mixed-edition rows only when a returned parent covers the whole child."""
-    by_level = {}
-    for row in rows:
-        by_level.setdefault(row["admin_level"], []).append(row)
-    for row in rows:
-        level = row["admin_level"]
-        source_parent = row.get(parent_field)
-        parent_year = source_years.get(str(level - 1))
-        if not source_parent or not parent_year or parent_year == row.get("source_year"):
-            continue
-        parents = by_level.get(level - 1, [])
-        if any(parent["loc_id"] == source_parent for parent in parents):
-            continue
-        row["source_parent_loc_id"] = source_parent
-        child = geometries.get(row["loc_id"])
-        if child is None or not child.is_valid:
-            row["parent_link_status"] = "source_parent_not_in_result"
-            continue
-        verified = [parent["loc_id"] for parent in parents
-                    if parent["loc_id"] in geometries and geometries[parent["loc_id"]].is_valid
-                    and geometries[parent["loc_id"]].covers(child)]
-        if len(verified) == 1:
-            row[parent_field] = verified[0]
-            row["parent_link_status"] = "selected_parent_contains_shape"
-        else:
-            row["parent_link_status"] = "source_parent_not_in_result"
 
 
 def resolve_points(country: str, owner: str, points: list[dict[str, Any]], *,

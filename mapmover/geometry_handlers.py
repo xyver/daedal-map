@@ -1681,11 +1681,11 @@ def resolve_points_to_locations(
                 }
                 continue
             selected_level = int(selected.get("admin_level", 0))
-            deeper_levels = [
-                level
-                for level in sorted(set(available_levels + declared_deep_levels))
-                if level > selected_level
-            ]
+            extra_levels = declared_deep_levels
+            if shallow_banks_only and query_match.get("snapshot_levels"):
+                extra_levels = query_match["snapshot_levels"]
+            deeper_levels = [level for level in sorted(set(available_levels + extra_levels))
+                             if level > selected_level]
             results[item["index"]] = {
                 "point": {"lon": float(item["lon"]), "lat": float(item["lat"])},
                 "country": {"loc_id": iso3, "name": country_name},

@@ -18,6 +18,35 @@ from mapmover.routes.mcp import _tool_result
 from mapmover.runtime import nasa_power as power
 
 
+def test_cloud_collection_is_opt_in_and_uses_active_lane(monkeypatch):
+    import hashlib
+    monkeypatch.setattr(power, "get_data_plane_mode", lambda: "cloud")
+    monkeypatch.setenv("NASA_POWER_GRID_ROOT", "must-never-be-read")
+    monkeypatch.delenv("NASA_POWER_CLOUD_GRID_PIN", raising=False)
+    assert power._selected_grids(PACK_ID) is None
+    parts = [dict(scope="USA" if year else "GLOBAL", source_year=year,
+                  release="r", grid_sha256="c"*64, output_sha256=str(i)*64)
+             for i, year in enumerate([None, 2010, 2020, 2026])]
+    doc = dict(schema="local_grid_collection_v1", coverage=dict(partitions=parts),
+               bindings={PACK_ID: dict(grid_sha256="c"*64)},
+               geometries=[dict(p, version="1.4.4" if p["source_year"] else "1.3.0") for p in parts])
+    pin = hashlib.sha256(json.dumps(doc, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
+    monkeypatch.setenv("NASA_POWER_CLOUD_GRID_PIN", pin)
+    monkeypatch.setattr(power, "artifact_ref", lambda key, lane: SimpleNamespace(uri=f"s3://{lane}/{key}"))
+    def index(key, lane):
+        assert lane == "active" and key.endswith(f"/collections/{pin}/index.json")
+        return dict(doc, bridge_sha256=pin)
+    monkeypatch.setattr(power, "read_artifact_json", index)
+    power._grid_files.cache_clear()
+    files = power._selected_grids(PACK_ID)
+    assert files["USA", 2010][0] == "s3://active/geometry/bridges/shared_grids/objects/" + "1"*64 + ".parquet"
+    assert files["GLOBAL", None][1] == "1.3.0"
+    power._grid_files.cache_clear()
+    parts.pop()
+    with pytest.raises(ValueError, match="Unexpected POWER grid selection"):
+        power._selected_grids(PACK_ID)
+
+
 PACK_ID = "nasa_power_imerg_precipitation"
 METRIC = "IMERG_PRECTOT"
 GLOBAL_SF = "USA-G166186276B43071933723331-G252423323B46695716253077"
@@ -316,3 +345,52 @@ def test_outage_return_contains_status_and_retry_query(payload, monkeypatch, ups
     assert result["next_step"]["action"] == "retry_source_query"
     assert result["clarification"]["reason"] == "provider_failure"
     assert power.add_remote_catalog({})["packs"][0]["access_mode"] == "remote"
+
+
+def test_local_grid_year_paging_and_strict_identity(payload, monkeypatch, tmp_path):
+    table = str(tmp_path / power.PACKS[PACK_ID].crosswalk)
+    grids = {("GLOBAL", None): (table, "1.3.0"), ("USA", 2010): (table, "1.4.4"),
+             ("USA", 2026): (table, "1.4.4")}
+    monkeypatch.setattr(power, "_selected_grids", lambda key: grids if key == PACK_ID else None)
+    config = power.configured_pack(PACK_ID)
+    monkeypatch.setenv("NASA_POWER_GRID_PIN", "a" * 64)
+    monkeypatch.setattr(power, "_fetch", lambda plan, pack, cells: (
+        {c: {METRIC: {"202402": 11.5}} for c in cells}, -999, [], {}))
+    payload["filters"]["boundary_year"] = 2010
+    status, response = execute(payload)
+    assert status == 200 and response["rows"][0][METRIC] == 11.5
+    assert "boundary_year=2010" in response["crosswalks"]["USA-CA-075"]
+    page = power.crosswalk_page(PACK_ID, config, "USA-CA-075", 0, 1, 2010)
+    assert page["boundary_year"] == 2010 and "boundary_year=2010" in page["next_url"]
+    with pytest.raises(ValueError, match="boundary_year"):
+        power.crosswalk_page(PACK_ID, config, "USA-CA-075", 0, 1, 2017)
+    monkeypatch.setattr(power, "administrative_loc_id_aliases", lambda _: pytest.fail("Unexpected alias"))
+    assert not power.crosswalk_page(PACK_ID, config, "USA-CA-OLD", 0, 1, 2010)["cells"]
+    with pytest.raises(power.UnindexedPowerRegions):
+        power._read_weights(table, None, ["USA-CA-OLD"], exact=True)
+
+
+def test_power_collection_checks_grid_year_and_bytes(tmp_path):
+    import hashlib
+
+    folder = tmp_path / "objects"
+    folder.mkdir()
+    content = b"local POWER partition"
+    key = hashlib.sha256(content).hexdigest()
+    table = folder / (key + ".parquet")
+    table.write_bytes(content)
+    geos = [{"scope": "GLOBAL", "release": "global", "version": "1.3.0"}]
+    geos += [{"scope": "USA", "source_year": year, "release": "usa", "version": "1.4.4"}
+             for year in (2010, 2020, 2026)]
+    doc = {"schema": "local_grid_collection_v1", "geometries": geos,
+           "bindings": {PACK_ID: {"grid_sha256": "grid"}},
+           "coverage": {"partitions": [dict(g, grid_sha256="grid", output_sha256=key) for g in geos]}}
+    pin = hashlib.sha256(json.dumps(doc, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
+    (tmp_path / "bridge.json").write_text(json.dumps(dict(doc, bridge_sha256=pin)))
+    with pytest.raises(ValueError, match="selection"):
+        power._grid_files(str(tmp_path), "bad", PACK_ID)
+    assert power._grid_files(str(tmp_path), pin, PACK_ID)["USA", 2010] == (str(table), "1.4.4")
+    table.write_bytes(b"modified")
+    power._grid_files.cache_clear()
+    with pytest.raises(ValueError, match="content differs"):
+        power._grid_files(str(tmp_path), pin, PACK_ID)

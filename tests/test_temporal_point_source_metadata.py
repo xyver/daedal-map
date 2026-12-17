@@ -49,3 +49,22 @@ def test_global_point_exposes_country_handoff_without_borrowing_country_provenan
     assert result["matched"]["loc_id"] == "TST-G123"
     assert result["deeper_country_scope"]["max_admin_level"] == 3
     assert result["deeper_country_scope"]["next_call"]["arguments"]["scope_id"] == "TST"
+
+
+def test_snapshot_handoff_preserves_coordinates_and_source_name():
+    profile = {"country_code": "DEU", "label": "Germany", "admin_levels": [{"level": 1, "label": "Admin 1"}]}
+    rows = [{"loc_id": "DEU", "name": "Deutschland", "admin_level": 0},
+            {"loc_id": "DEU-09", "admin_level": 1, "vintage": "2026-01-01"}]
+    raw = dict(country={"loc_id": "DEU"}, stack=rows, matched=rows[-1], query_layout="admin_0_3",
+               point={"lon": 11.575, "lat": 48.137}, deeper_available=True,
+               available_deeper_admin_levels=["admin_4", "admin_5"])
+    with patch("mapmover.runtime.geometry_catalog.load_geometry_catalog", return_value={"country_profiles": [profile]}):
+        result = _shape_resolve_point_payload(raw, "test")
+        assert result["deep_point_call"]["arguments"] == dict(
+            shallow_loc_id="DEU-09", family="administrative", **raw["point"])
+        assert result["stack"][0]["source_name"] == "Deutschland"
+        assert result["stack"][0]["name"] == "Germany"
+        assert result["matched"]["level_label"] == "State"
+        assert result["matched"]["source_edition"]["source_vintage"] == "2026-01-01"
+        raw["available_deeper_admin_levels"] = ["admin_3"]
+        assert "deep_point_call" not in _shape_resolve_point_payload(raw, "test")

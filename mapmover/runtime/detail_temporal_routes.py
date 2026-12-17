@@ -14,6 +14,7 @@ from shapely.wkb import loads as load_wkb
 
 from ..duckdb_helpers import is_cloud_mode
 from ..paths import DATA_ROOT
+from .geometry_delta import BACKEND as DELTA, restore_geometry
 from .published_artifacts import read_artifact_bytes, relative_data_path
 
 
@@ -84,6 +85,14 @@ def selected_admin_provenance(release: dict, catalog: dict | None = None) -> dic
 RUNS = "geometry_edition_runs_v1"
 
 
+def validate_delta_base(route: dict, latest: dict | None) -> None:
+    base = route.get("delta_base")
+    if (not latest or latest.get("storage_backend", "direct") != "direct"
+            or latest["source_year"] <= route["source_year"]
+            or base != {k: latest[k] for k in ("source_year", "geometry_index", "geometry_index_sha256")}):
+        raise ValueError("temporal delta requires the selected direct latest edition")
+
+
 def load_routes(release: dict) -> dict:
     unit = release.get("unit")
     if (release.get("contract") != "geometry_redo_detail_temporal_release_v1"
@@ -98,7 +107,7 @@ def load_routes(release: dict) -> dict:
     for route in routes:
         level, year, owner = route.get("admin_level"), route.get("source_year"), route.get("owner") or ""
         backend = route.get("storage_backend", "direct")
-        if backend not in ("direct", RUNS):
+        if backend not in ("direct", RUNS, DELTA):
             raise ValueError("unknown temporal storage backend")
         if (type(level) is not int or not 0 <= level <= 5
                 or type(year) is not int or not 1800 <= year <= 2200
@@ -121,6 +130,12 @@ def load_routes(release: dict) -> dict:
                 raise ValueError("inconsistent temporal run bank")
         years.setdefault(level, set()).add(year)
         owners.setdefault((level, year), set()).add(owner)
+    latest = {}
+    for level, year, owner in by_key:
+        latest[level, owner] = max(year, latest.get((level, owner), year))
+    for (level, year, owner), route in by_key.items():
+        if route.get("storage_backend") == DELTA:
+            validate_delta_base(route, by_key[level, latest[level, owner], owner])
     if sorted(years) != list(range(max(years) + 1)):
         raise ValueError("temporal Admin levels differ")
     declared = {int(level): set(values) for level, values in
@@ -177,6 +192,10 @@ def members(selected: dict, route: dict) -> tuple[Path, Path, dict]:
             or package.get("source_year") != route["source_year"]
             or (package.get("owner") or "") != (route.get("owner") or "")):
         raise ValueError("selected temporal route differs from package")
+    if route.get("storage_backend") == DELTA:
+        base = route["delta_base"]
+        if package.get("delta_base") != base or pins.get(base["geometry_index"]) != base["geometry_index_sha256"]:
+            raise ValueError("temporal delta base pin differs")
     return safe_path(root, route["identity"]), safe_path(root, route["geometry_index"]), package
 
 
@@ -213,6 +232,21 @@ def identity_coverage(selected: dict, level: int, loc_id: str) -> dict | None:
             "latest_held_edition": held[-1]["selection_end_exclusive"] is None}
 
 
+def geometry_bytes(root: Path, route: dict, shape: dict, loc_id: str) -> bytes:
+    if route.get("storage_backend") != DELTA:
+        return bytes(shape["geometry"])
+    from .detail_temporal_release import _parquet_rows
+    change = bytes(shape["geometry_delta"])
+    raw = None
+    if not change.startswith(b"F"):
+        path = safe_path(root, route["delta_base"]["geometry_index"])
+        rows = _parquet_rows(path, filters={"loc_id": loc_id}, columns=["geometry"])
+        if len(rows) != 1:
+            raise ValueError("missing or ambiguous temporal delta base")
+        raw = bytes(rows[0]["geometry"])
+    return restore_geometry(change, raw, shape["geometry_hash"])
+
+
 def read(selected: dict, level: int, edition: dict, loc_id: str, *,
          geometry: bool = False) -> dict:
     from .detail_temporal_release import _parquet_rows, edition_coverage
@@ -243,7 +277,8 @@ def read(selected: dict, level: int, edition: dict, loc_id: str, *,
     identity, shape = identities[0], shapes[0]
     if level and not identity.get("parent_loc_id"):
         raise ValueError("selected nonroot identity lacks parent")
-    wkb = shape["geometry"]
+    wkb = (geometry_bytes(selected["root"], route, shape, loc_id)
+           if route.get("storage_backend") == DELTA else shape["geometry"])
     if isinstance(wkb, (bytearray, memoryview)):
         wkb = bytes(wkb)
     digest = hashlib.sha256(wkb).hexdigest()

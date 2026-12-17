@@ -458,7 +458,17 @@ def build_geometry_capability_summary(catalog: dict[str, Any]) -> dict[str, Any]
     enhanced.sort(key=lambda item: (str(item.get("label") or ""), item["country_code"]))
     baseline_max = max(known_depths) if known_depths else None
     enhanced_labels = [str(item.get("label") or item["country_code"]) for item in enhanced]
-    baseline_phrase = f"a cataloged baseline of {len(baseline_rows)} geographic entities"
+    global_profile = next((row for row in catalog.get("domain_profiles") or []
+                           if isinstance(row, dict) and row.get("release_unit_id") == "GLOBAL"), {})
+    global_levels = (global_profile.get("spine_coverage") or {}).get("admin_hierarchy_levels") or []
+    admin0 = next((row.get("node_count") for row in global_levels
+                   if isinstance(row, dict) and row.get("admin_level") == 0), None)
+    deferred = sum(item.get("geometry_status") == "deferred_historical_geometry" for item in baseline_rows)
+    baseline_phrase = f"a reference list of {len(baseline_rows)} geographic entities"
+    if type(admin0) is int:
+        baseline_phrase += f" with {admin0} GLOBAL Admin 0 areas"
+        if deferred and admin0 + deferred == len(baseline_rows):
+            baseline_phrase += f" ({deferred} historical entities have deferred geometry)"
     if baseline_max is not None:
         baseline_phrase += f", reaching up to Admin {baseline_max}"
     enrichment_phrase = (

@@ -68,6 +68,16 @@ the access lane for the selected data pack.
 | Inspect and relate places | `get_loc_id_info`, `compare_geographies` |
 | Retrieve shapes | `get_shape` with exact loc_ids |
 
+For dated administrative lookups, treat each `loc_id` as a source identifier.
+A tract or block can retain an older county code in its ID. Follow `parent_id`
+(`parent_loc_id` for bounding boxes) to navigate the returned hierarchy.
+When editions differ, `source_parent_loc_id` preserves the original link.
+`selected_parent_contains_shape` means one returned parent covers the whole
+child. `selected_parent_county_recode` means the Census Bureau documented
+a county code change. With `source_parent_not_in_result`, the original link
+remains unresolved. Edition dates describe available snapshots, so a legal
+change can appear in the next available edition.
+
 Each tool takes strict JSON arguments. The calling model turns a user's
 question into those arguments, and the server returns typed errors with
 recovery guidance when a call is malformed.

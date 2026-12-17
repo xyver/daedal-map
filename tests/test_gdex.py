@@ -134,3 +134,12 @@ def test_seam_and_limit(monkeypatch, mock_source):
     assert result["query_mode"] == "remote_handoff" and not result["rows"]
     catalog = g.add_remote_catalog({"packs": [], "sources": []})
     assert g.add_remote_catalog(catalog) == catalog
+
+
+def test_marine_index_uses_catalog_family(monkeypatch):
+    geos = [{"scope": "MARINE", "source_year": None, "version": "1.2.0"}]
+    monkeypatch.setattr(g, "active", lambda: ([2020], {}, geos))
+    catalog = g.add_remote_catalog({"packs": [], "sources": []})
+    marine = catalog["packs"][0]["geographic_coverage"]["indexed_spines"][0]
+    assert marine["family_id"] == "water_body"
+    assert marine["admin_levels"] == list(range(6))

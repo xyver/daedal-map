@@ -9,13 +9,14 @@ reads. Local and cloud sources take the same DuckDB path (``select_rows`` /
 ``run_df``). The runtime modules decide which files to read and what the rows
 mean; they hand paths and ids to these functions and never write SQL.
 
-PyArrow is used in only three places, each because DuckDB cannot serve the
+PyArrow is used in four places, each because DuckDB cannot serve the
 read inside its 488 MB runtime ceiling or cannot open the source:
 
 * ``read_bank_viewport`` on a real local file: wide mixed-level row groups
   (the adopted AUS spine has a ~577 MB one) make DuckDB request a single
   allocation above the ceiling for a three-row point query, while Arrow
   stream-filters the same predicates.
+* ``read_display_bank``: wide mixed-level cloud banks use bounded Arrow batches.
 * ``select_bank``: a local file whose DuckDB read runs out of memory (the
   whole AUS spine, the 147 MB exact Admin0 bank, 100 MB+ geometry cells) is
   retried through Arrow with the same predicates.
@@ -422,6 +423,9 @@ def read_bank_viewport(
     )
 
 
+_DISPLAY_STREAM_THRESHOLD = 256 * 1024**2
+
+
 def read_display_bank(
     path: Path,
     columns: list[str],
@@ -432,12 +436,38 @@ def read_display_bank(
 ) -> pd.DataFrame:
     """Display-bank rows for an optional level, parent/loc_id set and viewport."""
     available = parquet_columns(path, raw_geoparquet=True)
+    selected = select_available(available, columns)
+    comparisons = (bbox_compare_filters(bbox, available) if bbox else None) or []
+    exact = {"admin_level": admin_level} if admin_level is not None else {}
+    if (is_cloud_mode() and path.name == "admin_0_3.parquet" and "geometry" in selected
+            and (exact or in_filters or comparisons)):
+        from .points import _open_arrow_source
+
+        # The UK mixed-level Display bank has a 505 MB row group. Inspect
+        # its footer before DuckDB can prefetch a single 337 MB remote range.
+        with _open_arrow_source(path) as source:
+            bank = pq.ParquetFile(source, pre_buffer=False, buffer_size=8 * 1024**2)
+            if any(bank.metadata.row_group(i).total_byte_size > _DISPLAY_STREAM_THRESHOLD
+                   for i in range(bank.num_row_groups)):
+                filters = [(k, "==", v) for k, v in exact.items() if k in available]
+                for name, values in (in_filters or {}).items():
+                    values = [v for v in (values or []) if v is not None]
+                    if not values:
+                        return pd.DataFrame(columns=selected)
+                    filters.append((name, "in", values))
+                filters.extend(comparisons)
+                if filters:
+                    predicate = pq.filters_to_expression(filters)
+                    projection = list(dict.fromkeys([*selected, *(f[0] for f in filters)]))
+                    frames = []
+                    for batch in bank.iter_batches(batch_size=128, columns=projection, use_threads=False):
+                        matches = batch.filter(predicate)
+                        if matches.num_rows:
+                            frames.append(matches.select(selected).to_pandas())
+                    return pd.concat(frames, ignore_index=True) if frames else pd.DataFrame(columns=selected)
     return select_bank(
-        path,
-        select_available(available, columns),
-        exact_filters={"admin_level": admin_level} if admin_level is not None else None,
-        in_filters=in_filters or None,
-        compare_filters=(bbox_compare_filters(bbox, available) if bbox else None) or None,
+        path, selected, exact_filters=exact or None,
+        in_filters=in_filters or None, compare_filters=comparisons or None,
     )
 
 
