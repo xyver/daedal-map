@@ -2260,7 +2260,8 @@ async def _execute_resolve_point_tool(request: Request, arguments: dict[str, Any
             message="resolve_point accepts one scope_id: GLOBAL, MARINE, or a published ISO3 country.",
         )
     marine_families, marine_unified_spine = _marine_point_routes()
-    allowed_families = {"GLOBAL": {"administrative"}, "MARINE": marine_families}
+    from mapmover.runtime.marine_geometry import global_point_banks
+    allowed_families = {"GLOBAL": {"administrative", *global_point_banks()}, "MARINE": marine_families}
     if not family:
         return _point_tool_contract_error(
             request_id, rpc_request_id, code="point_family_required",
@@ -2981,9 +2982,11 @@ async def _execute_point_lookup_batch(
         from mapmover.runtime.family_point_resolution import resolve_family_points, resolve_marine_points
         from mapmover.runtime.selected_family_query import selected_family_point_available
 
-        if point_scope_id == "MARINE":
+        if point_scope_id in {"GLOBAL", "MARINE"}:
+            from mapmover.runtime.marine_geometry import resolve_global_points
+            domain_reader = resolve_global_points if point_scope_id == "GLOBAL" else resolve_marine_points
             family_results = await run_mcp_blocking(
-                execution_tool_name, resolve_marine_points, valid_points, requested_family, water_kind,
+                execution_tool_name, domain_reader, valid_points, requested_family, water_kind,
                 diagnostic_id=request_id,
             )
         else:
@@ -3291,10 +3294,11 @@ async def _execute_point_lookup_tool(
             from mapmover.runtime.family_point_resolution import resolve_family_points, resolve_marine_points
             from mapmover.runtime.selected_family_query import selected_family_point_available
 
-            if point_scope_id == "MARINE":
+            if point_scope_id in {"GLOBAL", "MARINE"}:
+                from mapmover.runtime.marine_geometry import resolve_global_points
                 resolved_families = await run_mcp_blocking(
                     execution_tool_name,
-                    resolve_marine_points,
+                    resolve_global_points if point_scope_id == "GLOBAL" else resolve_marine_points,
                     [{"lon": lon, "lat": lat}],
                     requested_family,
                     water_kind,
@@ -3435,7 +3439,10 @@ def _annotate_geography_point_routes(payload: dict[str, Any]) -> dict[str, Any]:
         if scope == "MARINE":
             row["point_route_available"] = family in marine_families
         elif scope == "GLOBAL":
-            row["point_route_available"] = family == "administrative"
+            from mapmover.runtime.marine_geometry import global_point_banks
+            row["point_route_available"] = family == "administrative" or family in global_point_banks()
+            if family == "geological_fault" and row["point_route_available"]:
+                row["coverage_note"] = "Only points on the mapped fault line match. This does not search for nearby faults."
         elif re.fullmatch(r"[A-Z]{3}", scope):
             row["point_route_available"] = family == "administrative" or selected_family_point_available(scope, family)
             route = selected_family_point_route(scope, family)
@@ -5028,6 +5035,17 @@ async def _execute_get_geometry_tool(request: Request, arguments: dict[str, Any]
             ),
         },
     )
+    if not is_error:
+        # Only include successful shape rows after access checks and settlement.
+        from mapmover.runtime.geography_source_credits import geography_source_citations
+        selected_items = [{key: item[key] for key in (
+            "loc_id", "family", "admin_level", "source_year", "source_vintage", "source_edition",
+            "graph_scope", "reference_route", "query_layout") if key in item}
+            for item in items if item.get("ok") and not item.get("error")]
+        credits = await asyncio.to_thread(geography_source_citations, {"items": selected_items})
+        if credits:
+            result_payload["source_citations"] = credits
+            result_payload["provenance"] = _provenance_summary({"source_citations": credits})
     response = _jsonrpc_response(_tool_result(result_payload, is_error=is_error), rpc_request_id)
     if commercial_context is not None:
         for key, value in settlement_headers(settlement_payload).items():
@@ -6419,6 +6437,8 @@ async def _mcp_endpoint_impl(request: Request, pack_id: str | None = None):
         if payload.get("ok") and detail == "summary":
             payload = _summarize_geography_coverage(payload)
         elif payload.get("ok"):
+            from mapmover.runtime.domain_source_credits import annotate_domain_licenses
+            await asyncio.to_thread(annotate_domain_licenses, load_geometry_catalog(), payload.get("coverage") or [])
             summaries = geography_source_license_summaries(payload)
             if summaries:
                 payload["source_license_summaries"] = summaries

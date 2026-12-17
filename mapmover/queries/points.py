@@ -97,6 +97,7 @@ def read_bbox_candidates_for_points(
     *,
     columns: Iterable[str],
     raw_geoparquet: bool = False,
+    family: str | None = None,
 ) -> pd.DataFrame:
     """Read bbox candidates for a point batch in one pushed-down scan."""
     point_rows: list[tuple[int, float, float]] = []
@@ -110,13 +111,25 @@ def read_bbox_candidates_for_points(
     if not point_rows or not parquet_available(path):
         return pd.DataFrame(columns=result_columns)
     values_sql = ", ".join("(?, ?, ?)" for _ in point_rows)
-    parameters: list[Any] = [path_to_uri(path)]
+    if family is not None and is_cloud_mode():
+        # GLOBAL reuses one 85 MB predicate index across all eight families.
+        # Let the existing verified cache hydrate it once, never the large banks.
+        from ..paths import DATA_ROOT
+        from ..runtime.published_artifacts import resolve_data_artifact_uri
+        uri = resolve_data_artifact_uri(path, data_root=DATA_ROOT, lane="active", max_bytes=96 * 1024 * 1024)
+    else:
+        uri = path_to_uri(path)
+    parameters: list[Any] = [uri]
     for position, lon, lat in point_rows:
         parameters.extend([position, lon, lat])
     projection = ", ".join(f"candidate.{quote_ident(column)}" for column in selected)
     candidate_projection = ", ".join(quote_ident(column) for column in selected)
+    predicate = ""
+    if family is not None:
+        predicate = " WHERE family = ?"
+        parameters.insert(1, family)
     return run_df(
-        f"WITH candidate AS (SELECT {candidate_projection} FROM read_parquet(?)), "
+        f"WITH candidate AS (SELECT {candidate_projection} FROM read_parquet(?){predicate}), "
         f"query_point(point_position, lon, lat) AS (VALUES {values_sql}) "
         f"SELECT query_point.point_position, {projection} "
         "FROM candidate JOIN query_point ON "

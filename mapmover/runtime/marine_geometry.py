@@ -399,9 +399,50 @@ def _marine_provider_zone_groups(
     ]
 
 
-def _resolve_marine_family_bank_points(
+def global_point_banks():
+    """Admit only selected GLOBAL overlays with both predicate and exact geometry."""
+    profile = next((p for p in load_geometry_catalog().get("domain_profiles") or []
+                    if p.get("release_unit_id") == "GLOBAL"), {})
+    active = profile.get("active_release") or {}
+    artifacts = active.get("runtime_artifacts") or {}
+    if active.get("publication_status") not in {"approved_for_publication", "published"}:
+        return {}
+    bbox = artifacts.get("bbox_index") or {}
+    if not bbox.get("sha256") or not catalog_artifact_path(DATA_ROOT, bbox):
+        return {}
+    from .domain_source_credits import selected_routes
+    routes = selected_routes(artifacts)
+    if routes.get("bbox_sha256") != bbox["sha256"]:
+        return {}
+    return {key: (catalog_artifact_path(DATA_ROOT, bbox), catalog_artifact_path(DATA_ROOT, bank))
+            for key, bank in (artifacts.get("family_shape_banks") or {}).items()
+            if key in routes.get("point_families", [])
+            and bank.get("sha256") and catalog_artifact_path(DATA_ROOT, bank)}
+
+
+def resolve_global_points(points, family, water_kind=None):
+    """Match a coordinate against the exact published geometry, including its boundary."""
+    route = global_point_banks().get(family)
+    if not route or water_kind is not None:
+        raise ValueError("No selected GLOBAL family point route")
+    bbox, bank = route
+    items = list(points)
+    try:
+        results = _resolve_domain_bank_points(items, family, None,
+                                              {"bbox": bbox, "banks": {family: bank}}, scope="GLOBAL")
+    except ValueError as exc:
+        if str(exc) != "family_point_shape_budget_exceeded":
+            raise
+        return [{family: {"family": family, "status": "family_lookup_error", "error": {
+            "code": "family_point_shape_budget_exceeded",
+            "message": "The selected shapes exceed the point read budget. Try a smaller batch.",
+        }}} for _ in items]
+    return [{family: {**result, "scope_id": "GLOBAL", "predicate": "covers"}} for result in results]
+
+
+def _resolve_domain_bank_points(
     point_items: list[dict[str, Any]], family: str, water_kind: str | None,
-    layout: dict[str, Any],
+    layout: dict[str, Any], *, scope: str = "MARINE",
 ) -> list[dict[str, Any]]:
     """Use compact bbox rows, then exact selected WKB; preserve dateline wraps."""
     from shapely import Point, wkb
@@ -414,28 +455,38 @@ def _resolve_marine_family_bank_points(
         return []
     bbox, bank = layout["bbox"], layout["banks"][family]
     if not parquet_available(bbox) or not parquet_available(bank):
-        raise ValueError(f"Selected Marine {family} point layout is unavailable")
+        raise ValueError(f"Selected {scope} {family} point layout is unavailable")
     record_mcp_file(bbox)
-    mark_mcp_stage("marine_family_bbox_index_read")
+    stage = scope.lower() + "_family_"
+    mark_mcp_stage(stage + "bbox_index_read")
     candidates = read_bbox_candidates_for_points(
         bbox, point_items, columns=["loc_id", "family", "name", "query_lon_shift"],
+        **({"family": family} if scope == "GLOBAL" else {}),
     )
     candidates = candidates[candidates["family"] == family]
     ids = set(candidates["loc_id"].astype(str)) if not candidates.empty else set()
     if len(ids) > 1000:
         raise ValueError("family_point_shape_budget_exceeded")
-    record_mcp_artifact_io("marine_family_bbox_candidate_ids", len(ids))
+    record_mcp_artifact_io(stage + "bbox_candidate_ids", len(ids))
     if ids:
         record_mcp_file(bank)
-        mark_mcp_stage("marine_family_exact_row_read")
+        mark_mcp_stage(stage + "exact_row_read")
         columns = ["name", "geometry"]
         if family == "maritime_zone":
             columns += ["source_keys_json", "source_edition", "source_manifest_sha256"]
-        rows = read_rows_by_ids(
-            bank, ids, id_column="loc_id",
-            columns=columns,
-            raw_geoparquet=True,
-        )
+        if scope == "GLOBAL":
+            from ..queries.points import read_bounded_family_shape_rows
+            # Multiple far-apart glacier IDs can otherwise scan the entire 605 MB bank.
+            hits = read_bounded_family_shape_rows(bank, sorted(ids), max_decoded_bytes=96 * 1024 * 1024)
+            if hits is None:
+                raise ValueError("family_point_shape_budget_exceeded")
+            labels = dict(zip(candidates["loc_id"], candidates["name"]))
+            rows = pd.DataFrame([{"loc_id": key, "geometry": shape, "name": labels[key]}
+                                 for key, _, shape in hits])
+        else:
+            rows = read_rows_by_ids(
+                bank, ids, id_column="loc_id", columns=columns, raw_geoparquet=True,
+            )
         if len(rows) != len(ids):
             raise ValueError("family_point_exact_shapes_missing")
         shapes = {str(row["loc_id"]): wkb.loads(bytes(row["geometry"])) for row in rows.to_dict("records")}
@@ -444,19 +495,20 @@ def _resolve_marine_family_bank_points(
         shapes, names = {}, {}
     from .marine_name_presentation import present_marine_name
     found: list[dict[str, dict[str, Any]]] = [dict() for _ in point_items]
-    mark_mcp_stage("marine_family_shape_test")
+    mark_mcp_stage(stage + "shape_test")
     for row in candidates.to_dict("records"):
         position = int(row["point_position"])
         loc_id = str(row["loc_id"])
         point = point_items[position]
         shifted = Point(float(point["lon"]) + float(row["query_lon_shift"]), float(point["lat"]))
         if loc_id in shapes and shapes[loc_id].covers(shifted):
-            name, source_name = present_marine_name(names[loc_id], family)
+            name, source_name = (present_marine_name(names[loc_id], family) if scope == "MARINE"
+                                 else (names[loc_id], None))
             found[position][loc_id] = {
                 "loc_id": loc_id, "name": name, "family": family,
                 **({"source_name": source_name} if source_name is not None else {}),
             }
-    if family == "water_body":
+    if scope == "MARINE" and family == "water_body":
         from .reference_graph import identities
 
         matched_ids = sorted({loc_id for matches in found for loc_id in matches})
@@ -491,6 +543,11 @@ def _resolve_marine_family_bank_points(
                 item["provider_zone_groups"] = groups
         result.append(item)
     return result
+
+
+def _resolve_marine_family_bank_points(point_items, family, water_kind, layout):
+    """Retain the Marine reader interface used by release verification."""
+    return _resolve_domain_bank_points(point_items, family, water_kind, layout, scope="MARINE")
 
 
 def resolve_marine_family_points(
