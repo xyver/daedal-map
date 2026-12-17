@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import re
 from typing import Any
 
 
@@ -88,8 +89,46 @@ def _country_code(value: Any) -> str:
     return str(value or "").strip().upper()
 
 
+def complete_country_discovery(catalog: dict[str, Any]) -> dict[str, Any]:
+    """Project compact selected Display snapshots onto the existing public country contract."""
+    profiles = []
+    owners = {}
+    for original in catalog.get("country_profiles") or []:
+        if not isinstance(original, dict):
+            continue
+        profile = dict(original)
+        if (profile.get("release_profile") == "selected_display"
+                and profile.get("release_status") in {"approved_for_publication", "published"}
+                and profile.get("release_id") and profile.get("release_id") == profile.get("detail_release_id")
+                and profile.get("label") and profile.get("country_code")):
+            if not profile.get("profile_id") or profile["profile_id"] == profile["release_id"]:
+                profile["profile_id"] = re.sub(r"[^a-z0-9]+", "-", profile["label"].lower()).strip("-")
+            owners[profile["country_code"]] = profile
+        profiles.append(profile)
+    coverage = []
+    for original in catalog.get("country_family_coverage") or []:
+        if not isinstance(original, dict):
+            continue
+        row = dict(original)
+        owner = owners.get(row.get("country_code"))
+        if owner and row.get("graph_manifest_sha256") and (
+                row["graph_manifest_sha256"] == owner.get("reference_graph_manifest_sha256")):
+            row.setdefault("label", owner["label"])
+            selected = set(owner.get("available_family_ids") or []) & set(row.get("available_family_ids") or [])
+            row["families"] = [
+                {"available": True, "included": True, **family}
+                if family.get("family_id") in selected and family.get("included") is not False
+                and family.get("available") is not False else family
+                for family in row.get("families") or [] if isinstance(family, dict)
+            ]
+        coverage.append(row)
+    return dict(catalog, country_profiles=profiles, country_family_coverage=coverage)
+
+
 def public_geometry_catalog_records(catalog: dict[str, Any], key: str) -> list[dict[str, Any]]:
     """Return admitted/current records without exposing internal release lanes."""
+    if key in {"country_profiles", "country_family_coverage"}:
+        catalog = complete_country_discovery(catalog)
     hidden_states = {
         "blocked", "candidate", "candidate_blocked", "in_preparation",
         "preparing", "researching", "wip",
