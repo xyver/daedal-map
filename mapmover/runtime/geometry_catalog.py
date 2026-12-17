@@ -233,11 +233,18 @@ def clear_geometry_catalog_cache() -> None:
 
 
 def geometry_capability_summary(catalog: dict[str, Any] | None = None) -> dict[str, Any]:
-    """Read the generated capability contract, deriving it for older catalogs."""
+    """Keep published metadata and render coverage from the selected roster when available."""
     payload = catalog if isinstance(catalog, dict) else load_geometry_catalog()
     summary = payload.get("capability_summary") if isinstance(payload, dict) else None
     if isinstance(summary, dict) and summary:
-        return dict(summary)
+        result = dict(summary)
+        if payload.get("global_admin_baseline"):
+            current = build_geometry_capability_summary(payload)
+            if current["global_baseline"]["geographic_entity_count"]:
+                result.update(public_claim=current["public_claim"], global_baseline={
+                    **(summary.get("global_baseline") or {}), **current["global_baseline"],
+                })
+        return result
     return build_geometry_capability_summary(payload if isinstance(payload, dict) else {})
 
 

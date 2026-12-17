@@ -524,9 +524,12 @@ def build_geometry_capability_summary(catalog: dict[str, Any]) -> dict[str, Any]
     deferred = sum(item.get("geometry_status") == "deferred_historical_geometry" for item in baseline_rows)
     baseline_phrase = f"a reference list of {len(baseline_rows)} geographic identifiers"
     if type(admin0) is int:
-        baseline_phrase = f"{admin0} GLOBAL Admin 0 areas and {len(baseline_rows)} reference identifiers"
+        area = "area" if admin0 == 1 else "areas"
+        identifier = "identifier" if len(baseline_rows) == 1 else "identifiers"
+        baseline_phrase = f"{admin0} GLOBAL Admin 0 {area} and {len(baseline_rows)} reference {identifier}"
         if deferred and admin0 + deferred == len(baseline_rows):
-            baseline_phrase += f" ({deferred} historical entities have deferred geometry)"
+            subject = "entity has" if deferred == 1 else "entities have"
+            baseline_phrase += f" ({deferred} historical {subject} deferred geometry)"
     if baseline_max is not None:
         baseline_phrase += f", reaching up to Admin {baseline_max}"
     enrichment_phrase = (

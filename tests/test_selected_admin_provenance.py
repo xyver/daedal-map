@@ -272,3 +272,20 @@ def test_country_hash_requires_exact_shallow_output():
     assert selected_country_hash("XYZ", {"outputs": [output, output]}) is None
     assert selected_country_hash("XYZ", {"outputs": [dict(output, sha256="bad")]}) is None
     assert selected_country_hash("XYZ", {"outputs": [dict(output, country_hash=None)]}) is None
+
+
+def test_runtime_renders_selected_counts_even_with_frozen_summary():
+    from mapmover.runtime.geometry_catalog import geometry_capability_summary
+
+    frozen = {"public_claim": "old text", "custom": True, "global_baseline": {"extra": 7}}
+    catalog = {"capability_summary": frozen, "global_admin_baseline": [
+        {"country_code": "AAA", "max_admin_level": 1},
+        {"country_code": "BBB", "geometry_status": "deferred_historical_geometry"},
+    ], "domain_profiles": [{"release_unit_id": "GLOBAL", "spine_coverage": {
+        "admin_hierarchy_levels": [{"admin_level": 0, "node_count": 1}]}}]}
+    result = geometry_capability_summary(catalog)
+    assert "1 GLOBAL Admin 0" in result["public_claim"] and "2 reference identifiers" in result["public_claim"]
+    assert result["custom"] and result["global_baseline"]["extra"] == 7
+    assert result["global_baseline"]["geographic_entity_count"] == 2
+    assert frozen["public_claim"] == "old text"
+    assert geometry_capability_summary({"capability_summary": frozen}) == frozen
