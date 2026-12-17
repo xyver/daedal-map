@@ -1,5 +1,7 @@
 """Admitted bridge discovery and bounded typed lookup for hosted MCP."""
 from __future__ import annotations
+import hashlib
+import json
 from dataclasses import asdict
 from functools import lru_cache
 from time import monotonic
@@ -12,11 +14,72 @@ from .external_reference_adapters import (
     _release_fingerprint,
 )
 from .geometry_catalog import load_geometry_catalog
-from .published_artifacts import read_artifact_json
+from .published_artifacts import read_artifact_json, read_artifact_bytes
 from ..duckdb_helpers import is_cloud_mode
 
 
 _RECENT_BRIDGE_QUERIES: dict[str, tuple[str, float]] = {}
+
+
+def _partition_proof(record, bridge):
+    from contracts.geometry_facts import legacy_fact
+    proof = (record.get("runtime_artifact") or {}).get("partition_join")
+    if proof is None:
+        proof = legacy_fact("partition_joins", bridge.runtime_sha256)
+    if (proof and proof.get("release_fingerprint") == bridge.release_fingerprint
+            and proof.get("runtime_sha256") == bridge.runtime_sha256):
+        return proof.get("manifest_sha256")
+
+
+@lru_cache(maxsize=2)
+def _edge_partitions(path: str, pin: str, fingerprint: str):
+    raw = read_artifact_bytes(path, lane="active")
+    if hashlib.sha256(raw).hexdigest() != pin:
+        raise ValueError("Unverified bridge partition roster")
+    parts = {}
+    manifest = json.loads(raw)
+    if manifest.get("release_fingerprint") != fingerprint or _release_fingerprint(manifest) != fingerprint:
+        raise ValueError("Partition release mismatch")
+    for row in manifest["partitions"]:
+        key = (row["country_iso3"], row["internal_spine_release"], row["source_family"])
+        if key in parts:
+            raise ValueError("Ambiguous bridge partition")
+        parts[key] = (row["partition_fingerprint"], row["bridge_generation_id"])
+    return parts
+
+
+def _edge_digest(values):
+    return hashlib.sha256(json.dumps(values, sort_keys=True, separators=(",", ":"),
+                                     ensure_ascii=False, allow_nan=False).encode()).hexdigest()
+
+
+def _attach_edge_sources(result, bridge, record):
+    pin = _partition_proof(record, bridge)
+    if not pin or not result["edges"] or any(e.get("edge_id") for e in result["edges"]):
+        return
+    try:
+        parts = _edge_partitions(record["manifest_path"], pin, bridge.release_fingerprint)
+    except Exception:
+        result["edge_provenance_status"] = "verified_manifest_unavailable"
+        return
+    for edge in result["edges"]:
+        key = (edge["country_scope"], edge["internal_release"], edge["external_subtype"])
+        source = parts.get(key)
+        if source is None or edge["source_release"] != bridge.source_release:
+            edge["edge_provenance_status"] = "unresolved"
+            continue
+        edge["partition_id"], edge["bridge_generation_id"] = source
+        edge["edge_id"] = _edge_digest(["daedalmap_bridge_edge_v1", source[0], edge["loc_id"],
+                                        edge["external_id"], edge["relationship_type"]])
+        edge["edge_content_hash"] = _edge_digest({k: v for k, v in edge.items() if k != "edge_content_hash"})
+        edge["edge_provenance_status"] = "verified_partition"
+        edge["source_license_ref"] = "source_license"
+    result["edge_provenance_status"] = ("verified_partition" if all(
+        e["edge_provenance_status"] == "verified_partition" for e in result["edges"]) else "partial")
+    result["edge_provenance_note"] = (
+        "Partition and generation IDs come from the admitted manifest. DaedalMap computes edge_id "
+        "from the partition, both IDs and relationship, and edge_content_hash from the public edge fields. "
+        "See source_license for terms on the external contribution.")
 
 
 def _error(code: str, message: str) -> dict[str, Any]:
@@ -123,8 +186,9 @@ def _summary(adapter: Any) -> dict[str, Any]:
         "geometry_confidence_meaning": "Minimum of source and target polygon area shares, rounded to four decimals. Zero may mean negligible rounded overlap or boundary contact; it does not prove positive-area overlap.",
         "area_share_meaning": {"loc_area_share": "Intersection area divided by the DaedalMap loc polygon area.", "external_area_share": "Intersection area divided by the Overture division polygon area."},
         "zero_overlap_note": "When both published shares are zero, boundary contact and sub-precision positive area remain indistinguishable. A positive published share establishes positive area at this precision.",
-        "edge_provenance_status": "not_in_compact_artifact",
-        "edge_provenance_note": "This release exposes source and internal releases plus the runtime artifact SHA-256, but the compact file omits per-edge IDs and generation hashes.",
+        "edge_provenance_status": ("verified_partition_join" if
+            _partition_proof(record, bridge) else "not_in_compact_artifact"),
+        "edge_provenance_note": "Check each query for verified partition and generation IDs. DaedalMap derives row identifiers for verified compact releases.",
         "country_loc_id_alias_source": "bridge_bundled_global_to_preferred_lookup",
         "country_loc_id_alias_note": "Explicit one-to-one country-to-global geometry mappings can resolve a country loc_id against the stored bridge ID; both IDs remain visible in query results.",
     }
@@ -185,6 +249,7 @@ def query_bridge(*, system: str, country_scope: str, external_id: str | None = N
     result["runtime_artifact_sha256"] = bridge.runtime_sha256 if bridge else None
     if bridge:
         result["source_license"] = public_source_license(bridge.source_license)
+        _attach_edge_sources(result, bridge, _record(adapter.system))
         if result["edges"]:
             _RECENT_BRIDGE_QUERIES[adapter.system] = (bridge.release_fingerprint, monotonic())
         releases = sorted({edge["internal_release"] for edge in result["edges"] if edge.get("internal_release")})
