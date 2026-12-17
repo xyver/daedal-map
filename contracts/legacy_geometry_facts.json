@@ -1,0 +1,68 @@
+{
+  "country_hashes": {
+    "19e41e6075703c5be4761f8929827ecd25279a0ae962aa3e9232d05fea0b6138": "bcc9daccb9dc5bd49b8b1b4eb8c31dc9d0408997cc4cace4bb70f9a343539a72",
+    "64d2a12401d7041d29ca28dfa0c6dc9417af3317e0fae2d79b00c3c249c1a40d": "3d43010f20716d94ed49f2f31f2d3f0a839a2df9719081cc0e63c6df1e382e5c",
+    "6bce9389d78e296036996ff326e92d57638c9739bcf246f4614d04566d78eec4": "f33712f2a64e30f164a252a93cc306cd1efa2fc0a88a71741c4aec068ea05430",
+    "adccab4a8136d8b5b70232b11fe411cc22603bb182064cea06c18af3803db752": "66c6de409947dd46908a8f14349bfc6625bae416e6063b16804a77fa4f7dd0c3",
+    "b4a9350091b0a455ec1c40210b2dc519a8b3274526d79ddef04f6fb3e658a857": "583fbd80748b1c8ab13d984b870c76a41b0e3d9a1339b2d1e03a820400260594",
+    "d9d838c9ecb9bb212406072159a13f92ec92260d956890158cc05388f2ff2069": "8ed486d78564e61111ca39d406bab422aeb0e82a61cf8f559b75d81983f8a774",
+    "f1d6ee7664fd9efbaf627e3fc1d5abd2287edcd2a7b19b2a902d76416404ce2c": "9888ccad3d72d8f38e87da5dc2fb11d094b4a098f159cf44a79033cc970a370a"
+  },
+  "descriptions": {
+    "076db4cc497740ab51c4aaa7a6f6437c10d0e1a5d7bdbb0e0e788c4b6edc5ccf": "BKG VG250 boundaries for 2026 with earlier district editions. Of the 2024 settlement points, 47 have no confirmed municipal link.",
+    "20ff7fe6fe5736d2694fdc235f9192470602c5d88f8c67b72f520be71f5e9a97": "IGN 2026 boundaries. Seven communes lack municipal seat points. Mayotte has a hierarchy placeholder without an arrondissement polygon.",
+    "649d52010b8b6652405c174c0bfe0398d032d199466b10dffe132159dfbdf0d5": "IBGE 2022 Census geography. National, state and municipal polygons are unions of districts.",
+    "9a1e916b7e536008e591fe87694ea258b57e55c77e6ee80e6425aabdb43a0b9d": "ASGS 2026 covers seven levels through mesh blocks. Some local government and suburb codes have no polygon.",
+    "d74c71bcb147217ae5bfffc16828f183bc52160e3b459574a03ca9c765298fd7": "ONS December 2026 districts and wards. Constituent countries are unions of districts. Northern Ireland place names use the separate 2015 OSNI gazetteer."
+  },
+  "identifier_sources": {
+    "38bc14496d7be1d1be1c0718471e243da3a43684dbdc6cf8a9316316da0e7387": [
+      {
+        "admin_levels": [
+          0
+        ],
+        "attribution": "Instituto Brasileiro de Geografia e Estatistica (IBGE).",
+        "license": "IBGE open public geoscience data; attribution required",
+        "license_url": "https://www.planalto.gov.br/ccivil_03/_ato2015-2018/2016/decreto/d8777.htm",
+        "source_role": "identifiers",
+        "source_system": "Instituto Brasileiro de Geografia e Estatistica (IBGE)",
+        "source_year": 2022,
+        "title": "2022 MMD country",
+        "url": "https://geoftp.ibge.gov.br/organizacao_do_territorio/malhas_territoriais/malhas_municipais/municipio_2022/Brasil/BR/BR_Pais_2022.zip"
+      },
+      {
+        "admin_levels": [
+          1
+        ],
+        "attribution": "Instituto Brasileiro de Geografia e Estatistica (IBGE).",
+        "license": "IBGE open public geoscience data; attribution required",
+        "license_url": "https://www.planalto.gov.br/ccivil_03/_ato2015-2018/2016/decreto/d8777.htm",
+        "source_role": "identifiers",
+        "source_system": "Instituto Brasileiro de Geografia e Estatistica (IBGE)",
+        "source_year": 2022,
+        "title": "2022 MMD federative units",
+        "url": "https://geoftp.ibge.gov.br/organizacao_do_territorio/malhas_territoriais/malhas_municipais/municipio_2022/Brasil/BR/BR_UF_2022.zip"
+      },
+      {
+        "admin_levels": [
+          2
+        ],
+        "attribution": "Instituto Brasileiro de Geografia e Estatistica (IBGE).",
+        "license": "IBGE open public geoscience data; attribution required",
+        "license_url": "https://www.planalto.gov.br/ccivil_03/_ato2015-2018/2016/decreto/d8777.htm",
+        "source_role": "identifiers",
+        "source_system": "Instituto Brasileiro de Geografia e Estatistica (IBGE)",
+        "source_year": 2022,
+        "title": "2022 MMD municipalities",
+        "url": "https://geoftp.ibge.gov.br/organizacao_do_territorio/malhas_territoriais/malhas_municipais/municipio_2022/Brasil/BR/BR_Municipios_2022.zip"
+      }
+    ]
+  },
+  "partition_joins": {
+    "7d4144ac2a488a048464328991fb5b5169508376bdf6564a1dd27f3008aff235": {
+      "manifest_sha256": "0fb4e2eee05037a8b4661d58b169573488a6fcb0de5cb8b51f4238c432507003",
+      "release_fingerprint": "929c03ed1d85d5a7d782bcb49f044f7f5e64e20a4076bf78a944de9ecfb7d5cd",
+      "runtime_sha256": "7d4144ac2a488a048464328991fb5b5169508376bdf6564a1dd27f3008aff235"
+    }
+  }
+}
