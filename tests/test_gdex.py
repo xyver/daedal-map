@@ -11,6 +11,8 @@ def test_non_temporal_manifests_can_omit_year(monkeypatch):
     pin = "a"*64
     geos = [{"scope": "GLOBAL"}, {"scope": "MARINE"}] + [
         {"scope": "USA", "source_year": y} for y in (2010, 2020, 2026)]
+    for geo in geos:
+        geo["release"] = "fixture"
     bridge = dict(bindings={"0.25deg-centered": {"grid_sha256": pin}}, geometries=geos,
                   coverage=dict(partitions=[dict(g, source_year=g.get("source_year"), grid_sha256=pin,
                                                  output_sha256=pin) for g in geos]))

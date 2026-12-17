@@ -14,7 +14,7 @@ from urllib.parse import urlencode
 import requests
 
 from mapmover.duckdb_helpers import build_guarded_connection
-from mapmover.runtime.grid_requests import Budget, plan_grid
+from mapmover.runtime.grid_requests import Budget, grid_routes, plan_grid
 from mapmover.runtime.published_artifacts import read_artifact_bytes, resolve_artifact_path
 
 PACK = "gdex_era5_monthly"
@@ -84,13 +84,10 @@ def selection(root, epoch):
     grid = bridge["bindings"]["0.25deg-centered"]["grid_sha256"]
     years = [s["year"] for s in sources]
     check(years and years == list(range(years[0], years[-1]+1)) and all(s["grid"] == grid for s in sources))
-    routes = {(p["scope"], p["source_year"]): p["output_sha256"]
-              for p in bridge["coverage"]["partitions"] if p["grid_sha256"] == grid}
+    selected = grid_routes(bridge, "0.25deg-centered", {"GLOBAL", "MARINE", "USA"})
+    routes = {key: entry[0] for key, entry in selected.items()}
     check(set(routes) == {("USA", y) for y in (2010, 2020, 2026)} | {("GLOBAL", None), ("MARINE", None)})
-    check(all(re.fullmatch("[0-9a-f]{64}", h) for h in routes.values()))
-    # Non-temporal manifests can omit source_year entirely.
-    geometries = [dict(g, source_year=g.get("source_year")) for g in bridge["geometries"]]
-    check({(g["scope"], g["source_year"]) for g in geometries} == set(routes))
+    geometries = [geo for _, geo in selected.values()]
     return years, routes, geometries
 
 
@@ -114,6 +111,7 @@ def add_remote_catalog(catalog):
                    admin_levels=list(range({"GLOBAL": 3, "USA": 4, "MARINE": 6}[g["scope"]]))) for g in geos]
     citation = dict(text=CREDIT, url=REFERENCE)
     record = dict(pack_id=PACK, pack_name=title, pack_version="1.0.0", access_mode="remote",
+                  dataset="ERA5", publisher="ECMWF", subcategory="temperature",
                   access_label="Remote index", provider="NSF NCAR GDEX", pricing="free",
                   description=f"Monthly ERA5 air temperature, {years[0]}–{years[-1]}, including water. "
                               "See get_pack for hourly and daily sources, country history and anomalies.",

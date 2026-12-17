@@ -383,8 +383,8 @@ def test_power_collection_checks_grid_year_and_bytes(tmp_path):
     geos += [{"scope": "USA", "source_year": year, "release": "usa", "version": "1.4.4"}
              for year in (2010, 2020, 2026)]
     doc = {"schema": "local_grid_collection_v1", "geometries": geos,
-           "bindings": {PACK_ID: {"grid_sha256": "grid"}},
-           "coverage": {"partitions": [dict(g, grid_sha256="grid", output_sha256=key) for g in geos]}}
+           "bindings": {PACK_ID: {"grid_sha256": "b"*64}},
+           "coverage": {"partitions": [dict(g, grid_sha256="b"*64, output_sha256=key) for g in geos]}}
     pin = hashlib.sha256(json.dumps(doc, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
     (tmp_path / "bridge.json").write_text(json.dumps(dict(doc, bridge_sha256=pin)))
     with pytest.raises(ValueError, match="selection"):

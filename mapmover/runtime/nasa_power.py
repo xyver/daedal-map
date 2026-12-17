@@ -20,7 +20,7 @@ from urllib.parse import urlencode
 import requests
 
 from mapmover.duckdb_helpers import build_guarded_connection
-from mapmover.runtime.grid_requests import Budget, plan_grid
+from mapmover.runtime.grid_requests import Budget, grid_routes, plan_grid
 from mapmover.paths import get_data_plane_mode
 from mapmover.runtime.external_reference_adapters import administrative_loc_id_aliases
 from mapmover.runtime.published_artifacts import artifact_ref, read_artifact_json
@@ -138,17 +138,8 @@ def _grid_files(root: str | None, pin: str, pack_id: str, lane=None):
     if (doc["schema"] != "local_grid_collection_v1" or embedded != pin
             or hashlib.sha256(raw).hexdigest() != pin):
         raise ValueError("Unexpected POWER grid selection")
-    grid = doc["bindings"][pack_id]["grid_sha256"]
     files = {}
-    for part in doc["coverage"]["partitions"]:
-        if part["grid_sha256"] != grid or part["scope"] not in {"GLOBAL", "USA"}:
-            continue
-        key = part["scope"], part.get("source_year")
-        geo, = [g for g in doc["geometries"] if (g["scope"], g.get("source_year")) == key
-                and g["release"] == part["release"]]
-        digest = part["output_sha256"]
-        if key in files or not re.fullmatch("[0-9a-f]{64}", digest):
-            raise ValueError("Invalid POWER partition")
+    for key, (digest, geo) in grid_routes(doc, pack_id, {"GLOBAL", "USA"}).items():
         if folder is None:
             files[key] = artifact_ref(f"{base}/objects/{digest}.parquet", lane="active").uri, geo["version"]
             continue
@@ -258,7 +249,8 @@ def add_remote_catalog(catalog: dict) -> dict:
                   "license": {"name": "CC BY 4.0", "url": "https://creativecommons.org/licenses/by/4.0/"},
                   "hosted_access": {"publication_ready": True}}
         record = {
-            "pack_id": pack_id, "pack_name": pack.title, "description": DESCRIPTIONS[pack_id],
+            "pack_id": pack_id, "pack_name": pack.title,
+            "dataset": "POWER", "publisher": "NASA", "subcategory": pack_id.removeprefix("nasa_power_"), "description": DESCRIPTIONS[pack_id],
             "pack_version": "1.0.0", "build_published_at": "2026-12-10",
             "access_mode": "remote", "access_label": ACCESS_LABEL, "provider": "NASA POWER", "grid_resolution": pack.grid,
             "pricing": "free", "downloadable_available": False,

@@ -1,5 +1,6 @@
 """Partition occupied grid indices into disjoint provider rectangles, in source coordinates."""
 from dataclasses import dataclass
+import re
 from typing import Iterable
 
 Cell = tuple[int, int]
@@ -94,3 +95,22 @@ def plan_grid(cells: Iterable[Cell], budget: Budget, *, values_per_cell=1, min_s
         first = frozenset(cell for cell in group if cell[axis] <= split)
         parts.extend((_partition(first), _partition(group - first)))
     return Plan(tuple(sorted(p[0] for p in parts)), total, largest, fits)
+
+
+def grid_routes(collection, binding, scopes):
+    """Resolve one physical grid against exact boundary editions in a verified collection."""
+    grid = collection["bindings"][binding]["grid_sha256"]
+    if not re.fullmatch("[0-9a-f]{64}", grid):
+        raise ValueError("Invalid grid fingerprint")
+    routes = {}
+    for part in collection["coverage"]["partitions"]:
+        if part["grid_sha256"] != grid or part["scope"] not in scopes:
+            continue
+        key = part["scope"], part.get("source_year")
+        geo, = [g for g in collection["geometries"]
+                if (g["scope"], g.get("source_year")) == key and g["release"] == part["release"]]
+        digest = part["output_sha256"]
+        if key in routes or not re.fullmatch("[0-9a-f]{64}", digest):
+            raise ValueError(f"Duplicate or invalid grid partition for {key}")
+        routes[key] = digest, dict(geo, source_year=key[1])
+    return routes

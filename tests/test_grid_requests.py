@@ -104,3 +104,20 @@ def test_overlapping_places_use_one_fetch_per_rectangle(monkeypatch):
     monkeypatch.setattr(gdex, "BUDGET", Budget(10, 8, 24))
     assert gdex.query(payload)["query_mode"] == "remote_handoff"
     assert len(calls) == 2
+
+
+def test_shared_grid_routes_are_bound_to_one_edition():
+    from mapmover.runtime.grid_requests import grid_routes
+    geo = dict(scope="GLOBAL", release="a")
+    part = dict(geo, grid_sha256="a"*64, output_sha256="b"*64)
+    doc = dict(bindings={"weather": dict(grid_sha256="a"*64)}, geometries=[geo],
+               coverage=dict(partitions=[part, dict(part, grid_sha256="c"*64)]))
+    routes = grid_routes(doc, "weather", {"GLOBAL"})
+    assert routes == {("GLOBAL", None): ("b"*64, dict(geo, source_year=None))}
+    doc["coverage"]["partitions"].append(part)
+    with pytest.raises(ValueError):
+        grid_routes(doc, "weather", {"GLOBAL"})
+    doc["coverage"]["partitions"].pop()
+    geo["release"] = "b"
+    with pytest.raises(ValueError):
+        grid_routes(doc, "weather", {"GLOBAL"})
