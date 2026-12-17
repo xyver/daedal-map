@@ -17,6 +17,7 @@ import pandas as pd
 from ..duckdb_helpers import is_cloud_mode, lease_query_connection
 from ..paths import COUNTRY_GEOMETRY_DIR, DATA_ROOT
 from ..queries import points as point_queries
+from .selected_country_hashes import selected_country_hash
 from .geometry_catalog import load_geometry_catalog
 from .geometry_storage_layout import country_admin_spine_root, selected_unit_detail
 from .published_artifacts import read_artifact_json
@@ -415,13 +416,15 @@ def resolve_point(
                 ordered.append((tuple(row.get(name) for name in META_COLUMN_NAMES), None, 0.0))
             ordered.sort(key=lambda item: int(item[0][2]))
         final = ordered[-1]
+        country_hash = selected_country_hash(iso3, _layout_manifest(iso3))
         identity_ids = {
             loc_id for loc_id in missing_identity_ids if "-NULL" in loc_id
         }
         return {
             "country": iso3,
             "stack": [
-                dict(_row_dict(item[0]), geometry_hash=sha256(item[1]).hexdigest() if item[1] else None,
+                dict(_row_dict(item[0]), geometry_hash=sha256(item[1]).hexdigest() if item[1] else (
+                         country_hash if item[0][0] == iso3 else None),
                      **({"identity_only": True} if str(item[0][0] or "").strip() in identity_ids else {}))
                 for item in ordered
             ],
@@ -548,6 +551,7 @@ def resolve_points(
                             matches[original_position][level] = row
 
         layout = _layout_manifest(country)
+        country_hash = selected_country_hash(country, layout)
         selected_source_years = layout.get("source_years_by_level") or {}
         from .snapshot_shape_counts import SNAPSHOTS
         snapshot = SNAPSHOTS.get(layout.get("representation_fingerprint"), {})
@@ -597,6 +601,8 @@ def resolve_points(
                         if identity is not None:
                             ordered.append(dict(identity, identity_only=True))
                 ordered.sort(key=lambda row: int(row.get("admin_level", 0)))
+            if country_hash and ordered and ordered[0].get("loc_id") == country and not ordered[0].get("geometry_hash"):
+                ordered[0]["geometry_hash"] = country_hash
             if snapshot:
                 for row in ordered:
                     level = int(row["admin_level"])

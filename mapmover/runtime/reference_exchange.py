@@ -1703,6 +1703,16 @@ def geography_directory() -> dict[str, Any]:
                          for item in _public_catalog_records(catalog, "domain_profiles")})
     country_profiles = {str(item.get("country_code") or "").upper(): item
                         for item in _public_catalog_records(catalog, "country_profiles")}
+    for domain in catalog.get("domain_profiles") or []:
+        if domain.get("release_unit_id") != "GLOBAL" or "named_feature" not in index:
+            continue
+        bank = ((domain.get("active_release") or {}).get("runtime_artifacts") or {}).get("family_shape_banks", {}).get("named_feature", {})
+        sources = [s.get("source_system") for f in domain.get("family_coverage", [])
+                   if f.get("family_id") == "named_feature" for s in f.get("source_editions", [])]
+        if sources and all(s == "natural_earth_playas" for s in sources) and bank.get("row_count"):
+            index = {**index, "named_feature": {**index["named_feature"], "description": (
+                f"GLOBAL contains {bank['row_count']:,} Natural Earth playas. "
+                "Use country place layers for populated places where available.")}}
     for entry in index.values():
         for country in entry["countries"]:
             key = country["country_code"]
@@ -1760,6 +1770,11 @@ def _scope_spine_metadata(profile: dict[str, Any], coverage: dict[str, Any]) -> 
              if isinstance(row, dict) and row.get("family_id") == family_id), None
         ),
     }
+    if scope == "USA":
+        result["block_identifier_note"] = (
+            "Connecticut block IDs can combine a planning-region parent with a 2020 Census block GEOID. "
+            "For example, the 2024 file pairs COUNTYFP 110 with COUNTYFP20 003 in GEOID 090035021001036. "
+            "Use parent_id for the selected hierarchy and keep the full source code intact.")
     if family_id == "administrative" and spine.get("admin_hierarchy_node_count") is not None:
         result["hierarchy_count_basis"] = "current_selected_admin_view_by_level"
         result["hierarchy_count_note"] = (
@@ -1947,6 +1962,14 @@ def geography_detail(*, family_id: str | None = None, scope_id: str | None = Non
             if spine_banks:
                 shape_count = sum(item["node_count"] for item in snapshot_levels) if snapshot_levels else None
                 shape_count_basis = "selected_spine_has_shape_by_level" if snapshot_levels else None
+            if fid == "administrative" and unit in country_profiles:
+                declared = country_profiles[unit].get("admin_shape_counts") or {}
+                levels = (country_profiles[unit].get("spine_coverage") or {}).get("admin_hierarchy_levels") or []
+                if (declared and len(levels) == len(declared)
+                        and all(type(n) is int and n >= 0 for n in declared.values())
+                        and {str(x.get("admin_level")): x.get("shape_count") for x in levels} == declared):
+                    shape_count = sum(declared.values())
+                    shape_count_basis = "selected_admin_shape_counts_by_level"
             vintage_years: set[int] = set()
             for bank in banks:
                 match = re.search(r"(?:19|20)\d{2}", str(bank.get("vintage") or ""))
@@ -1983,7 +2006,14 @@ def geography_detail(*, family_id: str | None = None, scope_id: str | None = Non
             if authority_scopes:
                 row["electoral_authority_scopes"] = sorted(authority_scopes, key=lambda item: (item["scope"], item["bank_id"]))
             if domain_profile:
-                row["source_editions"] = family_coverage.get("source_editions") or []
+                row["source_editions"] = [dict(item) for item in family_coverage.get("source_editions") or []]
+                from .domain_source_credits import project_edition
+                for source in row["source_editions"]:
+                    project_edition(unit, active_artifacts, fid, source)
+                    if source.get("source_edition_kind") == "verified_content_revision":
+                        row["coverage_note"] = (
+                            "The upstream revision matches every archived composite file by SHA-256 and size. "
+                            "The original checkout is unknown. Member metadata appears in partition citations.")
                 if (unit == "GLOBAL" and fid == "named_feature" and row["source_editions"]
                         and all(item.get("source_system") == "natural_earth_playas"
                                 for item in row["source_editions"])):

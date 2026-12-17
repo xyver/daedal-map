@@ -103,6 +103,17 @@ def complete_country_discovery(catalog: dict[str, Any]) -> dict[str, Any]:
                 and profile.get("label") and profile.get("country_code")):
             if not profile.get("profile_id") or profile["profile_id"] == profile["release_id"]:
                 profile["profile_id"] = re.sub(r"[^a-z0-9]+", "-", profile["label"].lower()).strip("-")
+            from .geometry_facts import selected_description
+            if not profile.get("description") and (description := selected_description(profile)):
+                profile["description"] = description
+            spine = profile.get("spine_coverage") or {}
+            levels = spine.get("admin_hierarchy_levels") or []
+            if levels and all(type(item.get("shape_count")) is int and type(item.get("node_count")) is int
+                              for item in levels) and not spine.get("admin_hierarchy_coverage_status"):
+                status = ("selected_hierarchy_with_unmapped_nodes"
+                          if any(item["shape_count"] < item["node_count"] for item in levels)
+                          else "selected_hierarchy_all_nodes_mapped")
+                profile["spine_coverage"] = {**spine, "admin_hierarchy_coverage_status": status}
             owners[profile["country_code"]] = profile
         profiles.append(profile)
     coverage = []
@@ -114,6 +125,14 @@ def complete_country_discovery(catalog: dict[str, Any]) -> dict[str, Any]:
         if owner and row.get("graph_manifest_sha256") and (
                 row["graph_manifest_sha256"] == owner.get("reference_graph_manifest_sha256")):
             row.setdefault("label", owner["label"])
+            status = (owner.get("spine_coverage") or {}).get("admin_hierarchy_coverage_status")
+            if status:
+                row.setdefault("admin_hierarchy_coverage_status", status)
+                row["families"] = [
+                    {**item, "coverage_status": item.get("coverage_status") or status,
+                     "hierarchy_coverage_status": item.get("hierarchy_coverage_status") or status}
+                    if item.get("family_id") == "administrative" else item
+                    for item in row.get("families") or [] if isinstance(item, dict)]
             selected = set(owner.get("available_family_ids") or []) & set(row.get("available_family_ids") or [])
             row["families"] = [
                 {"available": True, "included": True, **family}
@@ -503,9 +522,9 @@ def build_geometry_capability_summary(catalog: dict[str, Any]) -> dict[str, Any]
     admin0 = next((row.get("node_count") for row in global_levels
                    if isinstance(row, dict) and row.get("admin_level") == 0), None)
     deferred = sum(item.get("geometry_status") == "deferred_historical_geometry" for item in baseline_rows)
-    baseline_phrase = f"a reference list of {len(baseline_rows)} geographic entities"
+    baseline_phrase = f"a reference list of {len(baseline_rows)} geographic identifiers"
     if type(admin0) is int:
-        baseline_phrase += f" with {admin0} GLOBAL Admin 0 areas"
+        baseline_phrase = f"{admin0} GLOBAL Admin 0 areas and {len(baseline_rows)} reference identifiers"
         if deferred and admin0 + deferred == len(baseline_rows):
             baseline_phrase += f" ({deferred} historical entities have deferred geometry)"
     if baseline_max is not None:

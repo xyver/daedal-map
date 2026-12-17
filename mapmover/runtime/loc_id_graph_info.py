@@ -610,7 +610,7 @@ def graph_info_items(loc_ids: list[str], *, connection_offset: int = 0,
 
     canonical_ids = list(dict.fromkeys(canonical_by_requested.values()))
     try:
-        rows = identities(canonical_ids, require_route=True) if canonical_ids else []
+        rows = identities(canonical_ids, require_route=True, include_scope=True) if canonical_ids else []
     except ReferenceRouteUnavailable as exc:
         return [errors.get(value) or _route_error(value, str(exc)) for value in requested]
     except Exception as exc:
@@ -742,6 +742,7 @@ def graph_info_items(loc_ids: list[str], *, connection_offset: int = 0,
             **({"source_loc_id": identity["source_loc_id"]} if identity.get("source_loc_id") else {}),
             **electoral_identity_metadata(identity),
             "admin_level": identity.get("admin_level"),
+            **({"graph_scope": identity["graph_scope"]} if identity.get("graph_scope") in {"global", "marine"} else {}),
             **({"source_vintage": identity["source_vintage"]} if identity.get("source_vintage") else {}),
             "parent_id": parent_id,
             **({"sibling_anchor_loc_id": identity["sibling_anchor_loc_id"],

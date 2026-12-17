@@ -212,3 +212,63 @@ def test_global_fallback_comparison_reports_global_release_summary():
             "right": {"loc_id": "CAN-AB"},
         })
     assert [row["release_id"] for row in summaries] == ["global-r1"]
+
+
+def test_selected_admin_policy_credits_and_shared_canadian_file():
+    from mapmover.runtime import geography_source_credits as credits
+    from mapmover.routes.mcp import _geography_tool_result
+
+    policy = {"resolution_status": "resolved", "licenses": ["Reviewed"],
+              "license_evidence": [{"license": "Reviewed", "source_url": "https://example.test/terms"}],
+              "attribution": {"text": "Credit the publisher"}}
+    bank = {"scope": "CAN", "family_id": "administrative", "bank_id": "a", "material_policy": policy}
+    editions = [{"scope_id": "CAN", "bank_id": "a", "family_id": "administrative",
+                 "authority": "Statistics Canada", "source_product": title + " Boundary File",
+                 "publication_status": "published", "edition_year": 2021, "admin_level": i,
+                 "source_reference_url": "https://example.test/lpr_000a21a_e.zip"}
+                for i, title in enumerate(["country", "province_territory"])]
+    catalog = {"geometry_banks": [bank], "family_edition_index": editions}
+    payload = {"stack": [{"loc_id": code, "admin_level": i, "source_year": 2021}
+                         for i, code in enumerate(["CAN", "CAN-ON"])]}
+    credits._catalog_sources.cache_clear()
+    try:
+        with patch.object(credits, "load_geometry_catalog", return_value=catalog):
+            result = _geography_tool_result(payload)["structuredContent"]
+    finally:
+        credits._catalog_sources.cache_clear()
+    citation, = result["source_citations"]
+    assert citation["title"] == "Boundary File for Provinces and Territories"
+    assert citation["admin_levels"] == [0, 1]
+    assert citation["license_url"] == "https://example.test/terms"
+    assert citation["attribution"] == "Credit the publisher"
+    assert result["provenance"]["licenses"] == ["Reviewed"]
+    assert credits._admin_policy_credit(bank, "FRA") == {}
+    policy["licenses"].append("Different")
+    assert credits._admin_policy_credit(bank, "CAN") == {}
+
+
+def test_annual_source_requires_selected_release_and_bank_membership():
+    release = {"unit": "MEX", "release_id": "annual"}
+    edition = {"scope_id": "MEX", "admin_level": 2, "edition_year": 2025,
+               "selected_release_id": "annual", "source_release_id": "inegi_2025",
+               "family_id": "administrative", "publication_status": "published", "bank_id": "a",
+               "source_product": "Marco 2025", "source_reference_url": "https://example.test/2025"}
+    catalog = {"country_profiles": [{"country_code": "MEX", "release_id": "annual", "release_status": "published"}],
+               "geometry_banks": [{"bank_id": "a", "family_id": "administrative", "scope": "MEX",
+                                   "source_release_ids": ["inegi_2025"],
+                                   "geometry_path": "geometry/units/MEX/releases/annual/selected/admin.parquet"}],
+               "family_edition_index": [edition]}
+    assert selected_admin_provenance(release, catalog) == {(2, 2025): ("Marco 2025", "https://example.test/2025")}
+    for field in ("selected_release_id", "source_release_id", "bank_id", "publication_status"):
+        with patch.dict(edition, {field: "other"}):
+            assert selected_admin_provenance(release, catalog) == {}
+
+
+def test_country_hash_requires_exact_shallow_output():
+    from mapmover.runtime.selected_country_hashes import selected_country_hash
+    output = dict(path="admin_0_3.parquet", sha256="b"*64, country_hash="a"*64, country_loc_id="XYZ")
+    assert selected_country_hash("XYZ", {"outputs": [output]}) == "a"*64
+    assert selected_country_hash("ABC", {"outputs": [output]}) is None
+    assert selected_country_hash("XYZ", {"outputs": [output, output]}) is None
+    assert selected_country_hash("XYZ", {"outputs": [dict(output, sha256="bad")]}) is None
+    assert selected_country_hash("XYZ", {"outputs": [dict(output, country_hash=None)]}) is None

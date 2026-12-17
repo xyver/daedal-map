@@ -10,10 +10,11 @@ from .geometry_catalog import _catalog_cache_epoch, load_geometry_catalog
 
 
 def _present_credit(credit: dict) -> dict:
-    title = str(credit.get("title") or "").replace("census_subdivision", "Census Subdivision")
+    title = str(credit.get("title") or "")
     url = credit.get("url")
-    if isinstance(url, str) and "/lpr_" in url and "country Boundary File" in title:
-        title = title.replace("country Boundary File", "Boundary File for Provinces and Territories")
+    title = title.replace("province_territory Boundary File", "Boundary File for Provinces and Territories")
+    title = re.sub(r"\b[a-z]+(?:_[a-z]+)+(?= Boundary File\b)",
+                   lambda m: m[0].replace("_", " ").title(), title)
     credit = {**credit, "title": title}
     year = credit.get("source_year")
     attribution = credit.get("attribution")
@@ -44,6 +45,20 @@ def _is_global_route(node: dict) -> bool:
         or str(node.get("reference_route") or "") == "global_fallback"
         or str(node.get("graph_scope") or "") == "global"
     )
+
+
+def _admin_policy_credit(bank: dict, scope: str) -> dict:
+    """Use only a resolved, unambiguous license on the selected Admin bank."""
+    policy = bank.get("material_policy") or {}
+    licenses = policy.get("licenses") or []
+    if (bank.get("scope") != scope or bank.get("family_id") != "administrative"
+            or len(licenses) != 1 or policy.get("resolution_status") != "resolved"):
+        return {}
+    license_name = licenses[0]
+    urls = {item["source_url"] for item in policy.get("license_evidence") or []
+            if item.get("license") == license_name and item.get("source_url")}
+    return {"license": license_name, "license_url": next(iter(urls)) if len(urls) == 1 else None,
+            "attribution": (policy.get("attribution") or {}).get("text")}
 
 
 @lru_cache(maxsize=2)
@@ -81,7 +96,7 @@ def _catalog_sources(epoch):
                 # year-specific credits only for the edition this row selects.
                 refs = [ref for ref in refs if not re.fullmatch(r"\d{4}", str(ref.get("source_vintage") or ""))
                         or str(ref.get("source_vintage")) == str(year)]
-            for ref in refs or [{}]:
+            for ref in refs or [_admin_policy_credit(bank, scope)]:
                 credit = {
                     "source_system": ref.get("source_system") or row.get("authority"),
                     "title": row.get("source_product") or bank.get("source_product") or ref.get("source_product"),
@@ -142,6 +157,9 @@ def _catalog_sources(epoch):
 def geography_source_citations(payload: dict) -> list[dict]:
     by_edition, by_family, by_bank, admin, default_admin, credits = _catalog_sources(_catalog_cache_epoch())
     selected = set()
+    cited_levels = defaultdict(set)
+    scope_levels = defaultdict(set)
+    domain_ids = defaultdict(set)
     routed_credits = {}
     pending = [(payload, None, None, False)]
     while pending:
@@ -160,6 +178,12 @@ def geography_source_citations(payload: dict) -> list[dict]:
         own_family = node.get("geography_family") or node.get("family") or node.get("resolved_family")
         family = own_family if isinstance(own_family, str) else family
         global_route = global_route or _is_global_route(node)
+        if isinstance(loc_id, str) and (loc_id.startswith(("GLOBAL-", "MARINE-")) or global_route):
+            if loc_id.startswith(("GLOBAL-", "MARINE-")):
+                scope = loc_id.split("-", 1)[0]
+            unit = "GLOBAL" if global_route else scope
+            level = node.get("admin_level")
+            domain_ids[unit].add((loc_id, level if type(level) is int else None, family))
         vintage = node.get("relationship_vintage")
         source = node.get("source_edition") or node.get("source_release")
         target = node.get("target_edition") or node.get("target_release")
@@ -216,14 +240,49 @@ def geography_source_citations(payload: dict) -> list[dict]:
                         dated = admin.get((scope, int(level), int(match[1]) if match else None), set())
                 if len(dated) == 1:
                     selected.update(dated)
+                    cited_levels[next(iter(dated))].add(int(level))
+                    scope_levels[scope, int(level)].add(int(match[1]) if match else None)
                 elif not match and len(default_admin.get(scope, ())) == 1:
                     selected.update(default_admin[scope])
             elif own_family and not any(value for _, value in fields) and (known := by_family.get((scope, family))) and len(known) == 1:
                 selected.update(known)
-        pending.extend((value, scope, family, global_route) for key, value in node.items()
+        pending.extend((value, scope, family, global_route and key not in {"connections", "relationships", "aliases"})
+                       for key, value in node.items()
                        if key not in {"provenance", "source_edition", "geometry", "coordinates"}
                        and isinstance(value, (dict, list)))
-    rows = [_present_credit(credit) for credit in [*[credits[key] for key in selected], *routed_credits.values()]]
+    unique = {}
+    # A national union can cite the same source file as its constituent level.
+    # Prefer the underlying product name when both appear in the selected evidence.
+    products = {}
+    for key in selected:
+        item = credits[key]
+        if item.get("url") and "country Boundary File" not in item["title"]:
+            products.setdefault((item["url"], item.get("source_year"), item.get("source_system")), set()).add(item["title"])
+    for key in selected:
+        item = credits[key]
+        titles = products.get((item.get("url"), item.get("source_year"), item.get("source_system")), set())
+        if len(titles) == 1 and "country Boundary File" in item["title"]:
+            item = {**item, "title": next(iter(titles))}
+        credit = _present_credit(item)
+        identity = tuple(credit.items())
+        row = unique.setdefault(identity, credit)
+        if cited_levels[key]:
+            row["admin_levels"] = sorted(set(row.get("admin_levels", ())) | cited_levels[key])
+    rows = [*unique.values(), *map(_present_credit, routed_credits.values())]
+    if domain_ids:
+        from .domain_source_credits import domain_citations
+        rows.extend(_present_credit(item) for item in domain_citations(load_geometry_catalog(), domain_ids))
+    if scope_levels:
+        from contracts.geometry_facts import legacy_fact
+        for profile in load_geometry_catalog().get("country_profiles") or []:
+            unit = profile.get("country_code")
+            notice = profile.get("source_notices") or {}
+            for item in profile.get("identifier_sources", legacy_fact("identifier_sources", notice.get("sha256"))) or []:
+                levels = [level for level in item["admin_levels"] if
+                          (years := scope_levels.get((unit, level))) and
+                          (item.get("source_year") in years or None in years)]
+                if levels:
+                    rows.append(_present_credit({**item, "admin_levels": levels}))
     dated = {(row.get("source_system"), row.get("title"), row.get("license")) for row in rows
              if row.get("source_year") or row.get("edition")}
     return sorted((row for row in rows if row.get("source_year") or row.get("edition") or
@@ -234,11 +293,11 @@ def geography_source_citations(payload: dict) -> list[dict]:
 
 
 def geography_source_license_summaries(payload: dict) -> list[dict]:
-    """Expose selected domain licence/attribution summaries without guessing rows.
+    """Keep full release summaries separate from the selected identity citations.
 
     Country banks normally produce row/family-specific citations above.  Global
     and Marine releases already carry a reviewed release-level source summary,
-    but do not yet expose a per-identity citation join.  Return that exact
+    alongside separately joined feature citations. Return that exact
     selected metadata under a distinct field rather than pretending that every
     listed licence belongs to a particular identity.
     """

@@ -66,12 +66,18 @@ def selected_admin_provenance(release: dict, catalog: dict | None = None) -> dic
                       if isinstance(row, dict) and row.get("scope") == unit
                       and row.get("family_id") == "administrative"
                       and str(row.get("geometry_path") or "").startswith(prefix + "selected/")}
+    bound_sources = {(bank["bank_id"], source) for bank in catalog.get("geometry_banks") or []
+                     if bank.get("scope") == unit and bank.get("bank_id") in selected_banks
+                     for source in bank.get("source_release_ids") or []}
     values: dict[tuple[int, int], set[tuple[str, str]]] = {}
     for row in catalog.get("family_edition_index") or []:
         if (not isinstance(row, dict) or row.get("scope_id") != unit
                 or row.get("family_id") != "administrative"
                 or row.get("bank_id") not in selected_banks
-                or not str(row.get("source_release_id") or "").startswith(prefix)
+                or not (str(row.get("source_release_id") or "").startswith(prefix)
+                        or (row.get("selected_release_id") == release_id
+                            and row.get("publication_status") in {"approved_for_publication", "published"}
+                            and (row.get("bank_id"), row.get("source_release_id")) in bound_sources))
                 or type(row.get("admin_level")) is not int
                 or type(row.get("edition_year")) is not int):
             continue
