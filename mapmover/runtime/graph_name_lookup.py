@@ -59,6 +59,40 @@ def name_keys(text: str) -> dict[str, tuple[str, ...]]:
     }
 
 
+@lru_cache(maxsize=1)
+def admin_name_forms() -> dict[str, dict[str, list[str]]]:
+    """Optional trailing descriptors, scoped to a country and administrative level."""
+    return (load_reference_json("admin_levels.json") or {}).get("_admin_name_forms", {})
+
+
+@lru_cache(maxsize=1)
+def _admin_vocabulary():
+    return load_reference_json("admin_levels.json") or {}
+
+
+def admin_spelling(country: str, level: int, raw: str) -> str:
+    """Recover only reviewed reversible encoding errors for lookup. Keep raw labels."""
+    levels = _admin_vocabulary().get("_admin_utf8_as_latin1", {}).get(country, ())
+    if level not in levels or not raw or raw.isascii():
+        return raw
+    try:
+        return raw.encode("latin1").decode("utf8")
+    except UnicodeError:
+        return raw
+
+
+def admin_variants(country: str, level: int, key: str) -> tuple[str, ...]:
+    """Expand a normalized name only within the selected administrative level."""
+    suffixes = admin_name_forms().get(country, {}).get(str(level), ())
+    prefixes = _admin_vocabulary().get("_admin_name_prefixes", {}).get(country, {}).get(str(level), ())
+    if not key or key in suffixes or key in prefixes:
+        return ()
+    return tuple(key.removesuffix(" " + suffix) if key.endswith(" " + suffix)
+                 else key + " " + suffix for suffix in suffixes) + tuple(
+        key.removeprefix(prefix + " ") if key.startswith(prefix + " ") else prefix + " " + key
+        for prefix in prefixes)
+
+
 def _spine_source(country: str) -> tuple[str, Callable[[], pa.Table], int] | None:
     """Return the catalog-selected shallow name source for one country.
 
@@ -125,6 +159,13 @@ def spine_name_table(country: str) -> tuple[pa.Table, int, frozenset[int]] | Non
     if cached is not None:
         return cached
     table = load_table()
+    if country in _admin_vocabulary().get("_admin_utf8_as_latin1", {}):
+        raw = table["name"].to_pylist()
+        forms = [admin_spelling(country, level, name)
+                 for level, name in zip(table["admin_level"].to_pylist(), raw)]
+        alternate = queries.plain_name_keys(new for old,new in zip(raw,forms) if new and old != new)
+        table = table.append_column("k_recovered", pa.array(
+            [alternate.get(new) if new != old else None for old,new in zip(raw,forms)], type=pa.string()))
     named = pc.fill_null(pc.not_equal(table["k_plain"], ""), False)
     levels = set(table["admin_level"].to_pylist())
     named_levels = set(table.filter(named)["admin_level"].to_pylist())
@@ -192,10 +233,16 @@ def spine_candidates(
     if not wanted_levels:
         return {"status": "level_not_served", "max_level": max_level}
     level_mask = pc.is_in(table["admin_level"], value_set=pa.array(wanted_levels, type=table["admin_level"].type))
-    for strength, columns, values in (
-        ("exact", ("k_plain", "k_translit", "k_code"), keys["exact"]),
-        ("stripped", ("k_plain_stripped", "k_translit_stripped"), keys["stripped"]),
-    ):
+    attempts = [("exact", ("k_plain", "k_translit", "k_code"), keys["exact"], level_mask)]
+    attempts.append(("stripped", ("k_plain_stripped", "k_translit_stripped"), keys["stripped"], level_mask))
+    if "k_recovered" in table.column_names:
+        attempts.append(("stripped", ("k_recovered",), keys["exact"], level_mask))
+    for level in wanted_levels:
+        variants = tuple(v for k in keys["exact"] for v in admin_variants(country, level, k))
+        if variants:
+            attempts.append(("stripped", ("k_plain", "k_translit"), variants,
+                             pc.equal(table["admin_level"], level)))
+    for strength, columns, values, selected_levels in attempts:
         if not values:
             continue
         value_set = pa.array(values, type=pa.string())
@@ -204,7 +251,7 @@ def spine_candidates(
             hit = pc.fill_null(pc.is_in(table[column], value_set=value_set), False)
             mask = hit if mask is None else pc.or_(mask, hit)
         rows = []
-        for row in table.filter(pc.and_(mask, level_mask)).select(["loc_id", "admin_level", "name"]).to_pylist():
+        for row in table.filter(pc.and_(mask, selected_levels)).select(["loc_id", "admin_level", "name"]).to_pylist():
             row["loc_id"] = translate_geometry_id_to_local_id(str(row["loc_id"]))
             if _in_scope(row["loc_id"], parent) and str(row["loc_id"]).upper() != parent:
                 rows.append(row)

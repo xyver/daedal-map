@@ -139,3 +139,48 @@ def test_coextensive_admin_names_require_equal_selected_polygons(monkeypatch):
     shapes[1] = box(0, 0, 1, 1).wkb
     rows[1]["parent_loc_id"] = "TST-01"
     assert graph_name_lookup.coextensive_admin_name_pair("TST", rows) is None
+
+
+def test_scoped_admin_forms_reuse_name_keys_without_changing_exact_precedence(monkeypatch):
+    forms = graph_name_lookup.admin_variants
+    assert forms("JPN", 1, "chiba prefecture") == ("chiba",)
+    assert forms("THA", 1, "nong khai") == ("nong khai province",)
+    assert forms("TUN", 2, "sfax") == ()
+    assert forms("USA", 1, "sfax") == ()
+    assert forms("JPN", 1, "prefecture") == ()
+    keys = reference.plain_name_keys(["Rondônia", "Đà Nẵng", "Da Nang"])
+    assert keys["Rondônia"] == "rondonia"
+    assert keys["Đà Nẵng"] == keys["Da Nang"]
+    rows = reference._spine_name_table(
+        "SELECT * FROM (VALUES ('TUN-A',1,'Sfax Governorate'),('TUN-B',2,'Sfax')) "
+        "AS t(loc_id,admin_level,name)", [])
+    monkeypatch.setattr(graph_name_lookup, "spine_name_table", lambda _: (rows,2,set()))
+    monkeypatch.setattr(graph_name_lookup, "translate_geometry_id_to_local_id", lambda key: key)
+    monkeypatch.setattr(graph_name_lookup, "get_parent_loc_id", lambda _: None)
+    lookup = graph_name_lookup.spine_candidates
+    assert lookup("TUN", "Sfax")["match"]["loc_id"] == "TUN-B"
+    assert lookup("TUN", "Sfax", levels=[1])["match"]["loc_id"] == "TUN-A"
+    assert lookup("TUN", "Sfax Governorate", levels=[2])["status"] == "not_found"
+
+
+def test_prefix_and_reversible_encoding_are_scoped(monkeypatch):
+    forms = graph_name_lookup.admin_variants
+    assert "lopar" in forms("HRV", 2, "opcina lopar")
+    assert "shire of broome" in forms("AUS", 2, "broome")
+    assert "lopar" not in forms("HRV", 1, "opcina lopar")
+    assert "nova york" not in forms("BRA", 2, "york")
+    name = "Regi\u00f3n de Atacama"
+    broken = name.encode("utf8").decode("latin1")
+    spelling = graph_name_lookup.admin_spelling
+    assert spelling("CHL", 1, broken) == name
+    assert spelling("CHL", 2, broken) == spelling("USA", 1, broken) == broken
+    assert spelling("CHL", 1, name) == name
+    table = reference._spine_name_table(
+        "select 'CHL-G1' as loc_id, 1 as admin_level, ? as name", [broken])
+    monkeypatch.setattr(graph_name_lookup, "_spine_source", lambda _: ("fixture",lambda: table,2))
+    monkeypatch.setattr(graph_name_lookup, "_SPINE_CACHE", {})
+    monkeypatch.setattr(graph_name_lookup, "translate_geometry_id_to_local_id", lambda key:key)
+    monkeypatch.setattr(graph_name_lookup, "get_parent_loc_id", lambda _:None)
+    result = graph_name_lookup.spine_candidates("CHL",name,levels=[1])
+    assert result["match"]["name"] == broken
+    assert result["match"]["loc_id"] == "CHL-G1"

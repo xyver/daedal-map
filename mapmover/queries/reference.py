@@ -1,7 +1,7 @@
 """Named reads of the integrated geographic reference graph.
 
 Every read of a reference graph table (identities, aliases, relationships,
-partition and routing indexes, discovery indexes, crosswalks, external bridge
+partition and routing indexes, discovery indexes, crosswalks, identity bridge
 partitions, spine and place names) is one function here, run on connections
 from ``duckdb_helpers``. The runtime modules decide which files to read
 (routing, country authority, cloud release layout) and what the rows mean;
@@ -576,6 +576,17 @@ def _key_select(column: str) -> str:
         f"{name_key_sql(column, strip_suffixes=True)} AS k_plain_stripped",
         f"{name_key_sql(column, transliterate=True, strip_suffixes=True)} AS k_translit_stripped",
     ))
+
+
+def plain_name_keys(values: Iterable[str]) -> dict[str, str]:
+    """Use the same query normalization for a batch of raw reference names."""
+    unique = sorted(set(values))
+    if not unique:
+        return {}
+    with lease_query_connection() as connection:
+        return dict(connection.execute(
+            f"SELECT v, {name_key_sql('v')} FROM unnest(?::VARCHAR[]) AS t(v)", [unique]
+        ).fetchall())
 
 
 def name_match_keys(text: str) -> tuple[str, str, str, str] | None:
