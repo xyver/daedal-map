@@ -55,10 +55,10 @@ PRODUCT_FACADE_PROFILES = {
     },
     "bridges": {
         "name": "com.daedalmap/bridges",
-        "title": "DaedalMap External Reference Bridges",
+        "title": "DaedalMap Identity Bridges",
         "version": "1.0.0",
-        "description": "Discover admitted external reference bridges and query typed edges between external IDs and loc_ids.",
-        "registry_meta": {"categories": ["geospatial", "data"], "highlights": ["Typed external reference bridges"]},
+        "description": "Find identity bridges and check how place IDs in other systems relate to DaedalMap loc_ids.",
+        "registry_meta": {"categories": ["geospatial", "data"], "highlights": ["Typed identity bridges"]},
     },
     "data": {
         "name": "com.daedalmap/data",

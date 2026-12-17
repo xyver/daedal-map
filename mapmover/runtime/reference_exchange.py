@@ -3233,7 +3233,7 @@ def resolve_references_batch(requests: list[dict[str, Any]]) -> list[dict[str, A
         groups.setdefault(key, []).append((index, request))
 
     if external_groups:
-        # External bridges are already partitioned by system/release/country.
+        # Identity bridges are already partitioned by system/release/country.
         # Query all requested identifiers in a group together instead of
         # reopening the same bridge partition once per conversion row.
         for (system, country, source_release, internal_release, limit), members in external_groups.items():
@@ -3918,7 +3918,7 @@ def convert_reference(
         )
     target_adapter = get_external_adapter(target)
     if source in {LOC_ID_SYSTEM, "admin_local", "admin_geometry"} and target_adapter:
-        # A typed external bridge is already a loc_id <-> external-id index.
+        # A typed identity bridge is already a loc_id <-> external-id index.
         # Do not scan the general crosswalk catalog or reference graph for this
         # explicit reverse lookup: besides adding no evidence, that work can
         # turn a millisecond Parquet predicate into a hosted timeout.

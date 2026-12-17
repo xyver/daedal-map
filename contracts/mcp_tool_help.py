@@ -44,10 +44,10 @@ TOOL_GUIDANCE: dict[str, dict[str, Any]] = {
         {"tool_name": "resolve_point"},
         ["purpose", "input_schema", "interaction_contract", "examples", "access", "recommended_next_calls", "available_on_facades"],
     ),
-    "list_bridges": _g(["Discover admitted external systems and releases before lookup."],
+    "list_bridges": _g(["Find admitted identity bridges and their releases before lookup."],
         ["Assuming admission proves hosted artifact availability"], {},
         ["bridges", "row_count", "execution_status"], ["get_bridge", "query_bridge"]),
-    "get_bridge": _g(["Inspect one external system's admission and relationship contract."],
+    "get_bridge": _g(["Check which relationships an identity bridge supports and where it is available."],
         ["Converting an identifier"], {"system": "overture_gers"},
         ["source_release", "row_count", "countries", "relationship_types", "execution_status"], ["query_bridge"]),
     "query_bridge": _g(["Read typed relationships for one known external ID or loc_id in one country."],
@@ -445,7 +445,7 @@ TOPIC_SUMMARIES = {
     "data": "Use get_catalog to select a data pack, get_pack to learn its fields and routing, then query rows with loc_id-based region filters.",
     "disasters": "Use get_data to find disaster events and follow their published relationships.",
     "custom_data": "Identify geography from bounded samples, confirm the reference system, then convert a bounded identifier batch through loc_id.",
-    "bridges": "Discover admitted external reference bridges, inspect coverage and release, then query typed edges within one country.",
+    "bridges": "Discover admitted identity bridges, inspect coverage and release, then query typed edges within one country.",
 }
 
 

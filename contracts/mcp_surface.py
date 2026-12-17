@@ -195,22 +195,22 @@ def build_tool_definitions(*, include_paused: bool = False) -> list[dict]:
             "annotations": {"readOnlyHint": True},
         },
         {
-            "name": "list_bridges", "title": "List Admitted External Bridges",
-            "description": "Discover admitted external reference bridges, exact system IDs, releases, row counts, and execution status. Admission is distinct from successful runtime lookup.",
+            "name": "list_bridges", "title": "List Identity Bridges",
+            "description": "Discover admitted identity bridges, exact system IDs, releases, row counts, and execution status. Admission is distinct from successful runtime lookup.",
             "inputSchema": {"type": "object", "properties": {}, "additionalProperties": False},
             "annotations": {"readOnlyHint": True},
         },
         {
-            "name": "get_bridge", "title": "Inspect One External Bridge",
-            "description": "Inspect one admitted bridge's source release, country coverage when catalogued, relationship semantics, provenance, license, and runtime availability.",
+            "name": "get_bridge", "title": "Inspect an Identity Bridge",
+            "description": "Inspect one admitted identity bridge's source release, country coverage when catalogued, relationship semantics, provenance, license, and runtime availability.",
             "inputSchema": {"type": "object", "properties": {
                 "system": {"type": "string", "minLength": 1, "description": "Exact external system ID from list_bridges, such as overture_gers."},
             }, "required": ["system"], "additionalProperties": False},
             "annotations": {"readOnlyHint": True},
         },
         {
-            "name": "query_bridge", "title": "Query Typed Bridge Relationships",
-            "description": "Look up one external identifier or loc_id in one ISO3 country through an admitted bridge. Returns typed edges; only equivalent_identity is an identity binding. Where a published country crosswalk explicitly maps a country loc_id to the bridge's stored global geometry ID, the query uses or reports that alias while retaining the stored ID. Query failure is distinct from an unmatched identifier.",
+            "name": "query_bridge", "title": "Query Identity Bridge Relationships",
+            "description": "Look up one external identifier or loc_id in one ISO3 country through an admitted identity bridge. Returns typed edges; only equivalent_identity is an identity binding. Where a published country crosswalk explicitly maps a country loc_id to the bridge's stored global geometry ID, the query uses or reports that alias while retaining the stored ID. Query failure is distinct from an unmatched identifier.",
             "inputSchema": {"type": "object", "properties": {
                 "system": {"type": "string", "minLength": 1, "description": "External system ID from list_bridges."},
                 "country_scope": {"type": "string", "pattern": "^[A-Za-z]{3}$", "description": "One ISO3 country scope. Split multi-country work into separate calls."},
