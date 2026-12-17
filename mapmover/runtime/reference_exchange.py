@@ -3187,7 +3187,7 @@ def resolve_references_batch(requests: list[dict[str, Any]]) -> list[dict[str, A
         if get_external_adapter(system):
             key = (
                 system,
-                str(request.get("country_hint") or "").strip().upper(),
+                str(request.get("country_hint") or request.get("iso3") or "").strip().upper(),
                 str(request.get("source_release") or "").strip(),
                 str(request.get("internal_release") or "").strip(),
                 request.get("limit", 10),
@@ -3851,6 +3851,19 @@ def _loc_id_conversion(target: str, loc_id: str, resolved: dict[str, Any]) -> di
     return _clean_json({"ok": True, "from": resolved, "to_system": target, "results": [row]})
 
 
+def _bridge_target_filters(
+    resolved: dict[str, Any], target: str, loc_id: str, iso3: str | None,
+    source_release: str | None, internal_release: str | None,
+) -> tuple[str | None, str | None, str | None]:
+    country = loc_id.split("-", 1)[0] if "-" in loc_id else str(iso3 or "").strip().upper()
+    if resolved.get("match_type") == "exact_identifier_equivalence":
+        country = resolved.get("country") or country
+        if resolved.get("from_system") != target:
+            source_release = None
+            internal_release = internal_release or resolved.get("internal_release")
+    return country or None, source_release or None, internal_release or None
+
+
 def convert_reference(
     *,
     from_system: str,
@@ -4033,6 +4046,25 @@ def convert_reference(
         return _clean_json({"ok": False, "from": resolved, "to_system": target, "error": _source_conversion_error(resolved)})
     if target in {LOC_ID_SYSTEM, "admin_local", "admin_geometry"}:
         return _loc_id_conversion(target, loc_id, resolved)
+    if target_adapter and get_external_adapter(source):
+        # Each provider has its own release clock. Only the DaedalMap edition
+        # spans the two lookups. Preserve all typed target edges, including overlaps.
+        country, target_release, edition = _bridge_target_filters(
+            resolved, target, loc_id, iso3, source_release, internal_release,
+        )
+        try:
+            by_id = lookup_loc_id_edges_batch(
+                target, [loc_id], country_scope=country, source_release=target_release,
+                internal_release=edition, limit=limit,
+            )
+        except ExternalReferenceUnavailable:
+            by_id = None
+        if by_id is None:
+            return {"ok": False, "from": resolved, "to_system": target, "loc_id": loc_id,
+                    "results": [], "error": _external_route_error(target)}
+        return _conversion_result_from_references(
+            resolved, target, loc_id, [_external_edge_reference(target, e) for e in by_id.get(loc_id, [])],
+        )
     references = loc_id_references(
         loc_id,
         systems=[target],
@@ -4170,14 +4202,11 @@ def convert_references_batch(requests: list[dict[str, Any]]) -> list[dict[str, A
             results[index] = _loc_id_conversion(target, loc_id, resolved)
             continue
         if get_external_adapter(target):
-            country = loc_id.split("-", 1)[0] if "-" in loc_id else str(request.get("iso3") or "").strip().upper()
-            key = (
-                target,
-                country,
-                str(request.get("source_release") or "").strip(),
-                str(request.get("internal_release") or "").strip(),
-                int(request.get("limit") or 10),
+            filters = _bridge_target_filters(
+                resolved, target, loc_id, request.get("iso3"), request.get("source_release"),
+                request.get("internal_release"),
             )
+            key = (target, *filters, int(request.get("limit") or 10))
             external_reverse_groups.setdefault(key, []).append((index, request, resolved, loc_id))
             continue
         level = admin_level_name(request.get("target_admin_level") or "admin_2")
