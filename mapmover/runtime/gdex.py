@@ -8,7 +8,6 @@ import os
 from pathlib import Path
 import re
 import time
-from threading import Lock
 from urllib.parse import urlencode
 
 import requests
@@ -17,7 +16,8 @@ from mapmover.duckdb_helpers import build_guarded_connection
 from mapmover.runtime.grid_requests import Budget, grid_routes, plan_grid
 from mapmover.runtime.published_artifacts import read_artifact_bytes, resolve_artifact_path
 
-from .era5_fields import FAMILIES, METRIC, PACK, SOURCE, select
+from .era5_fields import FAMILIES, METRIC, PACK, SOURCE, THREDDS, select
+from .provider_limits import ProviderGate, ProviderBusy
 
 ARCHIVE = "era5_land_temperature"
 REFERENCE = "https://doi.org/10.5065/P8GT-0R61"
@@ -25,13 +25,11 @@ CREDIT = ("Contains modified Copernicus Climate Change Service information. ERA5
           "accessed via NSF NCAR GDEX. Neither the European Commission nor ECMWF is responsible for this use.")
 ROOT = "geometry/bridges/remote_packs/gdex"
 SHARED = "geometry/bridges/shared_grids"
-BASE = ("https://tds.gdex.ucar.edu/thredds/dodsC/files/d633001/e5.moda.an.sfc/{y}/"
+BASE = (THREDDS + "dodsC/files/d633001/e5.moda.an.sfc/{y}/"
         "e5.moda.an.sfc.128_167_2t.ll025sc.{y}010100_{y}120100.nc")
 BUDGET = Budget(per_request=20_000, requests=8, total=50_000)
 MAX_PLACES = 100
-_pace_lock = Lock()
-_next_fetch = 0.0
-_REQUEST_INTERVAL = 2.5
+_GATE = ProviderGate(2.5)
 CDS = "https://cds.climate.copernicus.eu/datasets/"
 DAILY = CDS + "derived-era5-single-levels-daily-statistics"
 PROVIDER_GUIDES = {
@@ -60,10 +58,15 @@ class Unavailable(RuntimeError):
     pass
 
 
-class RateLimited(Unavailable):
-    def __init__(self, seconds):
-        self.seconds = seconds
-        super().__init__("GDEX rate limit")
+class RateLimited(ProviderBusy):
+    pass
+
+
+class ProviderFailure(Unavailable):
+    def __init__(self, reason, status=None):
+        self.reason = reason
+        self.status = status
+        super().__init__(reason)
 
 
 def check(ok):
@@ -212,29 +215,26 @@ def decode(text, year, months, box, field=None):
 
 @lru_cache(maxsize=16)
 def fetch(url):
-    global _next_fetch
-    # Pace only cache misses, across all queries on this worker. Do not block
-    # an interactive request for the duration of a provider cooldown.
-    with _pace_lock:
-        delay = _next_fetch - time.monotonic()
-        if delay > _REQUEST_INTERVAL:
-            raise RateLimited(math.ceil(delay))
-        if delay > 0:
-            time.sleep(delay)
-        _next_fetch = time.monotonic() + _REQUEST_INTERVAL
-    with requests.get(url, stream=True, timeout=(4, 12), allow_redirects=False) as response:
-        if response.status_code == 429:
-            header = response.headers.get("Retry-After", "")
-            seconds = max(1, int(header)) if header.isdigit() else 60
-            with _pace_lock:
-                _next_fetch = max(_next_fetch, time.monotonic() + seconds)
-            raise RateLimited(seconds)
-        check(response.status_code == 200)
-        body = bytearray()
-        for chunk in response.iter_content(65536):
-            body.extend(chunk)
-            check(len(body) <= 1500000)
-        return body.decode("ascii")
+    try:
+        with _GATE.slot(), requests.get(url, stream=True, timeout=(4, 12), allow_redirects=False) as response:
+            if response.status_code == 429:
+                raise RateLimited(_GATE.cooldown(response.headers.get("Retry-After")))
+            if response.status_code != 200:
+                raise ProviderFailure("upstream_http", response.status_code)
+            body = bytearray()
+            for chunk in response.iter_content(65536):
+                body.extend(chunk)
+                if len(body) > 1_500_000:
+                    raise ProviderFailure("response_too_large")
+            return body.decode("ascii")
+    except requests.Timeout as exc:
+        raise ProviderFailure("upstream_timeout") from exc
+    except requests.exceptions.SSLError as exc:
+        raise ProviderFailure("upstream_tls") from exc
+    except requests.RequestException as exc:
+        raise ProviderFailure("upstream_connection") from exc
+    except UnicodeError as exc:
+        raise ProviderFailure("invalid_response") from exc
 
 
 def binding(loc, boundary=None):
@@ -342,7 +342,7 @@ def query(payload):
         observations[key] = {m: {} for m in months}
         for box in plan.boxes:
             if time.monotonic() >= deadline:
-                raise Unavailable("ERA5 request deadline exceeded")
+                raise ProviderFailure("query_deadline")
             t, b, l, r = box
             url = field.url(year) + f".ascii?{field.variable}[{months[0]-1}:{months[-1]-1}][{t}:{b}][{l}:{r}]"
             body = fetch(url)
@@ -352,7 +352,7 @@ def query(payload):
                         observations[key][m][row, col] = value
             except (ValueError, Unavailable) as exc:
                 fetch.cache_clear()
-                raise Unavailable("Invalid response or provider unavailable") from exc
+                raise ProviderFailure("invalid_response") from exc
     for month in months:
         label = f"{year}-{month:02}"
         for item, overlaps in groups.items():

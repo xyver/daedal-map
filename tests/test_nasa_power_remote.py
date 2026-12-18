@@ -54,6 +54,7 @@ GLOBAL_SF = "USA-G166186276B43071933723331-G252423323B46695716253077"
 
 @pytest.fixture
 def payload(tmp_path, monkeypatch):
+    monkeypatch.setattr(power, "_GATE", power.ProviderGate(0))
     monkeypatch.setenv("NASA_POWER_CROSSWALK_ROOT", str(tmp_path))
     path = tmp_path / power.PACKS[PACK_ID].crosswalk
     with duckdb.connect() as db:

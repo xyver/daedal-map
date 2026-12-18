@@ -8,6 +8,7 @@ from dataclasses import replace
 from datetime import date, datetime, timezone
 import hashlib
 import json
+import logging
 import os
 import time
 from typing import Any
@@ -2024,21 +2025,57 @@ async def execute_query_dataset_payload(req: Request, payload: dict[str, Any]) -
         try:
             result = await run_mcp_blocking("get_data", gdex.query, {**payload, "request_id": request_id},
                                             timeout_seconds=45)
-        except gdex.RateLimited as exc:
-            message = f"GDEX rate limit. Retry the same query in {exc.seconds} seconds."
+        except gdex.ProviderBusy as exc:
+            limited = isinstance(exc, gdex.RateLimited)
+            reason = "GDEX requested a pause." if limited else "DaedalMap's GDEX request slot is busy or cooling down."
+            message = f"{reason} You can retry in {exc.seconds} seconds."
             return JSONResponse({
                 "request_id": request_id, "pack_id": gdex.PACK, "provider": "NSF NCAR GDEX",
-                "access_mode": "remote", "api_status": "api_rate_limited",
-                "error": {"code": "remote_rate_limited", "message": message},
+                "access_mode": "remote", "api_status": "api_rate_limited" if limited else "provider_busy",
+                "error": {"code": "remote_rate_limited" if limited else "remote_provider_busy", "message": message},
                 "next_step": {"action": "retry_source_query", "retry_after_seconds": exc.seconds},
                 "guidance": {"action": "retry_source_query", "message": message},
                 "clarification": {"required": False, "reason": "provider_failure", "questions": []},
             }, status_code=503, headers={"Retry-After": str(exc.seconds)})
         except ValueError as exc:
             return build_api_error_response(request_id, "invalid_remote_query", str(exc), 400)
-        except Exception:
-            return build_api_error_response(request_id, "remote_unavailable",
-                                            "ERA5 index or GDEX unavailable. Retry later.", 503)
+        except Exception as exc:
+            status = None
+            if isinstance(exc, gdex.ProviderFailure):
+                reason, status = exc.reason, exc.status
+            elif isinstance(exc, MCPExecutionTimeoutError):
+                reason = "execution_timeout"
+            elif isinstance(exc, MCPExecutionCapacityError):
+                reason = "execution_capacity"
+            elif isinstance(exc, gdex.Unavailable):
+                reason = "grid_index_unavailable"
+            else:
+                reason = "runtime_error"
+            logging.getLogger(__name__).warning("ERA5 failure reason=%s http=%s exception=%s",
+                                                 reason, status, type(exc).__name__)
+            messages = {
+                "upstream_http": f"GDEX returned HTTP {status}.",
+                "upstream_timeout": "GDEX did not respond in time.",
+                "upstream_tls": "The secure connection to GDEX failed.",
+                "upstream_connection": "DaedalMap could not connect to GDEX.",
+                "invalid_response": "GDEX returned data that failed grid or value checks.",
+                "response_too_large": "The GDEX response exceeded the download limit.",
+                "query_deadline": "The ERA5 query reached its time limit.",
+                "execution_timeout": "The hosted ERA5 query timed out.",
+                "execution_capacity": "All hosted workers are busy.",
+                "grid_index_unavailable": "The ERA5 grid index could not be verified.",
+                "runtime_error": "DaedalMap could not process the ERA5 query.",
+            }
+            message = messages[reason]
+            return JSONResponse({
+                "request_id": request_id, "pack_id": gdex.PACK, "provider": "NSF NCAR GDEX",
+                "availability_status": reason, "access_mode": "remote",
+                "error": {"code": "remote_unavailable", "message": message,
+                          "details": {"stage": reason, "upstream_status": status}},
+                "next_step": {"action": "retry_source_query"},
+                "guidance": {"action": "retry_source_query", "message": "You can retry later."},
+                "clarification": {"required": False, "reason": reason, "questions": []},
+            }, status_code=503)
         return JSONResponse(result)
     if isinstance(pack_id, str) and (pack_id.strip().lower() == "nasa_power" or pack_id.strip().lower().startswith("nasa_power_")):
         from duckdb import Error as CrosswalkError
@@ -2065,6 +2102,8 @@ async def execute_query_dataset_payload(req: Request, payload: dict[str, Any]) -
             except PowerUnavailable as exc:
                 message = {
                     "api_down": "NASA POWER API is unavailable for this request.",
+                    "provider_busy": "DaedalMap's NASA POWER request slot is busy or cooling down.",
+                    "query_deadline": "The NASA POWER query reached its time limit.",
                     "api_rate_limited": "NASA POWER is limiting requests. Try again later.",
                     "api_rejected_query": "NASA POWER rejected the generated query.",
                     "invalid_api_response": "NASA POWER returned an unexpected response.",
@@ -2074,11 +2113,14 @@ async def execute_query_dataset_payload(req: Request, payload: dict[str, Any]) -
                     "access_mode": "remote", "access_label": ACCESS_LABEL,
                     "error": {"code": "remote_" + exc.status, "message": message,
                               "details": {"upstream_status": exc.upstream_status}},
-                    "next_step": {"action": "retry_source_query", "url": exc.url},
+                    "next_step": {"action": "retry_source_query", "url": exc.url,
+                                  **({"retry_after_seconds": exc.retry_after} if exc.retry_after else {})},
                     "guidance": {"action": "retry_source_query",
-                                 "message": "Retry the same get_data call later. The affected NASA URL is in next_step."},
+                                 "message": (f"You can retry in {exc.retry_after} seconds." if exc.retry_after
+                                             else "You can retry later. The NASA URL is in next_step.")},
                     "clarification": {"required": False, "reason": "provider_failure", "questions": []},
-                }, status_code=503 if exc.status in {"api_down", "api_rate_limited"} else 502)
+                }, status_code=503 if exc.status in {"api_down", "api_rate_limited", "provider_busy", "query_deadline"} else 502,
+                    headers={"Retry-After": str(exc.retry_after)} if exc.retry_after else None)
             except (CrosswalkError, ExternalReferenceUnavailable, MCPExecutionCapacityError, MCPExecutionTimeoutError) as exc:
                 if isinstance(exc, MCPExecutionCapacityError):
                     availability, message = "execution_capacity", "DaedalMap is busy processing remote queries."

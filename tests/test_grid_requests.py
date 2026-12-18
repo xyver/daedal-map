@@ -52,7 +52,7 @@ def test_nasa_sparse_points_avoid_padded_region():
 def test_provider_cooldown_preserves_successful_tiles(monkeypatch):
     from unittest.mock import MagicMock
 
-    monkeypatch.setattr(gdex, "_next_fetch", 0)
+    monkeypatch.setattr(gdex, "_GATE", gdex.ProviderGate(2.5))
     monkeypatch.setattr(gdex.time, "monotonic", lambda: 100.)
     monkeypatch.setattr(gdex.time, "sleep", lambda seconds: None)
     response = MagicMock()
@@ -70,8 +70,9 @@ def test_provider_cooldown_preserves_successful_tiles(monkeypatch):
             gdex.fetch("second")
         assert exc.value.seconds == 42
         assert gdex.fetch("first") == "verified"
-        with pytest.raises(gdex.RateLimited):
+        with pytest.raises(gdex.ProviderBusy) as busy:
             gdex.fetch("third")
+        assert busy.value.seconds == 42
         assert get.call_count == 2
     finally:
         gdex.fetch.cache_clear()

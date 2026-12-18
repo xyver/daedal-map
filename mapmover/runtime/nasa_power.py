@@ -4,7 +4,6 @@ from __future__ import annotations
 
 from calendar import monthrange
 from collections import defaultdict
-from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 from datetime import date
 from functools import lru_cache
@@ -22,6 +21,7 @@ import requests
 
 from mapmover.duckdb_helpers import build_guarded_connection
 from mapmover.runtime.grid_requests import Budget, grid_routes, plan_grid
+from mapmover.runtime.provider_limits import ProviderGate, ProviderBusy
 from mapmover.paths import get_data_plane_mode
 from mapmover.runtime.external_reference_adapters import administrative_loc_id_aliases
 from mapmover.runtime.published_artifacts import artifact_ref, read_artifact_json
@@ -33,6 +33,7 @@ REFERENCE = f"{BASE}/docs/referencing/"
 ATTRIBUTION = "Source: NASA Langley Research Center's Prediction Of Worldwide Energy Resources (POWER) project, supported by NASA's Earth Science Division."
 DIRECT_VALUES = 10_000
 DIRECT_REQUESTS = 6
+_GATE = ProviderGate(1.0)
 ARTIFACT_ROOT = "geometry/bridges/remote_packs/nasa_power"
 USA_SOLAR_CROSSWALK = "usa_1_4_0_admin0_3_grid1deg.parquet"
 LEGACY_SOLAR_CROSSWALK = "global_1deg_global_detail_1_1_0.parquet"
@@ -40,11 +41,12 @@ logger = logging.getLogger(__name__)
 
 
 class PowerUnavailable(Exception):
-    def __init__(self, status: str, url: str, upstream_status: int | None = None):
+    def __init__(self, status: str, url: str, upstream_status: int | None = None, *, retry_after=None):
         super().__init__(status)
         self.status = status
         self.url = url
         self.upstream_status = upstream_status
+        self.retry_after = retry_after
 
 
 class UnindexedPowerRegions(ValueError):
@@ -540,13 +542,17 @@ def _requests(pack, cells, metrics, start, end):
 def _fetch(plan, pack, wanted_cells):
     url = plan["url"]
     try:
-        response = requests.get(url, timeout=(4, 18), allow_redirects=False)
+        with _GATE.slot():
+            response = requests.get(url, timeout=(4, 18), allow_redirects=False)
+            if response.status_code == 429:
+                seconds = _GATE.cooldown(response.headers.get("Retry-After"))
+                raise PowerUnavailable("api_rate_limited", url, 429, retry_after=seconds)
+    except ProviderBusy as exc:
+        raise PowerUnavailable("provider_busy", url, retry_after=exc.seconds) from exc
     except requests.RequestException as exc:
         raise PowerUnavailable("api_down", url) from exc
     if response.status_code != 200:
-        if response.status_code == 429:
-            status = "api_rate_limited"
-        elif response.status_code >= 500:
+        if response.status_code >= 500:
             status = "api_down"
         else:
             status = "api_rejected_query"
@@ -593,15 +599,15 @@ def query_remote(pack_id: str, config, payload: dict) -> dict:
     if not isinstance(regions, list) or not 1 <= len(regions) <= 50 or not all(isinstance(r, str) and 0 < len(r) <= 150 for r in regions):
         raise ValueError("Select 1 to 50 canonical loc_ids in filters.region_ids.")
     regions = list(dict.fromkeys(regions))
-    time = filters.get("time")
-    if not isinstance(time, dict) or set(time) - {"value", "start", "end", "granularity"}:
+    time_filter = filters.get("time")
+    if not isinstance(time_filter, dict) or set(time_filter) - {"value", "start", "end", "granularity"}:
         raise ValueError("Supply a bounded filters.time range or value.")
-    grain = time.get("granularity", "monthly")
+    grain = time_filter.get("granularity", "monthly")
     if grain not in ("monthly", "yearly"):
         raise ValueError("This source supports monthly and yearly values.")
     try:
-        start = _date_bound(time.get("value", time.get("start")))
-        end = _date_bound(time.get("value", time.get("end")), end=True)
+        start = _date_bound(time_filter.get("value", time_filter.get("start")))
+        end = _date_bound(time_filter.get("value", time_filter.get("end")), end=True)
     except (ValueError, TypeError) as exc:
         raise ValueError("Use integer years or ISO dates for both time bounds.") from exc
     if start > end or end > date(date.today().year, 12, 31) or start.year < 1981:
@@ -698,13 +704,16 @@ def query_remote(pack_id: str, config, payload: dict) -> dict:
     values = defaultdict(dict)
     sources = set()
     api = {}
-    with ThreadPoolExecutor(max_workers=min(len(plans), DIRECT_REQUESTS)) as executor:
-        for batch, fill, tags, provider_api in executor.map(lambda plan: _fetch(plan, pack, cells), plans):
-            for cell, series_by_metric in batch.items():
-                for metric, series in series_by_metric.items():
-                    values[cell].setdefault(metric, {}).update({period: value for period, value in series.items() if value != fill})
-            sources.update(tags)
-            api = api or provider_api
+    deadline = time.monotonic() + 32
+    for plan in plans:
+        if time.monotonic() >= deadline:
+            raise PowerUnavailable("query_deadline", plan["url"])
+        batch, fill, tags, provider_api = _fetch(plan, pack, cells)
+        for cell, series_by_metric in batch.items():
+            for metric, series in series_by_metric.items():
+                values[cell].setdefault(metric, {}).update({period: value for period, value in series.items() if value != fill})
+        sources.update(tags)
+        api = api or provider_api
     result["provenance"].update(source_tags=sorted(sources), source_requests=[plan["url"] for plan in plans],
                                 provider_service="NASA POWER Monthly API", provider_api=api, accessed_on=date.today().isoformat())
     result["crosswalks"] = crosswalks

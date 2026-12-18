@@ -2,6 +2,9 @@
 from dataclasses import dataclass
 
 
+THREDDS = "https://tds.k8s.ucar.edu/thredds/"
+
+
 @dataclass(frozen=True)
 class Field:
     name: str
@@ -20,7 +23,7 @@ class Field:
     def url(self, year):
         family = "an.sfc" if self.code.startswith("128") else "fc.sfc.meanflux"
         name = f"e5.moda.{family}"
-        return (f"https://tds.gdex.ucar.edu/thredds/dodsC/files/d633001/{name}/{year}/"
+        return (f"{THREDDS}dodsC/files/d633001/{name}/{year}/"
                 f"{name}.{self.code}.ll025sc.{year}010100_{year}120100.nc")
 
     def metadata(self):
