@@ -346,7 +346,7 @@ def _external_reference_payload(
         payload["identity_translation"] = {
             "bridge_loc_id": stored_loc_id,
             "country_loc_id": country_alias,
-            "source": "bridge_bundled_global_to_preferred_lookup",
+            "source": "global_to_preferred_lookup",
         }
     return _clean_json(payload)
 
@@ -4146,6 +4146,7 @@ def convert_references_batch(requests: list[dict[str, Any]]) -> list[dict[str, A
     results: list[dict[str, Any] | None] = [None] * len(requests)
     source_requests: list[dict[str, Any]] = []
     source_indexes: list[int] = []
+    external_reverse_groups: dict[tuple[Any, ...], list[tuple[int, dict[str, Any], dict[str, Any], str]]] = {}
     direct_groups: dict[tuple[str, str, str, int, str], list[tuple[int, dict[str, Any]]]] = {}
 
     catalog_by_country: dict[str, list[dict[str, Any]]] = {}
@@ -4158,6 +4159,19 @@ def convert_references_batch(requests: list[dict[str, Any]]) -> list[dict[str, A
             results[index] = convert_reference(**request)
             continue
         iso3 = str(request.get("iso3") or "USA").strip().upper()
+        # Like the single lookup, consult the identity bridge before asking the
+        # geometry graph to resolve a detailed-country identifier.
+        if (from_system in {LOC_ID_SYSTEM, "admin_local", "admin_geometry"}
+                and not request.get("crosswalk_id") and get_external_adapter(target)):
+            loc = canonicalize_loc_id(str(request.get("value") or ""))
+            if loc:
+                resolved = dict(ok=True, from_system=from_system, input=request.get("value"),
+                                resolved_loc_id=loc, match_type="loc_id_bridge_lookup")
+                filters = _bridge_target_filters(resolved, target, loc, iso3, request.get("source_release"),
+                                                request.get("internal_release"))
+                key = (target, *filters, int(request.get("limit") or 10))
+                external_reverse_groups.setdefault(key, []).append((index, request, resolved, loc))
+                continue
         if iso3 not in catalog_by_country:
             catalog_by_country[iso3] = _catalog_crosswalks(country_scope=iso3)
         records = catalog_by_country[iso3]
@@ -4226,7 +4240,6 @@ def convert_references_batch(requests: list[dict[str, Any]]) -> list[dict[str, A
     resolved_sources = resolve_references_batch(source_requests) if source_requests else []
     mark_mcp_stage("conversion_target_lookup")
     reverse_groups: dict[tuple[Any, ...], list[tuple[int, dict[str, Any], dict[str, Any], str]]] = {}
-    external_reverse_groups: dict[tuple[Any, ...], list[tuple[int, dict[str, Any], dict[str, Any], str]]] = {}
     for index, request, resolved in zip(source_indexes, (requests[i] for i in source_indexes), resolved_sources):
         target = _conversion_target(request.get("to_system") or LOC_ID_SYSTEM, request.get("iso3") or "USA")
         loc_id = str(resolved.get("resolved_loc_id") or "").strip()
@@ -4300,7 +4313,20 @@ def convert_references_batch(requests: list[dict[str, Any]]) -> list[dict[str, A
             for index, request, _resolved, _loc_id in members:
                 results[index] = convert_reference(**request)
             continue
+        misses = [(index, loc_id) for index, _, resolved, loc_id in members
+                  if resolved.get("match_type") == "loc_id_bridge_lookup" and not by_loc_id.get(loc_id)]
+        if misses:
+            validations = resolve_references_batch([
+                dict(from_system=LOC_ID_SYSTEM, value=loc, iso3=country or "USA") for _, loc in misses
+            ])
+            for (index, loc), validation in zip(misses, validations):
+                if not validation.get("resolved_loc_id"):
+                    results[index] = _clean_json({"ok": False, "from": validation, "to_system": target,
+                                                  "loc_id": loc, "results": [],
+                                                  "error": _source_conversion_error(validation)})
         for index, _request, resolved, loc_id in members:
+            if results[index] is not None:
+                continue
             references = [
                 _external_edge_reference(target, edge)
                 for edge in by_loc_id.get(loc_id, [])

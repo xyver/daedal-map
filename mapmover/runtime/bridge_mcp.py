@@ -189,7 +189,7 @@ def _summary(adapter: Any) -> dict[str, Any]:
         "edge_provenance_status": ("verified_partition_join" if
             _partition_proof(record, bridge) else "not_in_compact_artifact"),
         "edge_provenance_note": "Check each query for verified partition and generation IDs. DaedalMap derives row identifiers for verified compact releases.",
-        "country_loc_id_alias_source": "bridge_bundled_global_to_preferred_lookup",
+        "country_loc_id_alias_source": "global_to_preferred_lookup",
         "country_loc_id_alias_note": "Explicit one-to-one country-to-global geometry mappings can resolve a country loc_id against the stored bridge ID; both IDs remain visible in query results.",
     }
 
@@ -268,7 +268,7 @@ def query_bridge(*, system: str, country_scope: str, external_id: str | None = N
             result["bridge_loc_id_bindings"] = list(result["identity_bindings"])
             result["identity_bindings"] = [aliases.get(value, value) for value in result["identity_bindings"]]
             result["country_loc_id_bindings"] = aliases
-            result["country_loc_id_translation_source"] = "bridge_bundled_global_to_preferred_lookup"
+            result["country_loc_id_translation_source"] = "global_to_preferred_lookup"
     if loc_id:
         stored_ids = sorted({str(edge["loc_id"]) for edge in result["edges"]
                              if edge.get("loc_id") and edge["loc_id"] != value})
@@ -276,7 +276,7 @@ def query_bridge(*, system: str, country_scope: str, external_id: str | None = N
             result["identity_translation"] = {
                 "requested_loc_id": value,
                 "bridge_loc_ids": stored_ids,
-                "source": "bridge_bundled_global_to_preferred_lookup",
+                "source": "global_to_preferred_lookup",
                 "note": "The bridge edge retains its stored global geometry ID; the requested country loc_id is an explicit lookup alias.",
             }
     return result

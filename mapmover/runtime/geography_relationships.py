@@ -524,7 +524,7 @@ def _present_identity(identity: dict[str, Any], requested: str, alias: str) -> d
     if requested != alias:
         identity["requested_loc_id"] = requested
         identity["resolved_from_country_geometry_alias"] = True
-        identity["country_geometry_alias_source"] = "bridge_bundled_global_to_preferred_lookup"
+        identity["country_geometry_alias_source"] = "global_to_preferred_lookup"
     source_family = identity.get("source_family") or identity.get("family")
     raw_family = identity.get("geography_family") or source_family
     raw_text = str(raw_family) if raw_family is not None else ""

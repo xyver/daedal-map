@@ -328,6 +328,22 @@ def _normalize_partition(record: dict[str, Any], source_release: str) -> Externa
     )
 
 
+def _catalog_translation() -> dict[str, Any]:
+    """Use the same reviewed crosswalk as the selected GLOBAL point layout."""
+    from .geometry_catalog import load_geometry_catalog
+    layout = (load_geometry_catalog().get("runtime_query_layouts") or {}).get("global_admin0_2_point") or {}
+    if layout.get("layout_id") != "global_admin0_2_point_query_v1" or layout.get("representation") != "full":
+        return {}
+    lookup = layout.get("preferred_lookup") or {}
+    path, digest = lookup.get("path"), lookup.get("sha256")
+    if (not isinstance(path, str) or not path.startswith("geometry/runtime/global_admin0_2_point/")
+            or ".." in Path(path).parts or not re.fullmatch(r"[0-9a-f]{64}", str(digest))):
+        return {}
+    if not is_cloud_mode() and not _artifact_verified(path, digest):
+        return {}
+    return lookup
+
+
 def admitted_bridge(adapter: ExternalReferenceAdapter) -> AdmittedExternalBridge | None:
     catalog, catalog_blocks = _catalog_record(adapter)
     if catalog_blocks:
@@ -358,6 +374,8 @@ def admitted_bridge(adapter: ExternalReferenceAdapter) -> AdmittedExternalBridge
     if bool(runtime_path) != bool(runtime_sha256):
         return None
     translation = manifest.get("identity_translation") if isinstance(manifest.get("identity_translation"), dict) else {}
+    if not translation and adapter.system in (GERS_SYSTEM, "wikidata"):
+        translation = _catalog_translation()
     translation_path = str(translation.get("path") or "").strip() or None
     translation_sha256 = str(translation.get("sha256") or "").strip().lower() or None
     if bool(translation_path) != bool(translation_sha256):
@@ -506,12 +524,13 @@ def _query_edges(
         raise ExternalReferenceUnavailable("selected external-reference artifact could not be opened") from exc
     column = adapter.internal_id_column if reverse else adapter.external_id_column
     edge_column = f"edge.{quote_ident(column)}"
-    match_column = ("COALESCE(pref.preferred_loc_id, " + edge_column + ")") if reverse and translation_path else edge_column
-    clauses = [f"{match_column} IN ({', '.join('?' for _ in values)})"]
-    parameters: list[Any] = [uris]
-    if translation_path:
-        parameters.append(path_to_uri(DATA_ROOT / translation_path))
-    parameters.extend(values)
+    aliases = {}
+    if reverse and translation_path and any("-" in value for value in values):
+        aliases = _translation_index(translation_path, translation_sha256 or "")
+        # Keep native IDs searchable alongside explicit one-to-one aliases.
+        values = list(dict.fromkeys([*values, *(aliases[v] for v in values if v in aliases)]))
+    clauses = [f"{edge_column} IN ({', '.join('?' for _ in values)})"]
+    parameters: list[Any] = [uris, *values]
     for value, filter_column in (
         (source_release, adapter.source_release_column),
         (internal_release, adapter.internal_release_column),
@@ -521,11 +540,7 @@ def _query_edges(
             clauses.append(f"edge.{quote_ident(filter_column)} = ?")
             parameters.append(value)
     source = "read_parquet(?, union_by_name=true, filename=true) AS edge"
-    if translation_path:
-        source += (" LEFT JOIN read_parquet(?) AS pref ON "
-                   f"edge.{quote_ident(adapter.internal_id_column)} = pref.baseline_loc_id")
-    selected = "edge.*, pref.preferred_loc_id AS bridge_preferred_loc_id" if translation_path else "edge.*"
-    sql = f"SELECT {selected} FROM {source} WHERE " + " AND ".join(clauses)
+    sql = f"SELECT edge.* FROM {source} WHERE " + " AND ".join(clauses)
     try:
         frame = run_df(sql, parameters)
     except Exception as exc:
@@ -535,10 +550,13 @@ def _query_edges(
     by_uri = {} if bridge.runtime_path else {
         str(uri): partition for uri, partition in zip(uris, partitions)
     }
-    return [
-        _edge(adapter, row, by_uri.get(str(row.get("filename") or "")))
-        for row in ([] if frame is None else frame.to_dict("records"))
-    ]
+    edges = []
+    for row in ([] if frame is None else frame.to_dict("records")):
+        stored = row.get(adapter.internal_id_column)
+        if stored in aliases:
+            row["bridge_preferred_loc_id"] = aliases[stored]
+        edges.append(_edge(adapter, row, by_uri.get(str(row.get("filename") or ""))))
+    return edges
 
 
 def lookup_external_edges(
@@ -596,51 +614,47 @@ def lookup_external_edges_batch(
     return grouped
 
 
-def _preferred_bridge_ids(bridge: AdmittedExternalBridge, bridge_ids: list[str]) -> dict[str, str]:
-    """Read the bridge's own pinned Global-to-preferred identity translation."""
-    path = bridge.identity_translation_path
-    digest = bridge.identity_translation_sha256
-    if not path or not bridge_ids:
-        return {}
-    if not is_cloud_mode() and not _artifact_verified(path, digest or ""):
-        raise ExternalReferenceUnavailable("bridge identity translation is unavailable")
-    placeholders = ", ".join("?" for _ in bridge_ids)
+@lru_cache(maxsize=4)
+def _translation_index(path: str, digest: str) -> dict[str, str]:
+    """Cache by selected artifact. Exclude ambiguous, self and cross-country pairs."""
+    if not is_cloud_mode() and not _artifact_verified(path, digest):
+        raise ExternalReferenceUnavailable("The published Global-to-country identity lookup is unavailable.")
     try:
         frame = run_df(
-            f"SELECT baseline_loc_id, preferred_loc_id FROM read_parquet(?) "
-            f"WHERE baseline_loc_id IN ({placeholders})",
-            [path_to_uri(DATA_ROOT / path), *bridge_ids],
+            "SELECT DISTINCT baseline_loc_id, preferred_loc_id FROM read_parquet(?) "
+            "WHERE baseline_loc_id IS NOT NULL AND preferred_loc_id IS NOT NULL",
+            [path_to_uri(DATA_ROOT / path)],
         )
+        if frame is None:
+            raise ValueError("Missing crosswalk")
+        candidates: dict[str, set[str]] = {}
+        for baseline, preferred in frame.itertuples(index=False, name=None):
+            candidates.setdefault(baseline, set()).add(preferred)
+            candidates.setdefault(preferred, set()).add(baseline)
+        pairs = {}
+        for value, targets in candidates.items():
+            if len(targets) != 1:
+                continue
+            alias, = targets
+            if (alias != value and len(candidates[alias]) == 1 and alias[:4] == value[:4]
+                    and alias.count("-") == value.count("-") and "-" in value):
+                pairs[value] = alias
+        return pairs
     except Exception as exc:
-        raise ExternalReferenceUnavailable("bridge identity translation could not be queried") from exc
-    if frame is None:
+        raise ExternalReferenceUnavailable("The published Global-to-country identity lookup could not be read.") from exc
+
+
+def _preferred_bridge_ids(bridge: AdmittedExternalBridge, bridge_ids: list[str]) -> dict[str, str]:
+    path = bridge.identity_translation_path
+    if not path or not bridge_ids:
         return {}
-    return {str(row.baseline_loc_id): str(row.preferred_loc_id)
-            for row in frame.itertuples(index=False)}
+    aliases = _translation_index(path, bridge.identity_translation_sha256 or "")
+    return {loc: aliases[loc] for loc in bridge_ids if loc in aliases}
 
 
 def _country_geometry_alias(loc_id: str) -> str | None:
-    """Translate a preferred country ID to its Global baseline in the bridge."""
-    adapter = get_external_adapter(GERS_SYSTEM)
-    bridge = admitted_bridge(adapter) if adapter else None
-    if bridge is None:
-        return None
-    path = bridge.identity_translation_path
-    if not path:
-        return None
-    if not is_cloud_mode() and not _artifact_verified(path, bridge.identity_translation_sha256 or ""):
-        raise ExternalReferenceUnavailable("bridge identity translation is unavailable")
-    try:
-        frame = run_df(
-            "SELECT baseline_loc_id FROM read_parquet(?) WHERE preferred_loc_id = ?",
-            [path_to_uri(DATA_ROOT / path), loc_id],
-        )
-    except Exception as exc:
-        raise ExternalReferenceUnavailable("bridge identity translation could not be queried") from exc
-    if frame is None or len(frame) != 1:
-        return None
-    baseline = str(frame.iloc[0]["baseline_loc_id"])
-    return baseline if baseline != loc_id else None
+    alias = administrative_loc_id_aliases([loc_id]).get(loc_id)
+    return alias if alias and alias.startswith(loc_id[:3] + "-G") else None
 
 
 def administrative_loc_id_aliases(loc_ids: list[str]) -> dict[str, str]:
@@ -652,44 +666,11 @@ def administrative_loc_id_aliases(loc_ids: list[str]) -> dict[str, str]:
     bridge = admitted_bridge(adapter) if adapter else None
     if bridge is None or not bridge.identity_translation_path:
         return {}
-    return {loc_id: alias for loc_id, alias in _administrative_alias_pairs(
-        tuple(sorted(requested)), bridge.identity_translation_path, bridge.identity_translation_sha256 or "",
-    )}
-
-
-@lru_cache(maxsize=512)
-def _administrative_alias_pairs(loc_ids: tuple[str, ...], path: str, digest: str) -> tuple[tuple[str, str], ...]:
-    if not is_cloud_mode() and not _artifact_verified(path, digest):
-        raise ExternalReferenceUnavailable("The published Global-to-country identity lookup is unavailable.")
-    try:
-        frame = run_df(
-            """WITH pairs AS (
-                   SELECT DISTINCT baseline_loc_id, preferred_loc_id FROM read_parquet(?)
-                   WHERE baseline_loc_id IS NOT NULL AND preferred_loc_id IS NOT NULL
-               ), unique_pairs AS (
-                   SELECT * FROM pairs
-                   QUALIFY count(*) OVER (PARTITION BY baseline_loc_id) = 1
-                       AND count(*) OVER (PARTITION BY preferred_loc_id) = 1
-               )
-               SELECT baseline_loc_id, preferred_loc_id FROM unique_pairs WHERE baseline_loc_id <> preferred_loc_id
-               AND (baseline_loc_id IN (SELECT unnest(?)) OR preferred_loc_id IN (SELECT unnest(?)))""",
-            [path_to_uri(DATA_ROOT / path), list(loc_ids), list(loc_ids)],
-        )
-    except Exception as exc:
-        raise ExternalReferenceUnavailable("The published Global-to-country identity lookup could not be read.") from exc
-    if frame is None or frame.empty:
-        return ()
-    candidates: dict[str, set[str]] = {loc_id: set() for loc_id in loc_ids}
-    for baseline, preferred in frame.itertuples(index=False, name=None):
-        if baseline in candidates:
-            candidates[baseline].add(preferred)
-        if preferred in candidates:
-            candidates[preferred].add(baseline)
-    return tuple((loc_id, next(iter(matches))) for loc_id, matches in candidates.items() if len(matches) == 1)
+    return _preferred_bridge_ids(bridge, sorted(requested))
 
 
 def country_loc_id_aliases(country: str, bridge_ids: list[str]) -> dict[str, str]:
-    """Return the bridge-bundled preferred ID for Global bridge identities."""
+    """Return the selected preferred ID for Global bridge identities."""
     adapter = get_external_adapter(GERS_SYSTEM)
     bridge = admitted_bridge(adapter) if adapter else None
     if bridge is None:
@@ -750,7 +731,9 @@ def lookup_loc_id_edges_batch(
         source_release=source_release, internal_release=internal_release,
         country_scope=country_scope,
     ):
-        grouped.setdefault(edge.preferred_loc_id or edge.loc_id, []).append(edge)
+        for key in (edge.loc_id, edge.preferred_loc_id):
+            if key in grouped:
+                grouped[key].append(edge)
     maximum = None if limit is None else max(0, int(limit))
     for loc_id, edges in grouped.items():
         edges.sort(key=lambda edge: (not edge.is_equivalence, -(edge.geometry_confidence or 0.0), edge.external_id))
