@@ -2,6 +2,8 @@
 from dataclasses import dataclass
 
 
+# Packed TCC overshoots 1 by 0.000013 in 1988. Cap only within 0.01 percentage point.
+CLOUD_ROUNDOFF = 1e-4
 THREDDS = "https://tds.k8s.ucar.edu/thredds/"
 
 

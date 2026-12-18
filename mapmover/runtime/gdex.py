@@ -16,7 +16,9 @@ from mapmover.duckdb_helpers import build_guarded_connection
 from mapmover.runtime.grid_requests import Budget, grid_routes, plan_grid
 from mapmover.runtime.published_artifacts import read_artifact_bytes, resolve_artifact_path
 
-from .era5_fields import FAMILIES, METRIC, PACK, SOURCE, THREDDS, select
+from .remote_climate import WEIGHTING, describe, handoff_result, page, page_bounds
+from .external_reference_adapters import administrative_loc_id_aliases
+from .era5_fields import CLOUD_ROUNDOFF, FAMILIES, METRIC, PACK, SOURCE, THREDDS, select
 from .provider_limits import ProviderGate, ProviderBusy
 
 ARCHIVE = "era5_land_temperature"
@@ -48,10 +50,17 @@ def handoff(payload, cadence, **fields):
         guide["message"] = ("Check the provider's available variables and aggregation for " +
                             ", ".join(field.name for field in fields_by_id.values()) + ".")
         guide["metrics"] = list(fields_by_id)
-    return dict(request_id=payload.get("request_id"), pack_id=PACK, source_id=source, access_mode="remote",
+    result = dict(request_id=payload.get("request_id"), pack_id=PACK, source_id=source, access_mode="remote",
                 query_mode="remote_handoff", rows=[], row_count=0, truncated=False,
                 requested_cadence=cadence, next_step=dict(action="subset_at_source", **guide),
                 guidance=dict(action="subset_at_source", **guide), **fields)
+    result["next_step"]["selection"] = payload.get("filters")
+    return handoff_result(result, payload, example("2020-01", source, next(iter(fields_by_id))))
+
+
+def example(year=2020, source=SOURCE, metric=METRIC):
+    return dict(pack_id=PACK, source_id=source, metrics=[metric], limit=12,
+                filters=dict(region_ids=["AND"], time={"value": year}))
 
 
 class Unavailable(RuntimeError):
@@ -110,16 +119,15 @@ def add_remote_catalog(catalog):
         return catalog
     if any(p["pack_id"] == PACK for p in catalog["packs"]):
         return catalog
-    title = "ERA5 monthly climate"
-    sample = dict(pack_id=PACK, source_id=SOURCE, metrics=[METRIC], limit=12,
-                  filters=dict(region_ids=["AND"], time={"value": 2020}))
+    title = "ERA5 \u2014 Remote Climate Data"
+    sample = example(2020 if 2020 in years else years[-1])
     spines = [dict(scope=g["scope"], geometry_release=g["version"], boundary_year=g["source_year"],
                    family_id="water_body" if g["scope"] == "MARINE" else "administrative",
                    admin_levels=list(range({"GLOBAL": 3, "USA": 4, "MARINE": 6}[g["scope"]]))) for g in geos]
     citation = dict(text=CREDIT, url=REFERENCE)
     record = dict(pack_id=PACK, pack_name=title, pack_version="1.1.0", access_mode="remote",
                   dataset="ERA5", publisher="ECMWF", subcategory="climate",
-                  access_label="Remote index", provider="NSF NCAR GDEX", pricing="free",
+                  provider="NSF NCAR GDEX",
                   product_policy={"pricing": "free", "query_profile": "standard_data"},
                   description=f"Monthly temperature, precipitation, wind, atmosphere, radiation, land and water, "
                               f"{years[0]} to {years[-1]}. Select one source per request.",
@@ -139,26 +147,53 @@ def add_remote_catalog(catalog):
                                      values_per_request=BUDGET.per_request, max_places=MAX_PLACES, loc_id_coverage=spines,
                                      provider_guides=PROVIDER_GUIDES,
                                      summary="Up to 100 places in one scope and boundary edition. Use YYYY-MM or YYYY for monthly rows."))
-    if any(p.get("pack_id") == ARCHIVE for p in catalog["packs"]):
+    if any(p.get("pack_id") == "era5_climate_archive" for p in catalog["packs"]):
+        record["remote_access"]["archive"] = dict(
+            pack_id="era5_climate_archive", tool="get_pack", arguments={"pack_id":"era5_climate_archive"},
+            summary="Stored monthly ERA5 highlights for GLOBAL Admin 0-2. Check the archive years and units. "
+                    "Water fluxes there are monthly totals, while the remote bridge returns daily equivalents.")
+    elif any(p.get("pack_id") == ARCHIVE for p in catalog["packs"]):
         record["remote_access"]["archive"] = dict(
             pack_id=ARCHIVE, tool="get_pack", arguments={"pack_id": ARCHIVE},
             summary="Country series for 1940–2025, including anomalies and 1991–2020 normals. "
-                    "The historical grid and weighting differ from the remote estimates. Keep series separate.")
+                    "Legacy ERA5 uses land-fraction weighting on a 2 degree grid. Remote ERA5 includes water "
+                    "at 0.25 degrees. Keep these series separate.")
         record["quick_start"]["important_rules"].insert(2,
             f"For historical country series, normals or anomalies, call get_pack with pack_id {ARCHIVE}.")
     record["quick_start"]["important_rules"].append(
         "Select metrics from one source. Rates use monthly mean daily equivalents. Each variable needs its own file.")
     record["remote_access"]["sources"] = {
-        key: dict(name=label, grid_resolution=record["grid_resolution"],
-                  metrics={mid: field.metadata() for mid, field in fields.items()})
+        key: dict(name=label, grid_resolution=record["grid_resolution"], max_metrics=len(fields),
+                  temporal_coverage=record["temporal_coverage"], metrics={mid: field.metadata() for mid, field in fields.items()})
         for key, (label, fields) in FAMILIES.items()
     }
+    record["remote_access"]["index_release"] = "monthly_20261216"
+    record["metric_ids"] = [key for _, fields in FAMILIES.values() for key in fields]
+    record["related_packs"] = [p["pack_id"] for p in catalog["packs"]
+                               if p["pack_id"] in (ARCHIVE, "era5_climate_archive")]
+    describe(record, tags=["climate", "reanalysis", *[label for label, _ in FAMILIES.values()]],
+             related="nasa_power", release=f"ECMWF ERA5 monthly means, GDEX d633001, {years[0]}-{years[-1]}",
+             checked="2026-12-17", max_regions=MAX_PLACES, max_months=12,
+             max_metrics=max(len(fields) for _, fields in FAMILIES.values()),
+             order="month then requested place", per_request=BUDGET.per_request, aliases=True,
+             temporal="UTC monthly means. Water fluxes are daily equivalents, not monthly totals.",
+             narrow="Hourly, daily, unindexed years or excess work return source guidance. "
+                    "Choose one indexed place, one metric and one month in a verified year.")
+    record["remote_access"]["geographic_binding"] = (
+        "Prefer direct IDs. Only GLOBAL can use a verified one-to-one alias within its index. "
+        "USA editions and MARINE require exact IDs. Returned rows retain the requested ID.")
+    record["remote_access"]["last_indexed_month"] = record["temporal_coverage"]["end"]
     packs = catalog["packs"] + [dict(record, source_ids=list(FAMILIES), source_count=len(FAMILIES),
                                      metric_count=sum(len(fields) for _, fields in FAMILIES.values()))]
     sources = list(catalog["sources"])
     for key, (label, fields) in FAMILIES.items():
         description = "; ".join(f.name for f in fields.values()) + "."
-        sources.append(dict(record, source_id=key, source_name="ERA5 " + label, time_granularity="monthly",
+        access = dict(record["remote_access"], max_metrics=len(fields),
+                      limits=dict(record["remote_access"]["limits"], max_metrics=len(fields)))
+        query_example = example(sample["filters"]["time"]["value"], key, next(iter(fields)))
+        sources.append(dict(record, source_id=key, metric_ids=list(fields), remote_access=access,
+                            source_count=1, metric_count=len(fields),
+                            example_queries=[query_example], quick_start=dict(record["quick_start"], first_query_template=query_example), source_name="ERA5 " + label, time_granularity="monthly",
                             description=description, llm_summary=description,
                             metrics={mid: field.metadata() for mid, field in fields.items()}))
     return dict(catalog, packs=packs, sources=sources, total_packs=len(packs), total_sources=len(sources))
@@ -182,11 +217,31 @@ def weights_many(pin, places):
     for loc, row, col, weight in rows:
         groups[loc][720-row, (col+720) % 1440] = weight
     check(sum(map(len, groups.values())) == len(rows))
-    for loc, cells in groups.items():
-        if not cells:
-            raise ValueError(f"No exact indexed boundary for {loc} and this boundary year.")
-        check(abs(math.fsum(cells.values())-1) < 1e-8)
+    for cells in groups.values():
+        if cells:
+            check(abs(math.fsum(cells.values())-1) < 1e-8)
     return groups
+
+
+def resolve_weights(pin, places, geometry):
+    groups = {places[0]: weights(pin, places[0])} if len(places) == 1 else weights_many(pin, places)
+    missing = [place for place in places if not groups[place]]
+    translated = {}
+    # An explicit USA edition or a water body must never switch geometry.
+    if missing and geometry["scope"] == "GLOBAL":
+        aliases = administrative_loc_id_aliases(missing)
+        targets = sorted(set(aliases.values()) - set(groups))
+        alternatives = weights_many(pin, targets) if targets else {}
+        for loc in missing:
+            target = aliases.get(loc)
+            cells = groups.get(target) or alternatives.get(target)
+            if cells:
+                groups[loc] = cells
+                translated[loc] = target
+    for loc in places:
+        if not groups[loc]:
+            raise ValueError(f"No indexed boundary for {loc} on this edition. Check the crosswalk or choose an indexed loc_id.")
+    return groups, translated
 
 
 def decode(text, year, months, box, field=None):
@@ -209,6 +264,10 @@ def decode(text, year, months, box, field=None):
         values = list(map(float, line.split(",")))
         check(len(values) == right-left+1)
         for col, value in enumerate(values, left):
+            if field.variable == "TCC" and -CLOUD_ROUNDOFF <= value <= 1+CLOUD_ROUNDOFF:
+                value = min(1, max(0, value))
+            if field.variable == "SWVL1" and math.isfinite(value) and not 0 <= value <= 1:
+                continue
             check(field.low <= value <= field.high or value == 9.999e20)
             if value != 9.999e20:
                 yield months[int(m)], top+int(r), col, value
@@ -263,9 +322,10 @@ def crosswalk_url(loc, boundary, offset=0, limit=1000):
 def crosswalk(loc, boundary, offset, limit):
     loc = loc.strip().upper()
     _, pin, geom = binding(loc, boundary)
-    cells = weights(pin, loc)
+    groups, translated = resolve_weights(pin, [loc], geom)
+    cells = groups[loc]
     page = sorted(cells)[offset:offset+limit]
-    return dict(pack_id=PACK, loc_id=loc, indexed_loc_id=loc, geometry=geom, weights_sha256=pin,
+    return dict(pack_id=PACK, loc_id=loc, indexed_loc_id=translated.get(loc, loc), geometry=geom, weights_sha256=pin,
                 offset=offset, grid_resolution="0.25 degree", index_order="GDEX north to south, 0 to 359.75 east",
                 weight_definition="Fraction of boundary area in each midpoint cell, including water.",
                 cells=[dict(grid_row=r, grid_col=c, latitude=90-r/4, longitude=c/4,
@@ -274,7 +334,7 @@ def crosswalk(loc, boundary, offset, limit):
                 if offset+limit < len(cells) else None)
 
 
-def query(payload):
+def query(payload, *, plan_only=False):
     filters = payload.get("filters")
     if not isinstance(filters, dict) or set(filters) - {"region_ids", "time", "boundary_year"}:
         raise ValueError("Use filters.region_ids, time and optional USA boundary_year.")
@@ -286,9 +346,9 @@ def query(payload):
     if len(set(places)) != len(places):
         raise ValueError("Supply unique loc_ids.")
     source, fields = select(payload)
-    limit = payload.get("limit", 100)
-    if type(limit) is not int or not 1 <= limit <= 500:
-        raise ValueError("Use a limit of 1 to 500.")
+    offset, limit = page_bounds(payload)
+    if payload.get("sort"):
+        raise ValueError("ERA5 rows are ordered by month then requested location. Omit sort.")
     cadence = period.get("granularity", "monthly") if isinstance(period, dict) else "monthly"
     if cadence in ("hourly", "daily", "timestamp"):
         active()
@@ -309,7 +369,7 @@ def query(payload):
         if 1940 <= year <= datetime.now().year:
             return handoff(payload, "monthly", direct_years=[years[0], years[-1]])
         raise ValueError(f"Use a verified year from {years[0]} through {years[-1]}.")
-    groups = {loc: weights(pin, loc)} if len(places) == 1 else weights_many(pin, places)
+    groups, translated = resolve_weights(pin, places, geometry)
     cells = set().union(*groups.values())
     # Avoid spending a second provider call on small reductions in padding.
     count = len(fields)
@@ -325,18 +385,28 @@ def query(payload):
                                   units={key: f.unit for key, f in fields.items()}, source_files=files,
                                   time_standard="UTC", geometry=geometry, weights_sha256=pin,
                                   aggregation="Area-weighted midpoint cells including water", cells=len(cells)))
+    result["provenance"].update(source_dataset="ECMWF ERA5 monthly means", source_release="GDEX d633001",
+                                grid_resolution="0.25 degree", spatial_aggregation=WEIGHTING,
+                                temporal_aggregation="UTC monthly means, water fluxes expressed per day",
+                                geometry_release=geometry.get("version"), boundary_year=geometry["source_year"],
+                                last_indexed_month=f"{years[-1]}-12", license="CC BY 4.0")
+    if translated:
+        result["region_id_bindings"] = translated
     if len(places) == 1:
         result["crosswalk_url"] = links[loc]
     result["provenance"].update(planned_requests=len(plan.boxes)*count, upstream_values=plan.values*count,
                                 largest_request=plan.largest, cells_by_place={k: len(v) for k,v in groups.items()})
     if not plan.fits or len(plan.boxes) * count > BUDGET.requests or plan.values * count > BUDGET.total:
         first = next(iter(files.values()))
-        return dict(result, query_mode="remote_handoff", upstream_values=plan.values*count,
-                    next_step=dict(action="subset_at_source", **first, files=files,
+        result = dict(result, query_mode="remote_handoff", upstream_values=plan.values*count,
+                    next_step=dict(action="subset_at_source", **first, files=files, selection=filters,
                                    value_limit=BUDGET.total, request_limit=BUDGET.requests, crosswalks=links,
                                    **({"crosswalk_url": links[loc]} if len(places) == 1 else {})),
                     guidance=dict(action="subset_at_source", url=first["url"],
                                   message="Try fewer metrics, one month or a smaller place, or subset at GDEX."))
+        return handoff_result(result, payload, example(stamp[:4]+"-01", source, next(iter(fields))))
+    if plan_only:
+        return dict(result, query_mode="remote_fetch", plan_only=True)
     observations = {}
     deadline = time.monotonic() + 32
     for key, field in fields.items():
@@ -357,8 +427,6 @@ def query(payload):
     for month in months:
         label = f"{year}-{month:02}"
         for item, overlaps in groups.items():
-            if len(result["rows"]) >= limit:
-                break
             record = dict(loc_id=item, time=label, timestamp=label+"-01", valid_area_fraction={})
             for key, field in fields.items():
                 values = observations[key][month]
@@ -369,5 +437,5 @@ def query(payload):
             result["rows"].append(record)
     if any(v < 1 for row in result["rows"] for v in row["valid_area_fraction"].values()):
         result["warnings"] = [dict(code="partial_coverage", message="Only valid cells contribute to each mean.")]
-    return dict(result, query_mode="remote_fetch", row_count=len(result["rows"]),
-                truncated=limit < len(months)*len(places))
+    result["provenance"]["verified_on"] = datetime.now().date().isoformat()
+    return page(result, result["rows"], offset, limit)

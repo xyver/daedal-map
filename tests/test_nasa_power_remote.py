@@ -54,6 +54,7 @@ GLOBAL_SF = "USA-G166186276B43071933723331-G252423323B46695716253077"
 
 @pytest.fixture
 def payload(tmp_path, monkeypatch):
+    power._fetch_cells.cache_clear()
     monkeypatch.setattr(power, "_GATE", power.ProviderGate(0))
     monkeypatch.setenv("NASA_POWER_CROSSWALK_ROOT", str(tmp_path))
     path = tmp_path / power.PACKS[PACK_ID].crosswalk
@@ -109,7 +110,7 @@ def test_discovery_and_remote_weighted_result(payload, monkeypatch):
     assert access["allow"] and not access["settlement_required"]
     detail = mcp_full_pack_detail({**pack, "sources": catalog["sources"]}, catalog="data")
     card = compact_catalog_payload(catalog)["packs"][0]
-    assert card["access_label"] == detail["access_label"] == "Remote data"
+    assert card["access_label"] == detail["access_label"] == "Remote Data Bridge"
     assert "download_url" not in card
     assert "next_step.plan.requests" in detail["remote_access"]["results"]["remote_handoff"]
     binding = detail["remote_access"]["geographic_binding"]
@@ -146,7 +147,7 @@ def test_discovery_and_remote_weighted_result(payload, monkeypatch):
     monkeypatch.setattr(power.requests, "get", provider)
     status, body = execute(payload)
     assert status == 200 and body["query_mode"] == "remote_fetch"
-    assert body["access_label"] == "Remote data" and body["guidance"]["action"] == "use_rows"
+    assert body["access_label"] == "Remote Data Bridge" and body["guidance"]["action"] == "use_rows"
     assert body["crosswalks"]["USA-CA-075"].endswith("crosswalk?loc_id=USA-CA-075")
     assert len(body["provenance"]["source_requests"]) == 1
     assert "source_request" not in body["provenance"]
@@ -438,3 +439,53 @@ def test_consolidated_query_uses_source_grid(payload, monkeypatch):
     assert body["rows"][0][METRIC] == 4
     assert execute(dict(payload, metrics=["T2M"]))[0] == 400
     assert execute(dict(payload, source_id="unknown"))[0] == 400
+
+
+def test_monthly_pages_keep_sparse_periods_in_order(payload, monkeypatch):
+    payload.update(pack_id=power.PACK, source_id=PACK_ID+"_monthly", limit=2)
+    payload["filters"]["time"] = {"value": 2024}
+    monkeypatch.setattr(power, "_fetch", lambda plan, pack, cells: (
+        {cell: {METRIC: {f"2024{m:02}": m for m in (5, 1, 3, 2)}} for cell in cells}, -999, [], {}))
+    for offset, expected in [(0, [1, 2]), (2, [3, 5]), (4, [])]:
+        status, body = execute(dict(payload, offset=offset))
+        assert status == 200
+        assert [r[METRIC] for r in body["rows"]] == expected
+        assert body["total_rows"] == 4 and body["offset"] == offset
+        assert body["next_offset"] == (2 if offset == 0 else None)
+        assert body["truncated"] == (offset == 0)
+    for invalid in (-1, True, 1.5, "2", 10001):
+        assert execute(dict(payload, offset=invalid))[0] == 400
+
+
+def test_power_plan_and_source_limits(payload, monkeypatch):
+    monkeypatch.setattr(power, "_fetch", lambda *a: pytest.fail("A plan cannot fetch observations"))
+    config = power.configured_pack(PACK_ID)
+    plan = power.query_remote(PACK_ID, config, payload, plan_only=True)
+    assert plan["plan_only"] and plan["query_mode"] == "remote_fetch"
+    pack, = power.add_remote_catalog(dict(packs=[], sources=[]))["packs"]
+    assert pack["pack_version"] == "1.1.0"
+    assert power.legacy_detail(PACK_ID, power.add_remote_catalog(dict(packs=[], sources=[])))["pack_version"] == "1.1.0"
+    assert pack["delivery"] == "remote" and pack["bridge_type"] == "remote_data"
+    assert pack["remote_access"]["sources"][PACK_ID+"_monthly"]["limits"]["max_metrics"] == 1
+    assert pack["remote_access"]["limits"]["max_values"] == power.DIRECT_VALUES
+    assert pack["remote_access"]["limits"]["max_regions"] == 50
+
+
+def test_pages_share_successful_nasa_read(payload, monkeypatch):
+    payload["filters"]["time"] = {"value":2024}
+    calls = []
+
+    def provider(url, **kwargs):
+        calls.append(url)
+        response = requests.Response()
+        response.status_code = 200
+        response._content = json.dumps({"features":[
+            {"geometry":{"coordinates":[lon,37.75]}, "properties":{"parameter":{METRIC:{"202401":3,"202402":4}}}}
+            for lon in (-122.45,-122.35)]}).encode()
+        return response
+
+    monkeypatch.setattr(power.requests,"get",provider)
+    monkeypatch.setattr(power, "_fetch_cells", power.lru_cache()(power._fetch_cells.__wrapped__))
+    assert execute(dict(payload,limit=1))[1]["next_offset"] == 1
+    assert execute(dict(payload,limit=1,offset=1))[1]["rows"][0][METRIC] == 4
+    assert len(calls) == 1

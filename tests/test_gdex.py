@@ -198,3 +198,60 @@ def test_other_fields_reject_wrong_variable_and_check_sign():
     assert -.0001 * field.scale == pytest.approx(8.64)
     with pytest.raises(g.Unavailable):
         list(g.decode(sample(), 2020, [1], (360,360,0,1), field))
+
+
+def test_colorado_monthly_paging(mock_source, monkeypatch):
+    import json
+
+    mock_source.update(limit=2, filters=dict(region_ids=["USA-CO"], boundary_year=2010, time={"value": 2020}))
+    monkeypatch.setattr(g, "decode", lambda body, year, months, box, field:
+                        ((month, 360, col, 273.15+month) for month in months for col in (0, 1)))
+    for offset in (0, 2, 10, 12):
+        response = asyncio.run(execute_query_dataset_payload(SimpleNamespace(), dict(mock_source, offset=offset)))
+        result = json.loads(response.body)
+        assert response.status_code == 200
+        assert [r["time"] for r in result["rows"]] == [f"2020-{m:02}" for m in range(offset+1, min(offset+3, 13))]
+        assert result["offset"] == offset and result["total_rows"] == 12
+        assert result["next_offset"] == (offset+2 if offset < 10 else None)
+        assert result["truncated"] == (offset < 10)
+    for invalid in (-1, True, 1.5, "2", 10001):
+        with pytest.raises(ValueError, match="offset"):
+            g.query(dict(mock_source, offset=invalid))
+
+
+def test_global_alias_preflight_and_strict_edition(monkeypatch, mock_source):
+    monkeypatch.setattr(g, "weights", lambda *_: {})
+    monkeypatch.setattr(g, "administrative_loc_id_aliases", lambda ids: {"CAN-ON":"CAN-G1"})
+    monkeypatch.setattr(g, "weights_many", lambda pin, ids: {"CAN-G1": {(360,0):1.0}})
+    with pytest.raises(ValueError, match="No indexed boundary"):
+        g.query(mock_source, plan_only=True)
+    monkeypatch.setattr(g, "binding", lambda *args: ([2020], "pin", dict(scope="GLOBAL",source_year=None,version="1.3.0")))
+    request = dict(filters=dict(region_ids=["CAN-ON"], time=dict(value="2020-01")))
+    result = g.query(request, plan_only=True)
+    assert result["query_mode"] == "remote_fetch" and result["region_id_bindings"] == {"CAN-ON":"CAN-G1"}
+    assert g.crosswalk("CAN-ON",None,0,1)["indexed_loc_id"] == "CAN-G1"
+    assert g.fetch.cache_info().misses == 0
+
+
+def test_era5_discovery_and_handoff_paging(mock_source):
+    pack, = g.add_remote_catalog(dict(packs=[], sources=[]))["packs"]
+    assert pack["bridge_type"] == "remote_data" and pack["delivery"] == "remote"
+    assert pack["remote_access"]["limits"]["max_values"] == g.BUDGET.total
+    assert pack["remote_access"]["limits"]["max_months"] == 12
+    assert len(pack["metric_ids"]) == 17 and not pack["downloadable_available"]
+    mock_source["filters"]["time"]["granularity"] = "daily"
+    result = g.query(mock_source)
+    assert result["guidance"]["example_query"]["pack_id"] == g.PACK
+    assert result["next_offset"] is None and result["rows"] == []
+    with pytest.raises(ValueError,match="no pages"):
+        g.query(dict(mock_source,offset=2))
+
+
+def test_cloud_roundoff_and_soil_mask():
+    for key, var, vals, expected in [
+        ("cloud_cover_pct","TCC","1.00000763, 0", [1.,0.]),
+        ("soil_water_0_7cm","SWVL1","-0.001, 0.4", [.4]),
+    ]:
+        field = g.select(dict(metrics=[key]))[1][key]
+        raw = sample().replace("VAR_2T",var).replace("273.15, 293.15",vals)
+        assert [x[-1] for x in g.decode(raw,2020,[1],(360,360,0,1),field)] == expected

@@ -21,6 +21,7 @@ import requests
 
 from mapmover.duckdb_helpers import build_guarded_connection
 from mapmover.runtime.grid_requests import Budget, grid_routes, plan_grid
+from mapmover.runtime.remote_climate import BRIDGE_LABEL, WEIGHTING, describe, handoff_result, page, page_bounds
 from mapmover.runtime.provider_limits import ProviderGate, ProviderBusy
 from mapmover.paths import get_data_plane_mode
 from mapmover.runtime.external_reference_adapters import administrative_loc_id_aliases
@@ -28,7 +29,8 @@ from mapmover.runtime.published_artifacts import artifact_ref, read_artifact_jso
 
 
 BASE = "https://power.larc.nasa.gov"
-ACCESS_LABEL = "Remote data"
+PACK_VERSION = "1.1.0"
+ACCESS_LABEL = BRIDGE_LABEL
 REFERENCE = f"{BASE}/docs/referencing/"
 ATTRIBUTION = "Source: NASA Langley Research Center's Prediction Of Worldwide Energy Resources (POWER) project, supported by NASA's Earth Science Division."
 DIRECT_VALUES = 10_000
@@ -142,7 +144,7 @@ def _group(records):
                 spines.append(spine)
     summary = {k: v for k, v in first.items() if k not in
                {"source_id", "source_name", "metrics", "time_granularity", "subcategory", "llm_summary"}}
-    summary.update(pack_id=PACK, pack_name="NASA POWER", pack_version="2.0.0",
+    summary.update(pack_id=PACK, pack_name="NASA POWER \u2014 Remote Climate & Solar Data", pack_version=PACK_VERSION,
                    source_ids=[r["source_id"] for r in records], source_count=len(records),
                    metric_count=len(access["metrics"]), remote_access=access,
                    temporal_coverage=dict(start=min(r["temporal_coverage"]["start"] for r in records),
@@ -155,7 +157,30 @@ def _group(records):
         summary.update(grid_resolution="Varies by source",
                        source_coverage=dict(type="global", geometry_type="grid",
                                             grids={r["source_id"]: r["source_coverage"]["grid"] for r in records}))
-    return summary
+    for row in records:
+        source = access["sources"][row["source_id"]]
+        source.update(metric_ids=row["metric_ids"], limits=row["remote_access"]["limits"])
+    summary["metric_ids"] = list(access["metrics"])
+    summary["temporal_coverage"]["end"] = max(r["temporal_coverage"]["end"] for r in records)
+    summary["geographic_coverage"]["levels"] = sorted({l for s in spines for l in s["admin_levels"]})
+    access["summary"] = "Monthly and annual climate and solar observations for indexed places. Select one source."
+    return describe_power(summary, max(len(r["metrics"]) for r in records))
+
+
+def describe_power(record, count):
+    first_year = int(record["temporal_coverage"]["start"][:4])
+    record["temporal_coverage"]["granularities"] = ["monthly", "yearly"]
+    record["remote_access"]["availability_note"] = (
+        "Coverage end is the last verified sample month. NASA may have newer data. "
+        "Check each metric's start and last_verified before requesting a series.")
+    return describe(record, tags=["climate", "solar", "radiation", "meteorology", "precipitation"],
+                    related="gdex_era5_monthly", release="NASA POWER Monthly API, rolling by source",
+                    checked=record["remote_access"]["metric_coverage_checked"], max_regions=50,
+                    max_months=12*(date.today().year-first_year+1), max_metrics=count,
+                    order="requested place then period", aliases=True,
+                    temporal="NASA monthly or complete calendar-year values, UTC. No partial-month prorating.",
+                    narrow="Excess requests or values return a NASA plan. Use one smaller place, one metric and "
+                           "one calendar year. NASA transfers whole years even for one month.")
 
 
 DESCRIPTIONS = {
@@ -319,10 +344,10 @@ def add_remote_catalog(catalog: dict) -> dict:
         record = {
             "pack_id": pack_id, "pack_name": pack.title,
             "dataset": "POWER", "publisher": "NASA", "subcategory": pack_id.removeprefix("nasa_power_"), "description": DESCRIPTIONS[pack_id],
-            "pack_version": "1.0.0", "build_published_at": "2026-12-10",
+            "pack_version": PACK_VERSION, "build_published_at": "2026-12-10",
             "access_mode": "remote",
             "product_policy": {"pricing": "free", "query_profile": "standard_data"}, "access_label": ACCESS_LABEL, "provider": "NASA POWER", "grid_resolution": pack.grid,
-            "pricing": "free", "downloadable_available": False,
+            "downloadable_available": False,
             "license": "CC BY 4.0", "citation": rights["citation"], "attribution_text": ATTRIBUTION, "material_policy": rights,
             "source_citations": [{"source_system": "NASA POWER", "source_url": REFERENCE, "citation": ATTRIBUTION}],
             "supported_query_shapes": ["one or more indexed loc_ids with monthly or calendar-year metric values"],
@@ -344,7 +369,6 @@ def add_remote_catalog(catalog: dict) -> dict:
                                   "remote_handoff": "Use the NASA request list in next_step.plan.requests for grid-cell data. Follow guidance to see whether a narrower get_data call can return area-weighted rows.",
                               },
                               "community_label": "Hydrology" if pack.community == "HY" else "Renewable Energy",
-                              "availability_note": "Last verified is the latest valid month in the reference sample when checked. Newer observations may be available from NASA without a DaedalMap release.",
                               "coverage_note": "Country coverage follows the indexed geometry, including its islands and overseas parts. For example, the Netherlands includes Caribbean cells and Denmark includes the Faroes, with Greenland indexed separately. Only Solar & Radiation currently has the supplemental USA 0–3 crosswalk.",
                               "direct_values": DIRECT_VALUES, "direct_requests": DIRECT_REQUESTS, "metric_coverage_checked": "2026-12-10",
                               "loc_id_coverage": spines, "metrics": variants},
@@ -354,7 +378,12 @@ def add_remote_catalog(catalog: dict) -> dict:
                 "GLOBAL Admin 0-2 and USA Admin 0-3. USA defaults to 2026. "
                 "Use filters.boundary_year for exact USA IDs on 2010, 2020 or 2026 boundaries."
             )
-        records.append({**record, "pack_id": PACK, "llm_summary": DESCRIPTIONS[pack_id], "source_id": source_id, "source_name": pack.title, "time_granularity": "monthly",
+        record["temporal_coverage"]["end"] = max(m[4] for m in pack.metrics)
+        record["geographic_coverage"]["levels"] = sorted({l for s in spines for l in s["admin_levels"]})
+        record["metric_ids"] = list(variants)
+        record["quick_start"]["first_query_template"] = dict(sample, pack_id=PACK)
+        describe_power(record, len(variants))
+        records.append({**record, "pack_id": PACK, "source_count": 1, "metric_count": len(variants), "llm_summary": DESCRIPTIONS[pack_id], "source_id": source_id, "source_name": pack.title, "time_granularity": "monthly",
                         "metrics": {code: {"name": details["name"], "unit": details["units"],
                                            "aggregation": details["aggregation"]} for code, details in variants.items()}})
     if records:
@@ -363,7 +392,7 @@ def add_remote_catalog(catalog: dict) -> dict:
     return {**catalog, "packs": packs, "sources": sources, "total_packs": len(packs), "total_sources": len(sources)}
 
 
-def _read_weights(path: str, supplement: str | None, regions: list[str], *, exact=False) -> tuple[dict, dict[str, str]]:
+def _read_weights(path: str, supplement: str | None, regions: list[str], used=None, *, exact=False) -> tuple[dict, dict[str, str]]:
     statement = """SELECT loc_id, grid_row, grid_col, shape_fraction FROM read_parquet(?)
                    WHERE loc_id IN (SELECT unnest(?)) AND shape_fraction > 0"""
     weights = defaultdict(dict)
@@ -373,6 +402,8 @@ def _read_weights(path: str, supplement: str | None, regions: list[str], *, exac
             if artifact and missing:
                 for region, row, col, fraction in db.execute(statement, [artifact, missing]).fetchall():
                     weights[region][(row, col)] = fraction
+                    if used is not None:
+                        used.add(artifact)
         missing = sorted(set(regions) - weights.keys())
         aliases = administrative_loc_id_aliases(missing) if missing and not exact else {}
         for artifact in (path, supplement):
@@ -380,6 +411,8 @@ def _read_weights(path: str, supplement: str | None, regions: list[str], *, exac
             if artifact and parents:
                 for region, row, col, fraction in db.execute(statement, [artifact, parents]).fetchall():
                     weights[region][(row, col)] = fraction
+                    if used is not None:
+                        used.add(artifact)
     bindings = {loc_id: loc_id if loc_id not in aliases else aliases[loc_id]
                 for loc_id in regions if (loc_id in weights or aliases.get(loc_id) in weights)}
     if set(bindings) != set(regions):
@@ -474,8 +507,8 @@ def indexed_admin1_page(pack_id: str, config, country: str, offset: int, limit: 
 
 
 def _date_bound(value, *, end=False):
-    if type(value) is int:
-        return date(value, 12 if end else 1, 31 if end else 1)
+    if type(value) is int or (isinstance(value, str) and re.fullmatch(r"[0-9]{4}", value)):
+        return date(int(value), 12 if end else 1, 31 if end else 1)
     if isinstance(value, str) and re.fullmatch(r"[0-9]{4}-[0-9]{2}", value):
         first = date.fromisoformat(value + "-01")
         return first.replace(day=monthrange(first.year, first.month)[1]) if end else first
@@ -541,7 +574,12 @@ def _requests(pack, cells, metrics, start, end):
 
 
 def _fetch(plan, pack, wanted_cells):
-    url = plan["url"]
+    # Repeated pages share a bounded, process-local cache of successful provider reads.
+    return _fetch_cells(plan["url"], pack, frozenset(wanted_cells), int(time.monotonic() // 300))
+
+
+@lru_cache(maxsize=16)
+def _fetch_cells(url, pack, wanted_cells, epoch):
     try:
         with _GATE.slot():
             response = requests.get(url, timeout=(4, 18), allow_redirects=False)
@@ -580,10 +618,10 @@ def _fetch(plan, pack, wanted_cells):
     return values, fill, sources, header.get("api") or {}
 
 
-def query_remote(pack_id: str, config, payload: dict) -> dict:
+def query_remote(pack_id: str, config, payload: dict, *, plan_only=False) -> dict:
     pack, path, supplement = config
     source_id = pack_id + "_monthly"
-    if set(payload) - {"request_id", "pack_id", "source_id", "metrics", "filters", "limit", "output", "sort"}:
+    if set(payload) - {"request_id", "pack_id", "source_id", "metrics", "filters", "limit", "offset", "output", "sort"}:
         raise ValueError("POWER supports metric selection, region and time filters, and a row limit.")
     metrics = payload.get("metrics")
     if not isinstance(metrics, list) or not metrics or any(not isinstance(m, str) for m in metrics):
@@ -599,7 +637,9 @@ def query_remote(pack_id: str, config, payload: dict) -> dict:
     regions = filters.get("region_ids")
     if not isinstance(regions, list) or not 1 <= len(regions) <= 50 or not all(isinstance(r, str) and 0 < len(r) <= 150 for r in regions):
         raise ValueError("Select 1 to 50 canonical loc_ids in filters.region_ids.")
-    regions = list(dict.fromkeys(regions))
+    regions = [region.strip().upper() for region in regions]
+    if not all(regions) or len(set(regions)) != len(regions):
+        raise ValueError("Supply unique nonempty loc_ids.")
     time_filter = filters.get("time")
     if not isinstance(time_filter, dict) or set(time_filter) - {"value", "start", "end", "granularity"}:
         raise ValueError("Supply a bounded filters.time range or value.")
@@ -611,15 +651,16 @@ def query_remote(pack_id: str, config, payload: dict) -> dict:
         end = _date_bound(time_filter.get("value", time_filter.get("end")), end=True)
     except (ValueError, TypeError) as exc:
         raise ValueError("Use integer years or ISO dates for both time bounds.") from exc
-    if start > end or end > date(date.today().year, 12, 31) or start.year < 1981:
-        raise ValueError("Use an ordered historical range between 1981 and the current year.")
+    if "value" in time_filter and ("start" in time_filter or "end" in time_filter):
+        raise ValueError("Use a single time value or a start and end range.")
+    first_year = min(int(m[3][:4]) for m in pack.metrics)
+    if start > end or end > date(date.today().year, 12, 31) or start.year < first_year:
+        raise ValueError(f"Use an ordered range from {first_year} through the current year for this source.")
     if grain == "yearly" and ((start.month, start.day) != (1, 1) or (end.month, end.day) != (12, 31)):
         raise ValueError("Yearly POWER values require complete calendar years.")
-    if end.strftime("%Y-%m") < min(definitions[m][3] for m in metrics):
+    if end.strftime("%Y-%m") < max(definitions[m][3] for m in metrics):
         raise ValueError("The time range precedes the selected metrics' verified coverage.")
-    limit = payload.get("limit", 100)
-    if type(limit) is not int or not 1 <= limit <= 500:
-        raise ValueError("limit must be an integer from 1 to 500.")
+    offset, limit = page_bounds(payload)
     selected_grids = _selected_grids(pack_id)
     year = filters.get("boundary_year")
     if "boundary_year" in filters and type(year) is not int:
@@ -628,15 +669,16 @@ def query_remote(pack_id: str, config, payload: dict) -> dict:
         _, path, supplement = _boundary_config(pack_id, config, year)
     elif selected_grids:
         path, supplement = supplement, path
+    used = set()
     if year is None:
-        weights, bindings = _read_weights(path, supplement, regions)
+        weights, bindings = _read_weights(path, supplement, regions, used)
     else:
-        weights, bindings = _read_weights(path, supplement, regions, exact=True)
+        weights, bindings = _read_weights(path, supplement, regions, used, exact=True)
     cells = set().union(*(set(w) for w in weights.values()))
     plans = _requests(pack, cells, metrics, start, end)
     result = {"request_id": payload.get("request_id"), "pack_id": pack_id, "source_id": source_id,
               "access_mode": "remote",
-            "product_policy": {"pricing": "free", "query_profile": "standard_data"}, "access_label": ACCESS_LABEL,
+              "access_label": ACCESS_LABEL,
               "rows": [], "row_count": 0, "filters_applied": filters,
               "provenance": {"provider": "NASA POWER", "citation": ATTRIBUTION, "citation_url": REFERENCE,
                              "license": "CC BY 4.0", "grid_resolution": pack.grid, "time_standard": "UTC",
@@ -649,10 +691,26 @@ def query_remote(pack_id: str, config, payload: dict) -> dict:
     base = "" if selected_grids and get_data_plane_mode() != "cloud" else "https://app.daedalmap.com"
     if selected_grids:
         result["provenance"]["grid_collection_sha256"] = _grid_pin()
-        result["provenance"]["boundary_selection"] = {
-            "USA": year or 2026, **({"GLOBAL": "undated"} if year is None else {})}
     crosswalks = {loc_id: f"{base}/api/v1/packs/{pack_id}/crosswalk?{urlencode({'loc_id': loc_id, **selection})}"
                   for loc_id in regions}
+    # Attribute only the actual files that supplied weights, including verified aliases.
+    if selected_grids:
+        releases = {scope: dict(geometry_release=version, boundary_year=edition)
+                    for (scope, edition), (artifact, version) in selected_grids.items()
+                    if artifact in used and edition in (None, year or 2026)}
+        result["provenance"]["boundary_selection"] = {
+            scope: info["boundary_year"] or "undated" for scope, info in releases.items()}
+    else:
+        releases = {}
+        if supplement in used:
+            releases["USA"] = dict(geometry_release="1.4.0", boundary_year=None)
+        if path in used:
+            version = "1.1.0" if path.endswith(LEGACY_SOLAR_CROSSWALK) else "1.2.0"
+            releases["GLOBAL"] = dict(geometry_release=version, boundary_year=None)
+    result["provenance"].update(source_dataset=pack.title, source_release="Rolling POWER Monthly API",
+                                geometry=releases, spatial_aggregation=WEIGHTING,
+                                temporal_aggregation=f"NASA {grain} values in UTC",
+                                last_verified_month={m: definitions[m][4] for m in metrics})
     exceeded_limits = []
     if len(plans) > DIRECT_REQUESTS:
         exceeded_limits.append("request_limit")
@@ -701,8 +759,13 @@ def query_remote(pack_id: str, config, payload: dict) -> dict:
                              "Regional results include padding cells. Use the crosswalk links to keep the overlapping cells "
                              "and apply their area weights to calculate place-level values."},
         })
-        return result
+        example = dict(pack_id=PACK, source_id=source_id, metrics=metrics[:1],
+                       filters=dict(region_ids=["AND"], time={"value": "2024-01"}))
+        return handoff_result(result, payload, example)
 
+    if plan_only:
+        return dict(result, query_mode="remote_fetch", plan_only=True, crosswalks=crosswalks,
+                    planned_requests=len(plans), upstream_values=value_count)
     values = defaultdict(dict)
     sources = set()
     api = {}
@@ -718,6 +781,9 @@ def query_remote(pack_id: str, config, payload: dict) -> dict:
         api = api or provider_api
     result["provenance"].update(source_tags=sorted(sources), source_requests=[plan["url"] for plan in plans],
                                 provider_service="NASA POWER Monthly API", provider_api=api, accessed_on=date.today().isoformat())
+    result["provenance"]["verified_on"] = date.today().isoformat()
+    if api:
+        result["provenance"]["source_release"] = api
     result["crosswalks"] = crosswalks
     lower, upper = start.strftime("%Y%m"), end.strftime("%Y%m")
     output = []
@@ -749,7 +815,7 @@ def query_remote(pack_id: str, config, payload: dict) -> dict:
             if observed < expected_count:
                 missing_periods.append({"loc_id": region, "metric": metric,
                                         "requested_periods": expected_count, "periods_with_values": observed})
-    result.update(query_mode="remote_fetch", rows=output[:limit], row_count=min(limit, len(output)), truncated=len(output) > limit)
+    page(result, output, offset, limit)
     if not output:
         result["warnings"] = [{"code": "no_valid_observations", "message": "NASA POWER returned no valid observations for the selected grid cells and period."}]
         result["guidance"] = {"action": "check_metric_coverage",
