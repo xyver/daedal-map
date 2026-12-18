@@ -11,7 +11,7 @@ from fastapi import Request
 from fastapi.responses import JSONResponse, Response
 
 from contracts.access_policy import resolve_effective_access
-from contracts.pack_registry import pack_profile
+from contracts.catalog_products import product_policy
 from mapmover.paths import SITE_URL
 from mapmover.runtime_config import cloud_internal_api_token
 from mapmover.artifact_access import get_artifact_token_record
@@ -50,11 +50,17 @@ def pack_effective_access(
     trusted_artifact: bool = False,
 ) -> dict[str, Any]:
     normalized = str(pack_id or "").strip().lower()
-    from mapmover.data_loading import get_pack_metadata, load_catalog
+    from mapmover.data_loading import get_api_catalog_pack, get_pack_metadata, load_catalog, load_api_catalog
     from mapmover.catalog_surface import catalog_surface_scope
 
     with catalog_surface_scope("api"):
+        # Resolve the admitted release directly, including source-backed aliases.
         pack = get_pack_metadata(normalized, load_catalog())
+        if isinstance(pack, dict) and "product_policy" not in pack:
+            legacy = get_api_catalog_pack(normalized, load_api_catalog())
+            if (legacy and legacy.get("pack_version") == pack.get("pack_version")
+                    and not legacy.get("product_policy_unverified")):
+                pack = {**pack, "product_policy": legacy.get("product_policy")}
     if not isinstance(pack, dict):
         return resolve_effective_access(
             resource_kind="pack",
@@ -70,13 +76,20 @@ def pack_effective_access(
     material_policy = pack.get("material_policy") if isinstance(pack.get("material_policy"), dict) else {}
     hosted_access = material_policy.get("hosted_access") if isinstance(material_policy.get("hosted_access"), dict) else {}
     catalog_permission = str(material_policy.get("permission") or hosted_access.get("maximum_lane") or "").strip().lower()
-    # The registry owns the product's authored free/paid classification. The
+    # The catalog owns the product's authored free/paid classification. The
     # material permission is a separate legal ceiling: free-only material can
     # force a paid product onto a free lane, but paid-eligible material must not
     # turn a product authored as free into a metered one.
-    authored_pricing = str(pack_profile(normalized).get("pricing") or "free")
+    policy_valid = True
+    try:
+        authored_pricing = product_policy(pack)["pricing"]
+    except (TypeError, ValueError):
+        # Invalid policy denies hosted use without silently changing its price.
+        authored_pricing = "free"
+        policy_valid = False
     permissions = ({catalog_permission} if catalog_permission else set()) if license_permissions is None else license_permissions
-    publication_cleared = bool(hosted_access.get("publication_ready", False))
+    publication_cleared = (bool(hosted_access.get("publication_ready", False))
+                           and not bool(pack.get("product_policy_unverified")) and policy_valid)
     return resolve_effective_access(
         resource_kind="pack",
         resource_id=normalized,
@@ -98,9 +111,9 @@ def pack_requires_commercial_access(
 ) -> bool:
     """Return the effective settlement requirement for one hosted pack.
 
-    The shared pack registry owns authored pricing. ``catalog.json`` supplies
-    the material ceiling that may force the request free or block publication;
-    temporary operator overrides remain separate access-policy decisions.
+    The catalog records authored pricing and the material ceiling.
+    Material restrictions can force free access or block publication.
+    Temporary operator overrides remain separate access-policy decisions.
     """
     normalized = str(pack_id or "").strip().lower()
     if not normalized:

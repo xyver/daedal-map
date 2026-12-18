@@ -362,13 +362,16 @@ class ModernProtocolTests(unittest.TestCase):
                          "free_facade_limit_exceeded")
 
     def test_free_facade_honors_launch_free_for_public_metered_packs(self) -> None:
-        pack = {"material_policy": {"permission": "paid", "hosted_access": {"publication_ready": True}}}
+        api_pack = {"pack_id": "world_factbook", "pack_version": "1",
+                    "product_policy": {"pricing": "paid", "query_profile": "standard_data"},
+                    "material_policy": {"permission": "paid", "hosted_access": {"publication_ready": True}}}
         params = {"name": "get_data", "arguments": {
             "pack_id": "world_factbook", "metrics": ["population"], "filters": {"region_ids": ["CAN"]},
         }}
         with (
             mock.patch("mapmover.data_loading.load_catalog", return_value={}),
-            mock.patch("mapmover.data_loading.get_pack_metadata", return_value=pack),
+            mock.patch("mapmover.data_loading.get_pack_metadata", return_value=api_pack),
+            mock.patch("mapmover.data_loading.load_api_catalog", return_value={"packs": [api_pack]}),
             mock.patch("mapmover.routes.mcp.execute_query_dataset_payload",
                        return_value=JSONResponse({"rows": [{"population": 1}], "row_count": 1})) as execute,
         ):
@@ -379,7 +382,7 @@ class ModernProtocolTests(unittest.TestCase):
                     self.assertEqual(result["structuredContent"]["error"]["code"], error_code)
                 else:
                     self.assertEqual(result["structuredContent"]["rows"], [{"population": 1}])
-            pack["material_policy"]["hosted_access"]["publication_ready"] = False
+            api_pack["material_policy"]["hosted_access"]["publication_ready"] = False
             with mock.patch.dict("os.environ", {"DAEDALMAP_ACCESS_POLICY_JSON": '{"mode": "launch_free"}'}):
                 result = self._modern("tools/call", params, name="get_data").json()["result"]
             self.assertEqual(result["structuredContent"]["error"]["code"], "free_material_required")

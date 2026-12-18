@@ -48,7 +48,8 @@ from .catalog_cache_policy import (
     CONTROL_CATALOG_MISS_TTL_SECONDS,
 )
 from .pack_state import build_active_catalog
-from contracts.pack_registry import pack_profile, pack_routing_hints
+from contracts.catalog_products import tool_names, prompt_names, server_profile, product_policy
+from contracts.catalog_products import routing_hints as catalog_routing_hints, is_paid as catalog_is_paid
 from .paths import CATALOG_PATH, DATA_ROOT, WIP_CATALOG_PATH
 from .request_risk_gate import block_gate, safe_gate
 from .paths import get_data_plane_mode
@@ -85,7 +86,7 @@ PACK_LOAD_MAX_ROW_COUNT = 2_000_000
 RETIRED_PACK_SOURCE_IDS = {
     "world_factbook_overlap",
 }
-PACK_MCP_ROUTING_HINTS: dict[str, dict[str, str]] = pack_routing_hints()
+PACK_MCP_ROUTING_HINTS: dict[str, dict[str, str]] = {}
 
 
 def _load_agent_api_catalog() -> dict:
@@ -94,19 +95,37 @@ def _load_agent_api_catalog() -> dict:
         return load_catalog()
 
 
-def _pack_is_paid(pack_id: str | None) -> bool:
-    pricing = str(pack_profile(pack_id).get("pricing") or "free").strip().lower()
-    return pricing.startswith("paid")
+def _pack_is_paid(pack_id: str | None, pack: dict | None = None) -> bool:
+    row = pack if isinstance(pack, dict) else get_api_catalog_pack(pack_id)
+    if not isinstance(row, dict) or row.get("product_policy_unverified"):
+        return True
+    try:
+        return catalog_is_paid(row)
+    except (TypeError, ValueError):
+        return True
+
+
+def get_api_catalog_pack(pack_id: str | None, catalog: dict | None = None) -> dict | None:
+    normalized = str(pack_id or "").strip().lower()
+    if not normalized:
+        return None
+    payload = catalog if isinstance(catalog, dict) else load_api_catalog()
+    for row in (payload or {}).get("packs") or []:
+        if isinstance(row, dict) and str(row.get("pack_id") or "").strip().lower() == normalized:
+            return row
+    return None
 
 
 def _effective_pack_pricing_sets() -> tuple[list[str], list[str]]:
-    pack_ids = sorted(
-        str(pack.get("pack_id") or "").strip()
-        for pack in get_catalog_packs(_load_agent_api_catalog())
-        if str(pack.get("pack_id") or "").strip()
-    )
-    paid = [pack_id for pack_id in pack_ids if _pack_is_paid(pack_id)]
-    free = [pack_id for pack_id in pack_ids if pack_id not in set(paid)]
+    rows = (load_api_catalog() or {}).get("packs") or []
+    free, paid = [], []
+    for row in rows:
+        if not isinstance(row, dict) or row.get("product_policy_unverified") or not row.get("pack_id"):
+            continue
+        try:
+            (paid if catalog_is_paid(row) else free).append(str(row["pack_id"]))
+        except (TypeError, ValueError):
+            continue
     return free, paid
 
 
@@ -142,15 +161,57 @@ def _merge_api_catalog_with_published(payload: dict | None) -> dict:
             continue
         # Current catalog fields win. Generated discovery may contribute richer
         # examples/schema but cannot retain a retired pack or stale release fact.
-        packs.append({
-            **deepcopy(generated_by_id.get(pack_id) or {}),
-            **deepcopy(live_pack),
-            "metric_ids": sorted(metric_ids_by_pack.get(pack_id, set())),
-        })
+        generated_pack = deepcopy(generated_by_id.get(pack_id) or {})
+        merged = {**generated_pack, **deepcopy(live_pack)}
+        # Product policy and prompt behavior must come from the current published
+        # row. Generated Agent Catalog data can supply only a version-matched
+        # legacy paid_data_calls bit for rows that predate product_policy.
+        if "product_policy" not in live_pack:
+            merged.pop("product_policy", None)
+            generated_version = generated_pack.get("pack_version") or generated_pack.get("version")
+            live_version = live_pack.get("pack_version") or live_pack.get("version")
+            legacy_paid = generated_pack.get("paid_data_calls") if (generated_version == live_version and generated_version is not None
+                and (not generated_pack.get("build_id") or generated_pack["build_id"] == live_pack.get("build_id"))) else None
+            if type(legacy_paid) is bool:
+                merged["paid_data_calls"] = legacy_paid
+                kinds = merged.get("data_types") or []
+                event_profile = "event_data" if "events" in kinds or merged.get("data_type") == "events" else "standard_data"
+                merged["product_policy"] = {"pricing": "paid" if legacy_paid else "free",
+                                            "query_profile": event_profile}
+            else:
+                # Without a verifiable legacy classification the row stays
+                # discoverable, but hosted retrieval is denied below.
+                merged["product_policy"] = {"pricing": "free", "query_profile": "standard_data"}
+                merged["product_policy_unverified"] = True
+        packs.append({**merged, "metric_ids": sorted(metric_ids_by_pack.get(pack_id, set()))})
     generated["packs"] = packs
     generated["pack_count"] = len(packs)
     generated["source_mode"] = "catalog.json+agent_catalog"
     return generated
+
+
+def _refresh_product_fields(target: dict, row: dict | None) -> None:
+    """Recompute discovery fields even when a cached detail belongs to an old policy."""
+    try:
+        if not row or row.get("product_policy_unverified"):
+            raise ValueError("Unverified product")
+        policy = product_policy(row)
+    except (TypeError, ValueError):
+        for key in ("product_policy", "pricing", "server_profile", "capabilities", "preferred_tool"):
+            target.pop(key, None)
+        target.update(product_policy_unverified=True, paid_data_calls=None, tool_names=[], prompt_names=[])
+        return
+    target.pop("product_policy_unverified", None)
+    target.update(product_policy=policy, paid_data_calls=policy["pricing"] == "paid",
+                  tool_names=sorted(tool_names(row)), prompt_names=sorted(prompt_names(row)))
+    if policy["pricing"] == "free":
+        target.pop("pricing", None)
+    if "server_profile" in target:
+        target["server_profile"] = server_profile(row)
+    if "capabilities" in target:
+        target["capabilities"] = target["tool_names"]
+    if "preferred_tool" in target:
+        target.update(catalog_routing_hints(row))
 
 
 def _hydrate_api_catalog_payload(payload: dict | None) -> dict:
@@ -166,7 +227,7 @@ def _hydrate_api_catalog_payload(payload: dict | None) -> dict:
                 normalized_packs.append(pack)
                 continue
             refreshed = deepcopy(pack)
-            refreshed["paid_data_calls"] = _pack_is_paid(refreshed.get("pack_id"))
+            _refresh_product_fields(refreshed, pack)
             normalized_packs.append(refreshed)
         hydrated["packs"] = normalized_packs
         hydrated["pack_count"] = len(normalized_packs)
@@ -474,9 +535,10 @@ def load_api_pack_detail(
     if hydrate_source_metadata:
         payload = _hydrate_api_pack_detail_from_source_metadata(payload)
     if isinstance(payload, dict):
-        payload["paid_data_calls"] = _pack_is_paid(pack_id)
-    if isinstance(lite_payload, dict):
-        lite_payload["paid_data_calls"] = payload["paid_data_calls"]
+        live_row = get_api_catalog_pack(pack_id, load_api_catalog())
+        _refresh_product_fields(payload, live_row)
+        if isinstance(lite_payload, dict) and lite_payload is not payload:
+            _refresh_product_fields(lite_payload, live_row)
 
     _api_pack_cache[cache_key] = payload
     _api_pack_cache_time[cache_key] = now
@@ -654,7 +716,7 @@ def _hydrate_api_pack_detail_from_source_metadata(payload: dict | None) -> dict 
         )
 
     pack_id = str(hydrated.get("pack_id") or "").strip().lower()
-    routing_hints = PACK_MCP_ROUTING_HINTS.get(pack_id) or {}
+    routing_hints = catalog_routing_hints(hydrated) if pack_id else {}
     for key, value in routing_hints.items():
         hydrated.setdefault(key, value)
 

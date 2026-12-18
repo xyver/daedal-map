@@ -17,6 +17,7 @@ from mapmover.api_query_commercial import (
     settlement_headers,
 )
 from mapmover.caller_identity import request_caller_identity
+from contracts.access_policy import bulk_payment_waived
 from mapmover.tool_access_runtime import (
     access_lane as _access_lane,
     commercial_access_decision as _commercial_access_decision,
@@ -517,7 +518,7 @@ async def resolve_points_json_endpoint(req: Request):
             paid_limit=paid_limit,
         )
         request_id = str(body.get("request_id") or batch_id or f"point-batch-{int(time.time() * 1000)}")
-        effective_access = _tool_effective_access("resolve_point")
+        effective_access = _tool_effective_access("resolve_point", country_scope=country_scope)
         if commercial_access_enabled() and effective_access.get("settlement_required"):
             decision, verifier_payload = await _commercial_access_decision(
                 req,
@@ -547,10 +548,7 @@ async def resolve_points_json_endpoint(req: Request):
                 return response
         else:
             commercial_context = None
-            launch_free_access = bool(
-                effective_access.get("allow")
-                and effective_access.get("access_lane") == "launch_free"
-            )
+            launch_free_access = bulk_payment_waived(effective_access)
         metadata = {
             "surface": "test_data" if source == "try_dataset" else source,
             "event": "point_lookup_batch",

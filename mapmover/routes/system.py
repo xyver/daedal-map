@@ -133,10 +133,14 @@ async def admin_access_policy_status(req: Request):
     forbidden = _admin_catalog_refresh_forbidden_response(req)
     if forbidden is not None:
         return forbidden
+    from mapmover.billing_inventory import current_inventory
+    from starlette.concurrency import run_in_threadpool
+    inventory = await run_in_threadpool(current_inventory)
     policy = load_access_policy()
     return JSONResponse({
         "ok": True,
         "policy": policy,
+        "inventory": inventory,
         "policy_revision": policy.get("policy_revision"),
         "policy_fingerprint": policy_fingerprint(policy),
         "server_safety_ceiling": {
@@ -1518,7 +1522,7 @@ def _mcp_server_card_tools(pack_id: str | None) -> list[dict]:
 
 def _build_mcp_server_card_payload(pack_id: str | None = None) -> dict:
     from mapmover.mcp_facade_catalog import get_server_description, get_server_info
-    from contracts.pack_registry import pack_kind
+    from contracts.tool_families import pack_kind
 
     app_url = public_app_url()
     pack_ids = _current_agent_pack_ids()
@@ -1878,7 +1882,7 @@ async def download_v1_catalog():
 async def get_v1_agent_catalog():
     """Return the public Agent/API/MCP catalog for sources carrying the mcp surface."""
     from mapmover.data_loading import discovery_catalog, load_api_catalog
-    from contracts.pack_registry import tool_family_catalog_entry, tool_family_ids
+    from contracts.tool_families import tool_family_catalog_entry, tool_family_ids
 
     payload = discovery_catalog(load_api_catalog() or {"packs": []})
     if isinstance(payload, dict):
@@ -1969,7 +1973,7 @@ async def get_pack_mcp_server_json(pack_id: str):
 async def get_v1_pack(pack_id: str):
     """Return public MCP/API pack detail filtered to mcp sources only."""
     from mapmover.data_loading import load_api_pack_detail
-    from contracts.pack_registry import (
+    from contracts.tool_families import (
         tool_family_alias_ids,
         tool_family_ids,
         tool_family_pack_detail,
@@ -1991,7 +1995,7 @@ async def get_v1_pack(pack_id: str):
 async def download_v1_pack(pack_id: str):
     """Download one complete public data-pack or geometry-family metadata file."""
     from mapmover.data_loading import load_api_pack_detail
-    from contracts.pack_registry import (
+    from contracts.tool_families import (
         tool_family_alias_ids,
         tool_family_ids,
         tool_family_pack_detail,

@@ -120,6 +120,7 @@ def add_remote_catalog(catalog):
     record = dict(pack_id=PACK, pack_name=title, pack_version="1.1.0", access_mode="remote",
                   dataset="ERA5", publisher="ECMWF", subcategory="climate",
                   access_label="Remote index", provider="NSF NCAR GDEX", pricing="free",
+                  product_policy={"pricing": "free", "query_profile": "standard_data"},
                   description=f"Monthly temperature, precipitation, wind, atmosphere, radiation, land and water, "
                               f"{years[0]} to {years[-1]}. Select one source per request.",
                   downloadable_available=False, source_url=REFERENCE, citation=citation, attribution_text=CREDIT,

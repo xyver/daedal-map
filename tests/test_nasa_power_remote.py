@@ -10,7 +10,7 @@ import requests
 from contracts.mcp_discovery import compact_catalog_payload, compact_pack_detail, mcp_full_pack_detail
 from contracts.mcp_data_contract import normalize_data_tool_error
 from contracts.mcp_tool_help import tool_help_payload, topic_help_payload
-from contracts.pack_registry import free_pack_ids
+from contracts.catalog_products import is_paid
 from mapmover.api_query_commercial import pack_effective_access
 from mapmover.dataset_query_service import execute_query_dataset_payload
 from mapmover.mcp_execution import MCPExecutionCapacityError, MCPExecutionTimeoutError
@@ -103,7 +103,8 @@ def test_discovery_and_remote_weighted_result(payload, monkeypatch):
     assert indexed["basis"] == "crosswalk"
     assert indexed["indexed_spines"] == [{"scope": "global", "family_id": "administrative",
                                           "admin_levels": [0, 1, 2], "geometry_release": "1.2.0"}]
-    assert PACK_ID in free_pack_ids()
+    assert pack["pack_id"] == power.PACK and not is_paid(pack)
+    assert not is_paid(power.legacy_detail(PACK_ID, catalog))
     access = pack_effective_access(PACK_ID)
     assert access["allow"] and not access["settlement_required"]
     detail = mcp_full_pack_detail({**pack, "sources": catalog["sources"]}, catalog="data")
@@ -404,7 +405,7 @@ def test_three_grids_one_pack_and_aliases(monkeypatch):
     catalog = power.add_remote_catalog({"packs": [], "sources": []})
     assert power.add_remote_catalog(catalog) == catalog
     pack, = catalog["packs"]
-    assert pack["pack_id"] == power.PACK in free_pack_ids()
+    assert pack["pack_id"] == power.PACK and not is_paid(pack)
     monkeypatch.setattr("mapmover.data_loading.load_catalog", lambda: catalog)
     assert pack_effective_access(power.PACK)["allow"]
     assert pack["source_count"] == 3 and pack["metric_count"] == 10

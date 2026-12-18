@@ -380,6 +380,7 @@ def geometry_bank_access_facts(
     bank_ids: set[str] | None = None,
     surface: str = "hosted_results",
     free_only: bool = False,
+    matched_scopes: set[str] | None = None,
 ) -> tuple[set[str], bool]:
     """Return commercial-use permissions and hosted publication clearance.
 
@@ -447,6 +448,8 @@ def geometry_bank_access_facts(
         if normalized_families and bank_family not in normalized_families:
             continue
         matched_banks.append(bank)
+        if matched_scopes is not None:
+            matched_scopes.add(bank_scope)
     combined = combine_material_access(matched_banks)
     if free_only:
         cleared = (bool(normalized_bank_ids)

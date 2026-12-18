@@ -320,7 +320,8 @@ def add_remote_catalog(catalog: dict) -> dict:
             "pack_id": pack_id, "pack_name": pack.title,
             "dataset": "POWER", "publisher": "NASA", "subcategory": pack_id.removeprefix("nasa_power_"), "description": DESCRIPTIONS[pack_id],
             "pack_version": "1.0.0", "build_published_at": "2026-12-10",
-            "access_mode": "remote", "access_label": ACCESS_LABEL, "provider": "NASA POWER", "grid_resolution": pack.grid,
+            "access_mode": "remote",
+            "product_policy": {"pricing": "free", "query_profile": "standard_data"}, "access_label": ACCESS_LABEL, "provider": "NASA POWER", "grid_resolution": pack.grid,
             "pricing": "free", "downloadable_available": False,
             "license": "CC BY 4.0", "citation": rights["citation"], "attribution_text": ATTRIBUTION, "material_policy": rights,
             "source_citations": [{"source_system": "NASA POWER", "source_url": REFERENCE, "citation": ATTRIBUTION}],
@@ -634,7 +635,8 @@ def query_remote(pack_id: str, config, payload: dict) -> dict:
     cells = set().union(*(set(w) for w in weights.values()))
     plans = _requests(pack, cells, metrics, start, end)
     result = {"request_id": payload.get("request_id"), "pack_id": pack_id, "source_id": source_id,
-              "access_mode": "remote", "access_label": ACCESS_LABEL,
+              "access_mode": "remote",
+            "product_policy": {"pricing": "free", "query_profile": "standard_data"}, "access_label": ACCESS_LABEL,
               "rows": [], "row_count": 0, "filters_applied": filters,
               "provenance": {"provider": "NASA POWER", "citation": ATTRIBUTION, "citation_url": REFERENCE,
                              "license": "CC BY 4.0", "grid_resolution": pack.grid, "time_standard": "UTC",

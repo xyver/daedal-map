@@ -1,16 +1,14 @@
 ﻿from contracts.mcp_discovery import mcp_full_pack_detail
-from contracts.pack_registry import free_pack_ids, paid_pack_ids, pack_profile
-
-DISASTER_PACKS = frozenset({
-    "earthquakes", "floods", "hurricanes", "tornadoes",
-    "tsunamis", "volcanoes", "wildfires",
-})
+from contracts.catalog_products import is_paid, tool_names
 
 
-def test_disaster_packs_use_authored_free_lane():
-    assert DISASTER_PACKS <= set(free_pack_ids())
-    assert not DISASTER_PACKS & set(paid_pack_ids())
-    assert all(pack_profile(pack_id)["pricing"] == "free" for pack_id in DISASTER_PACKS)
+def test_event_product_uses_catalog_pricing_independently_of_query_profile():
+    pack = {"pack_id": "new_event_source", "product_policy": {"pricing": "free", "query_profile": "event_data"}}
+    assert not is_paid(pack)
+    assert "get_event" in tool_names(pack)
+    pack["product_policy"]["pricing"] = "paid"
+    assert is_paid(pack)
+    assert "get_event" in tool_names(pack)
 
 
 def test_get_pack_surfaces_build_identity_and_source_citation():

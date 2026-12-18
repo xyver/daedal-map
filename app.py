@@ -49,7 +49,7 @@ from contracts.agent_surface import (
     render_app_llms_txt,
     render_robots_txt,
     render_security_txt,
-    set_pack_id_provider,
+    set_pack_provider,
 )
 from mapmover.data_loading import initialize_catalog
 from mapmover.geography import load_conversions
@@ -422,19 +422,19 @@ async def lifespan(app: FastAPI):
         stop_memory_logging()
 
 
-def _api_catalog_pack_ids() -> list[str]:
+def _api_catalog_packs() -> list[dict]:
     # Machine-facing text follows the same prewarmed catalog that
-    # /api/v1/catalog serves; the code registry is only the fallback.
+    # /api/v1/catalog serves.
     from mapmover.data_loading import load_api_catalog
 
     return [
-        str(pack.get("pack_id") or "").strip()
+        pack
         for pack in (load_api_catalog() or {}).get("packs", [])
         if isinstance(pack, dict) and str(pack.get("pack_id") or "").strip()
     ]
 
 
-set_pack_id_provider(_api_catalog_pack_ids)
+set_pack_provider(_api_catalog_packs)
 
 
 app = FastAPI(

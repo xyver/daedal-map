@@ -4,19 +4,18 @@ from datetime import datetime, timedelta, timezone
 from html import escape
 from typing import Callable, Iterable
 
-from contracts.pack_registry import (
-    FREE_PACK_IDS,
-    PAID_PACK_IDS,
+from contracts.catalog_products import (
+    supports_mcp,
+    is_paid,
+    product_policy,
+    server_profile as data_pack_server_profile,
+)
+from contracts.tool_families import (
     agent_data_workflow,
-    pack_display_name,
-    pack_mcp_server_profile,
-    pack_registry_alias,
-    published_pack_ids,
+    pack_mcp_server_profile as tool_family_server_profile,
     tool_family_catalog_entry,
     tool_family_ids,
 )
-
-CURRENT_HOSTED_PACK_IDS: tuple[str, ...] = published_pack_ids()
 
 # Canonical public origins. The apex host 301s to www, so machine-facing files
 # always link www directly.
@@ -26,44 +25,81 @@ LOC_ID_GUIDE_PATH = "/loc_id"
 CONTACT_EMAIL = "contact@daedalmap.com"
 
 
-_PACK_ID_PROVIDER: Callable[[], Iterable[str]] | None = None
+_PACK_PROVIDER: Callable[[], Iterable[dict]] | None = None
 
 
-def set_pack_id_provider(provider: Callable[[], Iterable[str]] | None) -> None:
-    """Register the host's published-catalog pack ids as the source of truth.
+def set_pack_provider(provider: Callable[[], Iterable[dict]] | None) -> None:
+    """Register the host's published-catalog product rows as source of truth.
 
-    The website passes the same prewarmed catalog records that /packs and the
-    sitemap use; the app passes its prewarmed API catalog. Without a provider,
-    or when it returns nothing (catalog not loaded), the code registry is the
-    fallback so these files never render empty.
+    The site and app pass admitted records from their prewarmed catalogs. The
+    provider is read each time so catalog refreshes update static discovery
+    surfaces. Missing or empty catalog data stays empty; there is no code roster
+    fallback.
     """
-    global _PACK_ID_PROVIDER
-    _PACK_ID_PROVIDER = provider
+    global _PACK_PROVIDER
+    _PACK_PROVIDER = provider
+
+
+def _current_pack_records() -> tuple[dict, ...]:
+    if _PACK_PROVIDER is None:
+        return ()
+    try:
+        rows = _PACK_PROVIDER()
+    except Exception:
+        return ()
+    records: list[dict] = []
+    seen: set[str] = set()
+    for row in rows or ():
+        if not isinstance(row, dict):
+            continue
+        pack_id = str(row.get("pack_id") or "").strip()
+        if not pack_id or pack_id in seen:
+            continue
+        seen.add(pack_id)
+        records.append(row)
+    return tuple(records)
 
 
 def current_pack_ids() -> tuple[str, ...]:
-    if _PACK_ID_PROVIDER is not None:
-        try:
-            ids = tuple(dict.fromkeys(str(pid).strip() for pid in _PACK_ID_PROVIDER() if str(pid or "").strip()))
-        except Exception:
-            ids = ()
-        if ids:
-            return ids
-    return CURRENT_HOSTED_PACK_IDS
+    return tuple(str(pack["pack_id"]) for pack in _current_pack_records())
+
+
+def _pack_records_by_id() -> dict[str, dict]:
+    return {str(pack["pack_id"]): pack for pack in _current_pack_records()}
+
+
+def _facade_records() -> tuple[dict, ...]:
+    return tuple(pack for pack in _current_pack_records() if supports_mcp(pack))
 
 
 def facade_pack_ids() -> tuple[str, ...]:
-    """Published packs that also have an MCP facade in the registry."""
-    registered = set(CURRENT_HOSTED_PACK_IDS)
-    return tuple(pack_id for pack_id in current_pack_ids() if pack_id in registered)
+    """Catalog products that expose the standard discovery and query tools."""
+    return tuple(str(pack["pack_id"]) for pack in _facade_records())
 
 
 def free_pack_ids() -> tuple[str, ...]:
-    return tuple(pack_id for pack_id in current_pack_ids() if pack_id in FREE_PACK_IDS)
+    return tuple(
+        str(pack["pack_id"])
+        for pack in _current_pack_records()
+        if _valid_is_paid(pack) is False
+    )
 
 
 def paid_pack_ids() -> tuple[str, ...]:
-    return tuple(pack_id for pack_id in current_pack_ids() if pack_id in PAID_PACK_IDS)
+    return tuple(
+        str(pack["pack_id"])
+        for pack in _current_pack_records()
+        if _valid_is_paid(pack) is True
+    )
+
+
+def _valid_is_paid(pack: dict) -> bool | None:
+    if pack.get("product_policy_unverified"):
+        return None
+    try:
+        return is_paid(pack)
+    except (TypeError, ValueError):
+        return None
 
 
 def pack_count() -> int:
@@ -71,7 +107,8 @@ def pack_count() -> int:
 
 
 def pack_label(pack_id: str) -> str:
-    return pack_display_name(pack_id)
+    pack = _pack_records_by_id().get(pack_id) or {}
+    return str(pack.get("pack_name") or pack.get("display_name") or pack.get("title") or pack_id)
 
 
 def free_pack_csv() -> str:
@@ -151,9 +188,13 @@ def _code_list(items, *, prefix: str = "", conjunction: str = "or") -> str:
 def facade_link_bullets(app_origin: str) -> str:
     lines: list[str] = []
     base = app_origin.rstrip("/")
-    for pack_id in facade_pack_ids():
+    for pack in _facade_records():
+        pack_id = str(pack["pack_id"])
         line = f"- [{pack_id}]({base}/mcp/{pack_id})"
-        alias = pack_registry_alias(pack_id)
+        try:
+            alias = product_policy(pack).get("registry_search_alias")
+        except (TypeError, ValueError):
+            alias = None
         if alias:
             line += f" - registry-published under the searchable name `{alias}`"
         lines.append(line)
@@ -162,7 +203,10 @@ def facade_link_bullets(app_origin: str) -> str:
 
 def facade_server_json_lines(app_origin: str) -> str:
     base = app_origin.rstrip("/")
-    return "\n".join(f"- `GET {base}/mcp/{pack_id}/server.json`" for pack_id in facade_pack_ids())
+    return "\n".join(
+        f"- `GET {base}/mcp/{pack['pack_id']}/server.json` (registry name `{data_pack_server_profile(pack).get('name')}`)"
+        for pack in _facade_records()
+    )
 
 
 def facade_transport_lines(app_origin: str) -> str:
@@ -177,15 +221,15 @@ def facade_transport_lines(app_origin: str) -> str:
 def geography_tools_section(app_origin: str) -> str:
     """Registry-driven markdown block for geography/utility tool families.
 
-    Tool families (e.g. geography) are not data packs, so they are not in
-    published_pack_ids(); they are surfaced here from tool_family_ids() so the
+    Tool families (e.g. geography) are not data products, so they are surfaced
+    here from tool_family_ids() so the
     machine-readable agent surfaces advertise the free loc_id spine tools.
     """
     base = app_origin.rstrip("/")
     blocks: list[str] = []
     for family_id in tool_family_ids():
         entry = tool_family_catalog_entry(family_id)
-        profile = pack_mcp_server_profile(family_id)
+        profile = tool_family_server_profile(family_id)
         tool_line = ", ".join(f"`{tool.get('name')}`" for tool in (entry.get("tools") or []))
         blocks.append(
             f"- `{family_id}` utility family (free per-call allowance) - {entry.get('description')}\n"
@@ -251,7 +295,7 @@ def data_pack_count_label() -> str:
 def coverage_section(app_origin: str, site_origin: str) -> str:
     return (
         "## Coverage\n\n"
-        f"- Data: {data_pack_count_label()} maintained data packs across natural hazards, hazard risk, economic, business, and development indicators, population, and climate. "
+        f"- Data: {data_pack_count_label()} maintained data packs in the live catalog. "
         f"Call GET {app_origin}/api/v1/catalog for the live pack index and each pack's access lane.\n"
         f"- Geometry: {GEOMETRY_COVERAGE_LABEL}. "
         f"Call `get_catalog(catalog='geometry')` or GET {app_origin}/api/v1/geometry/catalog for current country and family coverage.\n"
@@ -273,10 +317,8 @@ def free_vs_paid_sentence() -> str:
 def agent_ai_plugin_description_for_model(*, app_origin: str, docs_origin: str, include_examples: bool) -> str:
     base = (
         "Resolve geographic references to loc_id identities, inspect relationships, discover and "
-        "retrieve reusable geometry, follow published crosswalks, and query maintained data across "
-        "disasters (earthquakes, tsunamis, volcanoes, "
-        "hurricanes, tornadoes, floods), UN SDG indicators, World Factbook country "
-        "profiles, and World Bank development indicators. "
+        "retrieve reusable geometry, follow published crosswalks, and query the currently published "
+        "data packs. "
         f"If your runtime supports remote MCP, start with {app_origin.rstrip('/')}/mcp"
     )
     if include_examples:
@@ -366,7 +408,7 @@ def render_site_llms_txt(*, app_origin: str = DEFAULT_APP_ORIGIN, site_origin: s
         f"- Agent examples: [{site_origin}/docs/agent-examples]({site_origin}/docs/agent-examples) - copyable MCP and HTTP requests\n"
         f"- Umbrella MCP endpoint: [{app_origin}/mcp]({app_origin}/mcp)\n"
         f"- MCP server metadata: [{app_origin}/mcp/server.json]({app_origin}/mcp/server.json)\n"
-        f"- HTTP discovery: [{app_origin}/api/v1/guide]({app_origin}/api/v1/guide), [{app_origin}/api/v1/catalog]({app_origin}/api/v1/catalog), [{app_origin}/api/v1/packs/earthquakes]({app_origin}/api/v1/packs/earthquakes)\n"
+        f"- HTTP discovery: [{app_origin}/api/v1/guide]({app_origin}/api/v1/guide), [{app_origin}/api/v1/catalog]({app_origin}/api/v1/catalog), [{app_origin}/api/v1/packs/{{pack_id}}]({app_origin}/api/v1/packs/{{pack_id}})\n"
         f"- Catalogs: [data]({app_origin}/api/v1/catalog/download), [geometry]({app_origin}/api/v1/geometry/catalog/download)\n"
         f"- Expanded machine guide: [{site_origin}/llms-full.txt]({site_origin}/llms-full.txt)\n\n"
         "## Product surface\n\n"
@@ -398,7 +440,7 @@ def render_site_llms_txt(*, app_origin: str = DEFAULT_APP_ORIGIN, site_origin: s
         f"- [POST /mcp]({app_origin}/mcp)\n"
         f"- [GET /api/v1/guide]({app_origin}/api/v1/guide)\n"
         f"- [GET /api/v1/catalog]({app_origin}/api/v1/catalog)\n"
-        f"- [GET /api/v1/packs/{{pack_id}}]({app_origin}/api/v1/packs/earthquakes)\n"
+        f"- [GET /api/v1/packs/{{pack_id}}]({app_origin}/api/v1/packs/{{pack_id}})\n"
         f"- [POST /api/v1/query/dataset]({app_origin}/api/v1/query/dataset)\n\n"
         f"{coverage_section(app_origin, site_origin)}\n"
         "## Registry facades\n\n"
@@ -451,7 +493,7 @@ def render_site_llms_full(*, app_origin: str = DEFAULT_APP_ORIGIN, site_origin: 
         f"- HTML agent reference: `{site_origin}/agents`\n"
         f"- Machine-readable listing: `{site_origin}/llms.txt` and `{site_origin}/llms-full.txt`\n"
         f"- Umbrella MCP: `{app_origin}/mcp`\n"
-        f"- Individual MCP facades: pack-specific endpoints such as `{app_origin}/mcp/{example_facade_ids(1)[0]}`\n\n"
+        f"- Individual MCP facades: catalog-backed endpoints such as `{app_origin}/mcp/{{pack_id}}`\n\n"
         "Use the HTML agent reference for broad directories. Use\n"
         "the umbrella MCP when a directory requires a direct MCP endpoint. Use the\n"
         "individual MCP facades only where pack-specific search matters, such as the\n"
@@ -499,11 +541,10 @@ def render_site_llms_full(*, app_origin: str = DEFAULT_APP_ORIGIN, site_origin: 
         "`GET /api/v1/packs/{pack_id}`. Execution lives at `POST /api/v1/query/dataset`.\n"
         f"{free_pack_display_csv()} are free lanes. {paid_pack_display_csv()} challenge via HTTP `402`.\n"
         "MCP is available at `/mcp` and wraps the same hosted discovery and execution lane.\n"
-        "Floods and tornadoes have dedicated MCP facades alongside the other\n"
-        "registry-published packs.\n\n"
+        "Pack facades expose the currently published catalog products.\n\n"
         "Short bot-facing positioning:\n\n"
         "- loc_id resolution, reference identification, geometry discovery and retrieval, and published crosswalk tools, free within each tool's per-call allowance\n"
-        "- remote MCP server for earthquake, tsunami, volcano, hurricane, flood, tornado, SDG, World Factbook, and development-indicator data queries\n"
+        "- remote MCP server for catalog-backed data queries\n"
         "- free discovery plus mixed free and paid structured retrieval\n"
         "- deterministic outputs over a maintained geographic reference graph and reusable geometry library\n"
         f"- the umbrella MCP is the canonical live product; pack facades such as `{pack_sentence()}` are narrow official-registry entrypoints over the same shared backend\n"

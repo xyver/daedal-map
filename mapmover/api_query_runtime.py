@@ -2021,11 +2021,15 @@ def execute_dataset_query(
             if col in available_cols and col not in group_by_columns
         ]
         rollup_prefixes: list[str] = []
-        from contracts.pack_registry import pack_profile
+        from contracts.catalog_products import tool_names
+        from mapmover.data_loading import get_api_catalog_pack
 
         # Disaster filters select stored event locations, including offshore
         # anchors matched through an affected place. Keep their identities.
-        is_disaster_pack = "get_event" in (pack_profile(spec.pack_id).get("mcp_tool_allowlist") or ())
+        pack = get_api_catalog_pack(spec.pack_id)
+        # A selected event ID always refers to a stored event, even when
+        # the caller supplies an isolated source without a mounted catalog.
+        is_disaster_pack = "event_id" in group_by_columns or bool(pack and "get_event" in tool_names(pack))
         if spec.location_field in group_by_columns and not is_disaster_pack:
             rollup_prefixes = [
                 str(value).strip().upper()

@@ -1,8 +1,7 @@
 """Authored source of truth for per-tool access gates.
 
-This is the tool-level twin of ``contracts.pack_registry.PACK_REGISTRY``. Pack
-pricing answers "is this dataset paid?"; this answers "how much of this tool can
-one caller use for free, and what does paying buy?".
+Catalog product policy governs data pack pricing. This module governs tool
+limits and pricing for hosted execution.
 
 Three product rules this file encodes:
 
@@ -37,7 +36,8 @@ To change a conversion lane's price: edit ``IDENTIFIER_RATE_USD_PER_100`` or
 ``POINT_RATE_USD_PER_100`` below and bump the affected ``pricing_version``s.
 To change any other price: edit the authored ``price`` here, set the canonical micro-USD
 environment override, or activate a revisioned dashboard pricing override.
-To swap a tool between free and paid: change ``pricing`` here, and nothing else.
+Use Access & Payment to waive or restore an existing hosted meter. A new
+billable capability needs an authored price and a settlement path first.
 
 Env vars still override at runtime for incident response and load testing:
 ``MCP_TOOL_BATCH_LIMIT_<TOOL_NAME>`` first, then the legacy compatibility names

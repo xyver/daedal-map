@@ -241,6 +241,15 @@ def _resource_override(policy: dict[str, Any], resource_kind: str, resource_id: 
     return _deep_merge(_deep_merge(wildcard, parent), exact)
 
 
+def bulk_payment_waived(access: dict[str, Any]) -> bool:
+    """An explicit waiver permits the existing bulk limit, never a higher cap."""
+    return bool(access.get("allow") and not access.get("settlement_required") and (
+        access.get("access_lane") == MODE_LAUNCH_FREE
+        or access.get("billing_override") == BILLING_FREE
+        or access.get("operator_mode") == MODE_LAUNCH_FREE
+    ))
+
+
 def _commercial_eligible(permissions: Iterable[Any] | None) -> bool:
     values = {_normalized_id(value) for value in (permissions or ()) if _normalized_id(value)}
     return values == {"paid"}

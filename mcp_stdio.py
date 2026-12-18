@@ -12,16 +12,20 @@ It boots with no data, secrets, or third-party packages: the discovery surface
 *execution* runs against DaedalMap data, so a tool call here returns guidance to
 configure a local DATA_ROOT or use the hosted endpoint rather than executing.
 
-Keep the tool/prompt list in sync with mapmover/routes/mcp.py (_tool_definitions,
-_prompt_definitions). Stdlib only on purpose - do not add imports that require a
-build step.
+Product tools and prompts use the same stdlib contracts as hosted MCP. Offline
+pack discovery reads DATA_ROOT/catalog.json. Without a catalog, only general
+tools and utility endpoints are available.
 """
 import json
+import os
 import sys
+from pathlib import Path
 
+from contracts.catalog_products import supports_mcp, tool_names
 from contracts.mcp_surface import build_mcp_instructions, build_tool_definitions
 from contracts.mcp_tool_help import topic_help_payload, tool_help_payload
-from contracts.pack_registry import pack_tool_allowlists
+from contracts.tool_families import pack_tool_allowlists
+from contracts.catalog_prompts import prompt_definitions, render_prompt
 
 PROTOCOL_VERSION = "2025-06-18"
 SERVER_INFO = {
@@ -38,44 +42,32 @@ INSTRUCTIONS = build_mcp_instructions(
 HOSTED_URL = "https://app.daedalmap.com/mcp"
 TOOLS = build_tool_definitions()
 TOOL_BY_NAME = {str(tool.get("name") or ""): tool for tool in TOOLS}
-TOOL_FACADES = pack_tool_allowlists()
 
-PROMPTS = [
-    {
-        "name": "largest_earthquake_in_range",
-        "title": "Largest Earthquake In Range",
-        "description": "Starter prompt for finding the largest earthquake in a time range, optionally scoped to a loc_id region.",
-        "arguments": [
-            {"name": "start_date", "description": "Inclusive start date in YYYY-MM-DD format.", "required": True},
-            {"name": "end_date", "description": "Inclusive end date in YYYY-MM-DD format.", "required": True},
-            {"name": "region_id", "description": "Optional loc_id region such as USA or JPN to scope the query.", "required": False},
-        ],
-    },
-    {
-        "name": "count_disaster_events",
-        "title": "Count Disaster Events",
-        "description": "Starter prompt for counting earthquakes, volcanoes, tsunamis, or hurricanes in a time range with optional threshold and loc_id filtering.",
-        "arguments": [
-            {"name": "pack_id", "description": "One of earthquakes, volcanoes, tsunamis, or hurricanes.", "required": True},
-            {"name": "start", "description": "Inclusive start date or year for the chosen pack.", "required": True},
-            {"name": "end", "description": "Inclusive end date or year for the chosen pack.", "required": True},
-            {"name": "region_id", "description": "Optional loc_id region to filter by.", "required": False},
-            {"name": "threshold_field", "description": "Optional metric field such as magnitude, VEI, or max_water_height_m.", "required": False},
-            {"name": "threshold_value", "description": "Optional numeric threshold value.", "required": False},
-        ],
-    },
-    {
-        "name": "fx_history_for_country",
-        "title": "FX History For Country",
-        "description": "Starter prompt for fetching USD-normalized FX history for one or more countries at daily, weekly, or monthly granularity.",
-        "arguments": [
-            {"name": "country_ids", "description": "Comma-separated loc_id country codes such as JPN,CAN,DEU.", "required": True},
-            {"name": "granularity", "description": "One of daily, weekly, or monthly.", "required": True},
-            {"name": "start", "description": "Inclusive start date in YYYY-MM-DD format.", "required": True},
-            {"name": "end", "description": "Inclusive end date in YYYY-MM-DD format.", "required": True},
-        ],
-    },
-]
+
+def _load_stdio_catalog_packs(catalog_path: Path | None = None) -> list[dict]:
+    """Read only published products that explicitly expose the stdio MCP lane."""
+    if catalog_path is None:
+        data_root = str(os.environ.get("DATA_ROOT") or "").strip()
+        root = Path(data_root) if data_root else Path(__file__).resolve().parent.parent / "county-map-data"
+        catalog_path = root / "catalog.json"
+    try:
+        payload = json.loads(Path(catalog_path).read_text(encoding="utf-8-sig"))
+    except (OSError, ValueError, TypeError):
+        return []
+    if not isinstance(payload, dict) or not isinstance(payload.get("packs"), list):
+        return []
+    return [pack for pack in payload["packs"] if supports_mcp(pack, require_published=True)]
+
+
+def _build_tool_facades(packs: list[dict]) -> dict[str, set[str]]:
+    """Combine utility facades with catalog-admitted data product facades."""
+    facades = pack_tool_allowlists()
+    for pack in packs:
+        pack_id = str(pack.get("pack_id") or "").strip()
+        if pack_id and pack_id not in facades:
+            facades[pack_id] = tool_names(pack)
+    return facades
+
 
 RESOURCES = [
     {
@@ -128,20 +120,19 @@ def _handle(message):
     elif method == "tools/list":
         _result(request_id, {"tools": TOOLS})
     elif method == "prompts/list":
-        _result(request_id, {"prompts": PROMPTS})
+        _result(request_id, {"prompts": prompt_definitions(_load_stdio_catalog_packs())})
     elif method == "resources/list":
         _result(request_id, {"resources": RESOURCES})
     elif method == "resources/templates/list":
         _result(request_id, {"resourceTemplates": []})
     elif method == "prompts/get":
-        name = (message.get("params") or {}).get("name") or "prompt"
-        _result(request_id, {
-            "description": f"DaedalMap starter prompt: {name}",
-            "messages": [{
-                "role": "user",
-                "content": {"type": "text", "text": f"Use the DaedalMap MCP tools to satisfy the '{name}' prompt. Follow get_catalog -> get_pack -> the executable next_step returned by that pack. Hosted server: {HOSTED_URL}."},
-            }],
-        })
+        params = message.get("params") or {}
+        name = params.get("name") or ""
+        prompt = render_prompt(_load_stdio_catalog_packs(), str(name), params.get("arguments") or {})
+        if prompt is None:
+            _error(request_id, -32602, "Unknown or unavailable prompt")
+        else:
+            _result(request_id, prompt)
     elif method == "resources/read":
         uri = (message.get("params") or {}).get("uri") or "daedalmap://catalog"
         _result(request_id, {"contents": [{
@@ -160,7 +151,7 @@ def _handle(message):
                     payload = topic_help_payload(
                         topic,
                         question=str(arguments.get("question") or ""),
-                        available_tool_names=tuple(TOOL_BY_NAME),
+                    available_tool_names=tuple(TOOL_BY_NAME),
                     )
                 except ValueError as exc:
                     payload = {"ok": False, "error": {"code": "invalid_topic", "message": str(exc)}}
@@ -189,9 +180,10 @@ def _handle(message):
                     "isError": True,
                 })
                 return
+            tool_facades = _build_tool_facades(_load_stdio_catalog_packs())
             facades = ["/mcp"] + [
                 f"/mcp/{pack_id}"
-                for pack_id, tools in sorted(TOOL_FACADES.items())
+                for pack_id, tools in sorted(tool_facades.items())
                 if target_name in tools
             ]
             payload = tool_help_payload(

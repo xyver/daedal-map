@@ -21,18 +21,16 @@ from typing import Any
 from fastapi import APIRouter, Request
 from fastapi.responses import JSONResponse, Response
 
-from contracts.access_policy import MODE_LAUNCH_FREE, free_facade_data_row_limit, resolve_effective_access
+from contracts.access_policy import MODE_LAUNCH_FREE, bulk_payment_waived, free_facade_data_row_limit, resolve_effective_access, load_access_policy
 from contracts.mcp_surface import MARINE_POINT_FAMILIES
 from contracts.mcp_data_contract import normalize_data_tool_error
 from contracts.mcp_tool_help import topic_help_payload, tool_help_payload
 from contracts.mcp_discovery import (CATALOG_DOWNLOADS, mcp_full_pack_detail, mcp_pack_source_detail,
                                      mcp_pack_metric_detail, mcp_pack_metric_search)
 from contracts.mcp_runtime import jsonrpc_error_envelope, jsonrpc_result_envelope, mcp_tool_error_payload
-from contracts.pack_registry import (
-    pack_prompt_allowlists,
-    tool_family_alias_ids,
-    tool_family_ids,
-)
+from contracts.tool_families import tool_family_alias_ids, tool_family_ids
+from contracts.catalog_products import supports_mcp
+from contracts.catalog_prompts import prompt_definitions as catalog_prompt_definitions, render_prompt as catalog_render_prompt
 from mapmover.data_loading import discovery_catalog, load_api_catalog, load_api_pack_detail, load_source_metadata
 from mapmover.live_earthquake_usgs import fetch_live_earthquakes
 from mapmover.live_volcano_smithsonian import fetch_live_volcanoes
@@ -77,7 +75,7 @@ from mapmover.mcp_facade_catalog import (
     AGENT_SAFETY_NOTICE, PRODUCT_FACADE_PROFILES,
     PRODUCT_FACADE_TOOL_NAMES, STATIC_UTILITY_FACADE_IDS,
     _facade_tool_names, _facade_tools,
-    _free_pack_ids, _normalize_pack_id, _paid_pack_ids,
+    _free_pack_ids, _normalize_pack_id, _paid_pack_ids, hosted_pack_is_paid,
     _server_profile, _tool_batch_item_limit, _tool_definitions,
     get_server_description,
     get_server_info,
@@ -294,8 +292,6 @@ def _commercial_denial_details(decision: str, payload: dict[str, Any]) -> dict[s
     }
 
 
-
-
 def _guard_mcp_execution(tool_name: str):
     """Convert shared worker capacity/timeouts into stable MCP tool errors."""
 
@@ -437,13 +433,10 @@ RETIRED_DATA_TOOL_REPLACEMENTS: dict[str, dict[str, Any]] = {
 }
 
 
-
-
 def _request_access_lane(request: Request, trusted_token: str | None, *, paid: bool = False) -> str:
     if is_local_loopback_request(request):
         return ACCESS_LANE_LOCAL_INSTALLED
     return _access_lane(trusted_token, paid=paid)
-PACK_PROMPT_ALLOWLIST: dict[str, set[str]] = pack_prompt_allowlists()
 
 PACK_RESOURCE_COMMON_URIS = {
     "daedalmap://guide",
@@ -452,10 +445,6 @@ PACK_RESOURCE_COMMON_URIS = {
     "daedalmap://access",
     "daedalmap://links",
 }
-
-
-
-
 
 
 def _catalog_access_profiles(pack_id: str | None = None) -> dict[str, str]:
@@ -467,16 +456,9 @@ def _catalog_access_profiles(pack_id: str | None = None) -> dict[str, str]:
         candidate = str(pack.get("pack_id") or "").strip().lower()
         if not candidate or (normalized and candidate != normalized):
             continue
-        profiles[candidate] = "paid" if pack_requires_commercial_access(candidate) else "free"
+        profiles[candidate] = ("unavailable" if pack.get("product_policy_unverified") else
+                               "paid" if pack_requires_commercial_access(candidate) else "free")
     return profiles
-
-
-
-
-
-
-
-
 
 
 def _tool_allowed_for_facade(tool_name: str, pack_id: str | None) -> bool:
@@ -484,19 +466,15 @@ def _tool_allowed_for_facade(tool_name: str, pack_id: str | None) -> bool:
     return True if allowed is None else tool_name in allowed
 
 
-
-
-
-
 def _tool_facade_urls(tool_name: str) -> list[str]:
     urls = ["/mcp"]
     catalog_pack_ids = {
         str(pack.get("pack_id") or "").strip().lower()
         for pack in (load_api_catalog() or {}).get("packs") or []
-        if isinstance(pack, dict) and str(pack.get("pack_id") or "").strip()
+        if supports_mcp(pack)
     }
     for pack_id in sorted(set(STATIC_UTILITY_FACADE_IDS) | set(PRODUCT_FACADE_PROFILES) | catalog_pack_ids):
-        if tool_name in _facade_tool_names(pack_id):
+        if tool_name in (_facade_tool_names(pack_id) or ()):
             urls.append(f"/mcp/{pack_id}")
     return urls
 
@@ -508,20 +486,39 @@ def _tool_definition(tool_name: str) -> dict[str, Any] | None:
     )
 
 
+def _prompt_facade(pack_id: str | None) -> str | None:
+    raw = str(pack_id or "").strip().lower()
+    normalized = _normalize_pack_id(raw)
+    if not raw:
+        return None
+    if normalized in STATIC_UTILITY_FACADE_IDS or normalized == "bridges" or normalized is None:
+        return "__utility__"
+    if normalized == "free":
+        return "__free__"
+    if normalized == "data":
+        return None
+    return normalized
+
+
+def _prompt_packs(pack_id: str | None) -> tuple[list[dict[str, Any]], str | None]:
+    rows = [row for row in (load_api_catalog() or {}).get("packs") or []
+            if supports_mcp(row)]
+    facade = _prompt_facade(pack_id)
+    if facade == "__free__":
+        rows = [row for row in rows if not hosted_pack_is_paid(row)]
+        return rows, None
+    return rows, facade
+
+
 def _facade_prompts(pack_id: str | None) -> list[dict[str, Any]]:
-    normalized = _normalize_pack_id(pack_id)
-    prompts = _prompt_definitions()
-    if not normalized:
-        return prompts
-    allowed = PACK_PROMPT_ALLOWLIST.get(normalized, set())
-    return [prompt for prompt in prompts if str(prompt.get("name") or "") in allowed]
+    rows, facade = _prompt_packs(pack_id)
+    if facade == "__utility__":
+        return []
+    return catalog_prompt_definitions(rows, facade=facade)
 
 
 def _prompt_allowed_for_facade(prompt_name: str, pack_id: str | None) -> bool:
-    normalized = _normalize_pack_id(pack_id)
-    if not normalized:
-        return True
-    return prompt_name in PACK_PROMPT_ALLOWLIST.get(normalized, set())
+    return any(str(prompt.get("name") or "") == prompt_name for prompt in _facade_prompts(pack_id))
 
 
 def _resource_allowed_for_facade(uri: str, pack_id: str | None) -> bool:
@@ -550,11 +547,24 @@ def _facade_resources(pack_id: str | None) -> list[dict[str, Any]]:
 
 
 def _filter_catalog_payload_for_facade(payload: Any, pack_id: str | None) -> Any:
-    normalized = _normalize_pack_id(pack_id)
+    normalized = str(pack_id or "").strip().lower()
     if not isinstance(payload, dict):
         return payload
     if not normalized or normalized in PRODUCT_FACADE_PROFILES:
-        return discovery_catalog(payload)
+        filtered = discovery_catalog(payload)
+        if isinstance(filtered, dict):
+            rows = [row for row in filtered.get("packs") or [] if supports_mcp(row)]
+            if normalized == "free":
+                rows = [row for row in rows if not row.get("product_policy_unverified") and not hosted_pack_is_paid(row)]
+            ids = {str(row.get("pack_id") or "") for row in rows}
+            result = dict(filtered)
+            result["packs"] = rows
+            result["pack_count"] = len(rows)
+            if isinstance(result.get("sources"), list):
+                result["sources"] = [source for source in result["sources"]
+                                     if isinstance(source, dict) and str(source.get("pack_id") or "") in ids]
+            return result
+        return filtered
     filtered = dict(payload)
     for key in ("packs", "items", "data", "sources"):
         value = filtered.get(key)
@@ -668,14 +678,14 @@ async def _authorize_paid_batch_tool(
     ):
         return None, None, free_limit, paid_limit
     effective_access = _tool_effective_access(tool_name)
-    if effective_access.get("allow") and effective_access.get("access_lane") == "launch_free":
+    if bulk_payment_waived(effective_access):
         existing = getattr(request.state, "analytics_metadata", {})
         existing = existing if isinstance(existing, dict) else {}
         request.state.analytics_metadata = {
             **existing,
             "access_policy_revision": effective_access.get("policy_revision"),
             "access_policy_fingerprint": effective_access.get("policy_fingerprint"),
-            "effective_access_lane": "launch_free",
+            "effective_access_lane": effective_access["access_lane"],
         }
         return None, None, free_limit, paid_limit
     if not commercial_access_enabled() or not effective_access.get("settlement_required"):
@@ -813,17 +823,19 @@ def _geometry_material_effective_access(
 
     caller, trusted, local = _material_caller_context(request)
     free_only = getattr(request.state, "mcp_facade_pack_id", None) == "free"
+    scopes = set()
     if bank_ids:
         permissions, publication_cleared = geometry_bank_access_facts(
-            bank_ids=bank_ids,
+            bank_ids=bank_ids, matched_scopes=scopes,
             surface="client_geometry" if include_polygon else "hosted_results",
             free_only=free_only,
         )
     else:
         permissions, publication_cleared = set(), False
-    return resolve_effective_access(
-        resource_kind="tool",
-        resource_id="get_shape",
+    policy = load_access_policy()
+    decisions = [resolve_effective_access(
+        resource_kind="tool", policy=policy,
+        resource_id=f"get_shape:{scope}" if scope else "get_shape",
         authored_pricing=tool_profile("get_shape").get("pricing") or "by_material",
         license_permissions=permissions,
         publication_cleared=publication_cleared,
@@ -831,7 +843,16 @@ def _geometry_material_effective_access(
         caller_entitled=caller.can_use_included_bulk,
         local_installed=local and not free_only,
         trusted_artifact=trusted and not free_only,
-    )
+    ) for scope in sorted(scopes or {""})]
+    for decision in decisions:
+        if not decision["allow"]:
+            return decision
+    if len({item["settlement_required"] for item in decisions}) > 1:
+        # One bulk quote cannot fairly charge for both free and metered items.
+        return {**decisions[0], "allow": False, "access_lane": "blocked",
+                "settlement_required": False, "payment_required": False,
+                "reason_codes": ["split_geometry_request_by_billing"]}
+    return decisions[0]
 
 
 async def _authorize_material_tool(
@@ -900,8 +921,6 @@ async def _authorize_material_tool(
     }, None
 
 
-
-
 def _tool_paid_bulk_enforced(tool_name: str) -> bool:
     """True when this tool should actually charge for bulk throughput.
 
@@ -919,7 +938,7 @@ def _tool_paid_bulk_enforced(tool_name: str) -> bool:
     if not tool_is_paid_bulk(tool_name):
         return False
     if _tool_family(tool_name) != FAMILY_GEOGRAPHY:
-        # Dataset tools price through the pack registry, not here.
+        # Dataset tools use catalog product pricing.
         return False
     decision = _tool_effective_access(tool_name)
     if decision.get("settlement_required"):
@@ -1097,8 +1116,6 @@ def _live_tool_rate_limit_response(request: Request, tool_name: str, request_id:
     )
     response.headers["Retry-After"] = str(retry_after)
     return response
-
-
 
 
 def _batch_error_payload(
@@ -1387,12 +1404,6 @@ def _payload_row_count(payload: Any) -> int:
     return 1
 
 
-
-
-
-
-
-
 def _mcp_origin_allowed(request: Request) -> bool:
     origin = str(request.headers.get("origin") or "").strip()
     if not origin:
@@ -1639,24 +1650,6 @@ def _with_agent_safety(payload: Any, *, surface: str) -> Any:
     return payload
 
 
-def _json_prompt_string(value: Any, fallback: str = "") -> str:
-    text = str(value if value is not None else fallback).strip() or fallback
-    return json.dumps(text, ensure_ascii=False)
-
-
-def _json_prompt_number_or_string(value: Any) -> str:
-    text = str(value if value is not None else "").strip()
-    if not text:
-        return "null"
-    try:
-        number = float(text)
-    except ValueError:
-        return json.dumps(text, ensure_ascii=False)
-    if number.is_integer():
-        return str(int(number))
-    return str(number)
-
-
 def _ensure_request_id(arguments: dict[str, Any], tool_name: str) -> dict[str, Any]:
     normalized = dict(arguments)
     request_id = str(normalized.get("request_id") or "").strip()
@@ -1672,147 +1665,6 @@ def _resolved_query(tool_name: str, arguments: dict[str, Any]) -> dict[str, Any]
         if key != "request_id" and value not in (None, "")
     }
     return {"tool": tool_name, "arguments": json_safe(resolved)}
-
-
-
-
-
-
-
-
-def _prompt_definitions() -> list[dict[str, Any]]:
-    return [
-        {
-            "name": "largest_earthquake_in_range",
-            "title": "Largest Earthquake In Range",
-            "description": "Starter prompt for finding the largest earthquake in a time range, optionally scoped to a loc_id region.",
-            "arguments": [
-                {"name": "start_date", "description": "Inclusive start date in YYYY-MM-DD format.", "required": True},
-                {"name": "end_date", "description": "Inclusive end date in YYYY-MM-DD format.", "required": True},
-                {"name": "region_id", "description": "Optional loc_id region such as USA or JPN to scope the query.", "required": False},
-            ],
-        },
-        {
-            "name": "count_disaster_events",
-            "title": "Count Disaster Events",
-            "description": "Starter prompt for counting earthquakes, volcanoes, tsunamis, or hurricanes in a time range with optional threshold and loc_id filtering.",
-            "arguments": [
-                {"name": "pack_id", "description": "One of earthquakes, volcanoes, tsunamis, or hurricanes.", "required": True},
-                {"name": "start", "description": "Inclusive start date or year for the chosen pack.", "required": True},
-                {"name": "end", "description": "Inclusive end date or year for the chosen pack.", "required": True},
-                {"name": "region_id", "description": "Optional loc_id region to filter by.", "required": False},
-                {"name": "threshold_field", "description": "Optional metric field such as magnitude, VEI, or max_water_height_m.", "required": False},
-                {"name": "threshold_value", "description": "Optional numeric threshold value.", "required": False},
-            ],
-        },
-        {
-            "name": "fx_history_for_country",
-            "title": "FX History For Country",
-            "description": "Starter prompt for fetching USD-normalized FX history for one or more countries at daily, weekly, or monthly granularity.",
-            "arguments": [
-                {"name": "country_ids", "description": "Comma-separated loc_id country codes such as JPN,CAN,DEU.", "required": True},
-                {"name": "granularity", "description": "One of daily, weekly, or monthly.", "required": True},
-                {"name": "start", "description": "Inclusive start date in YYYY-MM-DD format.", "required": True},
-                {"name": "end", "description": "Inclusive end date in YYYY-MM-DD format.", "required": True},
-            ],
-        },
-    ]
-
-
-def _render_prompt(name: str, arguments: dict[str, Any]) -> dict[str, Any] | None:
-    if name == "largest_earthquake_in_range":
-        start_date = str(arguments.get("start_date") or "2024-01-01").strip()
-        end_date = str(arguments.get("end_date") or "2024-12-31").strip()
-        region_id = str(arguments.get("region_id") or "").strip()
-        region_line = f'      "region_ids": [{_json_prompt_string(region_id)}],\n' if region_id else ""
-        text = (
-            f"Safety: {AGENT_SAFETY_NOTICE}\n\n"
-            "Use `get_data` with the earthquakes pack to return the largest earthquake in the requested range.\n\n"
-            "Suggested tool call:\n"
-            "```json\n"
-            "{\n"
-            '  "name": "get_data",\n'
-            '  "arguments": {\n'
-            '    "pack_id": "earthquakes",\n'
-            '    "metrics": ["magnitude", "timestamp", "place", "depth_km"],\n'
-            '    "filters": {\n'
-            f'      "time": {{"start": {_json_prompt_string(start_date)}, "end": {_json_prompt_string(end_date)}}}'
-            + (",\n" + region_line.rstrip("\n") if region_line else "")
-            + "\n"
-            "    },\n"
-            '    "sort": [{"field": "magnitude", "direction": "desc"}],\n'
-            '    "limit": 1\n'
-            "  }\n"
-            "}\n"
-            "```\n"
-        )
-        return {"description": "Find the largest earthquake in a range.", "messages": [{"role": "user", "content": {"type": "text", "text": text}}]}
-
-    if name == "count_disaster_events":
-        pack_id = str(arguments.get("pack_id") or "earthquakes").strip() or "earthquakes"
-        start = str(arguments.get("start") or "2020-01-01").strip()
-        end = str(arguments.get("end") or "2020-12-31").strip()
-        region_id = str(arguments.get("region_id") or "").strip()
-        threshold_field = str(arguments.get("threshold_field") or "").strip()
-        threshold_value = str(arguments.get("threshold_value") or "").strip()
-        tool_name = "get_data"
-        metric_compare = ""
-        if threshold_field and threshold_value:
-            metric_compare = (
-                ',\n      "compare": [\n'
-                f'        {{"field": {_json_prompt_string(threshold_field)}, "op": ">=", "value": {_json_prompt_number_or_string(threshold_value)}}}\n'
-                "      ]"
-            )
-        region_line = f',\n      "region_ids": [{_json_prompt_string(region_id)}]' if region_id else ""
-        pack_line = f'    "pack_id": {_json_prompt_string(pack_id)},\n'
-        text = (
-            f"Safety: {AGENT_SAFETY_NOTICE}\n\n"
-            f"Use `{tool_name}` to count {pack_id} events in the requested range.\n\n"
-            "Suggested tool call:\n"
-            "```json\n"
-            "{\n"
-            f'  "name": "{tool_name}",\n'
-            '  "arguments": {\n'
-            f"{pack_line}"
-            '    "metrics": ["event_count"],\n'
-            '    "filters": {\n'
-            f'      "time": {{"start": {_json_prompt_string(start)}, "end": {_json_prompt_string(end)}}}{region_line}{metric_compare}\n'
-            "    }\n"
-            "  }\n"
-            "}\n"
-            "```\n"
-        )
-        return {"description": "Count disaster events with optional threshold filtering.", "messages": [{"role": "user", "content": {"type": "text", "text": text}}]}
-
-    if name == "fx_history_for_country":
-        country_ids = str(arguments.get("country_ids") or "JPN").strip()
-        granularity = str(arguments.get("granularity") or "monthly").strip()
-        start = str(arguments.get("start") or "2024-01-01").strip()
-        end = str(arguments.get("end") or "2024-12-31").strip()
-        ids = [item.strip() for item in country_ids.split(",") if item.strip()]
-        ids_json = ", ".join(_json_prompt_string(item) for item in ids) or '"JPN"'
-        text = (
-            f"Safety: {AGENT_SAFETY_NOTICE}\n\n"
-            "Use `get_data` with the currency pack to fetch USD-normalized FX history for the requested countries.\n\n"
-            "Suggested tool call:\n"
-            "```json\n"
-            "{\n"
-            '  "name": "get_data",\n'
-            '  "arguments": {\n'
-            '    "pack_id": "currency",\n'
-            '    "filters": {\n'
-            f'      "region_ids": [{ids_json}],\n'
-            f'      "time": {{"start": {_json_prompt_string(start)}, "end": {_json_prompt_string(end)}, "granularity": {_json_prompt_string(granularity)}}}\n'
-            "    },\n"
-            '    "metrics": ["local_per_usd"]\n'
-            "  }\n"
-            "}\n"
-            "```\n\n"
-            "If you need a cross-rate like EUR/CAD, request both countries for the same dates and derive the ratio client-side."
-        )
-        return {"description": "Fetch FX history for one or more countries.", "messages": [{"role": "user", "content": {"type": "text", "text": text}}]}
-
-    return None
 
 
 def _resource_definitions() -> list[dict[str, Any]]:
@@ -1994,7 +1846,7 @@ def _read_resource(uri: str, pack_id: str | None = None) -> dict[str, Any] | Non
                 "# Access Model\n\n"
                 "Live hosted pack access split:\n"
                 + "".join(
-                    f"- {pid}: {'free' if access == 'free' else 'paid via account credit'}\n"
+                    f"- {pid}: {'free' if access == 'free' else 'paid via account credit' if access == 'paid' else 'unverified; hosted retrieval disabled'}\n"
                     for pid, access in profiles.items()
                 )
                 + "\nDiscovery endpoints are always free:\n"
@@ -2676,9 +2528,7 @@ async def _execute_point_lookup_batch(
         return _jsonrpc_response(_tool_result(error_payload, is_error=True), rpc_request_id)
     tool_access = _tool_effective_access(execution_tool_name, country_scope=country_scope)
     paid_bulk = bool(tool_access.get("settlement_required"))
-    launch_free_bulk = bool(
-        tool_access.get("allow") and tool_access.get("access_lane") == "launch_free"
-    )
+    launch_free_bulk = bulk_payment_waived(tool_access)
     included_limit = (
         paid_limit
         if launch_free_bulk
@@ -6073,12 +5923,10 @@ async def _mcp_endpoint_impl(request: Request, pack_id: str | None = None):
             return _jsonrpc_error(request_id, -32602, "Prompt arguments must be an object")
         if not _prompt_allowed_for_facade(prompt_name, normalized_pack_id):
             return _jsonrpc_error(request_id, -32602, f"Prompt '{prompt_name}' is not available on this MCP facade")
-        if normalized_pack_id and prompt_name == "count_disaster_events":
-            requested_prompt_pack = str(arguments.get("pack_id") or normalized_pack_id).strip().lower()
-            if requested_prompt_pack != normalized_pack_id:
-                return _jsonrpc_error(request_id, -32602, f"Prompt '{prompt_name}' on this MCP facade must target pack_id '{normalized_pack_id}'")
-            arguments = {**arguments, "pack_id": normalized_pack_id}
-        payload = _render_prompt(prompt_name, arguments)
+        prompt_rows, prompt_facade = _prompt_packs(normalized_pack_id)
+        if prompt_facade == "__utility__":
+            return _jsonrpc_error(request_id, -32602, f"Prompt '{prompt_name}' is not available on this MCP facade")
+        payload = catalog_render_prompt(prompt_rows, prompt_name, arguments, facade=prompt_facade)
         if not payload:
             return _jsonrpc_error(request_id, -32602, f"Prompt '{prompt_name}' not found")
         return _jsonrpc_response(payload, request_id)
