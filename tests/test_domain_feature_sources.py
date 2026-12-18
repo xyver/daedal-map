@@ -86,3 +86,29 @@ def test_overture_partition_join_is_exact_and_reproducible(monkeypatch):
     assert len(a["edge_id"]) == len(a["edge_content_hash"]) == 64
     assert a["source_license_ref"] == "source_license"
     assert "partition_id" not in missing and result["edge_provenance_status"] == "partial"
+
+
+def test_local_domain_credit_uses_pinned_install(tmp_path, monkeypatch):
+    import hashlib
+    import pytest
+    from mapmover import paths, duckdb_helpers
+
+    monkeypatch.setattr(paths, "DATA_ROOT", tmp_path)
+    monkeypatch.setattr(duckdb_helpers, "is_cloud_mode", lambda: False)
+    monkeypatch.setattr(credits, "read_artifact_bytes", lambda *a, **kw: pytest.fail("remote read"))
+    raw = b'{"release_unit":"GLOBAL","source_licenses":[{"source_id":"climate"}]}'
+    pin = hashlib.sha256(raw).hexdigest()
+    file = tmp_path / "geometry/contract.json"
+    file.parent.mkdir()
+    file.write_bytes(raw)
+    credits._load.cache_clear()
+    try:
+        assert "climate" in credits._load("GLOBAL", "geometry/contract.json", pin)
+        with pytest.raises(ValueError, match="digest mismatch"):
+            credits._load("GLOBAL", "geometry/contract.json", "0" * 64)
+        with pytest.raises(ValueError, match="data root"):
+            credits._load("GLOBAL", "../contract.json", pin)
+        with pytest.raises(ValueError, match="scope mismatch"):
+            credits._load("MARINE", "geometry/contract.json", pin)
+    finally:
+        credits._load.cache_clear()

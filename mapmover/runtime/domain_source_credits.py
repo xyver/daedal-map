@@ -67,7 +67,16 @@ def project_edition(unit, artifacts, family, source):
 
 @lru_cache(maxsize=4)
 def _load(unit, path, pin):
-    raw = read_artifact_bytes(path, lane="active")
+    from ..duckdb_helpers import is_cloud_mode
+    from ..paths import DATA_ROOT
+    from .geometry_storage_layout import catalog_artifact_path
+    if is_cloud_mode():
+        raw = read_artifact_bytes(path, lane="active")
+    else:
+        selected = catalog_artifact_path(DATA_ROOT, {"path": path, "sha256": pin})
+        if selected is None or not selected.resolve().is_relative_to(DATA_ROOT.resolve()):
+            raise ValueError("Source contract outside the selected data root")
+        raw = selected.read_bytes()
     if hashlib.sha256(raw).hexdigest() != pin:
         raise ValueError("Source contract digest mismatch")
     data = json.loads(raw)
