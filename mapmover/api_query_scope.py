@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import re
+from calendar import monthrange
 from datetime import date, datetime
 from typing import Any
 
@@ -306,6 +307,24 @@ def parse_time_filter(
         end_value = time_filter.get("year_end")
 
     if is_temporal_time_field(spec):
+        # Monthly archive templates use YYYY-MM. Select the calendar month
+        # even when a provider timestamps its observations at month end.
+        if spec.time_granularity == "monthly":
+            def month_bound(value: Any, *, end: bool) -> Any:
+                token = str(value).strip()
+                if not re.fullmatch(r"[0-9]{4}-[0-9]{2}", token):
+                    return value
+                first = date.fromisoformat(token + "-01")
+                if end:
+                    return f"{token}-{monthrange(first.year, first.month)[1]}T23:59:59.999999"
+                return first.isoformat() + "T00:00:00"
+
+            if exact_value is not None and re.fullmatch(r"[0-9]{4}-[0-9]{2}", str(exact_value).strip()):
+                start_value = end_value = exact_value
+                exact_value = None
+            start_value = month_bound(start_value, end=False)
+            end_value = month_bound(end_value, end=True)
+
         if exact_value is not None:
             if is_plain_year_token(exact_value):
                 year_value = int(str(exact_value).strip())
