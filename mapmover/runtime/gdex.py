@@ -17,10 +17,9 @@ from mapmover.duckdb_helpers import build_guarded_connection
 from mapmover.runtime.grid_requests import Budget, grid_routes, plan_grid
 from mapmover.runtime.published_artifacts import read_artifact_bytes, resolve_artifact_path
 
-PACK = "gdex_era5_monthly"
+from .era5_fields import FAMILIES, METRIC, PACK, SOURCE, select
+
 ARCHIVE = "era5_land_temperature"
-SOURCE = PACK + "_2t"
-METRIC = "air_temperature_2m_c"
 REFERENCE = "https://doi.org/10.5065/P8GT-0R61"
 CREDIT = ("Contains modified Copernicus Climate Change Service information. ERA5 by ECMWF, "
           "accessed via NSF NCAR GDEX. Neither the European Commission nor ECMWF is responsible for this use.")
@@ -45,8 +44,13 @@ PROVIDER_GUIDES = {
 
 
 def handoff(payload, cadence, **fields):
-    guide = PROVIDER_GUIDES[cadence]
-    return dict(request_id=payload.get("request_id"), pack_id=PACK, source_id=SOURCE, access_mode="remote",
+    source, fields_by_id = select(payload)
+    guide = PROVIDER_GUIDES[cadence].copy()
+    if list(fields_by_id) != [METRIC]:
+        guide["message"] = ("Check the provider's available variables and aggregation for " +
+                            ", ".join(field.name for field in fields_by_id.values()) + ".")
+        guide["metrics"] = list(fields_by_id)
+    return dict(request_id=payload.get("request_id"), pack_id=PACK, source_id=source, access_mode="remote",
                 query_mode="remote_handoff", rows=[], row_count=0, truncated=False,
                 requested_cadence=cadence, next_step=dict(action="subset_at_source", **guide),
                 guidance=dict(action="subset_at_source", **guide), **fields)
@@ -103,18 +107,18 @@ def add_remote_catalog(catalog):
         return catalog
     if any(p["pack_id"] == PACK for p in catalog["packs"]):
         return catalog
-    title = "ERA5 monthly 2 m air temperature"
+    title = "ERA5 monthly climate"
     sample = dict(pack_id=PACK, source_id=SOURCE, metrics=[METRIC], limit=12,
                   filters=dict(region_ids=["AND"], time={"value": 2020}))
     spines = [dict(scope=g["scope"], geometry_release=g["version"], boundary_year=g["source_year"],
                    family_id="water_body" if g["scope"] == "MARINE" else "administrative",
                    admin_levels=list(range({"GLOBAL": 3, "USA": 4, "MARINE": 6}[g["scope"]]))) for g in geos]
     citation = dict(text=CREDIT, url=REFERENCE)
-    record = dict(pack_id=PACK, pack_name=title, pack_version="1.0.0", access_mode="remote",
-                  dataset="ERA5", publisher="ECMWF", subcategory="temperature",
+    record = dict(pack_id=PACK, pack_name=title, pack_version="1.1.0", access_mode="remote",
+                  dataset="ERA5", publisher="ECMWF", subcategory="climate",
                   access_label="Remote index", provider="NSF NCAR GDEX", pricing="free",
-                  description=f"Monthly ERA5 air temperature, {years[0]}–{years[-1]}, including water. "
-                              "See get_pack for hourly and daily sources, country history and anomalies.",
+                  description=f"Monthly temperature, precipitation, wind, atmosphere, radiation, land and water, "
+                              f"{years[0]} to {years[-1]}. Select one source per request.",
                   downloadable_available=False, source_url=REFERENCE, citation=citation, attribution_text=CREDIT,
                   license="CC BY 4.0", material_policy=dict(citation=citation, attribution=dict(text=CREDIT),
                       license=dict(name="CC BY 4.0", url="https://creativecommons.org/licenses/by/4.0/"),
@@ -138,9 +142,21 @@ def add_remote_catalog(catalog):
                     "The historical grid and weighting differ from the remote estimates. Keep series separate.")
         record["quick_start"]["important_rules"].insert(2,
             f"For historical country series, normals or anomalies, call get_pack with pack_id {ARCHIVE}.")
-    packs = catalog["packs"] + [dict(record, source_ids=[SOURCE], source_count=1)]
-    sources = catalog["sources"] + [dict(record, source_id=SOURCE, source_name=title, time_granularity="monthly",
-                                         metrics={METRIC: dict(name=title, unit="°C", aggregation="area_weighted_mean")})]
+    record["quick_start"]["important_rules"].append(
+        "Select metrics from one source. Rates use monthly mean daily equivalents. Each variable needs its own file.")
+    record["remote_access"]["sources"] = {
+        key: dict(name=label, grid_resolution=record["grid_resolution"],
+                  metrics={mid: field.metadata() for mid, field in fields.items()})
+        for key, (label, fields) in FAMILIES.items()
+    }
+    packs = catalog["packs"] + [dict(record, source_ids=list(FAMILIES), source_count=len(FAMILIES),
+                                     metric_count=sum(len(fields) for _, fields in FAMILIES.values()))]
+    sources = list(catalog["sources"])
+    for key, (label, fields) in FAMILIES.items():
+        description = "; ".join(f.name for f in fields.values()) + "."
+        sources.append(dict(record, source_id=key, source_name="ERA5 " + label, time_granularity="monthly",
+                            description=description, llm_summary=description,
+                            metrics={mid: field.metadata() for mid, field in fields.items()}))
     return dict(catalog, packs=packs, sources=sources, total_packs=len(packs), total_sources=len(sources))
 
 
@@ -169,10 +185,13 @@ def weights_many(pin, places):
     return groups
 
 
-def decode(text, year, months, box):
+def decode(text, year, months, box, field=None):
+    field = field or FAMILIES[SOURCE][1][METRIC]
+    var = re.escape(field.variable)
+    check(re.search(r"^" + var + r"\." + var + r"\[", text, re.M))
     top, bottom, left, right = box
     def axis(name, expected):
-        found = re.findall(r"^VAR_2T\." + name + r"\[(\d+)\]\s*\n([^\n]+)", text, re.M)
+        found = re.findall(r"^" + var + r"\." + name + r"\[(\d+)\]\s*\n([^\n]+)", text, re.M)
         check(len(found) == 1 and int(found[0][0]) == len(expected))
         check(list(map(float, found[0][1].split(","))) == expected)
     axis("latitude", [90-r/4 for r in range(top, bottom+1)])
@@ -186,7 +205,7 @@ def decode(text, year, months, box):
         values = list(map(float, line.split(",")))
         check(len(values) == right-left+1)
         for col, value in enumerate(values, left):
-            check(150 <= value <= 360 or value == 9.999e20)
+            check(field.low <= value <= field.high or value == 9.999e20)
             if value != 9.999e20:
                 yield months[int(m)], top+int(r), col, value
 
@@ -265,8 +284,7 @@ def query(payload):
     places = [i.strip().upper() for i in ids]
     if len(set(places)) != len(places):
         raise ValueError("Supply unique loc_ids.")
-    if payload.get("source_id", SOURCE) != SOURCE or payload.get("metrics", [METRIC]) != [METRIC]:
-        raise ValueError(f"Use {SOURCE} and {METRIC}.")
+    source, fields = select(payload)
     limit = payload.get("limit", 100)
     if type(limit) is not int or not 1 <= limit <= 500:
         raise ValueError("Use a limit of 1 to 500.")
@@ -293,54 +311,62 @@ def query(payload):
     groups = {loc: weights(pin, loc)} if len(places) == 1 else weights_many(pin, places)
     cells = set().union(*groups.values())
     # Avoid spending a second provider call on small reductions in padding.
-    plan = plan_grid(cells, BUDGET, values_per_cell=len(months),
+    count = len(fields)
+    budget = Budget(per_request=BUDGET.per_request, requests=max(1, BUDGET.requests // count),
+                    total=max(1, BUDGET.total // count))
+    plan = plan_grid(cells, budget, values_per_cell=len(months),
                      min_saving=max(64, min(10_000, 2 * len(cells) * len(months))))
     links = {item: crosswalk_url(item, geometry["source_year"]) for item in places}
-    result = dict(request_id=payload.get("request_id"), pack_id=PACK, source_id=SOURCE, access_mode="remote",
-                  crosswalks=links,
-                  filters_applied=filters, rows=[], row_count=0, truncated=False,
+    files = {key: dict(variable=f.variable, url=f.url(year)+".html") for key, f in fields.items()}
+    result = dict(request_id=payload.get("request_id"), pack_id=PACK, source_id=source, access_mode="remote",
+                  crosswalks=links, filters_applied=filters, rows=[], row_count=0, truncated=False,
                   provenance=dict(provider="NSF NCAR GDEX", citation=CREDIT, citation_url=REFERENCE,
-                                  units={METRIC: "°C"}, time_standard="UTC", geometry=geometry, weights_sha256=pin,
+                                  units={key: f.unit for key, f in fields.items()}, source_files=files,
+                                  time_standard="UTC", geometry=geometry, weights_sha256=pin,
                                   aggregation="Area-weighted midpoint cells including water", cells=len(cells)))
     if len(places) == 1:
         result["crosswalk_url"] = links[loc]
-    result["provenance"].update(planned_requests=len(plan.boxes), upstream_values=plan.values,
+    result["provenance"].update(planned_requests=len(plan.boxes)*count, upstream_values=plan.values*count,
                                 largest_request=plan.largest, cells_by_place={k: len(v) for k,v in groups.items()})
-    base = BASE.format(y=year)
-    if not plan.fits:
-        return dict(result, query_mode="remote_handoff", upstream_values=plan.values,
-                    next_step=dict(action="subset_at_source", url=base+".html", variable="VAR_2T",
+    if not plan.fits or len(plan.boxes) * count > BUDGET.requests or plan.values * count > BUDGET.total:
+        first = next(iter(files.values()))
+        return dict(result, query_mode="remote_handoff", upstream_values=plan.values*count,
+                    next_step=dict(action="subset_at_source", **first, files=files,
                                    value_limit=BUDGET.total, request_limit=BUDGET.requests, crosswalks=links,
                                    **({"crosswalk_url": links[loc]} if len(places) == 1 else {})),
-                    guidance=dict(action="subset_at_source", url=base+".html",
-                                  message="Try one month or a smaller place, or subset the ERA5 file at GDEX."))
-    observations = {m: {} for m in months}
+                    guidance=dict(action="subset_at_source", url=first["url"],
+                                  message="Try fewer metrics, one month or a smaller place, or subset at GDEX."))
+    observations = {}
     deadline = time.monotonic() + 32
-    for box in plan.boxes:
-        if time.monotonic() >= deadline:
-            raise Unavailable("ERA5 request deadline exceeded")
-        t, b, l, r = box
-        url = base + f".ascii?VAR_2T[{months[0]-1}:{months[-1]-1}][{t}:{b}][{l}:{r}]"
-        body = fetch(url)
-        try:
-            for m, row, col, value in decode(body, year, months, box):
-                if (row, col) in cells:
-                    observations[m][row, col] = value
-        except (ValueError, Unavailable) as exc:
-            fetch.cache_clear()
-            raise Unavailable("Invalid response or provider unavailable") from exc
+    for key, field in fields.items():
+        observations[key] = {m: {} for m in months}
+        for box in plan.boxes:
+            if time.monotonic() >= deadline:
+                raise Unavailable("ERA5 request deadline exceeded")
+            t, b, l, r = box
+            url = field.url(year) + f".ascii?{field.variable}[{months[0]-1}:{months[-1]-1}][{t}:{b}][{l}:{r}]"
+            body = fetch(url)
+            try:
+                for m, row, col, value in decode(body, year, months, box, field):
+                    if (row, col) in cells:
+                        observations[key][m][row, col] = value
+            except (ValueError, Unavailable) as exc:
+                fetch.cache_clear()
+                raise Unavailable("Invalid response or provider unavailable") from exc
     for month in months:
-        values = observations[month]
         label = f"{year}-{month:02}"
         for item, overlaps in groups.items():
             if len(result["rows"]) >= limit:
                 break
-            coverage = math.fsum(w for key, w in overlaps.items() if key in values)
-            mean = math.fsum(values[k]*w for k,w in overlaps.items() if k in values) / coverage if coverage else None
-            result["rows"].append({"loc_id": item, "time": label, "timestamp": label+"-01",
-                                   METRIC: mean - 273.15 if mean is not None else None,
-                                   "valid_area_fraction": {METRIC: round(coverage, 9)}})
-    if any(r["valid_area_fraction"][METRIC] < 1 for r in result["rows"]):
+            record = dict(loc_id=item, time=label, timestamp=label+"-01", valid_area_fraction={})
+            for key, field in fields.items():
+                values = observations[key][month]
+                coverage = math.fsum(w for k, w in overlaps.items() if k in values)
+                mean = math.fsum(values[k]*w for k,w in overlaps.items() if k in values) / coverage if coverage else None
+                record[key] = mean * field.scale + field.offset if mean is not None else None
+                record["valid_area_fraction"][key] = round(coverage, 9)
+            result["rows"].append(record)
+    if any(v < 1 for row in result["rows"] for v in row["valid_area_fraction"].values()):
         result["warnings"] = [dict(code="partial_coverage", message="Only valid cells contribute to each mean.")]
     return dict(result, query_mode="remote_fetch", row_count=len(result["rows"]),
                 truncated=limit < len(months)*len(places))

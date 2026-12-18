@@ -2040,14 +2040,24 @@ async def execute_query_dataset_payload(req: Request, payload: dict[str, Any]) -
             return build_api_error_response(request_id, "remote_unavailable",
                                             "ERA5 index or GDEX unavailable. Retry later.", 503)
         return JSONResponse(result)
-    if isinstance(pack_id, str) and pack_id.strip().lower().startswith("nasa_power_"):
+    if isinstance(pack_id, str) and (pack_id.strip().lower() == "nasa_power" or pack_id.strip().lower().startswith("nasa_power_")):
         from duckdb import Error as CrosswalkError
         from mapmover.runtime.external_reference_adapters import ExternalReferenceUnavailable
         from mapmover.runtime.global_country_crosswalk import CONNECTION_FAMILY
         from mapmover.runtime.nasa_power import ACCESS_LABEL, PowerUnavailable, UnindexedPowerRegions, configured_pack, query_remote
 
         pack_id = pack_id.strip().lower()
+        requested_pack = pack_id
+        if pack_id == "nasa_power":
+            from mapmover.runtime.nasa_power import source_pack
+            try:
+                pack_id = source_pack(payload.get("source_id"), payload.get("metrics"))
+            except ValueError as exc:
+                return build_api_error_response(normalize_api_request_id(payload), "invalid_remote_query", str(exc), 400)
         remote = configured_pack(pack_id)
+        if remote is None and requested_pack == "nasa_power":
+            return build_api_error_response(normalize_api_request_id(payload), "remote_query_unavailable",
+                                            "The selected NASA grid is unavailable.", 503)
         if remote is not None:
             request_id = normalize_api_request_id(payload)
             try:
@@ -2103,6 +2113,7 @@ async def execute_query_dataset_payload(req: Request, payload: dict[str, Any]) -
                 }, status_code=400)
             except (ValueError, OverflowError) as exc:
                 return build_api_error_response(request_id, "invalid_remote_query", str(exc), 400)
+            result["pack_id"] = requested_pack
             return JSONResponse(result)
     if isinstance(payload, dict) and isinstance(payload.get("filters"), dict) and "boundary_year" in payload["filters"]:
         return build_api_error_response(normalize_api_request_id(payload), "invalid_filter",

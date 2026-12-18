@@ -84,7 +84,7 @@ def test_hosted_catalog_admits_only_manifest_bound_crosswalks(monkeypatch):
     power._published_crosswalks.cache_clear()
     try:
         packs = power.add_remote_catalog({})["packs"]
-        assert [entry["pack_id"] for entry in packs] == [PACK_ID]
+        assert [entry["pack_id"] for entry in packs] == [power.PACK]
         assert power.configured_pack(PACK_ID)[1].endswith(f"/objects/{fingerprint}/{crosswalk}")
     finally:
         power._published_crosswalks.cache_clear()
@@ -92,7 +92,7 @@ def test_hosted_catalog_admits_only_manifest_bound_crosswalks(monkeypatch):
 
 def test_discovery_and_remote_weighted_result(payload, monkeypatch):
     catalog = power.add_remote_catalog({"packs": [], "sources": []})
-    assert [row["pack_id"] for row in catalog["packs"]] == [PACK_ID]
+    assert [row["pack_id"] for row in catalog["packs"]] == [power.PACK]
     pack = catalog["packs"][0]
     assert pack["remote_access"]["metrics"][METRIC]["units"] == "mm/day"
     detail = compact_pack_detail(pack)
@@ -394,3 +394,45 @@ def test_power_collection_checks_grid_year_and_bytes(tmp_path):
     power._grid_files.cache_clear()
     with pytest.raises(ValueError, match="content differs"):
         power._grid_files(str(tmp_path), pin, PACK_ID)
+
+
+def test_three_grids_one_pack_and_aliases(monkeypatch):
+    from mapmover.data_loading import get_pack_metadata
+    monkeypatch.setattr(power, "configured_pack", lambda key: (power.PACKS[key], "weights", None))
+    monkeypatch.setattr(power, "_selected_grids", lambda key: None)
+    catalog = power.add_remote_catalog({"packs": [], "sources": []})
+    assert power.add_remote_catalog(catalog) == catalog
+    pack, = catalog["packs"]
+    assert pack["pack_id"] == power.PACK in free_pack_ids()
+    monkeypatch.setattr("mapmover.data_loading.load_catalog", lambda: catalog)
+    assert pack_effective_access(power.PACK)["allow"]
+    assert pack["source_count"] == 3 and pack["metric_count"] == 10
+    detail = mcp_full_pack_detail(dict(pack, sources=catalog["sources"]), catalog="data")
+    assert len({s["grid_resolution"] for s in detail["sources"]}) == 3
+    assert detail["next_step"]["arguments"]["pack_id"] == power.PACK
+    for key, config in power.PACKS.items():
+        sid = key + "_monthly"
+        assert get_pack_metadata(key, catalog)["source_ids"] == [sid]
+        assert power.source_pack(sid) == power.source_pack(None, [config.metrics[0][0]]) == key
+    with pytest.raises(ValueError):
+        power.source_pack(None, ["T2M", "IMERG_PRECTOT"])
+
+
+def test_consolidated_query_uses_source_grid(payload, monkeypatch):
+    payload.update(pack_id=power.PACK, source_id=PACK_ID+"_monthly")
+    payload["filters"]["time"] = {"value": "2024-02"}
+    def provider(url, **kwargs):
+        assert parse_qs(urlparse(url).query)["community"] == ["HY"]
+        response = requests.Response()
+        response.status_code = 200
+        response._content = json.dumps({"features": [
+            {"geometry": {"coordinates": [lon, 37.75]},
+             "properties": {"parameter": {METRIC: {"202402": 4.0}}}}
+            for lon in (-122.45, -122.35)]}).encode()
+        return response
+    monkeypatch.setattr(power.requests, "get", provider)
+    status, body = execute(payload)
+    assert status == 200 and body["pack_id"] == power.PACK and body["source_id"] == payload["source_id"]
+    assert body["rows"][0][METRIC] == 4
+    assert execute(dict(payload, metrics=["T2M"]))[0] == 400
+    assert execute(dict(payload, source_id="unknown"))[0] == 400

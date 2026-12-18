@@ -28,7 +28,9 @@ def test_catalog_download_uses_api_selection_and_keeps_sources_aligned(catalogs,
     expected = {"un_sdg", "global_resources", gdex.PACK}
     assert {p["pack_id"] for p in exported["packs"]} == expected
     assert {s["pack_id"] for s in exported["sources"]} == expected
-    assert exported["total_packs"] == exported["total_sources"] == 3
+    assert exported["total_packs"] == 3
+    assert exported["total_sources"] == 2 + len(gdex.FAMILIES)
+    assert {s["source_id"] for s in exported["sources"] if s["pack_id"] == gdex.PACK} == set(gdex.FAMILIES)
     assert exported["runtime_pack_state"]["active_pack_ids"] == sorted(expected)
     assert "attachment" in response.headers["content-disposition"]
     assert len(loader._load_agent_api_catalog()["packs"]) == 5

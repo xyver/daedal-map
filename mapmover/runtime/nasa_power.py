@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from calendar import monthrange
 from collections import defaultdict
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
@@ -92,6 +93,68 @@ PACKS = {
         ),
     ),
 }
+
+PACK = "nasa_power"
+
+
+def source_pack(source_id, metrics=None):
+    """Resolve a source before touching weights. Old pack IDs remain grid keys."""
+    if source_id is not None:
+        matches = [key for key in PACKS if key + "_monthly" == source_id]
+    elif isinstance(metrics, list) and metrics and all(isinstance(m, str) for m in metrics):
+        matches = [key for key, pack in PACKS.items() if set(metrics) <= {m[0] for m in pack.metrics}]
+    else:
+        matches = []
+    if len(matches) != 1:
+        raise ValueError("Choose one NASA POWER source and its metrics from get_pack.")
+    return matches[0]
+
+
+def legacy_detail(pack_id, catalog):
+    if pack_id not in PACKS:
+        return None
+    for source in catalog.get("sources", []):
+        if source.get("pack_id") == PACK and source.get("source_id") == pack_id + "_monthly":
+            detail = {k: v for k, v in source.items() if k not in
+                      {"metrics", "source_id", "source_name", "time_granularity"}}
+            return dict(detail, pack_id=pack_id, source_ids=[source["source_id"]], source_count=1,
+                        metric_count=len(source["metrics"]))
+    return None
+
+
+def _group(records):
+    first = records[0]
+    access = dict(first["remote_access"])
+    for key in ("community", "community_label", "coverage_note", "loc_id_coverage"):
+        access.pop(key, None)
+    access["metrics"] = {code: dict(info, source_id=r["source_id"])
+                         for r in records for code, info in r["remote_access"]["metrics"].items()}
+    access["sources"] = {r["source_id"]: dict(name=r["source_name"], grid_resolution=r["grid_resolution"],
+                         community=r["remote_access"]["community"], coverage=r["geographic_coverage"],
+                         temporal_coverage=r["temporal_coverage"]) for r in records}
+    sample = dict(first["quick_start"]["first_query_template"], pack_id=PACK)
+    spines = []
+    for r in records:
+        for spine in r["geographic_coverage"]["indexed_spines"]:
+            if spine not in spines:
+                spines.append(spine)
+    summary = {k: v for k, v in first.items() if k not in
+               {"source_id", "source_name", "metrics", "time_granularity", "subcategory", "llm_summary"}}
+    summary.update(pack_id=PACK, pack_name="NASA POWER", pack_version="2.0.0",
+                   source_ids=[r["source_id"] for r in records], source_count=len(records),
+                   metric_count=len(access["metrics"]), remote_access=access,
+                   temporal_coverage=dict(start=min(r["temporal_coverage"]["start"] for r in records),
+                                          granularity="monthly"),
+                   geographic_coverage=dict(first["geographic_coverage"], indexed_spines=spines),
+                   quick_start=dict(first_query_template=sample, important_rules=[
+                       "Choose one source per request. Grid resolution and coverage vary by source.", *QUERY_RULES]),
+                   description="Monthly and annual climate data from " + ", ".join(r["source_name"] for r in records) + ".")
+    if len(records) > 1:
+        summary.update(grid_resolution="Varies by source",
+                       source_coverage=dict(type="global", geometry_type="grid",
+                                            grids={r["source_id"]: r["source_coverage"]["grid"] for r in records}))
+    return summary
+
 
 DESCRIPTIONS = {
     "nasa_power_solar_radiation": "Historical global, direct and diffuse sunlight and longwave radiation from NASA solar products. Monthly and annual series begin between 1984 and 2001 depending on the metric.",
@@ -210,6 +273,9 @@ def add_remote_catalog(catalog: dict) -> dict:
     packs = list(catalog.get("packs") or [])
     sources = list(catalog.get("sources") or [])
     existing = {pack.get("pack_id") for pack in packs}
+    if PACK in existing:
+        return catalog
+    records = []
     for pack_id, pack in PACKS.items():
         configured = configured_pack(pack_id)
         if pack_id in existing or configured is None:
@@ -285,10 +351,12 @@ def add_remote_catalog(catalog: dict) -> dict:
                 "GLOBAL Admin 0-2 and USA Admin 0-3. USA defaults to 2026. "
                 "Use filters.boundary_year for exact USA IDs on 2010, 2020 or 2026 boundaries."
             )
-        packs.append({**record, "source_ids": [source_id], "source_count": 1})
-        sources.append({**record, "source_id": source_id, "source_name": pack.title, "time_granularity": "monthly",
+        records.append({**record, "pack_id": PACK, "llm_summary": DESCRIPTIONS[pack_id], "source_id": source_id, "source_name": pack.title, "time_granularity": "monthly",
                         "metrics": {code: {"name": details["name"], "unit": details["units"],
                                            "aggregation": details["aggregation"]} for code, details in variants.items()}})
+    if records:
+        packs.append(_group(records))
+        sources.extend(records)
     return {**catalog, "packs": packs, "sources": sources, "total_packs": len(packs), "total_sources": len(sources)}
 
 
@@ -405,6 +473,9 @@ def indexed_admin1_page(pack_id: str, config, country: str, offset: int, limit: 
 def _date_bound(value, *, end=False):
     if type(value) is int:
         return date(value, 12 if end else 1, 31 if end else 1)
+    if isinstance(value, str) and re.fullmatch(r"[0-9]{4}-[0-9]{2}", value):
+        first = date.fromisoformat(value + "-01")
+        return first.replace(day=monthrange(first.year, first.month)[1]) if end else first
     return date.fromisoformat(value)
 
 

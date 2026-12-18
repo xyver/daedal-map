@@ -15,13 +15,19 @@ router = APIRouter()
 @router.get("/api/v1/packs/{pack_id}/crosswalk")
 async def remote_crosswalk(pack_id: str, loc_id: str = Query(min_length=1, max_length=150),
                            offset: int = Query(0, ge=0), limit: int = Query(1000, ge=1, le=5000),
-                           boundary_year: int | None = None):
+                           boundary_year: int | None = None, source_id: str | None = None):
     from duckdb import Error as CrosswalkError
     from mapmover.mcp_execution import MCPExecutionCapacityError, MCPExecutionTimeoutError, run_mcp_blocking
     from mapmover.runtime.external_reference_adapters import ExternalReferenceUnavailable
     from mapmover.runtime.nasa_power import configured_pack, crosswalk_page
 
     normalized = pack_id.strip().lower()
+    if normalized == "nasa_power":
+        from mapmover.runtime.nasa_power import source_pack
+        try:
+            normalized = source_pack(source_id)
+        except ValueError as exc:
+            return build_api_error_response(None, "invalid_remote_query", str(exc), 400)
     if normalized == "gdex_era5_monthly":
         from mapmover.runtime.gdex import crosswalk
 

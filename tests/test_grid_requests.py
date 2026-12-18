@@ -84,7 +84,7 @@ def test_overlapping_places_use_one_fetch_per_rectangle(monkeypatch):
     calls = []
     monkeypatch.setattr(gdex, "fetch", lambda url: calls.append(url))
 
-    def decode(body, year, months, box):
+    def decode(body, year, months, box, field):
         t, b, l, r = box
         assert t == b and l == r
         if t == 0:

@@ -236,7 +236,12 @@ PACK_REGISTRY: dict[str, dict] = {
         "routing": {"preferred_tool": "get_data"},
     },
     "gdex_era5_monthly": {
-        "display_name": "ERA5 monthly 2 m air temperature",
+        "display_name": "ERA5 monthly climate",
+        "pricing": "free",
+        "mcp_tool_allowlist": ("get_catalog", "get_pack", "get_data"),
+    },
+    "nasa_power": {
+        "display_name": "NASA POWER",
         "pricing": "free",
         "mcp_tool_allowlist": ("get_catalog", "get_pack", "get_data"),
     },

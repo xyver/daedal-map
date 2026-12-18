@@ -145,3 +145,56 @@ def test_marine_index_uses_catalog_family(monkeypatch):
     marine = catalog["packs"][0]["geographic_coverage"]["indexed_spines"][0]
     assert marine["family_id"] == "water_body"
     assert marine["admin_levels"] == list(range(6))
+
+
+def test_era5_sources_and_source_specific_guidance(mock_source):
+    from contracts.mcp_discovery import mcp_full_pack_detail, mcp_pack_metric_detail
+    catalog = g.add_remote_catalog({"packs": [], "sources": []})
+    pack, = catalog["packs"]
+    detail = dict(pack, sources=catalog["sources"])
+    info = mcp_full_pack_detail(detail, catalog="data")
+    assert (info["source_count"], info["metric_count"]) == (7, 17)
+    assert len({s["grid_resolution"] for s in info["sources"]}) == 1
+    selection = mcp_pack_metric_detail(detail, metric_ids=["wind_speed_10m_ms", "cloud_cover_pct"])
+    assert [c["arguments"]["source_id"] for c in selection["source_queries"]] == [
+        g.PACK + "_wind", g.PACK + "_atmosphere"]
+    wrong = dict(mock_source, metrics=["wind_speed_10m_ms", "cloud_cover_pct"])
+    with pytest.raises(ValueError):
+        g.query(wrong)
+    with pytest.raises(ValueError):
+        g.query(dict(mock_source, source_id=g.SOURCE, metrics=["wind_speed_10m_ms"]))
+    result = g.query(dict(mock_source, metrics=["wind_speed_10m_ms"],
+                          filters=dict(mock_source["filters"], time={"value":2020, "granularity":"daily"})))
+    assert "wind" in result["guidance"]["message"].lower()
+    assert result["source_id"] == g.PACK + "_wind"
+
+
+def test_era5_multi_variable_units_masks_and_limits(mock_source, monkeypatch):
+    urls = []
+    @g.lru_cache()
+    def fetch(url):
+        urls.append(url)
+        if "235_055_mtpr" in url:
+            return sample().replace("VAR_2T", "MTPR").replace("273.15, 293.15", "0.0001, 9.999E20")
+        return sample().replace("VAR_2T", "MSR").replace("273.15, 293.15", "0, 0.0001")
+    monkeypatch.setattr(g, "fetch", fetch)
+    request = dict(mock_source, metrics=["precipitation_mm_day", "snowfall_mm_day"])
+    result = g.query(request)
+    assert len(urls) == 2 and all("fc.sfc.meanflux" in url for url in urls)
+    assert result["provenance"]["upstream_values"] == 4
+    row, = result["rows"]
+    assert row["precipitation_mm_day"] == pytest.approx(8.64)
+    assert row["snowfall_mm_day"] == pytest.approx(2.16)
+    assert row["valid_area_fraction"] == {"precipitation_mm_day":.75, "snowfall_mm_day":1}
+    monkeypatch.setattr(g, "BUDGET", g.Budget(20_000,1,20_000))
+    result = g.query(request)
+    assert result["query_mode"] == "remote_handoff" and len(result["next_step"]["files"]) == 2
+    assert len(urls) == 2
+
+
+def test_other_fields_reject_wrong_variable_and_check_sign():
+    _, fields = g.select({"metrics":["evaporation_mm_day"]})
+    field = fields["evaporation_mm_day"]
+    assert -.0001 * field.scale == pytest.approx(8.64)
+    with pytest.raises(g.Unavailable):
+        list(g.decode(sample(), 2020, [1], (360,360,0,1), field))

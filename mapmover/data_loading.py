@@ -843,6 +843,9 @@ def get_pack_metadata(pack_id: str, catalog: dict | None = None) -> dict | None:
     for pack in get_catalog_packs(catalog):
         if pack.get("pack_id") == pack_id:
             return pack
+    if pack_id.startswith("nasa_power_"):
+        from mapmover.runtime.nasa_power import legacy_detail
+        return legacy_detail(pack_id, catalog if catalog is not None else load_catalog())
     return None
 
 

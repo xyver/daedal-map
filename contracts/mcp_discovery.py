@@ -668,6 +668,8 @@ def _temporal_bounds(value: Any) -> dict[str, Any] | None:
 def _source_summary(entry: dict[str, Any], pack_id: str) -> dict[str, Any]:
     source, metadata = entry["source"], entry["metadata"]
     summary = _copy_present(source, ("source_id", "source_name", "data_type", "time_granularity", "geographic_level"))
+    if source.get("access_mode") == "remote":
+        summary.update(_copy_present(source, ("grid_resolution", "source_coverage", "geographic_coverage")))
     if entry["source_id"] in IMPACT_SCOPE_CODEBOOKS:
         summary["scope_codebook"] = deepcopy(IMPACT_SCOPE_CODEBOOKS[entry["source_id"]])
         for field, vocabulary in (metadata.get("scope_codebook") or {}).items():
@@ -936,7 +938,17 @@ def mcp_pack_metric_detail(payload: Any, *, metric_ids: list[str], source_metada
     result["detail"] = "metric_detail"
     result["metrics"] = details
     if result.get("access_mode") == "remote" and result.get("next_step", {}).get("tool") == "get_data":
-        result["next_step"]["arguments"]["metrics"] = [detail["metric_id"] for detail in details]
+        by_source = {}
+        for detail in details:
+            for occurrence in detail["occurrences"]:
+                by_source.setdefault(occurrence["source_id"], []).append(detail["metric_id"])
+        template = result["next_step"]["arguments"]
+        calls = [dict(tool="get_data", arguments=dict(template, source_id=source, metrics=metrics))
+                 for source, metrics in by_source.items()]
+        result["next_step"] = calls[0]
+        if len(calls) > 1:
+            result["source_queries"] = calls
+            result["narrowing"] = "Run each source query separately. Each uses its own grid and coverage."
     if unknown:
         result["unknown_metrics"] = unknown
     return result
