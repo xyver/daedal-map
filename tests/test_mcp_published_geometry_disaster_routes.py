@@ -105,7 +105,7 @@ class PublishedDisasterGeometryRoutes(unittest.TestCase):
         with (
             patch.object(marine_geometry, "parquet_available", return_value=True),
             patch.object(marine_geometry, "read_bbox_candidates_for_points", return_value=bbox),
-            patch.object(marine_geometry, "read_rows_by_ids", return_value=exact),
+            patch.object(marine_geometry, "read_marine_point_rows", return_value=exact),
             patch.object(reference_graph, "identities",
                          return_value=[{"loc_id": "XOP", "family": "water_body",
                                         "admin_level": 0, "parent_loc_id": "MARINE"}]),
@@ -167,7 +167,7 @@ class PublishedDisasterGeometryRoutes(unittest.TestCase):
         with (
             patch.object(marine_geometry, "parquet_available", return_value=True),
             patch.object(marine_geometry, "read_bbox_candidates_for_points", return_value=bbox),
-            patch.object(marine_geometry, "read_rows_by_ids", return_value=exact),
+            patch.object(marine_geometry, "read_marine_point_rows", return_value=exact),
         ):
             result, = marine_geometry._resolve_marine_family_bank_points(
                 [{"lon": 0, "lat": 0}], "maritime_zone", None,

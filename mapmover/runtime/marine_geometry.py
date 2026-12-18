@@ -28,6 +28,7 @@ from .geometry_catalog import load_geometry_catalog
 from .geometry_storage_layout import catalog_artifact_path
 from ..queries.points import (
     read_all_rows,
+    read_marine_point_rows,
     read_bbox_candidates,
     read_bbox_candidates_for_points,
     read_geojson_containment_for_points,
@@ -461,7 +462,7 @@ def _resolve_domain_bank_points(
     mark_mcp_stage(stage + "bbox_index_read")
     candidates = read_bbox_candidates_for_points(
         bbox, point_items, columns=["loc_id", "family", "name", "query_lon_shift"],
-        **({"family": family} if scope == "GLOBAL" else {}),
+        family=family,
     )
     candidates = candidates[candidates["family"] == family]
     ids = set(candidates["loc_id"].astype(str)) if not candidates.empty else set()
@@ -483,6 +484,8 @@ def _resolve_domain_bank_points(
             labels = dict(zip(candidates["loc_id"], candidates["name"]))
             rows = pd.DataFrame([{"loc_id": key, "geometry": shape, "name": labels[key]}
                                  for key, _, shape in hits])
+        elif family in {"maritime_zone", "water_body"}:
+            rows = read_marine_point_rows(bank, ids, columns)
         else:
             rows = read_rows_by_ids(
                 bank, ids, id_column="loc_id", columns=columns, raw_geoparquet=True,

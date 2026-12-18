@@ -1844,7 +1844,18 @@ def geography_detail(*, family_id: str | None = None, scope_id: str | None = Non
     valid_scopes = {item["country_code"] for entry in index.values() for item in entry["countries"]}
     valid_scopes.update(unit for entry in index.values() for unit in entry.get("scopes") or [])
     if scope and scope not in valid_scopes:
-        return {"ok": False, "error": {"code": "scope_not_found", "message": f"Scope '{scope}' is not published."}}
+        choices = sorted(valid_scopes)
+        hint = "Choose a published scope from get_catalog(catalog='geometry')."
+        if "GLOBAL" in valid_scopes and (
+            not family or (family == "administrative" and "GLOBAL" in index[family].get("scopes", []))
+        ):
+            hint += " For worldwide Admin 0-2 coverage, use get_geography(scope_id='GLOBAL')."
+        return {"ok": False, "error": {
+            "code": "scope_not_found",
+            "message": f"Scope '{scope}' is not published.",
+            "details": {"available_scopes": choices},
+            "retry_hint": hint,
+        }}
 
     public_banks = _public_catalog_records(catalog, "geometry_banks")
     from contracts.geometry_catalog import geometry_scope_fingerprint
@@ -2555,8 +2566,11 @@ def read_geometry_catalog(
     })
 
 
-def _direct_loc_id_result(value: str, *, request_system: str) -> dict[str, Any]:
-    resolution = resolve_loc_id_input(value)
+def _direct_loc_id_result(value: str, *, request_system: str,
+                          resolution: dict[str, Any] | None = None,
+                          verified: set[str] | None = None) -> dict[str, Any]:
+    if resolution is None:
+        resolution = resolve_loc_id_input(value)
     if not resolution.get("ok"):
         return {
             **_public_alias_error(resolution),
@@ -2578,7 +2592,9 @@ def _direct_loc_id_result(value: str, *, request_system: str) -> dict[str, Any]:
         }
     # The canonical status is set only after an exact graph identity lookup.
     # Other statuses still need an existence check before returning the ID.
-    if resolution.get("status") != "canonical" and not verify_loc_ids([loc_id]):
+    if resolution.get("status") != "canonical" and not (
+        loc_id in verified if verified is not None else verify_loc_ids([loc_id])
+    ):
         return {
             "ok": False,
             "from_system": request_system,
@@ -3156,11 +3172,19 @@ def resolve_references_batch(requests: list[dict[str, Any]]) -> list[dict[str, A
     # same batched alias read instead of one routed identity lookup per value.
     scoped_alias_groups: dict[tuple[str, str, str | None], list[tuple[int, dict[str, Any], str]]] = {}
     scoped_alias_admitted: dict[tuple[str, str], bool] = {}
+    direct_ids: list[tuple[int, str, str]] = []
     for index, request in enumerate(requests):
         if request.get("to_system"):
             results[index] = convert_reference(**request)
             continue
         system = _normalize_system(request.get("from_system"))
+        if system in {LOC_ID_SYSTEM, "admin_local", "admin_geometry"}:
+            text = str(request.get("value") or "").strip()
+            if text:
+                direct_ids.append((index, system, text))
+            else:
+                results[index] = resolve_reference(**request)
+            continue
         if system == "us_census_geoid":
             from .reference_identification import census_geoid_level, census_geoid_to_loc_id, invalid_census_geoid_message
 
@@ -3231,6 +3255,19 @@ def resolve_references_batch(requests: list[dict[str, Any]]) -> list[dict[str, A
             int(request.get("limit") or 10),
         )
         groups.setdefault(key, []).append((index, request))
+
+    if direct_ids:
+        # Use the same ordered alias and existence reads as the geometry tools.
+        # Canonical graph hits need no geometry access.
+        resolutions = resolve_loc_id_inputs([text for _, _, text in direct_ids])
+        pending = [r.get("loc_id") or canonicalize_loc_id(text)
+                   for (_, _, text), r in zip(direct_ids, resolutions, strict=True)
+                   if r.get("ok") and r.get("status") != "canonical"]
+        verified = verify_loc_ids(pending) if pending else set()
+        for (index, system, text), resolution in zip(direct_ids, resolutions, strict=True):
+            results[index] = _clean_json(_direct_loc_id_result(
+                text, request_system=system, resolution=resolution, verified=verified,
+            ))
 
     if external_groups:
         # Identity bridges are already partitioned by system/release/country.
@@ -4184,7 +4221,10 @@ def convert_references_batch(requests: list[dict[str, Any]]) -> list[dict[str, A
                 "error": {"code": "crosswalk_not_found", "message": "No exact row in the selected crosswalk."},
             })
 
+    from ..mcp_execution import mark_mcp_stage
+    mark_mcp_stage("conversion_source_lookup")
     resolved_sources = resolve_references_batch(source_requests) if source_requests else []
+    mark_mcp_stage("conversion_target_lookup")
     reverse_groups: dict[tuple[Any, ...], list[tuple[int, dict[str, Any], dict[str, Any], str]]] = {}
     external_reverse_groups: dict[tuple[Any, ...], list[tuple[int, dict[str, Any], dict[str, Any], str]]] = {}
     for index, request, resolved in zip(source_indexes, (requests[i] for i in source_indexes), resolved_sources):

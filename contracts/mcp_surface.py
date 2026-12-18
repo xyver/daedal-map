@@ -90,7 +90,7 @@ def _data_filters_schema() -> dict:
             "equals": {
                 "type": "object",
                 "additionalProperties": scalar_or_list,
-                "description": "Match a field against one value or any value in a list. Use the filterable fields published by get_pack.",
+                "description": "Match a field against one value or any value in a list. Use only filterable_fields from get_pack(pack_id, source_id). A metric can be readable without supporting equality filters.",
             },
             "compare": {
                 "type": "array",
@@ -279,12 +279,12 @@ def build_tool_definitions(*, include_paused: bool = False) -> list[dict]:
         {
             "name": "get_geography",
             "title": "Inspect One Geography Family or Scope",
-            "description": "Supply scope_id for a compact family and Admin coverage summary, family_id to list its scopes, or both to inspect one family in one scope. Use detail='full' for the complete source roster. Optional year selects the latest admitted edition at or before that year. This reads metadata without fetching shapes.",
+            "description": "Choose scope_id from get_catalog(catalog='geometry'). Use GLOBAL for worldwide Admin 0-2, MARINE for ocean families, or a listed ISO3 for a detailed country pack. Supply family_id alone to list its scopes or add it to narrow a scope. Use detail='full' for the complete source roster. Optional year selects the latest admitted edition at or before that year. This reads metadata without fetching shapes.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
                     "family_id": {"type": "string", "minLength": 1},
-                    "scope_id": {"type": "string", "minLength": 3},
+                    "scope_id": {"type": "string", "minLength": 3, "description": "Published geometry scope only. A country can have GLOBAL coverage without its own ISO3 scope."},
                     "year": {"type": "integer", "minimum": 1, "maximum": 9999},
                     "detail": {"type": "string", "enum": ["summary", "full"]},
                 },
@@ -956,7 +956,7 @@ def build_tool_definitions(*, include_paused: bool = False) -> list[dict]:
                     "request_id": {"type": "string", "description": "Optional caller-supplied request id for tracing and idempotency."},
                     "pack_id": {"type": "string", "minLength": 1, "description": _pack_id_description()},
                     "source_id": {"type": "string", "minLength": 1, "description": "Optional exact source_id returned by get_pack for this pack. Use it to select event versus aggregate rows when they share a metric."},
-                    "metrics": {"type": "array", "minItems": 1, "uniqueItems": True, "items": {"type": "string", "minLength": 1}, "description": "Exact metric ids from get_pack. event_count must be requested by itself; use source metrics separately for event rankings."},
+                    "metrics": {"type": "array", "minItems": 1, "uniqueItems": True, "items": {"type": "string", "minLength": 1}, "description": "Choose metrics from one source per call. Split other sources into separate get_data calls. event_count must be requested by itself; use source metrics separately for event rankings."},
                     "filters": _data_filters_schema(),
                     "sort": _data_sort_schema(),
                     "limit": {"type": "integer", "minimum": 1, "maximum": 500, "description": "Maximum number of rows to return for the requested source or pack."},

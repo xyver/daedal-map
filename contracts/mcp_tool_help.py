@@ -77,7 +77,7 @@ TOOL_GUIDANCE: dict[str, dict[str, Any]] = {
         ["get_pack", "get_data"], ["source metadata", "release/freshness fields"]
     ),
     "get_geography": _g(
-        ["Supply scope_id for a compact country coverage summary. Add family_id to inspect one family and its dated selection windows. Use detail='full' for the complete scope roster. An optional year selects an edition.",
+        ["Choose scope_id from get_catalog(catalog='geometry'). Use GLOBAL for worldwide Admin 0-2, MARINE for ocean families, or a listed ISO3 for a detailed country pack. Supply family_id alone to list its scopes or add it to narrow a scope. Add family_id to inspect one family and its dated selection windows. Use detail='full' for the complete scope roster. An optional year selects an edition.",
          "Check point_route_available before direct point lookup. free_shape_access describes get_shape access for selected banks on the free facade. Catalog discovery has separate access rules."],
         ["Fetching shapes", "Treating a vintage label as proven effective coverage"],
         [{"scope_id": "CAN"}, {"scope_id": "CAN", "family_id": "electoral_district"}],
@@ -192,7 +192,7 @@ TOOL_GUIDANCE: dict[str, dict[str, Any]] = {
         [
             "You selected a published data pack and need its canonical rows or supported aggregate metrics.",
             "For NASA POWER, region_id_bindings maps translated request IDs to the indexed boundaries used. Rows keep the original loc_id. See get_pack remote_access.geographic_binding for alias eligibility and overlap guidance.",
-            "For a multi-source pack, get_pack first and pass source_id with the same pack_id to select a specific published event or aggregate source. This is required when sources share event_count.",
+            "Split metrics by source and make one get_data call per source_id. Inspect get_pack with pack_id and source_id first. Use only its filterable_fields for filters.equals and sortable_fields for sort. Specify source_id when sources share event_count.",
             "event_count cannot be combined with other metrics; request it alone for counts, or request source metrics alone for event rows and rankings.",
             "For long event queries, narrow the time window or add region_ids. Bounded top-N queries can use longer time windows when the source itself is small.",
             "Event rows come back in time order unless you send sort, and carry the source's descriptive text fields (listed in label_fields). To rank, send sort with the metric and direction desc.",

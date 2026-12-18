@@ -112,7 +112,7 @@ def read_bbox_candidates_for_points(
         return pd.DataFrame(columns=result_columns)
     values_sql = ", ".join("(?, ?, ?)" for _ in point_rows)
     if family is not None and is_cloud_mode():
-        # GLOBAL reuses one 85 MB predicate index across all eight families.
+        # GLOBAL and MARINE each reuse a compact index across their families.
         # Let the existing verified cache hydrate it once, never the large banks.
         from ..paths import DATA_ROOT
         from ..runtime.published_artifacts import resolve_data_artifact_uri
@@ -536,14 +536,35 @@ def read_bounded_family_shape_rows(
     path: Path, loc_ids: list[str], *, max_decoded_bytes: int = 32 * 1024 * 1024,
 ) -> list[tuple] | None:
     """Prefetch only the selected ID row groups, within a decoded byte budget."""
+    return _family_shape_rows(path, loc_ids, ("loc_id", "source_edition", "geometry"),
+                              max_decoded_bytes=max_decoded_bytes)
+
+
+def read_marine_point_rows(path: Path, ids: set[str], columns: list[str]) -> pd.DataFrame:
+    """Retain only matching WKB and provider fields from each bounded read."""
+    names = ("loc_id", *columns)
+    rows = _family_shape_rows(path, sorted(ids), names, max_decoded_bytes=96 * 1024 * 1024,
+                              chunked=True)
+    if rows is None:
+        raise ValueError("family_point_shape_budget_exceeded")
+    return pd.DataFrame(rows, columns=names)
+
+
+def _family_shape_rows(path: Path, loc_ids: list[str], names: tuple[str, ...], *,
+                       max_decoded_bytes: int, chunked: bool = False) -> list[tuple] | None:
     from bisect import bisect_left
+    import pyarrow.compute as pc
+    from pyarrow import array as arrow_array
+    from ..mcp_execution import record_mcp_artifact_io
 
     ids = sorted(set(loc_ids))
-    names = ("loc_id", "source_edition", "geometry")
+    if not ids:
+        return []
     source = _open_arrow_source(path)
     try:
         parquet = arrow_parquet.ParquetFile(source, pre_buffer=True)
         columns = [parquet.metadata.schema.names.index(name) for name in names]
+        batches = []
         selected, size = [], 0
         for index in range(parquet.num_row_groups):
             group = parquet.metadata.row_group(index)
@@ -553,17 +574,27 @@ def read_bounded_family_shape_rows(
             position = bisect_left(ids, stats.min)
             if position == len(ids) or ids[position] > stats.max:
                 continue
-            size += sum(group.column(column).total_uncompressed_size for column in columns)
-            if size > max_decoded_bytes:
+            group_size = sum(group.column(column).total_uncompressed_size for column in columns)
+            if group_size > max_decoded_bytes:
                 return None
+            if size + group_size > max_decoded_bytes:
+                if not chunked:
+                    return None
+                batches.append(selected)
+                selected, size = [], 0
             selected.append(index)
-        rows = parquet.read_row_groups(selected, columns=list(names), use_threads=False)
-        wanted = set(ids)
-        return [
-            (loc_id, edition, geometry)
-            for loc_id, edition, geometry in zip(*(rows[name].to_pylist() for name in names))
-            if loc_id in wanted
-        ]
+            size += group_size
+        if selected:
+            batches.append(selected)
+        hits = []
+        for batch in batches:
+            record_mcp_artifact_io("family_shape_row_groups", len(batch))
+            rows = parquet.read_row_groups(batch, columns=list(names), use_threads=False)
+            # Filter before converting binary columns to Python (some WKBs are tens of MB).
+            rows = rows.filter(pc.is_in(rows["loc_id"], value_set=arrow_array(ids)))
+            hits.extend(zip(*(rows[name].to_pylist() for name in names)))
+            del rows
+        return hits
     finally:
         if source is not path:
             source.close()

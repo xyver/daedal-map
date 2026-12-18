@@ -326,6 +326,7 @@ def _guard_mcp_execution(tool_name: str):
                     "quantity": quantity,
                     "execution_layer": "worker_pool",
                     "execution_failure_kind": "timeout" if timeout else "capacity",
+                    **(exc.diagnostics if timeout else {}),
                     "execution_active_workers": status["active_workers"],
                     "execution_max_workers": status["max_workers"],
                     "execution_timeout_seconds": (
@@ -340,9 +341,9 @@ def _guard_mcp_execution(tool_name: str):
                 _stamp_mcp_tool_analytics(request, **analytics_metadata)
                 noun = "geography" if tool_name in MCP_GEOMETRY_READ_TOOLS | MCP_GEOMETRY_BULK_TOOLS else "MCP"
                 message = (
-                    f"DaedalMap is handling other {noun} requests. Retry in {retry_after} seconds."
+                    f"All {noun} workers are busy. {tool_name} did not start."
                     if not timeout
-                    else f"DaedalMap could not finish {tool_name} within the hosted time limit. Retry in {retry_after} seconds."
+                    else f"{tool_name} exceeded the {analytics_metadata['execution_timeout_seconds']:g}-second hosted time limit."
                 )
                 payload = mcp_tool_error_payload(
                     request_id=str(arguments.get("request_id") or ""),
@@ -351,6 +352,11 @@ def _guard_mcp_execution(tool_name: str):
                     message=message,
                     retry_after=retry_after,
                 )
+                if timeout and quantity > 1:
+                    payload["guidance"] = {
+                        "action": "reduce_batch_size",
+                        "message": f"You can split the {quantity} items into smaller calls.",
+                    }
                 _log_mcp_tool_usage_event(
                     request,
                     request_id=str(arguments.get("request_id") or ""),
@@ -1506,14 +1512,13 @@ def _tool_result(payload: Any, *, is_error: bool = False, structured_only: bool 
                     {
                         "action": "wait_then_retry",
                         "message": (
-                            f"The server {('timed out' if execution_error_code == 'mcp_execution_timeout' else 'is busy')}. "
-                            f"Wait {payload.get('retry_after', 2)} seconds, "
-                            "then retry the same call."
+                            f"You can retry after {payload.get('retry_after', 2)} seconds."
                         ),
                     }
                     if retryable_execution_error else {
                         "action": "correct_call_then_retry",
-                        "message": "See get_tool_help for valid arguments.",
+                        "message": (error.get("retry_hint") if isinstance(error, dict) else None)
+                                   or "See get_tool_help for valid arguments.",
                         "help_tool": "get_tool_help",
                     }
                 ),
@@ -4435,7 +4440,10 @@ def _convert_reference_items(items: list[Any], base_payload: dict[str, Any]) -> 
             "as_of": merged.get("as_of"),
         })
         results.append(None)
+    from mapmover.mcp_execution import mark_mcp_stage
+    mark_mcp_stage("conversion_lookup")
     batch_results = convert_references_batch(requests)
+    mark_mcp_stage("conversion_labels")
     _add_conversion_result_names(batch_results)
     for index, result in zip(valid_indexes, batch_results):
         item = items[index]

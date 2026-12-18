@@ -110,3 +110,26 @@ def test_adopted_spine_omits_placeholders_and_historical_banks(monkeypatch):
         assert detail()["selected_geometry_bank_count"] == 5
         banks[0]["representation_fingerprint"] = "different"
         assert detail()["selected_shape_count"] is None
+
+
+def test_unknown_scope_offers_catalog_choices_without_substituting_geography():
+    index = {
+        "administrative": {"countries": [{"country_code": "TST"}], "scopes": ["GLOBAL"]},
+        "weather_zone": {"countries": [{"country_code": "TST"}], "scopes": []},
+    }
+    with (
+        patch.object(reference_exchange, "load_geometry_catalog", return_value=_catalog()),
+        patch.object(reference_exchange, "_published_geometry_family_index", return_value=index),
+    ):
+        result = reference_exchange.geography_detail(scope_id="XXX")
+        assert not result["ok"]
+        error = result["error"]
+        assert error["code"] == "scope_not_found"
+        assert error["details"]["available_scopes"] == ["GLOBAL", "TST"]
+        assert "get_geography(scope_id='GLOBAL')" in error["retry_hint"]
+        overlay = reference_exchange.geography_detail(scope_id="XXX", family_id="weather_zone")
+        assert "get_catalog" in overlay["error"]["retry_hint"]
+        assert "GLOBAL" not in overlay["error"]["retry_hint"]
+        index["administrative"]["scopes"] = []
+        local = reference_exchange.geography_detail(scope_id="XXX")
+        assert "GLOBAL" not in local["error"]["retry_hint"]

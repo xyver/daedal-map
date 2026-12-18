@@ -39,6 +39,7 @@ class MCPExecutionTimeoutError(TimeoutError):
     def __init__(self, message: str, *, timeout_seconds: float | None = None) -> None:
         super().__init__(message)
         self.timeout_seconds = timeout_seconds
+        self.diagnostics: dict[str, Any] = {}
 
 
 _MAX_WORKERS = env_int("MCP_EXECUTION_MAX_WORKERS", 2)
@@ -263,13 +264,20 @@ async def run_mcp_blocking(
                     trace.query_connection.interrupt()
                 except Exception as interrupt_error:
                     _LOGGER.warning("MCP query interrupt failed: %s", type(interrupt_error).__name__)
-        _LOGGER.warning("MCP worker timed out: %s", trace.snapshot())
+        snapshot = trace.snapshot()
+        _LOGGER.warning("MCP worker timed out: %s", snapshot)
         if cancellation_event is not None:
             cancellation_event.set()
-        raise MCPExecutionTimeoutError(
+        timeout = MCPExecutionTimeoutError(
             f"{tool_name} exceeded the hosted execution budget of {budget:g} seconds",
             timeout_seconds=budget,
-        ) from exc
+        )
+        # Only aggregate timings and counts belong in usage events.
+        timeout.diagnostics = {
+            f"execution_{key}": snapshot[key]
+            for key in ("stage", "stage_ms", "worker_ms", "selected_files", "capacity_wait_ms")
+        }
+        raise timeout from exc
 
 
 def execution_status() -> dict[str, int]:
