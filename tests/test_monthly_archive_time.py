@@ -27,3 +27,21 @@ def test_archive_calendar_month_validation():
         parse_time_filter(daily, {"value": "2020-02"})
     assert parse_time_filter(MONTHLY, {"value": "2020-02-01"})[1] == {"timestamp": "2020-02-01"}
     assert parse_time_filter(MONTHLY, {"value": 2020})[0]["end"].startswith("2020-12-31")
+
+
+@pytest.mark.parametrize("stats", [True, False])
+def test_monthly_bounds_match_scan_and_fall_back_without_stats(tmp_path, monkeypatch, stats):
+    from datetime import datetime
+    from unittest.mock import Mock
+
+    import pyarrow as pa
+    import pyarrow.parquet as pq
+    from mapmover.queries import datasets
+
+    path = tmp_path / "monthly.parquet"
+    values = [datetime(2022, 12, 1), datetime(1999, 3, 1), datetime(1979, 1, 1), None]
+    pq.write_table(pa.table({"timestamp": values}), path, row_group_size=2, write_statistics=stats)
+    scan = Mock(wraps=datasets.source_time_bounds)
+    monkeypatch.setattr(datasets, "source_time_bounds", scan)
+    assert datasets.monthly_timestamp_bounds(path) == (values[2], values[0])
+    assert scan.call_count == (0 if stats else 1)

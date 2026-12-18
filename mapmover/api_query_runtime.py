@@ -1752,7 +1752,10 @@ def get_api_source_time_bounds(spec: ApiSourceSpec) -> tuple[Any | None, Any | N
     if spec.time_field not in available_cols:
         return None, None
 
-    min_value, max_value = dataset_queries.source_time_bounds(parquet_path, spec.time_field)
+    if spec.time_granularity == "monthly" and spec.time_field == "timestamp":
+        min_value, max_value = dataset_queries.monthly_timestamp_bounds(parquet_path)
+    else:
+        min_value, max_value = dataset_queries.source_time_bounds(parquet_path, spec.time_field)
     if is_temporal_time_field(spec):
         return tuple(
             # DuckDB returns BCE timestamps as strings. Request dates use Python's CE range.

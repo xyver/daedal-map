@@ -41,6 +41,31 @@ def usa_admin1_by_loc_id(geometry_path: Path, loc_id: str) -> pd.DataFrame:
     )
 
 
+def monthly_timestamp_bounds(parquet_path: Path) -> tuple[Any, Any]:
+    """Read exact UTC month stamps from the footer, or scan if any group lacks bounds."""
+    # A raw MIN/MAX can require a range request for every group's timestamp
+    # column. Only trust fixed-width timestamp statistics, never text bounds.
+    low, high, complete = run_rows(
+        """
+        WITH stamps AS (
+            SELECT type, min_is_exact, max_is_exact,
+                   try_cast(stats_min_value AS TIMESTAMP) AS lo,
+                   try_cast(stats_max_value AS TIMESTAMP) AS hi
+            FROM parquet_metadata(?) WHERE path_in_schema = 'timestamp'
+        )
+        SELECT min(lo), max(hi),
+               bool_and(type = 'INT64' AND min_is_exact IS NOT FALSE
+                        AND max_is_exact IS NOT FALSE AND lo IS NOT NULL
+                        AND hi IS NOT NULL AND lo <= hi)
+        FROM stamps
+        """,
+        [path_to_uri(parquet_path)],
+    )[0]
+    if complete:
+        return low, high
+    return source_time_bounds(parquet_path, "timestamp")
+
+
 def source_time_bounds(parquet_path: Path, time_column: str) -> tuple[Any, Any]:
     """Return native bounds without pandas timestamp coercion."""
     time_col = quote_ident(time_column)
