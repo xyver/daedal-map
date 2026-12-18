@@ -11,7 +11,6 @@ from copy import deepcopy
 from typing import Any
 
 from contracts.mcp_discovery import data_access_workflow
-from contracts.access_policy import free_facade_data_row_limit
 
 from contracts.tool_access import (
     tool_account_item_limit,
@@ -39,14 +38,17 @@ def _g(use_when, do_not_use_for, example, outputs, next_calls=(), provenance=())
 
 TOOL_GUIDANCE: dict[str, dict[str, Any]] = {
     "get_tool_help": _g(
-        ["You found a tool through MCP discovery and need its usage contract or a working example."],
+        ["Choose a DaedalMap workflow or inspect the exact contract of a tool visible here."],
         ["Executing the target tool", "Replacing tools/list discovery"],
         {"tool_name": "resolve_point"},
-        ["purpose", "input_schema", "interaction_contract", "examples", "access", "recommended_next_calls", "available_on_facades"],
+        ["workflows", "next_step", "input_schema", "examples", "access", "recommended_next_calls"],
     ),
-    "list_bridges": _g(["Find admitted identity bridges and their releases before lookup."],
-        ["Assuming admission proves hosted artifact availability"], {},
-        ["bridges", "row_count", "execution_status"], ["get_bridge", "query_bridge"]),
+    "list_bridges": _g(
+        ["Discover Identity Bridges for typed identity lookup or Remote Data Bridges for provider data."],
+        ["Assuming admission proves current source availability"],
+        [{}, {"type": "identity"}, {"type": "remote_data"}],
+        ["bridges", "row_count", "execution_status"], ["get_bridge", "query_bridge", "get_pack", "get_data"],
+    ),
     "get_bridge": _g(["Check which relationships an identity bridge supports and where it is available."],
         ["Converting an identifier"], {"system": "overture_gers"},
         ["source_release", "row_count", "countries", "relationship_types", "execution_status"], ["query_bridge"]),
@@ -62,7 +64,7 @@ TOOL_GUIDANCE: dict[str, dict[str, Any]] = {
     ),
     "get_pack": _g(
         [
-            "You selected one data pack and need to see which sources it contains (pack_id only).",
+            "You selected one data pack and need to see which sources it contains (pack_id only). Large rosters are summarized. Add detail='full' for all fields. Check hosted_access for current operation pricing.",
             "You chose a source and need its exact metric ids, units, years, and filterable or sortable fields (add source_id).",
             "You know what you want to measure but not the metric id (add search), or need full definitions for chosen ids (add metrics).",
         ],
@@ -73,7 +75,7 @@ TOOL_GUIDANCE: dict[str, dict[str, Any]] = {
             {"pack_id": "world_bank_wdi", "search": "unemployment"},
             {"pack_id": "world_bank_wdi", "metrics": ["unemployment_total_l_uem_totl_ne_zs"]},
         ],
-        ["detail", "sources", "source", "query_contract", "metrics", "match_count", "next_step"],
+        ["detail", "hosted_access", "sources", "source", "query_contract", "metrics", "match_count", "next_step"],
         ["get_pack", "get_data"], ["source metadata", "release/freshness fields"]
     ),
     "get_geography": _g(
@@ -85,9 +87,9 @@ TOOL_GUIDANCE: dict[str, dict[str, Any]] = {
         ["get_loc_id_info", "resolve_point", "get_shape"]
     ),
     "resolve_point": _g(
-        ["You have one WGS84 coordinate or a bounded point array. Pass scope_id and family explicitly: GLOBAL with administrative reads Global Admin 0-2; a published ISO3 with administrative reads its country layout, which may reach Admin 3. MARINE requires a specific supported Marine family."],
+        ["You have one WGS84 coordinate or a bounded point array. Pass scope_id. Family defaults to administrative for GLOBAL and country scopes. GLOBAL with administrative reads Global Admin 0-2; a published ISO3 with administrative reads its country layout, which may reach Admin 3. MARINE requires a specific supported Marine family."],
         ["Resolving names or outside codes", "Returning polygons", "Resolving Admin 4-6", "Selecting an Admin level or adding implicit Marine context"],
-        {"scope_id": "CAN", "family": "administrative", "lat": 49.2827, "lon": -123.1207},
+        {"scope_id": "CAN", "lat": 49.2827, "lon": -123.1207},
         ["deepest_resolved_loc_id", "deep_scope_loc_id", "stack", "resolution_mode", "available_deeper_admin_levels"],
         ["resolve_deep_point", "get_loc_id_info", "get_shape"]
     ),
@@ -263,282 +265,158 @@ def blind_caller_publication_guidance(tool_name: str) -> dict[str, Any]:
         "full_help": {"tool": "get_tool_help", "arguments": {"tool_name": name}},
     }
 
-def geometry_topic_help_payload(
-    question: str | None = None,
-    *,
-    catalog_capabilities: dict[str, Any] | None = None,
-    available_tool_names: list[str] | tuple[str, ...] = (),
-) -> dict[str, Any]:
-    capabilities = dict(catalog_capabilities or {})
-    payload = {
-        "ok": True,
-        "tool_name": "get_tool_help",
-        "help_topic": "geometry",
-        "summary": "Start here before using DaedalMap geometry tools. The tools resolve coordinates and identifiers onto loc_id, inspect geography, and return bounded shape results.",
-        "core_rule": "Learn the durable geometry model here, then use get_catalog to select a canonical family and get_geography to inspect its scope and family coverage before constructing an execution call.",
-        "coverage": capabilities,
-        "start_here": [
-            {
-                "step": 1,
-                "tool": "get_catalog",
-                "arguments": {"catalog": "geometry"},
-                "purpose": "List published family and scope IDs.",
-            },
-            {
-                "step": 2,
-                "tool": "get_geography",
-                "arguments": {"family_id": "<selected family>"},
-                "purpose": "List scopes for one family; use scope_id instead to list one scope's families and Admin spine coverage.",
-            },
-            {
-                "step": 3,
-                "tool": "get_tool_help",
-                "arguments": {"tool_name": "<tool selected below>"},
-                "purpose": "Read the exact input schema before constructing the call.",
-            },
-            {
-                "step": 4,
-                "purpose": "Use the country result and one of the workflows below; keep identifiers as strings.",
-            },
-        ],
-        "concepts": {
-            "loc_id": "The stable DaedalMap geography identifier shared by geometry and data tools.",
-            "administrative_spine": {
-                "rule": "Each country selects one complete, nested administrative hierarchy. Countries have different depths and native tier names.",
-                "discovery": "Use get_geography(scope_id='<ISO3>') for the active depth and current query guidance.",
-            },
-            "reference_families": {
-                "rule": "Postal areas, places, watersheds, electoral districts, Indigenous regions, weather zones, water bodies, and other families are independent reference systems unless the catalog says they belong to the selected spine.",
-                "discovery": "Use get_catalog(catalog='geometry') to choose a family, then get_geography(family_id=...) for its scopes, or get_geography(scope_id=...) for that scope's families and known vintage labels.",
-            },
-            "catalog_authority": "Coverage is generated from admitted releases. Do not assume that every country has the same depth, families, or physical query layout.",
-            "query_cost": "Opening and searching geometry partitions is the main cold-path cost. Item count still matters, but calls aligned with the catalog's query guidance are usually faster than calls spread across unrelated regions or families.",
-        },
-        "request_rules": [
-            {
-                "request": "one exploratory point",
-                "rule": "Call resolve_point with coordinates, scope_id=GLOBAL and family=administrative explicitly. This returns Global Admin 0-2 without opening country or Marine banks.",
-            },
-            {
-                "request": "multiple administrative points",
-                "rule": "Use resolve_point with points=[...], scope_id=GLOBAL and family=administrative for a cross-country batch. Select one published ISO3 scope for country identities.",
-            },
-            {
-                "request": "points at a partitioned deep level",
-                "rule": "First call resolve_point with points=[...], one published ISO3 scope_id and family=administrative, group by returned deep_scope_loc_id, then pass that value as shallow_loc_id to resolve_deep_point once per scope and family.",
-            },
-            {
-                "request": "geometry for known loc_ids",
-                "rule": "Keep administrative loc_ids aligned with the country's query guidance. Keep independent reference-family loc_ids grouped by country and family; do not infer administrative ownership from overlap.",
-            },
-            {
-                "request": "large or nationwide deep coverage",
-                "rule": "Use the country catalog entry to enumerate the declared partition owners and make bounded MCP calls for one owner at a time.",
-            },
-        ],
-        "interaction_contract": {
-            "natural_language_owner": "calling_client_llm",
-            "execution_input": "strict_json_schema",
-            "per_tool_help": {"tool": "get_tool_help", "arguments": {"tool_name": "<exact tool name from tools/list>"}},
-            "rules": [
-                "The calling LLM interprets ordinary user language; deterministic geometry tools do not parse prose unless their schema explicitly accepts a question field.",
-                "Use tools/list, then get_tool_help for the exact tool before an unfamiliar call.",
-                "Preserve external identifiers as strings, especially when they have leading zeros.",
-                "Inspect error.code, warnings, guidance, and clarification after a failed or ambiguous call.",
-                "Ask the person only when clarification.required is true; otherwise repair the call directly.",
-            ],
-        },
-        "workflows": [
-            {
-                "name": "coordinates_to_geography",
-                "steps": ["resolve_point", "get_loc_id_info only when details are requested", "get_shape only when shape availability or shapes are requested"],
-            },
-            {
-                "name": "shallow_administrative_points",
-                "example": {
-                    "tool": "resolve_point",
-                    "arguments": {
-                        "scope_id": "USA", "family": "administrative",
-                        "points": [{"lat": 45.039641, "lon": -103.313618}],
-                    },
-                },
-                "steps": ["confirm coverage", "send points from one country", "reuse the returned loc_id chain"],
-            },
-            {
-                "name": "partitioned_deep_points_across_multiple_regions",
-                "steps": [
-                    "read the selected country's catalog entry and query_guidance",
-                    "resolve to the declared partition-owner level",
-                    "group points by the returned owner loc_id",
-                    "call resolve_deep_point separately for each scope and family with deep_scope_loc_id as shallow_loc_id",
-                ],
-                "important": "resolve_point with a points array is the shallow bulk pass. resolve_deep_point accepts one shallow scope and one family per call; administrative requests derive the Admin 1 partition internally.",
-            },
-            {
-                "name": "known_loc_ids_to_shapes",
-                "steps": [
-                    "separate administrative loc_ids from independent reference-family loc_ids",
-                    "group them according to the country catalog entry and family",
-                    "call get_shape once per exact-ID group with include_polygon=false for availability, bbox, and centroid",
-                    "repeat with include_polygon=true only when polygon coordinates are needed",
-                ],
-            },
-            {
-                "name": "known_or_suspected_dataset_identifiers",
-                "steps": ["identify_reference_system on at most 100 representative string keys", "use the unambiguous geography_binding", "call convert_reference with a bounded items batch when the source system is confirmed"],
-            },
-            {
-                "name": "one_external_reference",
-                "steps": ["get_catalog when the family is unknown", "get_geography for family/scope coverage", "convert_reference through loc_id"],
-            },
-            {
-                "name": "relationships_and_time",
-                "steps": ["get_loc_id_info for direct graph connections", "compare_geographies for supported pairwise containment/common ancestry and temporal validity"],
-            },
-        ],
-        "available_tools": sorted(
-            name for name in available_tool_names
-            if name in TOOL_GUIDANCE
-            and (name == "get_tool_help" or tool_profile(name).get("family") == "geography")
-        ),
-        "notes": [
-            capabilities.get("public_claim") or "Coverage is read from geometry_catalog.json; do not hardcode a country list or depth.",
-            "loc_id is the reserve geography identifier used by data packs and geometry tools.",
-            "Known identifier crosswalks bypass point and polygon rediscovery.",
-            "A mixed-vintage point chain is context, not strict stored parentage.",
-            "Use bbox/centroid by default; full polygons are opt-in and more tightly bounded.",
-            "Batch limits are safety ceilings, not a promise that unrelated partitions should be mixed in one call.",
-            "Paying raises hosted throughput; it does not unlock a different geometry truth set.",
-        ],
-        "input_question": str(question or "").strip() or None,
-    }
-    available = set(available_tool_names)
-    if available and "resolve_deep_point" not in available:
-        payload["request_rules"] = [rule for rule in payload["request_rules"]
-                                    if rule["request"] != "points at a partitioned deep level"]
-        payload["workflows"] = [workflow for workflow in payload["workflows"]
-                                if workflow["name"] != "partitioned_deep_points_across_multiple_regions"]
-        payload["notes"].append("This facade exposes the point depths supported by resolve_point. Consult its help for coverage; deeper point resolution is not exposed here.")
-    if available and "get_shape" not in available:
-        payload["workflows"] = [workflow for workflow in payload["workflows"]
-                                if workflow["name"] != "known_loc_ids_to_shapes"]
-        for workflow in payload["workflows"]:
-            workflow["steps"] = [step for step in workflow["steps"] if not step.startswith("get_shape ")]
-    return payload
-
-
-TOPIC_TOOLS: dict[str, tuple[str, ...]] = {
-    "overview": ("get_catalog", "get_pack", "get_geography", "get_data", "convert_reference", "resolve_point", "get_shape"),
-    "data": ("get_catalog", "get_pack", "get_data"),
-    "disasters": (
-        "get_catalog", "get_pack", "get_data", "get_event",
-    ),
-    "custom_data": (
-        "identify_dataset_geography", "identify_reference_system", "convert_reference",
-    ),
-    "bridges": ("list_bridges", "get_bridge", "query_bridge", "get_tool_help"),
-}
-
-
 TOPIC_SUMMARIES = {
-    "overview": "Enter the loc_id universe through a resolution or onboarding tool, then use loc_id-based discovery, data, geometry, and relationship tools.",
-    "data": "Use get_catalog to select a data pack, get_pack to learn its fields and routing, then query rows with loc_id-based region filters.",
-    "disasters": "Use get_data to find disaster events and follow their published relationships.",
-    "custom_data": "Identify geography from bounded samples, confirm the reference system, then convert a bounded identifier batch through loc_id.",
-    "bridges": "Discover admitted identity bridges, inspect coverage and release, then query typed edges within one country.",
+    "overview": "Choose the task that matches the information you have. Use exact tool help for inputs, limits, and examples.",
+    "geometry": "Geography resolves places to loc_id and exposes recorded relationships and admitted boundaries.",
+    "data": "Data Packs provide published observations. Inspect the selected source for coverage, metrics, and filters.",
+    "disasters": "Find published disaster events, then use exact event IDs to inspect details and relationships.",
+    "custom_data": "Identify geography in a bounded column sample and convert confirmed identifiers through loc_id.",
+    "bridges": "Identity Bridges connect external place IDs to loc_id. Only equivalent_identity establishes identity.",
+    "remote_data": "Remote Data Bridges query a provider using supported DaedalMap geography bindings.",
 }
+
+
+def _step(tool: str, arguments: dict[str, Any], purpose: str) -> dict[str, Any]:
+    return {"tool": tool, "arguments": arguments, "purpose": purpose}
+
+
+def _example(tool: str, purpose: str) -> dict[str, Any]:
+    return _step(tool, deepcopy(TOOL_GUIDANCE[tool]["examples"][0]), purpose)
 
 
 def topic_help_payload(
-    topic: str,
+    topic: str = "overview",
     *,
     question: str | None = None,
     available_tool_names: list[str] | tuple[str, ...] = (),
     catalog_capabilities: dict[str, Any] | None = None,
+    facade_id: str | None = None,
 ) -> dict[str, Any]:
-    """Return one bounded workflow overview through the shared help tool."""
-    selected = str(topic or "").strip().lower()
-    question_text = str(question or "").lower()
-    if selected == "overview" and any(term in question_text for term in ("bridge", "gers", "overture")):
+    """Return task-oriented help with executable first calls on the current facade."""
+    selected = str(topic or "overview").strip().lower()
+    if selected == "overview" and any(term in str(question or "").lower() for term in ("identity bridge", "gers", "overture")):
         selected = "bridges"
-    available = set(available_tool_names)
-    if selected == "geometry":
-        payload = geometry_topic_help_payload(
-            question,
-            catalog_capabilities=catalog_capabilities,
-            available_tool_names=available_tool_names,
-        )
-        payload["available_tools"] = [
-            name for name in payload.get("available_tools") or []
-            if not available or name in available
+    if selected not in TOPIC_SUMMARIES:
+        raise ValueError(f"topic must be {', '.join(TOPIC_SUMMARIES)}")
+    available = set(available_tool_names) or set(TOOL_GUIDANCE)
+    data_calls = data_access_workflow()["steps"]
+    scoped_pack = facade_id not in {None, "free", "data"} and "get_data" in available
+    if scoped_pack:
+        data_calls = data_calls[1:]
+        for call in data_calls:
+            call["arguments"]["pack_id"] = facade_id
+    data_calls = [call for call in data_calls if call["tool"] in available]
+    if facade_id not in {None, "free", "data"} and not scoped_pack:
+        data_calls = []
+
+    catalog_data = _step("get_catalog", {"catalog": "data"}, "Browse published Data Packs and their hosted access.")
+    historical = _step("get_catalog", {"catalog": "data", "delivery": "stored", "country": "CAN", "start": 2020, "end": 2020},
+                       "Find matching sources, then inspect one source in get_pack before using get_data with a bounded time filter.")
+    remote = _step("get_catalog", {"catalog": "data", "delivery": "remote"},
+                   "Find Remote Data Bridges for meteorology, solar radiation, and precipitation.")
+    disasters = _step("get_catalog", {"catalog": "data", "topic": "disasters"},
+                      "Find event sources with the requested disaster type and coverage.")
+    identity = _step("list_bridges", {"type": "identity"},
+                     "Find published systems for linking external place IDs to loc_id.")
+    location = _example("resolve_point", "Resolve coordinates to canonical loc_ids.")
+    conversion = _example("convert_reference", "Resolve a place name or convert a confirmed external code through loc_id.")
+    boundary = _example("get_shape", "Check shape availability or obtain a boundary for an exact loc_id.")
+    viewport = _example("resolve_bbox", "Find geographies overlapping the supplied viewport.")
+    geography = _example("get_geography", "Inspect a scope or family for coverage and boundary editions.")
+    identify = _example("identify_dataset_geography", "Find geography fields in a representative dataset sample.")
+
+    if scoped_pack and data_calls:
+        catalog_data = data_calls[0]
+    if not data_calls and "list_bridges" in available:
+        remote = _step("list_bridges", {"type": "remote_data"}, "List published Remote Data Bridges.")
+
+    tasks = [
+        ("Find a location", location),
+        ("Convert a place name or code", conversion),
+        ("Get a boundary", boundary),
+        ("Inspect this Data Pack" if scoped_pack else "Discover Data Packs", catalog_data),
+        ("Query historical observations", historical),
+        ("Look up an external identity", identity),
+        ("Query remote climate data", remote),
+        ("Find disaster events", disasters),
+    ]
+    proposed = []
+    workflows = []
+    if selected == "overview":
+        for task, call in tasks:
+            if call["tool"] in available and (call["tool"] != "get_catalog" or (data_calls and not scoped_pack)):
+                if any(previous["tool"] == call["tool"] and previous["arguments"] == call["arguments"] for previous in proposed):
+                    continue
+                proposed.append(call)
+                workflows.append({"name": task, "next_call": call})
+    elif selected == "geometry":
+        proposed = [geography, location, viewport, conversion, boundary]
+    elif selected == "custom_data":
+        proposed = [
+            identify,
+            _example("identify_reference_system", "Check the selected sample against the source system."),
+            conversion,
         ]
-        return payload
-    if selected not in TOPIC_TOOLS:
-        raise ValueError("topic must be overview, data, disasters, custom_data, geometry, or bridges")
-    tools = [name for name in TOPIC_TOOLS[selected] if not available or name in available]
-    if selected in {"overview", "data", "disasters"}:
-        workflow = data_access_workflow()
-        start_here = workflow["steps"]
-        next_step = start_here[0]
-        if selected == "disasters":
-            event_step = {
-                "stage": "relationships", "tool": "get_event",
-                "arguments": {"pack_id": "<pack from get_data>", "source_id": "<source from get_data>",
-                              "event_id": "<exact row event_id>", "include": ["relationships"]},
-                "purpose": "Read incoming and outgoing links for this event. Follow a returned next_call to open a linked event.",
-            }
-            if available and "get_event" not in available:
-                event_step["mcp_endpoint"] = "https://app.daedalmap.com/mcp/data"
-                event_step["purpose"] = (
-                    "Switch to the listed endpoint or the selected pack's endpoint before calling get_event. "
-                    + event_step["purpose"]
-                )
-            start_here.append(event_step)
     elif selected == "bridges":
-        start_here = [
-            {"stage": "connect", "mcp_endpoint": "https://app.daedalmap.com/mcp/bridges"},
-            {"stage": "discover", "tool": "list_bridges", "arguments": {}},
-            {"stage": "inspect", "tool": "get_bridge", "arguments": {"system": "<system from list_bridges>"}},
-            {"stage": "query", "tool": "query_bridge",
-             "purpose": "Supply one ISO3 country and exactly one external_id or loc_id. Only equivalent_identity binds identities; a country listing does not guarantee every ID is mapped."},
+        proposed = [
+            identity,
+            _example("get_bridge", "Inspect one system returned by list_bridges."),
+            _example("query_bridge", "Query typed edges within one country and one identified bridge."),
         ]
-        workflow = {"goal": TOPIC_SUMMARIES[selected], "steps": start_here}
-        next_step = start_here[0]
-    else:
-        start_here = [
-            {
-                "stage": "identify",
-                "tool": "identify_dataset_geography",
-                "arguments": {"columns": [{"name": "<column name>", "values": ["<bounded string sample>"]}]},
-            },
-            {"stage": "inspect", "tool": "get_tool_help", "arguments": {"tool_name": "identify_reference_system"}},
-            {"stage": "verify", "tool": "identify_reference_system",
-             "arguments": {"country_scope": "<one ISO3 country>", "identifiers": ["<selected column sample>"]},
-             "purpose": "Verify sampled identifiers; resolve any requested clarification before conversion."},
-            {"stage": "convert", "tool": "convert_reference",
-             "purpose": "Follow next_call only when supplied by identification. Use bounded batches within the confirmed country and system; preserve per-row failures. Identification-only systems have no executable conversion handoff."},
-        ]
-        workflow = {"goal": TOPIC_SUMMARIES[selected], "steps": start_here}
-        next_step = start_here[0]
+    elif data_calls:
+        first = {"data": catalog_data, "remote_data": remote, "disasters": disasters}[selected]
+        proposed = [first, *data_calls[1:]] if data_calls[0]["tool"] == "get_catalog" else data_calls
+        if selected == "disasters":
+            proposed = [*proposed, _step(
+                "get_event",
+                {"pack_id": "<pack from get_data>", "source_id": "<source from get_data>",
+                 "event_id": "<exact row event_id>", "include": ["relationships"]},
+                "Follow the returned event ID and inspect its published relationships.",
+            )]
+    if selected == "remote_data" and not data_calls:
+        proposed = [remote]
+
+    steps = [call for call in proposed if call["tool"] in available]
+    tools = list(dict.fromkeys(call["tool"] for call in steps))
+    if selected == "bridges" and not steps:
+        # An explicit bridge request can switch only when this facade lacks the bridge tools.
+        steps = [{"mcp_endpoint": "https://app.daedalmap.com/mcp/bridges"}]
+        tools = [name for name in ("get_tool_help",) if name in available]
+    if selected == "disasters" and "get_event" not in available and data_calls:
+        steps.append({
+            **proposed[-1],
+            "mcp_endpoint": "https://app.daedalmap.com/mcp/data",
+            "purpose": "Use this endpoint for exact event relationships when get_event is absent here.",
+        })
     payload = {
         "ok": True,
         "tool_name": "get_tool_help",
         "help_topic": selected,
         "summary": TOPIC_SUMMARIES[selected],
         "available_tools": tools,
-        "workflow": workflow,
-        "start_here": start_here,
-        "next_step": next_step,
+        "next_step": next((call for call in steps if "mcp_endpoint" not in call), None),
         "input_question": str(question or "").strip() or None,
     }
-    if selected in {"data", "overview"}:
+    if selected == "overview":
+        payload["workflows"] = workflows
+    else:
+        payload["workflow"] = {"goal": TOPIC_SUMMARIES[selected], "steps": steps}
+        if steps and "mcp_endpoint" in steps[0]:
+            payload["start_here"] = [steps[0]]
+    if selected == "geometry" and tools:
+        payload["coverage"] = dict(catalog_capabilities or {})
+        payload["notes"] = [
+            "loc_id is the stable geography identifier shared by Geography and Data Packs.",
+            "Administrative levels and boundary vintages vary by country. Postal areas, watersheds, and electoral districts are independent families.",
+        ]
+        if "resolve_deep_point" in available:
+            payload["notes"].append("For deeper point results, pass the returned deep_scope_loc_id as shallow_loc_id to resolve_deep_point.")
+    if selected in {"remote_data", "data"} and data_calls:
         payload["remote_packs"] = {
-            "summary": "Remote packs read the provider at query time. Catalog discovery uses DaedalMap metadata, and provider fetch latency can vary.",
-            "direct_fetch": "DaedalMap can run up to six NASA POWER requests with at most 10,000 upstream values in total. A remote_handoff lists exceeded_limits as request_limit, value_limit, or both. For a country that exceeds the budget even for one metric and one year, follow admin1_tool or admin1_url to find smaller indexed regions.",
-            "provider_failure": "api_status=api_down (error.code=remote_api_down) indicates an unavailable provider. Rate limits use api_rate_limited and invalid responses use invalid_api_response. Retry the same call later. A DaedalMap timeout, capacity limit, or crosswalk read error uses remote_query_unavailable and explains the cause in availability_status.",
-            "spatial_aggregation": "POWER rows use area-weighted means of grid-cell values. A location inside a single cell gets the cell's value. valid_area_fraction reports the share covered by valid observations.",
-            "geographic_binding": "NASA POWER uses a directly indexed loc_id or a published one-to-one identity alias whose counterpart is indexed. Measured overlap helps compare boundaries. region_id_bindings shows which indexed boundaries were used for translated IDs, and the data rows keep the requested IDs. For missing bindings, follow next_step to inspect the geography.",
-            "inputs": "Use the exact pack and metric, a loc_id the pack can bind, and a bounded time filter from get_pack.",
+            "summary": "Remote Data Bridges read the provider at query time. Catalog discovery uses DaedalMap metadata, and provider fetch latency can vary.",
+            "direct_fetch": "Check remote_limits in the catalog before requesting rows. A remote_handoff contains an upstream plan. Narrow the places, months or metrics to reduce work. A smaller page alone does not reduce computation.",
+            "geographic_binding": "Check the indexed scope and edition. When a provider supports aliases, region_id_bindings identifies the indexed boundaries. Inspect valid_area_fraction and aggregation before comparing values.",
+            "inputs": "Use one listed pack, source and metric with a supported loc_id and a bounded time filter. Follow next_offset for more rows.",
         }
     if selected == "disasters":
         payload["relationship_lookup"] = {
@@ -550,24 +428,6 @@ def topic_help_payload(
             "method": "GET", "url": "https://app.daedalmap.com/api/v1/disaster-links/search",
             "parameters": ["start_event_type", "via_event_type", "end_event_type", "year_start", "year_end", "limit"],
             "purpose": "Find published cross-disaster chains by directed event type.",
-        }
-    if selected == "overview":
-        payload["available_tools"] = list(available_tool_names) if available_tool_names else tools
-        payload["access_overview"] = {
-            "free": "Discovery and admitted free-pack queries are available without an account; paid packs require an account and credits.",
-            "rate_limits": "The authored free limit is 10 calls per minute per tool. Hosted execution also has a separate bounded worker pool: concurrent slow calls may return mcp_execution_capacity with a retry time before the minute limit is reached. Inspect each tool's help for effective limits.",
-            "free_data_row_limit": free_facade_data_row_limit(),
-            "account_url": "https://www.daedalmap.com",
-            "next_step": "Inspect get_catalog, then get_pack or get_geography for the selected source before querying.",
-        }
-        payload["loc_id_boundary"] = {
-            "rule": "Data, geometry, relationship, and scope tools consume canonical loc_ids; onboarding and resolution tools bring outside geography into that universe.",
-            "entry_paths": [
-                {"input": "known loc_ids", "next": "get_catalog or the exact loc_id-based tool"},
-                {"input": "coordinates", "tool": "resolve_point"},
-                {"input": "outside code or place name", "tool": "convert_reference"},
-                {"input": "unknown user dataset column", "tool": "identify_dataset_geography"},
-            ],
         }
     return payload
 

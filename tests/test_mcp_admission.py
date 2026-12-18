@@ -240,6 +240,52 @@ class MCPAdmissionMiddlewareTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(calls, [None, "initialize", "tools/list", "metadata"])
         self.assertEqual(controller.active, 0)
 
+    async def test_post_waits_briefly_for_transient_concurrency(self):
+        entered = asyncio.Event()
+        release = asyncio.Event()
+
+        async def inner(scope, receive, send):
+            entered.set()
+            await release.wait()
+            await send({"type": "http.response.start", "status": 200, "headers": []})
+            await send({"type": "http.response.body", "body": b"ok"})
+
+        controller = MCPAdmissionController(
+            burst_limit=10, burst_window_seconds=10, minute_limit=10, max_concurrency=1,
+        )
+        middleware = MCPAdmissionMiddleware(inner, controller=controller, log_rejections=False)
+        middleware.bypass_loopback = False
+        first = asyncio.create_task(self._request(middleware))
+        await entered.wait()
+        second = asyncio.create_task(self._request(middleware))
+        await asyncio.sleep(0.03)
+        release.set()
+        self.assertEqual((await first)[0]["status"], 200)
+        self.assertEqual((await second)[0]["status"], 200)
+        self.assertEqual(controller.active, 0)
+
+    async def test_post_capacity_waiters_are_bounded_and_cancellation_cleans_up(self):
+        controller = MCPAdmissionController(
+            burst_limit=10, burst_window_seconds=10, minute_limit=10, max_concurrency=1,
+        )
+        controller.max_waiters = 1
+        middleware = MCPAdmissionMiddleware(
+            lambda scope, receive, send: None, controller=controller, log_rejections=False,
+        )
+        middleware.bypass_loopback = False
+        self.assertTrue(controller.try_enter().allowed)
+        waiting = asyncio.create_task(self._request(middleware))
+        await asyncio.sleep(0)
+        self.assertEqual(controller._waiters, 1)
+        rejected = await self._request(middleware)
+        self.assertEqual(rejected[0]["status"], 503)
+        self.assertEqual(json.loads(rejected[1]["body"])["error_code"], "mcp_capacity_exceeded")
+        waiting.cancel()
+        with self.assertRaises(asyncio.CancelledError):
+            await waiting
+        self.assertEqual(controller._waiters, 0)
+        controller.leave()
+
     async def test_setup_requests_do_not_consume_tool_budget(self):
         async def inner(scope, receive, send):
             await send({"type": "http.response.start", "status": 200, "headers": []})

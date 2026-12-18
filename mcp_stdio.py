@@ -146,13 +146,17 @@ def _handle(message):
         if name == "get_tool_help":
             target_name = str(arguments.get("tool_name") or "").strip()
             topic = str(arguments.get("topic") or "").strip().lower()
-            if topic and not target_name:
+            if "tool_name" in arguments and "topic" in arguments:
+                _error(request_id, -32602, "Provide tool_name or topic, or omit both for the overview")
+                return
+            if not target_name:
                 try:
                     payload = topic_help_payload(
-                        topic,
+                        topic or "overview",
                         question=str(arguments.get("question") or ""),
-                    available_tool_names=tuple(TOOL_BY_NAME),
+                        available_tool_names=tuple(TOOL_BY_NAME),
                     )
+                    payload["execution_endpoint"] = HOSTED_URL
                 except ValueError as exc:
                     payload = {"ok": False, "error": {"code": "invalid_topic", "message": str(exc)}}
                     _result(request_id, {

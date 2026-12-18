@@ -259,7 +259,7 @@ def data_tool_entries() -> list[dict[str, str]]:
 
 
 DATA_TOOL_ACCESS_NOTE = (
-    "Access is set per pack: `get_catalog` and `get_pack` report whether a pack is free or paid "
+    "Check `hosted_access` in `get_catalog` or `get_pack` for current pricing and free limits "
     "before you query it."
 )
 
@@ -274,18 +274,15 @@ def data_tools_section() -> str:
 def geography_workflow_section() -> str:
     """Return question-first instructions for the current geography MCP roster."""
     return (
-        "1. Point to loc_id: call `resolve_point` with one coordinate or a bounded array; it stops at Admin 3. For Admin 4-6, group results by shallow scope and call `resolve_deep_point` with one coordinate or array plus one `shallow_loc_id` per call.\n"
+        "1. Point to loc_id: call `resolve_point` with one coordinate or a bounded array; check the returned hierarchy for covered levels. For deeper administrative coverage, group results by `deep_scope_loc_id` and pass it as `shallow_loc_id` to `resolve_deep_point` on `/mcp/geography` with the original coordinates.\n"
         "2. What a loc_id is directly connected to in the selected reference graph: call `get_loc_id_info`; results are capped per ID and say when more connections exist.\n"
         "3. Dataset to loc_id: pass bounded named columns to `identify_dataset_geography`; it selects only a recognized code column or coordinate pair. If a code column was selected, declare one country_scope and call `identify_reference_system` on its bounded values to determine the system. Resolve a known outside code or name with `convert_reference` and omit `to_system`; provide `to_system` only when another reference system is the desired output.\n"
-        "4. Shape lookup: call `get_shape` with an exact loc_id and default `include_polygon=false` for availability, metadata, bbox, and centroid; set `include_polygon=true` only when shape coordinates are needed. If the requested record is historical, return it first; present any `supersession` prompt as a second question and do not fetch the successor until the caller chooses it.\n"
+        "4. Shape lookup: call `get_shape` with an exact loc_id and default `include_polygon=false` for availability, bbox, and centroid. A response without polygons can still use shape data. Set `include_polygon=true` only when shape coordinates are needed. If the requested record is historical, return it first; present any `supersession` prompt as a second question and do not fetch the successor until the caller chooses it.\n"
         "5. Coverage discovery: call `get_catalog(catalog='geometry')`, then `get_geography(scope_id='<ISO3>')` for a scope's families or `get_geography(family_id='<family>')` for its scopes. Known vintage years do not prove effective coverage.\n"
         "6. Relationship between two loc_ids: call `compare_geographies`. Obtain descendant loc_ids through the explicit scope resolver before requesting their shapes.\n"
         "7. Batch rule: use a bounded batch where supported; split deep work by Admin1 owner.\n"
         "8. If the right path is unclear: call `get_tool_help` with a topic, then with one exact visible tool name. Future estimate/create/status builder contracts are retained internally but are not part of the public MCP roster."
     )
-
-
-GEOMETRY_COVERAGE_LABEL = "global baseline plus 8+ deeper countries"
 
 
 def data_pack_count_label() -> str:
@@ -297,7 +294,7 @@ def coverage_section(app_origin: str, site_origin: str) -> str:
         "## Coverage\n\n"
         f"- Data: {data_pack_count_label()} maintained data packs in the live catalog. "
         f"Call GET {app_origin}/api/v1/catalog for the live pack index and each pack's access lane.\n"
-        f"- Geometry: {GEOMETRY_COVERAGE_LABEL}. "
+        "- Geography: global baseline and published country detail. "
         f"Call `get_catalog(catalog='geometry')` or GET {app_origin}/api/v1/geometry/catalog for current country and family coverage.\n"
         f"- Downloads: [{site_origin}/downloadable/]({site_origin}/downloadable/) - programs, data packs, and geometry packages\n"
     )
@@ -318,7 +315,7 @@ def agent_ai_plugin_description_for_model(*, app_origin: str, docs_origin: str, 
     base = (
         "Resolve geographic references to loc_id identities, inspect relationships, discover and "
         "retrieve reusable geometry, follow published crosswalks, and query the currently published "
-        "data packs. "
+        "data packs. Discover Identity Bridges and Remote Data Bridges via /mcp/bridges. "
         f"If your runtime supports remote MCP, start with {app_origin.rstrip('/')}/mcp"
     )
     if include_examples:
@@ -347,12 +344,36 @@ def agent_ai_plugin_description_for_model(*, app_origin: str, docs_origin: str, 
     return base
 
 
+HOSTED_MCP_CONNECTIONS = (
+    ("/mcp/free", "Free assistant tools", "Official ChatGPT and Claude connections and custom clients using the same bounded tools."),
+    ("/mcp/geography", "Geography", "Resolve coordinates and reference codes, inspect identities, and retrieve shapes."),
+    ("/mcp/data", "Data Packs", "Discover packs and query rows or exact disaster events."),
+    ("/mcp/bridges", "Identity Bridges and Remote Data Bridges", "Query external identities and discover provider indexes. Retrieve observations on /mcp/data."),
+    ("/mcp", "Combined", "Use Geography, Data Packs, and bridges from one connection."),
+    ("/mcp/account", "Account credit", "Use the combined tool set with a scoped API key in X-API-Key."),
+)
+
+
+def hosted_mcp_connections_section(app_origin: str, site_origin: str) -> str:
+    endpoints = "".join(
+        f"- **{label}**: `{app_origin.rstrip('/')}{path}` — {purpose}\n"
+        for path, label, purpose in HOSTED_MCP_CONNECTIONS
+    )
+    return (
+        "## Hosted MCP connections\n\n"
+        + endpoints
+        + f"\nUse Streamable HTTP. See {site_origin}/agents for official assistant setup and "
+        f"{site_origin}/devs for local MCP programs, downloads, and self-hosting.\n\n"
+    )
+
+
 def render_app_llms_txt(*, app_origin: str = DEFAULT_APP_ORIGIN, site_origin: str = DEFAULT_SITE_ORIGIN) -> str:
     return (
-        "# DaedalMap App\n\n"
+        "# DaedalMap — Geography & Data\n\n"
         "This host is the human-facing app at app.daedalmap.com.\n"
         "Agents, crawlers, and developer bots can use the MCP server and agent docs below.\n\n"
-        "## MCP first\n"
+        f"{hosted_mcp_connections_section(app_origin, site_origin)}"
+        "## MCP metadata\n"
         f"- Remote MCP server: {app_origin}/mcp\n"
         f"- MCP server metadata: {app_origin}/mcp/server.json\n"
         "- Registry identity: com.daedalmap/county-map\n"
@@ -383,8 +404,13 @@ def render_app_llms_txt(*, app_origin: str = DEFAULT_APP_ORIGIN, site_origin: st
         f"{geography_tools_section(app_origin)}\n\n"
         "### Choose the tool by question\n"
         f"{geography_workflow_section()}\n\n"
-        "## Data tools\n"
+        "## Data Packs\n"
         f"{data_tools_section()}\n\n"
+        "For MCP `get_data`, pass `pack_id`. Optional `source_id` selects one published source in that pack. "
+        "For `get_event`, use the original `pack_id`, the result's `source_id`, and the row's exact `event_id`.\n\n"
+        "## Identity Bridges and Remote Data Bridges\n\n"
+        "Call `list_bridges` with optional `type` of `identity` or `remote_data`. "
+        "Use `get_bridge` and `query_bridge` for external identities. For remote observations use `get_pack` and `get_data` on /mcp/data or the combined endpoint.\n\n"
         "## App UI\n"
         f"- Human-facing app: {app_origin}\n"
         f"- Website and docs: {site_origin}\n"
@@ -398,7 +424,7 @@ def render_app_llms_txt(*, app_origin: str = DEFAULT_APP_ORIGIN, site_origin: st
 
 def render_site_llms_txt(*, app_origin: str = DEFAULT_APP_ORIGIN, site_origin: str = DEFAULT_SITE_ORIGIN) -> str:
     return (
-        "# DaedalMap\n\n"
+        "# DaedalMap — Geography & Data\n\n"
         "> Agents and crawlers: start with the MCP endpoint and agent reference below.\n\n"
         "DaedalMap exposes geographic reference and geometry tools, maintained data packs, a live remote MCP server, and a hosted HTTP API.\n"
         "This file routes agents to hosted endpoints and copyable requests.\n\n"
@@ -411,6 +437,7 @@ def render_site_llms_txt(*, app_origin: str = DEFAULT_APP_ORIGIN, site_origin: s
         f"- HTTP discovery: [{app_origin}/api/v1/guide]({app_origin}/api/v1/guide), [{app_origin}/api/v1/catalog]({app_origin}/api/v1/catalog), [{app_origin}/api/v1/packs/{{pack_id}}]({app_origin}/api/v1/packs/{{pack_id}})\n"
         f"- Catalogs: [data]({app_origin}/api/v1/catalog/download), [geometry]({app_origin}/api/v1/geometry/catalog/download)\n"
         f"- Expanded machine guide: [{site_origin}/llms-full.txt]({site_origin}/llms-full.txt)\n\n"
+        f"{hosted_mcp_connections_section(app_origin, site_origin)}"
         "## Product surface\n\n"
         "DaedalMap is geographic interoperability infrastructure: durable loc_id identities, reusable geometry, published crosswalks, and maintained data over one reference graph. Maps, Research, Ops, downloads, and agent tools are access surfaces over that foundation.\n\n"
         f"- [{site_origin}/]({site_origin}/) - project overview and conversion entrance\n"
@@ -431,7 +458,7 @@ def render_site_llms_txt(*, app_origin: str = DEFAULT_APP_ORIGIN, site_origin: s
         "- Developers configuring clients start at `/devs`\n"
         "- Agents reading HTML start at `/agents`\n"
         "- Bots and crawlers start at `/llms.txt`\n"
-        "- MCP-capable clients should use `/mcp`\n"
+        "- Use `/mcp` for a combined client or select a focused MCP connection above\n"
         "- Direct HTTP clients should use `/api/v1/guide`, `/api/v1/catalog`, `/api/v1/packs/{pack_id}`, and `/api/v1/query/dataset`\n"
         "- Pack-specific MCP facades are listed in the expanded guide\n\n"
         "## Live endpoints\n\n"
@@ -450,8 +477,13 @@ def render_site_llms_txt(*, app_origin: str = DEFAULT_APP_ORIGIN, site_origin: s
         f"{geography_tools_section(app_origin)}\n\n"
         "### Choose the tool by question\n\n"
         f"{geography_workflow_section()}\n\n"
-        "## Data tools\n\n"
+        "## Data Packs\n\n"
         f"{data_tools_section()}\n\n"
+        "For MCP `get_data`, pass `pack_id`. Optional `source_id` selects one published source in that pack. "
+        "For `get_event`, use the original `pack_id`, the result's `source_id`, and the row's exact `event_id`.\n\n"
+        "## Identity Bridges and Remote Data Bridges\n\n"
+        "Call `list_bridges` with optional `type` of `identity` or `remote_data`. "
+        "Use `get_bridge` and `query_bridge` for external identities. For remote observations use `get_pack` and `get_data` on /mcp/data or the combined endpoint.\n\n"
         "## Current live contract\n\n"
         "- MCP discovery first is valid: read `server.json`, then call `tools/list`, then follow `get_catalog` -> `get_pack` -> `get_data`\n"
         "- Free discovery first: `guide`, `catalog`, and pack detail\n"
@@ -472,7 +504,7 @@ def render_site_llms_txt(*, app_origin: str = DEFAULT_APP_ORIGIN, site_origin: s
 
 def render_site_llms_full(*, app_origin: str = DEFAULT_APP_ORIGIN, site_origin: str = DEFAULT_SITE_ORIGIN) -> str:
     return (
-        "# DaedalMap Bot Surface\n\n"
+        "# DaedalMap — Geography & Data\n\n"
         "This file is the expanded machine-oriented guide to the live hosted DaedalMap bot lane.\n"
         "Use this guide for the full hosted agent contract, endpoint list, and current tool roster.\n\n"
         "## Lane split\n\n"
@@ -488,30 +520,10 @@ def render_site_llms_full(*, app_origin: str = DEFAULT_APP_ORIGIN, site_origin: 
         f"- [loc_id Guide]({site_origin}{LOC_ID_GUIDE_PATH})\n"
         f"- [Geometry Tools]({site_origin}/docs/geometry-tools)\n"
         f"- [Geometry Family Definitions]({site_origin}/docs/geometry-families)\n\n"
-        "## Publishing and directory layers\n\n"
-        "DaedalMap's public agent surface is organized into three discovery layers:\n\n"
-        f"- HTML agent reference: `{site_origin}/agents`\n"
-        f"- Machine-readable listing: `{site_origin}/llms.txt` and `{site_origin}/llms-full.txt`\n"
-        f"- Umbrella MCP: `{app_origin}/mcp`\n"
-        f"- Individual MCP facades: catalog-backed endpoints such as `{app_origin}/mcp/{{pack_id}}`\n\n"
-        "Use the HTML agent reference for broad directories. Use\n"
-        "the umbrella MCP when a directory requires a direct MCP endpoint. Use the\n"
-        "individual MCP facades only where pack-specific search matters, such as the\n"
-        "official MCP Registry.\n\n"
-        "Recommended hierarchy:\n\n"
-        f"- Developers running DaedalMap locally start at `{site_origin}/devs`\n"
-        f"- Developers connecting hosted clients start at `{site_origin}/agents`\n"
-        f"- Agents reading HTML start at `{site_origin}/agents`\n"
-        f"- Bots and crawlers start at `{site_origin}/llms.txt`\n"
-        f"- MCP-capable clients should use `{app_origin}/mcp`\n"
-        "- Direct HTTP clients should use the hosted `/api/v1/...` discovery and query endpoints\n"
-        "- Pack-specific facades are for registry discoverability, not the main product entry point\n\n"
-        "Suggested broad directory entry:\n\n"
-        "DaedalMap Geographic Reference and Geometry - Geographic interoperability infrastructure\n"
-        "for agents and researchers. Identify reference systems, transform\n"
-        "coordinates and boundaries, follow published crosswalks, resolve loc_id values,\n"
-        "prepare your own data, discover available geography dynamically, and\n"
-        f"connect compatible datasets. Start at {site_origin}/agents.\n\n"
+        f"{hosted_mcp_connections_section(app_origin, site_origin)}"
+        "Use the combined endpoint for cross-family work or choose a focused endpoint for one tool family.\n"
+        "Direct HTTP clients use the hosted `/api/v1/...` discovery and query endpoints.\n"
+        f"Pack-specific MCP endpoints use `{app_origin}/mcp/{{pack_id}}`.\n\n"
         "## Hosted bot entry points\n\n"
         f"- `GET {app_origin}/mcp/server.json`\n"
         f"{facade_server_json_lines(app_origin)}\n"
@@ -532,11 +544,16 @@ def render_site_llms_full(*, app_origin: str = DEFAULT_APP_ORIGIN, site_origin: 
         f"{geography_tools_section(app_origin)}\n\n"
         "### Choose the tool by question\n\n"
         f"{geography_workflow_section()}\n\n"
-        "## Data tools\n\n"
+        "## Data Packs\n\n"
         f"{data_tools_section()}\n\n"
+        "For MCP `get_data`, pass `pack_id`. Optional `source_id` selects one published source in that pack. "
+        "For `get_event`, use the original `pack_id`, the result's `source_id`, and the row's exact `event_id`.\n\n"
+        "## Identity Bridges and Remote Data Bridges\n\n"
+        "Call `list_bridges` with optional `type` of `identity` or `remote_data`. "
+        "Use `get_bridge` and `query_bridge` for external identities. For remote observations use `get_pack` and `get_data` on /mcp/data or the combined endpoint.\n\n"
         "## Registry summary\n\n"
         "DaedalMap is a remote MCP server and hosted geographic reference, geometry, and data API for deterministic,\n"
-        f"geography-aware queries across {data_pack_count_label()} curated data packs, with geometry covering a {GEOMETRY_COVERAGE_LABEL}.\n"
+        "geography-aware queries across the published Data Packs, with a global Geography baseline and country detail.\n"
         "Free discovery lives at `GET /api/v1/guide`, `GET /api/v1/catalog`, and\n"
         "`GET /api/v1/packs/{pack_id}`. Execution lives at `POST /api/v1/query/dataset`.\n"
         f"{free_pack_display_csv()} are free lanes. {paid_pack_display_csv()} challenge via HTTP `402`.\n"

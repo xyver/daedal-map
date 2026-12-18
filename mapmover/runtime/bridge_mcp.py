@@ -106,11 +106,13 @@ def _published_partition_metadata(path: str, fingerprint: str, system: str) -> t
                  for row in manifest.get("partitions") or [] if isinstance(row, dict))
 
 
-def country_bridge_coverage(country_scope: str) -> list[dict[str, Any]]:
+def country_bridge_coverage(country_scope: str, *, system: str | None = None) -> list[dict[str, Any]]:
     """Admitted country partition claims, never a promise for each identifier."""
     scope = str(country_scope or "").strip().upper()
     result = []
     for adapter in admitted_external_adapters():
+        if system and adapter.system != system:
+            continue
         bridge = admitted_bridge(adapter)
         if bridge is None:
             continue
@@ -164,6 +166,8 @@ def _summary(adapter: Any) -> dict[str, Any]:
     else:
         execution_status = "artifact_verified" if adapter_available(adapter) else "artifact_unavailable"
     return {
+        "type": "identity", "execution_tool": "query_bridge",
+        "purpose": "Look up external identifiers and distinguish equivalent identity from other relationships.",
         "bridge_id": record.get("bridge_id") or adapter.system,
         "system": adapter.system, "label": adapter.label, "aliases": list(adapter.aliases),
         "source_release": bridge.source_release, "release_fingerprint": bridge.release_fingerprint,
@@ -247,21 +251,51 @@ def query_bridge(*, system: str, country_scope: str, external_id: str | None = N
     bridge = admitted_bridge(adapter)
     result["bridge_release_fingerprint"] = bridge.release_fingerprint if bridge else None
     result["runtime_artifact_sha256"] = bridge.runtime_sha256 if bridge else None
+    coverage = None
+    if not result["edges"]:
+        coverage = next(iter(country_bridge_coverage(scope, system=adapter.system)), None)
     if bridge:
         result["source_license"] = public_source_license(bridge.source_license)
         _attach_edge_sources(result, bridge, _record(adapter.system))
         if result["edges"]:
             _RECENT_BRIDGE_QUERIES[adapter.system] = (bridge.release_fingerprint, monotonic())
         releases = sorted({edge["internal_release"] for edge in result["edges"] if edge.get("internal_release")})
-        if not releases:
-            coverage = next((row for row in country_bridge_coverage(scope) if row["system"] == adapter.system), {})
-            releases = coverage.get("internal_releases", [])
+        # Catalog coverage describes every admitted partition, not the result of
+        # a filtered query. Do not fill an empty filtered result with releases
+        # from unrelated partitions.
+        if not releases and source_release is None and internal_release is None:
+            releases = (coverage or {}).get("internal_releases", [])
         if releases:
             result["internal_releases"] = releases
         if len(releases) == 1:
             result["internal_release"] = releases[0]
     result["source_release_filter"] = source_release
     result["internal_release_filter"] = internal_release
+    result["coverage_status"] = (
+        "admitted_country_partition_present" if coverage or result["edges"]
+        else "no_admitted_country_partition" if not is_cloud_mode()
+        else "coverage_unverified"
+    )
+    identity_count = result["identity_binding_count"]
+    if identity_count:
+        result["lookup_interpretation"] = "identity_match"
+        result["lookup_guidance"] = "Use identity_bindings for equivalent_identity matches; inspect edges for additional relationship evidence."
+    elif result["edges"]:
+        result["lookup_interpretation"] = "relationship_only"
+        result["lookup_guidance"] = "Edges were found, but none establish identity. Overlaps and containment are relationship evidence only; do not treat them as identity matches."
+    else:
+        result["lookup_interpretation"] = "no_edge_match"
+        result["lookup_guidance"] = (
+            "No edge matched this identifier in the selected query scope. "
+            + ("The country has an admitted partition, which does not guarantee coverage for this identifier. "
+               if coverage else "No country partition is verified for this bridge. ")
+            + ("Retry without the supplied release filters to check other admitted partitions, or inspect get_bridge for releases and countries."
+               if source_release is not None or internal_release is not None
+               else "Check the identifier spelling and country_scope, then inspect get_bridge for admitted releases and countries.")
+        )
+    result["release_filter_status"] = (
+        "filters_applied" if source_release is not None or internal_release is not None else "unfiltered"
+    )
     if external_id:
         aliases = _country_aliases_for_bridge_ids(scope, result["identity_bindings"])
         if aliases:

@@ -75,6 +75,8 @@ class MCPAdmissionController:
         self._burst_events: Deque[float] = deque()
         self._minute_events: Deque[float] = deque()
         self._active = 0
+        self.max_waiters = max(1, min(self.max_concurrency, 8))
+        self._waiters = 0
         self._lock = threading.Lock()
 
     @staticmethod
@@ -140,6 +142,18 @@ class MCPAdmissionController:
     def leave(self) -> None:
         with self._lock:
             self._active = max(0, self._active - 1)
+
+    def try_join_waiters(self) -> bool:
+        """Reserve one of the small number of slots allowed to wait for capacity."""
+        with self._lock:
+            if self._waiters >= self.max_waiters:
+                return False
+            self._waiters += 1
+            return True
+
+    def leave_waiters(self) -> None:
+        with self._lock:
+            self._waiters = max(0, self._waiters - 1)
 
     @property
     def active(self) -> int:
@@ -244,31 +258,34 @@ class MCPAdmissionMiddleware:
         setup_method = "metadata" if method in {"GET", "HEAD"} else None
         decision = self.controller.try_enter(count_rate=setup_method is None)
         if not decision.allowed:
-            if decision.status_code != 429 or method != "POST":
+            if method == "POST" and decision.error_code == "mcp_capacity_exceeded":
+                decision = await self._wait_for_post_capacity()
+            if not decision.allowed and (decision.status_code != 429 or method != "POST"):
                 await self._reject(scope, receive, send, decision)
                 return
-            # A saturated request budget must not prevent connector setup.
-            # Inspect only a small, bounded body on this rejection path.
-            buffered, body_error = await self._buffer_request_body(receive, max_bytes=4096)
-            if body_error is not None:
-                await self._reject(scope, receive, send, body_error)
-                return
-            setup_method = self._setup_method(buffered)
-            if setup_method is None:
-                await self._reject(scope, receive, send, decision)
-                return
-            decision = self.controller.try_enter(count_rate=False)
             if not decision.allowed:
-                await self._reject(scope, receive, send, decision)
-                return
-            messages = deque(buffered)
+                # A saturated request budget must not prevent connector setup.
+                # Inspect only a small, bounded body on this rejection path.
+                buffered, body_error = await self._buffer_request_body(receive, max_bytes=4096)
+                if body_error is not None:
+                    await self._reject(scope, receive, send, body_error)
+                    return
+                setup_method = self._setup_method(buffered)
+                if setup_method is None:
+                    await self._reject(scope, receive, send, decision)
+                    return
+                decision = self.controller.try_enter(count_rate=False)
+                if not decision.allowed:
+                    await self._reject(scope, receive, send, decision)
+                    return
+                messages = deque(buffered)
 
-            async def replay_setup_receive():
-                if messages:
-                    return messages.popleft()
-                return {"type": "http.request", "body": b"", "more_body": False}
+                async def replay_setup_receive():
+                    if messages:
+                        return messages.popleft()
+                    return {"type": "http.request", "body": b"", "more_body": False}
 
-            receive = replay_setup_receive
+                receive = replay_setup_receive
 
         try:
             admitted_receive = receive
@@ -297,6 +314,27 @@ class MCPAdmissionMiddleware:
             await self.app(scope, admitted_receive, send)
         finally:
             self.controller.leave()
+
+    async def _wait_for_post_capacity(self) -> AdmissionDecision:
+        """Wait briefly for transient saturation, with a strict waiter cap."""
+        if not self.controller.try_join_waiters():
+            return AdmissionDecision(
+                allowed=False, status_code=503, error_code="mcp_capacity_exceeded",
+                message="The MCP service is at capacity. Retry shortly with exponential backoff.",
+                retry_after=1, limit=self.controller.max_concurrency,
+            )
+        try:
+            deadline = asyncio.get_running_loop().time() + 0.25
+            while True:
+                decision = self.controller.try_enter()
+                if decision.allowed or decision.error_code != "mcp_capacity_exceeded":
+                    return decision
+                remaining = deadline - asyncio.get_running_loop().time()
+                if remaining <= 0:
+                    return decision
+                await asyncio.sleep(min(0.01, remaining))
+        finally:
+            self.controller.leave_waiters()
 
     @staticmethod
     def _setup_method(messages: list[dict]) -> str | None:

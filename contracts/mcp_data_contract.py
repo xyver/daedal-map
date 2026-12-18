@@ -39,10 +39,10 @@ DATA_TOOL_IDS = frozenset().union(
 )
 
 DATA_TOOL_DESCRIPTIONS = {
-    "get_catalog": "Choose data or geometry to list published pack IDs or family and scope IDs. The response includes a complete catalog download URL. Use get_pack for data or get_geography for geometry.",
-    "get_pack": "Inspect one exact data pack ID for its metrics, time coverage, and query metadata before get_data.",
+    "get_catalog": "Use catalog='data' for pack IDs and current hosted_access by operation, or catalog='geometry' for family and scope IDs. Filter data by topic, country, loc_id, geographic_level, start, end or delivery. Example: country=USA, geographic_level=3, topic=population. Coverage describes candidates. The response includes a complete catalog download URL. Use get_pack for data or get_geography for geometry.",
+    "get_pack": "Use pack_id from get_catalog to list sources and hosted_access. Large rosters are summarized. Use detail='full' for all fields or choose one selector instead: source_id for fields, search for keywords, metrics for up to 10 IDs, indexed_admin1 for NASA POWER.",
     "get_geography": "Choose scope_id from get_catalog(catalog='geometry'). Use GLOBAL for worldwide Admin 0-2, MARINE for ocean families, or a listed ISO3 for a detailed country pack. Supply family_id alone to list its scopes or add it to narrow a scope. Use detail='full' for the complete source roster. Optional year selects the latest admitted edition no later than that year when an edition index is available.",
-    "get_data": "Retrieve rows from one source per call. Split metrics across sources into separate calls. Check get_pack(pack_id, source_id) for filterable_fields and sortable_fields. Use exact metrics, loc_id-based region filters, time/metric filters, sorting, and a row limit. Remote packs can return query_mode=remote_handoff with provider queries in next_step for larger requests. Disaster event rows include stable event_id values for get_event drill-down. A parent administrative loc_id selects matching descendant rows at the pack's published grain. Call get_pack first; geometry families use their focused next-step tools.",
+    "get_data": "Supply pack_id, metrics and filters for one source per call. Split metrics across sources into separate calls. Check get_pack(pack_id, source_id) for filterable_fields and sortable_fields. Use exact metrics, loc_id-based region filters, time/metric filters, sorting, and a row limit. Remote packs can return query_mode=remote_handoff with provider queries in next_step for larger requests. Disaster event rows include stable event_id values for get_event drill-down. A parent administrative loc_id selects matching descendant rows at the pack's published grain. Call get_pack first; geometry families use their focused next-step tools.",
     "get_live_earthquake_events": "Fetch recent preliminary USGS earthquake events in the shared data-result shape. Use get_data with pack_id='earthquakes' for canonical enriched history.",
     "get_live_volcano_events": "Fetch recent preliminary Smithsonian/GVP eruption updates in the shared data-result shape. Use get_data with pack_id='volcanoes' for canonical history.",
     "get_event": "Retrieve one exact disaster event and explicitly requested relationships, affected places, native observations, or geometry. Use get_data to obtain the stable event_id first.",
@@ -131,7 +131,14 @@ def data_tool_output_schema(tool_name: str) -> dict[str, Any] | None:
                 "catalog_version": {"type": "string"},
                 "generated_at": {"type": ["string", "null"]},
                 "pack_count": {"type": "integer", "minimum": 0},
-                "packs": {"type": "array", "items": {"type": "object"}},
+                "packs": {"type": "array", "items": {"type": "object", "properties": {
+                    "pack_id": {"type": "string"},
+                    "delivery": {"enum": ["stored", "remote"]},
+                    "hosted_access": {"type": "object", "description": "Current operation pricing and free endpoint limits. License terms are separate."},
+                    "join": {"type": "object", "properties": {"method": {"enum": [
+                        "direct", "verified_alias", "descendants", "crosswalk_required", "unverified"]}}},
+                }}},
+                "uncertain_pack_ids": {"type": "array", "items": {"type": "string"}},
                 "families": {"type": "array", "items": {"type": "object"}},
                 "scopes": {"type": "array", "items": {"type": "object"}},
                 "uncertain_packs": {"type": "array", "items": {"type": "object"}},
@@ -149,7 +156,8 @@ def data_tool_output_schema(tool_name: str) -> dict[str, Any] | None:
             properties={
                 "catalog": {"type": "string", "enum": ["data"]},
                 "pack_id": {"type": "string"},
-                "detail": {"type": "string", "enum": ["lite", "full", "download"]},
+                "detail": {"type": "string", "enum": ["lite", "full", "download", "summary", "sources", "source_metrics", "metric_detail", "metric_search", "indexed_admin1"]},
+                "hosted_access": {"type": "object"},
                 "access_mode": {"type": "string"},
                 "access_label": {"type": "string"},
                 "remote_access": {"type": "object"},
@@ -266,8 +274,8 @@ def decorate_shared_help_definition(definition: dict[str, Any]) -> dict[str, Any
         return definition
     decorated = deepcopy(definition)
     decorated["description"] = (
-        "Describe one tool visible on this facade, including its exact contract, "
-        "or return a bounded workflow overview for one supported topic."
+        "Call with {} for a task overview, topic for a workflow, or tool_name for the exact "
+        "contract of a tool on this endpoint."
     )
     decorated["outputSchema"] = _result_schema(
         success_required=["ok", "tool_name"],
@@ -281,6 +289,10 @@ def decorate_shared_help_definition(definition: dict[str, Any]) -> dict[str, Any
             "examples": {"type": "array"},
             "important_output_fields": {"type": "array"},
             "recommended_next_calls": {"type": "array"},
+            "help_topic": {"type": "string"},
+            "summary": {"type": "string"},
+            "workflows": {"type": "array"},
+            "next_step": {"type": ["object", "null"]},
         },
     )
     decorated["annotations"] = {
@@ -359,7 +371,7 @@ def normalize_data_tool_error(
         next_step = {
             "action": "refresh_catalog",
             "tool": "get_catalog",
-            "arguments": {"catalog": "data", "detail": "lite"},
+            "arguments": {"catalog": "data"},
         }
     elif code == "event_not_found" and pack_id:
         error["retry_hint"] = (

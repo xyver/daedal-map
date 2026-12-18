@@ -73,6 +73,19 @@ def pack_effective_access(
             local_installed=local_installed,
             trusted_artifact=trusted_artifact,
         )
+    return pack_row_effective_access(
+        pack, normalized, license_permissions=license_permissions,
+        caller_authenticated=caller_authenticated, caller_entitled=caller_entitled,
+        local_installed=local_installed, trusted_artifact=trusted_artifact,
+    )
+
+
+def pack_row_effective_access(
+    pack: dict, normalized: str, *, license_permissions=None,
+    caller_authenticated: bool = False, caller_entitled: bool = False,
+    local_installed: bool = False, trusted_artifact: bool = False,
+) -> dict[str, Any]:
+    """Evaluate an admitted row without reloading the catalog for each listing."""
     material_policy = pack.get("material_policy") if isinstance(pack.get("material_policy"), dict) else {}
     hosted_access = material_policy.get("hosted_access") if isinstance(material_policy.get("hosted_access"), dict) else {}
     catalog_permission = str(material_policy.get("permission") or hosted_access.get("maximum_lane") or "").strip().lower()

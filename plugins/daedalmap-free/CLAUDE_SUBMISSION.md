@@ -13,7 +13,7 @@ Open https://claude.ai/directory/manage in the account that should own the listi
 | Authentication | No sign-in / no authentication |
 | Name | DaedalMap Geography |
 | One-liner | Geographic IDs and published data |
-| Description | Identify geographic references in tabular data, convert place names and external identifiers to DaedalMap `loc_id`, resolve coordinates, compare places, and query published country-level data. Coverage varies by location and published source. |
+| Description | Resolve geographic identities, convert location codes, retrieve boundaries, join datasets, query maintained statistics, and access remote climate observations through a shared loc_id. Coverage varies by source and location. |
 | Documentation | https://www.daedalmap.com/agents |
 | Privacy policy | https://www.daedalmap.com/privacy |
 | Support | https://www.daedalmap.com/support and `contact@daedalmap.com` |
@@ -31,9 +31,7 @@ For **Data handling** and the seven **Compliance** acknowledgments, answer from 
 
 ## Connection and tool check
 
-First add the endpoint as a custom connector in **Customize → Connectors**. In each test chat, enable it from **+ → Connectors**. Confirm the connector says Connected and the portal discovers these 13 tools, each with a title and read-only annotation:
-
-`get_tool_help`, `get_catalog`, `get_pack`, `get_geography`, `resolve_point`, `resolve_bbox`, `resolve_deep_bbox`, `get_loc_id_info`, `identify_dataset_geography`, `identify_reference_system`, `convert_reference`, `compare_geographies`, `get_data`.
+First add the endpoint as a custom connector in **Customize → Connectors**. In each test chat, enable it from **+ → Connectors**. Confirm the connector says Connected and compare the current portal scan against `tools/list` on `/mcp/free`. Check each title and read-only annotation, including `get_event`. Verify that the help overview suggests only available tools.
 
 The existing hosted 24-case USA 1.3.5 suite covers all 13 tool names. It is backend evidence, not proof of Claude client behavior. Claude's checklist asks the submitter to exercise every tool. The direct prompts below can be run in one or a few chats; they do not each need a fresh chat. Record tool name, arguments, success/error, and whether Claude's answer matches the result. Do not mark a tool tested because Claude answered without calling it.
 

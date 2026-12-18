@@ -47,16 +47,16 @@ PRODUCT_FACADE_PROFILES = {
     },
     "bridges": {
         "name": "com.daedalmap/bridges",
-        "title": "DaedalMap Identity Bridges",
+        "title": "DaedalMap Bridges",
         "version": "1.0.0",
-        "description": "Find identity bridges and check how place IDs in other systems relate to DaedalMap loc_ids.",
+        "description": "Discover Identity Bridges and Remote Data Bridges. Query external identities here and retrieve remote observations on /mcp/data.",
         "registry_meta": {"categories": ["geospatial", "data"], "highlights": ["Typed identity bridges"]},
     },
     "data": {
         "name": "com.daedalmap/data",
         "title": "DaedalMap Data Access",
         "version": "1.0.0",
-        "description": "Discover maintained data packs and query their rows or events. Pack material policy determines whether a hosted call is free or requires account credit.",
+        "description": "Discover Data Packs and Remote Data Bridges and query their rows or events. Pack material policy determines whether a hosted call is free or requires account credit.",
         "registry_meta": {
             "categories": ["data", "geospatial"],
             "highlights": ["Catalog-backed data pack discovery", "Structured pack rows and event detail", "Free and account-credit material lanes"],
@@ -68,7 +68,7 @@ PRODUCT_FACADE_PROFILES = {
 PRODUCT_FACADE_TOOL_NAMES = {
     "free": frozenset({
         "get_tool_help", "get_catalog", "get_pack", "get_geography", "resolve_point", "resolve_deep_point", "resolve_bbox", "resolve_deep_bbox", "list_bridges", "get_bridge", "query_bridge",
-        "get_loc_id_info", "identify_reference_system", "identify_dataset_geography",
+        "get_event", "get_loc_id_info", "identify_reference_system", "identify_dataset_geography",
         "convert_reference", "compare_geographies", "get_data", "get_shape",
     }),
     "data": frozenset({"get_tool_help", "get_catalog", "get_pack", "get_data", "get_event"}),
@@ -78,6 +78,28 @@ PRODUCT_FACADE_TOOL_NAMES = {
 
 def _api_catalog_packs() -> list[dict[str, Any]]:
     return [dict(row) for row in (load_api_catalog() or {}).get("packs") or [] if supports_mcp(row)]
+
+
+def hosted_pack_access(row: dict | None) -> dict:
+    """Public hosted pricing, independent of a local or trusted caller's grants."""
+    from mapmover.api_query_commercial import pack_row_effective_access
+
+    result = {"get_pack": "free"}
+    if not row or not row.get("pack_id") or row.get("product_policy_unverified"):
+        return {**result, "get_data": "unverified"}
+    decision = pack_row_effective_access(row, str(row["pack_id"]).lower())
+    lane = decision["access_lane"]
+    if not decision["allow"]:
+        result["reason"] = decision["reason_codes"][0]
+    if lane == "launch_free":
+        result["waiver"] = lane
+        lane = "free"
+    result["get_data"] = lane
+    if lane == "free":
+        result["free_endpoint_row_limit"] = free_facade_data_row_limit()
+    if decision["publication_cleared"] and "get_event" in product_tool_names(row):
+        result.update(get_event=lane, get_event_endpoint="/mcp/data")
+    return result
 
 
 def hosted_pack_is_paid(row: dict) -> bool:
@@ -132,14 +154,9 @@ def _facade_tool_names(pack_id: str | None) -> set[str] | None:
     if not normalized:
         return None
     if normalized in PRODUCT_FACADE_TOOL_NAMES:
-        allowed = set(PRODUCT_FACADE_TOOL_NAMES[normalized])
-        if normalized in {"free", "data"}:
-            rows = _api_catalog_packs()
-            if normalized == "free":
-                rows = [row for row in rows if not hosted_pack_is_paid(row)]
-            for row in rows:
-                allowed.update(product_tool_names(row))
-        return allowed
+        # Tool discovery must be stable even while the catalog is warming.
+        # Material eligibility is checked against the requested pack at execution.
+        return set(PRODUCT_FACADE_TOOL_NAMES[normalized])
     if normalized in STATIC_UTILITY_FACADE_IDS:
         from contracts.tool_families import pack_tool_allowlists
         allowed = pack_tool_allowlists().get(normalized) or {"get_tool_help", "get_catalog"}
@@ -159,17 +176,24 @@ def _facade_tools_cached(pack_id: str | None, _epoch: int, free_limits: tuple[tu
         return tools
     selected = [tool for tool in tools if str(tool.get("name") or "") in allowed]
     if pack_id != "free":
+        # Generic examples must not send a caller to another pack or catalog.
+        selected = deepcopy(selected)
+        for tool in selected:
+            schema = tool["inputSchema"]
+            if tool["name"] == "get_catalog" and pack_id == "data":
+                schema["examples"] = [{"catalog": "data"}]
+                schema["properties"]["catalog"]["enum"] = ["data"]
+                tool["description"] = "Use catalog='data' for pack IDs and hosted access. Filter by topic, country, loc_id, geographic_level, start, end or delivery."
+            elif pack_id not in PRODUCT_FACADE_PROFILES and tool["name"] in {"get_pack", "get_data", "get_event"}:
+                schema.pop("examples", None)
+                if tool["name"] == "get_pack":
+                    schema["examples"] = [{"pack_id": pack_id}]
         return selected
     limits_by_tool = dict(free_limits)
     free_tools = []
     for tool in selected:
         definition = deepcopy(tool)
         name = str(definition.get("name") or "")
-        if name == "get_data":
-            definition["description"] = definition["description"].replace(
-                "For disaster event drill-down and relationships, take the returned IDs to get_event on /mcp/data or the pack endpoint. ",
-                "",
-            )
         if name == "get_shape":
             definition["description"] = (
                 "Free test access to shape metadata and optional polygons for known loc_ids on banks "
@@ -269,7 +293,7 @@ def get_server_description(pack_id: str | None = None) -> str:
     if normalized == "free":
         return (
             f"{PRODUCT_FACADE_PROFILES['free']['description']} Safety: {AGENT_SAFETY_NOTICE} "
-            "Call get_catalog for the current geometry families and data packs. "
+            "Use get_catalog for Geography and Data Packs. Use list_bridges for Identity Bridges and Remote Data Bridges. "
             "Use identify_reference_system and convert_reference for a bounded external-reference to loc_id workflow, "
             "then get_loc_id_info or convert_reference again for a destination system. "
             f"Use get_data for packs eligible for free access under the current policy, up to {free_facade_data_row_limit()} rows per call. "
@@ -281,12 +305,15 @@ def get_server_description(pack_id: str | None = None) -> str:
             "Start with get_catalog, then get_pack, then get_data with exact metrics and filters. "
             "Use get_event only with the pack_id, source_id, and exact event_id from a returned data row."
         )
+    if normalized == "bridges":
+        return (f"{PRODUCT_FACADE_PROFILES['bridges']['description']} Safety: {AGENT_SAFETY_NOTICE} "
+                "Call list_bridges, then get_bridge and query_bridge for an identity system.")
     if normalized in {"geography", "reverse-geocoding", "boundaries"}:
         coverage_claim = str(geometry_capability_summary().get("public_claim") or "").strip()
         coverage_prefix = f"Coverage: {coverage_claim} " if coverage_claim else ""
         return (
             f"{_server_profile(normalized)['description']} Safety: {AGENT_SAFETY_NOTICE} {coverage_prefix}"
-            "The calling LLM translates the user's natural-language request into strict tool JSON; geometry execution tools do not accept prose unless a schema explicitly says they do. Call get_tool_help before an unfamiliar tool. On error, inspect error, warnings, guidance, and clarification; ask the user only when clarification.required is true. "
+            "The calling LLM translates the user's natural-language request into strict tool JSON; geometry execution tools do not accept prose unless a schema explicitly says they do. Use get_tool_help for additional examples or limits. On error, inspect error, warnings, guidance, and clarification; ask the user only when clarification.required is true. "
             "Start with free discovery: call get_catalog with catalog='geometry' to see each family and the countries where it exists. Then call get_geography with one family_id or scope_id to inspect coverage and admitted edition years. A listed family-country pair is the capability signal. Edition years alone do not prove effective-year coverage. "
             "When the only place input is coordinates, call resolve_point first to learn the country and the deepest available compact shallow chain (global baseline through Admin 2; adopted country banks may reach Admin 3) without opening deep partitions. Use that returned country and shallow loc_id stack to scope later place-specific calls. Call resolve_deep_point only when deeper containment is requested, with the original coordinate or scoped point array, a returned shallow_loc_id, and one family. family defaults to administrative; other shape-backed families use direct point lookup within the selected country. "
             "When the caller asks what other loc_ids connect directly to the returned chain, pass up to 10 stack loc_ids to get_loc_id_info; each result returns at most 50 selected-graph edges and a has_more flag. Use get_shape only for shapes and compare_geographies only for overlap, topology, validity, or successor questions. Mixed-vintage point context is not strict parentage. "

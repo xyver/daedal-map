@@ -151,11 +151,35 @@ def prewarm_country_routing_indexes(catalog: dict[str, Any] | None = None) -> di
             if not all(path.startswith(allowed) and path.endswith("/manifest.json")
                        and ".." not in PurePosixPath(path).parts for path in selected):
                 raise ValueError(f"Country routing release selection changed: {country}")
+            # A display release can retain the predecessor's detail layout.
+            # Verify both controls against the catalog-pinned display manifest.
+            selected_display_pins: dict[str, str] = {}
+            if profile.get("release_profile") == "selected_display":
+                selected_manifest_bytes = read_artifact_bytes(manifest_path, lane="active")
+                if hashlib.sha256(selected_manifest_bytes).hexdigest() != profile.get("release_manifest_sha256"):
+                    raise ValueError(f"Country selected release manifest pin mismatch: {country}")
+                selected_manifest = json.loads(selected_manifest_bytes)
+                if (selected_manifest.get("release_id") != release_id
+                        or str(selected_manifest.get("version") or "") != version):
+                    raise ValueError(f"Country selected release manifest differs: {country}")
+                selected_display_pins = {
+                    str(path): str(item.get("sha256") or "")
+                    for item in selected_manifest.get("objects") or []
+                    if isinstance(item, dict)
+                    for path in item.get("source_paths") or []
+                }
+                total_bytes += len(selected_manifest_bytes)
+                warm_paths.append(manifest_path)
             for relative in selected:
                 content = read_artifact_bytes(relative, lane="active")
                 control_manifest = json.loads(content)
-                if (control_manifest.get("status") != "PASS"
-                        or control_manifest.get("release_id") != release_id):
+                control_release_id = control_manifest.get("release_id")
+                valid_release_id = control_release_id == release_id
+                if profile.get("release_profile") == "selected_display":
+                    if relative == layout_path and profile.get("detail_release_id"):
+                        valid_release_id = valid_release_id or control_release_id == profile["detail_release_id"]
+                    valid_release_id = valid_release_id and selected_display_pins.get(relative) == hashlib.sha256(content).hexdigest()
+                if control_manifest.get("status") != "PASS" or not valid_release_id:
                     raise ValueError(f"Country catalog-selected control differs: {country}")
                 total_bytes += len(content)
                 warm_paths.append(relative)

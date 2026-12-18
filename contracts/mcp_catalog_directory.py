@@ -1,0 +1,230 @@
+"""Compact discovery over admitted rows. A source window is a coverage candidate, never proof of an observation."""
+from __future__ import annotations
+
+import re
+from calendar import monthrange
+from datetime import date
+
+from contracts.catalog_coverage import (
+    coverage_contract, coverage_matches_country, normalize_geographic_levels,
+    normalize_time_range, temporal_intersects,
+)
+
+FILTERS = {
+    "topic": {"type": "string", "minLength": 1, "maxLength": 100,
+              "description": "Search pack names, tags, source keywords and metric IDs, e.g. population."},
+    "country": {"type": "string", "pattern": "^[A-Za-z]{3}$", "description": "ISO3 country, e.g. USA."},
+    "geographic_level": {"type": "integer", "minimum": 0, "maximum": 6,
+                         "description": "Administrative level. USA county is 2 and tract is 3."},
+    "delivery": {"enum": ["stored", "remote"], "type": "string"},
+    "loc_id": {"type": "string", "minLength": 3, "maxLength": 160,
+               "description": "Known loc_id, e.g. USA-CO. Reports candidate join paths, not row availability."},
+    **{key: {"description": f"Inclusive {key} year or ISO date.", "anyOf": [
+        {"type": "integer", "minimum": 1, "maximum": 9999},
+        {"type": "string", "pattern": "^[0-9]{4}(-[0-9]{2}-[0-9]{2})?$"}]} for key in ("start", "end")},
+}
+
+
+def validate_filters(args):
+    if args.get("catalog") not in ("data", "geometry") or set(args) - {"catalog", *FILTERS}:
+        raise ValueError("Choose catalog='data' or catalog='geometry' and supported filters.")
+    if args["catalog"] == "geometry" and len(args) > 1:
+        raise ValueError("Catalog filters apply to data only. Use get_geography for a scope or family.")
+    for key in ("country", "loc_id", "topic", "delivery"):
+        if key in args and (not isinstance(args[key], str) or not args[key].strip()):
+            raise ValueError(f"{key} must be a nonempty string")
+    if "country" in args and not re.fullmatch("[A-Za-z]{3}", args["country"]):
+        raise ValueError("country must be an ISO3 code")
+    if "loc_id" in args:
+        loc = args["loc_id"].upper()
+        if len(loc) > 160 or not re.fullmatch(r"[A-Z]{3}(?:-[A-Z0-9_.]+)*", loc):
+            raise ValueError("Use a country-scoped loc_id from get_loc_id_info")
+        if args.get("country", loc[:3]).upper() != loc[:3]:
+            raise ValueError("country and loc_id must agree")
+    if len(args.get("topic", "")) > 100 or args.get("delivery", "stored") not in ("stored", "remote"):
+        raise ValueError("Use a topic up to 100 characters and delivery='stored' or 'remote'")
+    level = args.get("geographic_level", 0)
+    if type(level) is not int or not 0 <= level <= 6:
+        raise ValueError("geographic_level must be an integer from 0 to 6")
+    for key in ("start", "end"):
+        if key in args:
+            value = args[key]
+            if type(value) is int and 1 <= value <= 9999:
+                continue
+            if not isinstance(value, str) or not re.fullmatch(r"[0-9]{4}(-[0-9]{2}-[0-9]{2})?", value):
+                raise ValueError(f"{key} must be a year or ISO date")
+            date.fromisoformat(value if len(value) > 4 else value + "-01-01")
+    normalize_time_range({k: args[k] for k in ("start", "end") if k in args})
+
+
+def source_facts(sources):
+    """Compute small reusable annotations once at catalog refresh."""
+    tags, granularities, updated = {}, set(), []
+    for source in sources:
+        for tag in source.get("keywords") or []:
+            if isinstance(tag, str) and tag.strip():
+                tags.setdefault(tag.casefold(), tag)
+        time = source.get("temporal_coverage") or {}
+        if isinstance(time, dict) and (unit := time.get("granularity") or time.get("frequency")):
+            granularities.add(str(unit))
+        if source.get("last_updated"):
+            updated.append(str(source["last_updated"]))
+    return {"source_keywords": list(tags.values()), "source_granularities": sorted(granularities),
+            "latest_source_update": max(updated, default=None)}
+
+
+def delivery(row):
+    return "remote" if row.get("access_mode") == "remote" or row.get("delivery") == "remote" else "stored"
+
+
+def _time(row):
+    time = row.get("temporal_coverage") or {}
+    return time if isinstance(time, dict) else {}
+
+
+def _windows(row):
+    time = _time(row)
+    base = {"temporal_start": time.get("start", row.get("temporal_start")),
+            "temporal_end": time.get("end", row.get("temporal_end"))}
+    geo = row.get("geographic_coverage") or {}
+    spines = (row.get("remote_access") or {}).get("loc_id_coverage") or geo.get("indexed_spines")
+    if isinstance(spines, list) and spines:
+        for spine in spines:
+            scope = str(spine.get("scope") or "").upper()
+            yield {**base, "coverage_contract": {"worldwide": scope == "GLOBAL",
+                   "countries": [scope] if scope and scope != "GLOBAL" else [],
+                   "geographic_levels": spine.get("admin_levels", [])}, "scope": scope}
+    elif row.get("coverage_windows"):
+        yield from row["coverage_windows"]
+    else:
+        contract = row.get("coverage_contract") or coverage_contract(row)
+        yield {**base, "coverage_contract": contract}
+
+
+def _bound(value, end=False):
+    # Provider availability sometimes uses month precision.
+    if isinstance(value, str) and re.fullmatch(r"[0-9]{4}-[0-9]{2}", value):
+        day = monthrange(int(value[:4]), int(value[5:]))[1] if end else 1
+        return f"{value}-{day:02d}"
+    return value
+
+
+def _matches(row, country, requested, level):
+    levels, scopes = set(), {}
+    uncertain = False
+    matched = False
+    for window in _windows(row):
+        coverage = window.get("coverage_contract") or {}
+        place = coverage_matches_country(coverage, country)
+        try:
+            period = temporal_intersects(_bound(window.get("temporal_start")), _bound(window.get("temporal_end"), True), requested)
+        except ValueError:
+            period = None
+        if place is False or period is False:
+            continue
+        grains = normalize_geographic_levels(coverage if "geographic_levels" in coverage else row)["levels"]
+        if level is not None and grains and level not in grains:
+            continue
+        if place is None or period is None or (level is not None and not grains):
+            uncertain = True
+            continue
+        matched = True
+        levels.update(grains if level is None else [level])
+        scope = window.get("scope")
+        if not scope and len(row.get("scopes") or []) == 1:
+            scope = str(row["scopes"][0]).upper()
+        if scope and (scope == "GLOBAL" or re.fullmatch("[A-Z]{3}", scope)):
+            for grain in grains:
+                scopes.setdefault(grain, set()).add(scope)
+    return matched, uncertain, sorted(levels), scopes
+
+
+def _join(location, levels, scopes, remote):
+    level = location.get("admin_level")
+    if level is None or not levels:
+        return {"method": "unverified"}
+    scopes = scopes.get(level, set())
+    if level not in levels:
+        descendants = remote.get("descendants", not remote) and any(g > level for g in levels)
+        return {"method": "descendants" if descendants else "crosswalk_required"}
+    loc = location["loc_id"]
+    if level and scopes:
+        scope = "GLOBAL" if re.match(r"^[A-Z]{3}-G[0-9]", loc) else loc[:3]
+        if scope not in scopes:
+            alias = location.get("alias")
+            can_translate = not remote or "verified_alias" in remote.get("geographic_methods", [])
+            if alias and can_translate and ("GLOBAL" if scope != "GLOBAL" else loc[:3]) in scopes:
+                return {"method": "verified_alias", "loc_id": alias}
+            return {"method": "crosswalk_required"}
+    return {"method": "direct", "loc_id": loc}
+
+
+def directory(rows, args, access, location=None):
+    """Use coupled source windows so different sources cannot lend each other years or levels."""
+    country = (args.get("country") or args.get("loc_id", "")[:3]).upper()
+    requested = normalize_time_range({k: args[k] for k in ("start", "end") if k in args})
+    topic = args.get("topic", "").strip().casefold()
+    packs, uncertain = [], []
+    for row in rows:
+        kind = delivery(row)
+        if args.get("delivery", kind) != kind:
+            continue
+        remote = row.get("remote_access") or {}
+        metrics = row.get("metric_ids") or list(remote.get("metrics") or {})
+        tags = list(dict.fromkeys([*(row.get("topic_tags") or []), *(row.get("categories") or []),
+                                   *(row.get("source_keywords") or [])]))
+        if "events" in (row.get("data_types") or []) or (row.get("product_policy") or {}).get("query_profile") == "event_data":
+            tags = list(dict.fromkeys(["disasters", "events", *tags]))
+        if topic:
+            corpus = " ".join(str(v) for v in [row["pack_id"], row.get("pack_name"), row.get("category"),
+                              row.get("description"), row.get("short_description"), *tags, *metrics] if v)
+            if not re.search(r"\b" + re.escape(topic.replace("_", " ")), corpus.casefold().replace("_", " ")):
+                continue
+        matched, unknown, levels, scopes = _matches(row, country, requested, args.get("geographic_level"))
+        if not matched:
+            if unknown:
+                uncertain.append(row["pack_id"])
+            continue
+        geo = row.get("coverage_contract") or coverage_contract(row)
+        countries = geo.get("countries") or []
+        time = _time(row)
+        questions = row.get("sample_questions") or row.get("example_questions") or []
+        if isinstance(questions, str):
+            questions = [questions]
+        item = {
+            "pack_id": row["pack_id"], "name": row.get("pack_name") or row["pack_id"],
+            "description": row.get("description") or row.get("short_description") or "",
+            "category": row.get("category") or next(iter(row.get("categories") or []), None),
+            "topic_tags": tags[:6], "geographic_levels": levels,
+            "coverage": {"worldwide": geo.get("worldwide"), "country_count": len(countries) or None,
+                         **({"countries": countries} if 0 < len(countries) <= 8 else {})},
+            "temporal_coverage": {"start": time.get("start", row.get("temporal_start")),
+                                  "end": time.get("end", row.get("temporal_end")),
+                                  "granularity": time.get("granularity") or row.get("source_granularities") or None},
+            "metric_count": len(metrics) or row.get("metric_count"), "source_count": row.get("source_count"),
+            "delivery": kind, "hosted_access": access(row), "license": row.get("license"),
+            "download_available": row.get("downloadable_available", (row.get("download") or {}).get("available")),
+            "updated": row.get("build_published_at") or row.get("latest_source_update") or remote.get("metric_coverage_checked"),
+            "recommended_use": next(iter(questions), None) or row.get("default_question") or remote.get("summary"),
+            "related_packs": row.get("related_packs") or [], "related_bridges": row.get("related_bridges") or [],
+        }
+        if kind == "remote":
+            item.update(bridge_type="remote_data", source_release=row.get("source_release"),
+                        runtime_status=row.get("runtime_status") or "admitted")
+            item["remote_limits"] = remote.get("limits") or {
+                key: remote[key] for key in ("direct_values", "direct_requests", "max_regions", "max_months",
+                                               "max_metrics") if key in remote}
+        if kind == "remote" or row.get("source_coverage"):
+            item.update({key: row[key] for key in ("access_mode", "access_label", "provider", "grid_resolution",
+                         "geographic_coverage", "source_coverage") if row.get(key) is not None})
+        if location:
+            item["join"] = _join(location, levels, scopes, remote)
+        packs.append(item)
+    result = {"packs": packs, "pack_count": len(packs), "uncertain_pack_ids": uncertain}
+    if requested or country or args.get("geographic_level") is not None:
+        result["coverage_note"] = ("At least one source window matches the filters. Dates are pack-wide. "
+                                   "Check a source and metric for exact years. Uncertain IDs lack enough metadata.")
+    if location:
+        result["location"] = location
+        result["coverage_note"] += " Join methods describe catalog candidates. Check source years, boundary editions and actual rows before joining."
+    return result

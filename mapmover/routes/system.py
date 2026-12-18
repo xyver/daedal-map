@@ -1425,6 +1425,8 @@ def _mcp_pricing_payload(pack_id: str | None = None) -> dict:
             "notes": "No account key or payment is accepted for execution on /mcp/free. Paid material and above-free batches return typed errors.",
             "free_data_row_limit": free_facade_data_row_limit(),
         }
+    if normalized == "bridges":
+        return {"model": "free", "notes": "Bridge discovery and identity queries are free. Remote retrieval follows pack policy."}
     if normalized in _free_pack_ids():
         return {
             "model": "free",
@@ -1462,14 +1464,8 @@ def _mcp_pricing_payload(pack_id: str | None = None) -> dict:
 
 
 def _mcp_auth_notes() -> str:
-    from mapmover.mcp_facade_catalog import _free_pack_ids, _paid_pack_ids
-
-    free = ", ".join(sorted(_free_pack_ids()))
-    paid = ", ".join(sorted(_paid_pack_ids()))
-    return (
-        f"No API key required. {free} are free lanes. "
-        f"{paid} are paid per call from account credit with an X-API-Key on /mcp/account. Free discovery endpoints require no payment."
-    )
+    return ("Discovery is free. Check hosted_access in get_catalog or get_pack for current retrieval pricing. "
+            "Use an X-API-Key on /mcp/account for account credit.")
 
 
 def _mcp_server_card_auth_notes(pack_id: str | None) -> str:
@@ -1477,7 +1473,7 @@ def _mcp_server_card_auth_notes(pack_id: str | None) -> str:
     if normalized == "free":
         return "No account or payment required. Calls above the free ceiling and paid data material are rejected."
     if normalized == "data":
-        return "Discovery is free. Some pack rows and events require account credit with an X-API-Key on /mcp/account/data."
+        return "Check hosted_access for each pack. Use an X-API-Key on /mcp/account/data for metered retrieval."
     if normalized in {"geography", "reverse-geocoding", "boundaries"}:
         return (
             "No API key required. Discovery and included calls are free; "
@@ -1506,15 +1502,15 @@ def _mcp_server_card_tools(pack_id: str | None) -> list[dict]:
         paid = tool_is_paid_bulk(name)
         if normalized == "free":
             paid = False
-        elif normalized == "data" and name in {"get_data", "get_event"}:
-            paid = True
-        if name == "get_data":
-            paid = paid if normalized in {"free", "data"} else bool(normalized and _pack_is_paid(normalized))
+        elif name in {"get_data", "get_event"}:
+            # No single price applies across a catalog. Never advertise every pack as paid.
+            paid = None if normalized in (None, "data") else _pack_is_paid(normalized)
         tools.append(
             {
                 "name": name,
                 "description": str(definition.get("description") or "").strip(),
                 "paid": paid,
+                **({"pricing": "by_pack", "check": "get_catalog.packs[].hosted_access"} if paid is None else {}),
             }
         )
     return tools
@@ -1561,7 +1557,7 @@ def _build_mcp_server_card_payload(pack_id: str | None = None) -> dict:
         "tool_count": len(tools),
     }
     if normalized:
-        metadata.update({"facade_id": normalized, "facade_kind": "product" if normalized in {"free", "data"} else pack_kind(normalized)})
+        metadata.update({"facade_id": normalized, "facade_kind": "product" if normalized in {"free", "data", "bridges"} else pack_kind(normalized)})
     else:
         metadata["live_pack_ids"] = pack_ids
 
@@ -1865,9 +1861,9 @@ async def get_v1_guide():
 
 
 @router.get("/api/v1/catalog")
-async def get_v1_catalog():
+async def get_v1_catalog(request: Request = None):
     """Return the public MCP/API catalog for sources carrying the mcp surface."""
-    return await get_v1_agent_catalog()
+    return await get_v1_agent_catalog(request)
 
 
 @router.get("/api/v1/catalog/download")
@@ -1879,16 +1875,40 @@ async def download_v1_catalog():
 
 
 @router.get("/api/v1/agent/catalog")
-async def get_v1_agent_catalog():
+async def get_v1_agent_catalog(request: Request = None):
     """Return the public Agent/API/MCP catalog for sources carrying the mcp surface."""
     from mapmover.data_loading import discovery_catalog, load_api_catalog
     from contracts.tool_families import tool_family_catalog_entry, tool_family_ids
 
     payload = discovery_catalog(load_api_catalog() or {"packs": []})
     if isinstance(payload, dict):
-        # Surface free utility tool families (e.g. geography) alongside the data
-        # packs, tagged by kind. Mirrors MCP get_catalog; aliases stay registry-only.
+        from contracts.mcp_catalog_directory import FILTERS, directory, validate_filters
+        from mapmover.mcp_facade_catalog import hosted_pack_access
+        from mapmover.runtime.catalog_directory import catalog_location
+
         payload = dict(payload)
+        args = {key: value for key, value in (request.query_params.items() if request else ()) if key in FILTERS}
+        try:
+            if "geographic_level" in args:
+                args["geographic_level"] = int(args["geographic_level"])
+            validate_filters({"catalog": "data", **args})
+        except ValueError as exc:
+            return JSONResponse({"error": str(exc)}, status_code=400)
+        location = None
+        if "loc_id" in args:
+            location = await asyncio.to_thread(catalog_location, args["loc_id"])
+            if location is None:
+                return JSONResponse({"error": "Unknown loc_id. Check the identifier or use country."}, status_code=400)
+        rows = {row["pack_id"]: row for row in payload.get("packs") or [] if isinstance(row, dict) and row.get("pack_id")}
+        selection = directory(rows.values(), args, hosted_pack_access, location)
+        # Preserve the full HTTP row and add the same access and coverage facts as MCP.
+        payload.update(selection)
+        payload["packs"] = [{**item, **rows[item["pack_id"]], "hosted_access": item["hosted_access"],
+                             **({"join": item["join"]} if "join" in item else {})}
+                            for item in selection["packs"]]
+        if args and "sources" in payload:
+            ids = {item["pack_id"] for item in selection["packs"]}
+            payload["sources"] = [item for item in payload["sources"] if item.get("pack_id") in ids]
         entries = [tool_family_catalog_entry(fid) for fid in tool_family_ids()]
         payload["tool_families"] = entries
         payload["tool_family_count"] = len(entries)
@@ -1919,12 +1939,11 @@ async def get_ai_plugin_json():
     app_url = str(get_runtime_config().get("app_url", "https://app.daedalmap.com")).rstrip("/")
     payload = {
         "schema_version": "v1",
-        "name_for_human": "DaedalMap Geographic Data",
+        "name_for_human": "DaedalMap \u2014 Geography & Data",
         "name_for_model": "daedalmap",
         "description_for_human": (
-            "Geographic interoperability tools for reference identification, crosswalks, "
-            "transformations, loc_id assignment, bring-your-own-data preparation, and "
-            "dynamic discovery of compatible geography and datasets."
+            "Resolve locations, retrieve boundaries, link external identifiers, "
+            "and query maintained statistics and remote climate data using loc_id."
         ),
         "description_for_model": agent_ai_plugin_description_for_model(
             app_origin=app_url,
@@ -1988,7 +2007,8 @@ async def get_v1_pack(pack_id: str):
     payload = load_api_pack_detail(pack_id)
     if not payload:
         return JSONResponse({"error": "Pack not found"}, status_code=404)
-    return JSONResponse(payload)
+    from mapmover.mcp_facade_catalog import _api_catalog_pack, hosted_pack_access
+    return JSONResponse({**payload, "hosted_access": hosted_pack_access(_api_catalog_pack(normalized))})
 
 
 @router.get("/api/v1/packs/{pack_id}/download")

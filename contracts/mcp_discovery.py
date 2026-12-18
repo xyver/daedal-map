@@ -6,9 +6,11 @@ metadata; download views hand off the complete raw JSON without embedding it.
 """
 from __future__ import annotations
 
+import json
 from copy import deepcopy
 from typing import Any
 
+from contracts import census_discovery
 from contracts.catalog_coverage import (
     normalize_scope,
     normalize_time_range,
@@ -694,6 +696,8 @@ def _source_summary(entry: dict[str, Any], pack_id: str) -> dict[str, Any]:
     if temporal:
         summary["temporal_coverage"] = temporal
     summary["metric_count"] = len(entry["metrics"])
+    if pack_id == census_discovery.PACK_ID:
+        summary.update(census_discovery.source_context(entry))
     metric_ids = list(entry["metrics"])
     summary["metric_ids"] = metric_ids[:20]
     if len(metric_ids) > 20:
@@ -797,6 +801,26 @@ def _pack_base(payload: dict[str, Any], catalog: str, source_metadata: SourceMet
     result.pop("download_call", None)
     if result.get("preferred_tool") in _LEGACY_DATA_TOOLS:
         result["preferred_tool"] = "get_data"
+    census_starter = "usa_census_acs1_county_b01001"
+    if payload.get("pack_id") == census_discovery.PACK_ID and any(
+        source.get("source_id") == census_starter and "B01001_E001_value" in _metric_ids_of(source)
+        for source in sources
+    ):
+        arguments = {
+            "pack_id": census_discovery.PACK_ID,
+            "source_id": census_starter,
+            "metrics": ["B01001_E001_value"],
+            "filters": {"region_ids": ["USA-AL-003"], "time": {"value": "2023"}},
+            "limit": 1,
+        }
+        result["next_step"] = {"tool": "get_data", "arguments": arguments}
+        if isinstance(result.get("quick_start"), dict):
+            result["quick_start"].update(
+                first_query_template=deepcopy(arguments),
+                starter_sources=[census_starter],
+                starter_metrics=arguments["metrics"],
+                start_here=["Read the 2023 ACS one-year population estimate for Baldwin County, Alabama."],
+            )
     return result
 
 
@@ -814,6 +838,8 @@ def mcp_full_pack_detail(payload: Any, *, catalog: str, source_metadata: SourceM
     index = _pack_metric_index(payload, source_metadata)
     if index:
         result["sources"] = [_source_summary(entry, pack_id) for entry in index]
+        if pack_id == census_discovery.PACK_ID:
+            result["census_discovery"] = census_discovery.discovery_guide(index)
         codebooks = {
             metric: {"source_id": entry["source_id"], **_copy_present(record, _CODEBOOK_FIELDS)}
             for entry in index for metric, record in entry["metrics"].items() if record.get("category_ranges_usd")
@@ -847,10 +873,39 @@ def mcp_full_pack_detail(payload: Any, *, catalog: str, source_metadata: SourceM
             "Pass the selected source_id with pack_id and its listed metric IDs to get_data. "
             "Query different sources in separate get_data calls."
         )
+        if pack_id == census_discovery.PACK_ID:
+            result["narrowing"] = (
+                "Use a subject's search in get_pack, or pass its recommended source_id to inspect "
+                "coverage and measures. Query each selected source separately."
+            )
     elif isinstance(payload.get("metrics"), dict):
         result["metric_ids"] = sorted(str(key) for key in payload["metrics"] if str(key))
         result["metric_count"] = len(result["metric_ids"])
     return result
+
+
+def pack_roster_view(result: dict, detail: str | None = None) -> dict:
+    """Preserve small rosters and let callers expand large ones explicitly."""
+    if detail == "full" or (detail is None and len(json.dumps(result, default=str)) <= 16384):
+        return result
+    omitted = {"metric_ids", "metric_codebooks", "metric_availability", "topic_tags"}
+    if result.get("sources"):
+        omitted.add("source_ids")
+    if len(json.dumps(result.get("location"), default=str)) > 1024:
+        omitted.add("location")
+    view = {key: value for key, value in result.items() if key not in omitted}
+    if result.get("sources"):
+        fields = ("source_id", "source_name", "metric_count")
+        if result.get("pack_id") == census_discovery.PACK_ID:
+            fields += ("geographies",)
+        view["sources"] = [_copy_present(source, fields)
+                           for source in result["sources"]]
+    view["detail"] = "summary"
+    view["full_call"] = {"tool": "get_pack", "arguments": {"pack_id": result["pack_id"], "detail": "full"}}
+    if result.get("pack_id") != census_discovery.PACK_ID:
+        view["narrowing"] = ("Use get_pack with pack_id and source_id for fields, search for keywords, "
+                             "or metrics for exact IDs. Use detail='full' for the complete roster.")
+    return view
 
 
 def mcp_pack_source_detail(payload: Any, *, source_id: str, source_metadata: SourceMetadataLoader = None) -> Any:
@@ -880,6 +935,10 @@ def mcp_pack_source_detail(payload: Any, *, source_id: str, source_metadata: Sou
         _compact_metric_line(metric_id, record, source_id, [s for s in locations[metric_id] if s != source_id])
         for metric_id, record in entry["metrics"].items()
     ]
+    if pack_id == census_discovery.PACK_ID:
+        for line in result["metrics"]:
+            metric_id = line["metric_id"]
+            line.update(census_discovery.metric_context(metric_id, entry["metrics"][metric_id], entry))
     result["selected_metric_count"] = len(result["metrics"])
     result["metric_count"] = len(_metric_locations(index))
     exclusive = [metric["metric_id"] for metric in result["metrics"]
@@ -925,6 +984,8 @@ def mcp_pack_metric_detail(payload: Any, *, metric_ids: list[str], source_metada
             occurrence.update(_source_code(record))
             if "countries" in occurrence:
                 occurrence["country_count"] = occurrence.pop("countries")
+            if pack_id == census_discovery.PACK_ID:
+                occurrence.update(census_discovery.metric_context(metric_id, record, entry, include_source=True))
             occurrences.append(occurrence)
         if occurrences:
             details.append({"metric_id": metric_id, "occurrences": occurrences})
@@ -951,6 +1012,8 @@ def mcp_pack_metric_detail(payload: Any, *, metric_ids: list[str], source_metada
             result["narrowing"] = "Run each source query separately. Each uses its own grid and coverage."
     if unknown:
         result["unknown_metrics"] = unknown
+    if pack_id == census_discovery.PACK_ID:
+        result.pop("next_step", None)
     return result
 
 
@@ -966,18 +1029,27 @@ def mcp_pack_metric_search(payload: Any, *, query: str, source_metadata: SourceM
     tokens = _search_tokens(query)
     index = _pack_metric_index(payload, source_metadata)
     locations = _metric_locations(index)
-    ranked: list[tuple[int, int, dict[str, Any]]] = []
+    is_census = result.get("pack_id") == census_discovery.PACK_ID
+    ranked: list[tuple[tuple, int, dict[str, Any]]] = []
     order = 0
     for entry in index:
         for metric_id, record in entry["metrics"].items():
             title = f"{metric_id} {record.get('name') or ''}".lower()
             keywords = record.get("keywords") if isinstance(record.get("keywords"), list) else []
             body = f"{title} {record.get('description') or ''} {' '.join(str(k) for k in keywords)}".lower()
-            if not tokens or not all(token in body for token in tokens):
-                continue
-            rank = 0 if all(token in title for token in tokens) else 1
+            if is_census:
+                rank = census_discovery.search_rank(query, metric_id, record, entry)
+                if rank is None:
+                    continue
+            else:
+                if not tokens or not all(token in body for token in tokens):
+                    continue
+                rank = (0 if all(token in title for token in tokens) else 1,)
             others = [s for s in locations[metric_id] if s != entry["source_id"]]
-            ranked.append((rank, order, _compact_metric_line(metric_id, record, entry["source_id"], others)))
+            line = _compact_metric_line(metric_id, record, entry["source_id"], others)
+            if is_census:
+                line.update(census_discovery.metric_context(metric_id, record, entry, include_source=True))
+            ranked.append((rank, order, line))
             order += 1
     ranked.sort(key=lambda item: (item[0], item[1]))
     matches = [line for _, _, line in ranked]
@@ -986,6 +1058,12 @@ def mcp_pack_metric_search(payload: Any, *, query: str, source_metadata: SourceM
     result["match_count"] = len(matches)
     result["truncated"] = len(matches) > PACK_METRIC_SEARCH_LIMIT
     result["metrics"] = matches[:PACK_METRIC_SEARCH_LIMIT]
+    if is_census:
+        result.pop("next_step", None)
+        if matches:
+            result["next_step"] = {"tool": "get_pack", "arguments": {
+                "pack_id": census_discovery.PACK_ID, "metrics": [matches[0]["metric_id"]],
+            }}
     if not matches:
         result["retry_hint"] = "No metric matched every term. Try fewer or broader terms, or list a source with source_id."
     return result

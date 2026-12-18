@@ -9,6 +9,8 @@ _ERROR = {"type": "object", "properties": {
     "code": {"type": "string"}, "message": {"type": "string"}},
     "required": ["code", "message"], "additionalProperties": True}
 _BRIDGE = {"type": "object", "properties": {
+    "type": {"enum": ["identity", "remote_data"]},
+    "execution_tool": {"enum": ["query_bridge", "get_data"]},
     "bridge_id": {"type": ["string", "null"]},
     "system": {"type": "string"},
     "source_release": {"type": ["string", "null"]},

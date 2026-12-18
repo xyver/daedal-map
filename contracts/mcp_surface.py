@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from contracts.mcp_catalog_directory import FILTERS
 from contracts.mcp_bridge_contract import decorate_bridge_tool_definition
 from contracts.mcp_data_contract import decorate_data_tool_definition, decorate_shared_help_definition
 from contracts.mcp_discovery import data_access_workflow
@@ -135,9 +136,8 @@ def build_mcp_instructions(*, safety_notice: str | None = None) -> str:
         "available packs and each pack's free or paid access lane. The calling "
         "LLM translates the user's natural-language request into strict tool "
         "JSON; execution tools do not parse prose. Start with get_catalog, then "
-        "get_pack before querying a new pack. Call get_tool_help before an "
-        "unfamiliar tool. When the only place input is coordinates, call "
-        "resolve_point with one explicit scope_id and family. Use GLOBAL "
+        "get_pack before querying a new pack. Use get_tool_help for additional examples or limits. When the only place input is coordinates, call "
+        "resolve_point with one explicit scope_id. Family defaults to administrative outside MARINE. Use GLOBAL "
         "administrative to identify the country, then call the chosen ISO3 "
         "administrative scope for a shallow loc_id. Use MARINE with one "
         "selected Marine family for Marine-only containment. Never infer a "
@@ -178,26 +178,26 @@ def build_tool_definitions(*, include_paused: bool = False) -> list[dict]:
         {
             "name": "get_tool_help",
             "title": "Get Tool Help",
-            "description": "Free unified guidance. Pass tool_name for the exact contract of one visible tool, or topic for an overview and workflow guidance. topic='geometry' contains the loc_id and geometry-family orientation formerly published as a separate helper.",
+            "description": "Call with {} for a task overview, topic for a workflow, or tool_name for the exact contract of a tool on this endpoint.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
                     "tool_name": {"type": "string", "description": "Exact tool name from tools/list. Do not combine with topic."},
-                    "topic": {"type": "string", "enum": ["overview", "data", "disasters", "custom_data", "geometry"], "description": "Workflow overview. Do not combine with tool_name."},
-                    "question": {"type": "string", "description": "Optional question used only with a topic overview."},
+                    "topic": {"type": "string", "enum": ["overview", "geometry", "data", "disasters", "custom_data", "bridges", "remote_data"], "description": "Workflow overview. Do not combine with tool_name."},
+                    "question": {"type": "string", "description": "Optional question for workflow guidance."},
                 },
-                "oneOf": [
-                    {"required": ["tool_name"], "not": {"required": ["topic"]}},
-                    {"required": ["topic"], "not": {"required": ["tool_name"]}},
-                ],
+                "not": {"required": ["tool_name", "topic"]},
+                "examples": [{}, {"topic": "remote_data"}, {"tool_name": "get_tool_help"}],
                 "additionalProperties": False,
             },
             "annotations": {"readOnlyHint": True},
         },
         {
-            "name": "list_bridges", "title": "List Identity Bridges",
-            "description": "Discover admitted identity bridges, exact system IDs, releases, row counts, and execution status. Admission is distinct from successful runtime lookup.",
-            "inputSchema": {"type": "object", "properties": {}, "additionalProperties": False},
+            "name": "list_bridges", "title": "List Identity and Remote Data Bridges",
+            "description": "Discover Identity Bridges for query_bridge and Remote Data Bridges for get_pack and get_data. Omit type to list both. Admission does not guarantee a live upstream response.",
+            "inputSchema": {"type": "object", "properties": {
+                "type": {"type": "string", "enum": ["identity", "remote_data"]},
+            }, "additionalProperties": False},
             "annotations": {"readOnlyHint": True},
         },
         {
@@ -231,6 +231,7 @@ def build_tool_definitions(*, include_paused: bool = False) -> list[dict]:
             "inputSchema": {
                 "type": "object",
                 "properties": {
+                    **FILTERS,
                     "catalog": {"type": "string", "enum": ["data", "geometry"], "description": "Required directory selector."},
                 },
                 "required": ["catalog"],
@@ -246,6 +247,8 @@ def build_tool_definitions(*, include_paused: bool = False) -> list[dict]:
                 "type": "object",
                 "properties": {
                     "pack_id": {"type": "string", "description": _pack_id_description()},
+                    "detail": {"type": "string", "enum": ["summary", "full"],
+                               "description": "Roster only. Large rosters default to summary. Omit when selecting a source, search, metrics or indexed_admin1."},
                     "indexed_admin1": {
                         "description": "List this POWER pack's Global Admin 1 IDs. Accepts an ISO3 country string, an object, or the same object encoded as JSON.",
                         "anyOf": [
@@ -323,12 +326,12 @@ def build_tool_definitions(*, include_paused: bool = False) -> list[dict]:
         {
             "name": "resolve_point",
             "title": "Resolve Point(s) in One Scope",
-            "description": "Resolve WGS84 coordinates in one scope and family. For as_of ranges see get_tool_help or get_catalog(catalog='geometry'). Dated Admin results cover levels 0–3 and can include a handoff for deeper levels. For overlay dates inspect get_geography with scope_id and family_id. GLOBAL administrative can return a country-scope handoff. Family matches appear in family_result.matches.",
+            "description": "Resolve WGS84 coordinates with scope_id and either lat/lon or points. Example: scope_id='GLOBAL', lat=49.28, lon=-123.12. Family defaults to administrative except MARINE, which requires a family. For as_of ranges see get_tool_help or get_catalog(catalog='geometry'). Dated Admin results cover levels 0–3 and can include a handoff for deeper levels. For overlay dates inspect get_geography with scope_id and family_id. GLOBAL administrative can return a country-scope handoff. Family matches appear in family_result.matches.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
                     "scope_id": {"type": "string", "minLength": 3, "description": "GLOBAL, MARINE, or one published ISO3 country. No automatic fallback into another scope."},
-                    "family": {"type": "string", "pattern": "^[a-z][a-z0-9_]*$", "description": "One family with a selected point route in the requested scope."},
+                    "family": {"type": "string", "pattern": "^[a-z][a-z0-9_]*$", "description": "Defaults to administrative for GLOBAL and country scopes. Required for MARINE."},
                     "water_kind": {"type": "string", "enum": ["named", "zone"], "description": "Use only when get_tool_help reports a Marine split water-body layout that requires it."},
                     "lat": {"type": "number", "minimum": -90, "maximum": 90, "description": "Latitude in WGS84 decimal degrees."},
                     "lon": {"type": "number", "minimum": -180, "maximum": 180, "description": "Longitude in WGS84 decimal degrees."},
@@ -352,9 +355,12 @@ def build_tool_definitions(*, include_paused: bool = False) -> list[dict]:
                     "batch_id": {"type": "string", "description": "Optional caller-supplied batch id echoed for point arrays."},
                     "request_id": {"type": "string", "description": "Optional caller-supplied request id for tracing."},
                 },
+                "required": ["scope_id"],
+                "if": {"properties": {"scope_id": {"pattern": "^[Mm][Aa][Rr][Ii][Nn][Ee]$"}}},
+                "then": {"required": ["family"]},
                 "oneOf": [
-                    {"required": ["scope_id", "family", "lat", "lon"], "not": {"required": ["points"]}},
-                    {"required": ["scope_id", "family", "points"], "not": {"anyOf": [{"required": ["lat"]}, {"required": ["lon"]}]}},
+                    {"required": ["lat", "lon"], "not": {"required": ["points"]}},
+                    {"required": ["points"], "not": {"anyOf": [{"required": ["lat"]}, {"required": ["lon"]}]}},
                 ],
                 "additionalProperties": False,
             },
@@ -977,6 +983,13 @@ def build_tool_definitions(*, include_paused: bool = False) -> list[dict]:
             "annotations": {"readOnlyHint": True},
         },
     ]
+    from contracts.mcp_tool_help import TOOL_GUIDANCE
+    from copy import deepcopy
+
+    for definition in definitions:
+        examples = TOOL_GUIDANCE.get(definition["name"], {}).get("examples")
+        if examples:
+            definition["inputSchema"].setdefault("examples", [deepcopy(examples[0])])
     return [
         decorate_shared_help_definition(
             decorate_bridge_tool_definition(decorate_geometry_tool_definition(decorate_data_tool_definition(definition)))

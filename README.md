@@ -42,17 +42,43 @@ codex mcp add daedalmap --url 'https://app.daedalmap.com/mcp?registry=github'
 ```
 
 Any client that supports streamable HTTP MCP can use the same URL. Start with
-`get_tool_help` with `topic='geometry'` for geography jobs, or `get_catalog`, then `get_pack`,
-then `get_data` for data. Setup for other clients is in the
+`get_tool_help({})` for task-specific calls available on this connection. Setup for other clients is in the
 [agent docs](https://www.daedalmap.com/agents).
 
 After a server update, refresh the client's MCP tool list. If the client caches
 tool names or parameters, disconnect and reconnect DaedalMap to load the current tools.
 
-Discovery and small geography lookups are free. Larger point/reference batches
-and some data packs are metered: a paid call returns its exact price before any
-charge and is paid from account credit with an API key. `get_pack` reports
-the access lane for the selected data pack.
+Discovery is free. Check `hosted_access` in `get_catalog(catalog='data')` or
+`get_pack` for current retrieval pricing by operation. A `launch_free` waiver
+means the operation is free under the current policy. The free endpoint enforces
+the listed row limit and never charges account credit.
+
+Large `get_pack` responses list sources and metric counts by default. Add
+`source_id` for one source's fields, `search` for a keyword, or `metrics` for
+up to ten exact IDs. Use `detail='full'` alone with the pack ID to expand the roster.
+
+For coordinates, try `resolve_point(scope_id='GLOBAL', lat=49.28, lon=-123.12)`.
+GLOBAL and country scopes default to administrative boundaries. For MARINE,
+choose a family from `get_geography(scope_id='MARINE')`.
+
+An empty `query_bridge` result includes coverage and release-filter guidance.
+A country partition can cover only some identifiers. Only identity bindings
+establish equivalence. Overlap and containment describe separate relationships.
+
+## Choosing a capability
+
+- **Geography** resolves coordinates and converts identifiers on `/mcp/geography`.
+- **Data Packs** contain maintained observations. On `/mcp/data`, try
+  `get_catalog(catalog='data', country='USA', geographic_level=3, topic='population', start=2020, end=2020)`.
+  Add a known `loc_id` to inspect candidate join methods. Check the selected source for actual coverage.
+- **Identity Bridges** connect external identifiers. Use `list_bridges(type='identity')`
+  and `query_bridge` on `/mcp/bridges`.
+- **Remote Data Bridges** index upstream observations. Discover them with
+  `list_bridges(type='remote_data')` and query through `get_pack` and `get_data` on `/mcp/data`.
+
+The combined endpoints are `/mcp`, `/mcp/free` for strictly free execution, and
+`/mcp/account` for clients using account credit. The HTTP catalog accepts the
+same data filters, for example `/api/v1/catalog?country=USA&geographic_level=3&delivery=stored`.
 
 ## Tools
 

@@ -117,15 +117,16 @@ def get_api_catalog_pack(pack_id: str | None, catalog: dict | None = None) -> di
 
 
 def _effective_pack_pricing_sets() -> tuple[list[str], list[str]]:
-    rows = (load_api_catalog() or {}).get("packs") or []
+    from mapmover.mcp_facade_catalog import hosted_pack_access
+
+    rows = discovery_catalog(load_api_catalog() or {}).get("packs") or []
     free, paid = [], []
     for row in rows:
         if not isinstance(row, dict) or row.get("product_policy_unverified") or not row.get("pack_id"):
             continue
-        try:
-            (paid if catalog_is_paid(row) else free).append(str(row["pack_id"]))
-        except (TypeError, ValueError):
-            continue
+        lane = hosted_pack_access(row)["get_data"]
+        if lane in ("free", "metered"):
+            (paid if lane == "metered" else free).append(str(row["pack_id"]))
     return free, paid
 
 
@@ -134,6 +135,9 @@ def _merge_api_catalog_with_published(payload: dict | None) -> dict:
     generated = deepcopy(payload) if isinstance(payload, dict) else {}
     live_catalog = _load_agent_api_catalog()
     published = get_catalog_packs(live_catalog)
+    from contracts.mcp_catalog_directory import source_facts
+
+    sources_by_pack = {}
     metric_ids_by_pack: dict[str, set[str]] = {}
     for source in live_catalog.get("sources") or []:
         if not isinstance(source, dict):
@@ -142,6 +146,7 @@ def _merge_api_catalog_with_published(payload: dict | None) -> dict:
         metrics = source.get("metrics")
         if not pack_id:
             continue
+        sources_by_pack.setdefault(pack_id, []).append(source)
         metric_ids = metric_ids_by_pack.setdefault(pack_id, set())
         if isinstance(metrics, dict):
             metric_ids.update(str(key) for key in metrics if str(key))
@@ -183,7 +188,8 @@ def _merge_api_catalog_with_published(payload: dict | None) -> dict:
                 # discoverable, but hosted retrieval is denied below.
                 merged["product_policy"] = {"pricing": "free", "query_profile": "standard_data"}
                 merged["product_policy_unverified"] = True
-        packs.append({**merged, "metric_ids": sorted(metric_ids_by_pack.get(pack_id, set()))})
+        packs.append({**merged, **source_facts(sources_by_pack.get(pack_id, [])),
+                      "metric_ids": sorted(metric_ids_by_pack.get(pack_id, set()))})
     generated["packs"] = packs
     generated["pack_count"] = len(packs)
     generated["source_mode"] = "catalog.json+agent_catalog"
@@ -239,12 +245,40 @@ def _hydrate_api_guide_payload(payload: dict | None) -> dict:
         return {}
 
     hydrated = deepcopy(payload)
+
+    from contracts.agent_surface import HOSTED_MCP_CONNECTIONS
+
+    hydrated["client_setup"] = {
+        "agents": "https://www.daedalmap.com/agents",
+        "local_and_self_hosted": "https://www.daedalmap.com/devs",
+        "remote_mcp_transport": "streamable_http",
+        "hosted_mcp": [
+            {"path": path, "label": label, "purpose": purpose}
+            for path, label, purpose in HOSTED_MCP_CONNECTIONS
+        ],
+    }
+    from contracts.mcp_catalog_directory import FILTERS
+    hydrated["catalog_discovery"] = {
+        "path": "/api/v1/catalog", "filters": list(FILTERS),
+        "example": "/api/v1/catalog?country=USA&geographic_level=3&delivery=stored",
+        "coverage": "Each candidate matches a source window. Check the selected metric and actual rows.",
+    }
+    hydrated["http_query"] = {
+        "path": "/api/v1/query/dataset",
+        "method": "POST",
+        "source_selection": "Supply a published source_id or pack_id. Use pack detail for exact metrics, filters, and time formats.",
+        "example_requests": "https://www.daedalmap.com/docs/agent-examples",
+        "payment_required_status": 402,
+        "pricing": "https://www.daedalmap.com/pricing",
+    }
     commercial_access = hydrated.get("commercial_access")
     if not isinstance(commercial_access, dict):
         commercial_access = {}
     commercial_access["required_for_data_calls"] = False
-    commercial_access["required_for_some_data_calls"] = True
     effective_free, effective_paid = _effective_pack_pricing_sets()
+    commercial_access["required_for_some_data_calls"] = bool(effective_paid)
+    commercial_access["modes"] = ["account_credit"]
+    commercial_access["pricing_source"] = "Check hosted_access on the selected catalog row. License permissions are separate."
     commercial_access["free_pack_ids"] = effective_free
     commercial_access["paid_pack_ids"] = effective_paid
     hydrated["commercial_access"] = commercial_access
@@ -252,12 +286,13 @@ def _hydrate_api_guide_payload(payload: dict | None) -> dict:
     current_live_scope = hydrated.get("current_live_scope")
     if not isinstance(current_live_scope, dict):
         current_live_scope = {}
-    catalog = load_api_catalog()
+    catalog = discovery_catalog(load_api_catalog() or {})
     pack_ids = [
         str(pack.get("pack_id") or "").strip()
         for pack in (catalog.get("packs") or [])
         if isinstance(pack, dict) and str(pack.get("pack_id") or "").strip()
     ]
+    current_live_scope.pop("future_payment_modes", None)
     current_live_scope["agent_ready_packs"] = sorted(pack_ids)
     current_live_scope["free_pack_ids"] = effective_free
     current_live_scope["paid_pack_ids"] = effective_paid
@@ -460,7 +495,7 @@ def _build_default_api_guide() -> dict:
             "required_for_data_calls": False,
             "required_for_some_data_calls": True,
             "first_paid_candidate": "/api/v1/query/dataset",
-            "modes": ["wallet_pay"],
+            "modes": ["account_credit"],
             "free_pack_ids": [],
             "paid_pack_ids": [],
         },
@@ -468,7 +503,6 @@ def _build_default_api_guide() -> dict:
             "agent_ready_packs": [],
             "free_pack_ids": [],
             "paid_pack_ids": [],
-            "future_payment_modes": ["account_credit"],
         },
     }
 
@@ -478,16 +512,16 @@ def load_api_guide(*, force_refresh: bool = False) -> dict:
 
     now = time.time()
     if not force_refresh and _api_guide_cache is not None and (now - _api_guide_cache_time) < _API_CATALOG_TTL_SECONDS:
-        return _api_guide_cache
+        return _hydrate_api_guide_payload(_api_guide_cache)
 
     payload = _load_json_from_runtime_or_s3("guide.json", use_agent_prefix=True)
     if not payload:
         payload = _build_default_api_guide()
 
-    payload = _hydrate_api_guide_payload(payload)
+    # Cache the static artifact only. Operator waivers can change independently.
     _api_guide_cache = payload
     _api_guide_cache_time = now
-    return payload
+    return _hydrate_api_guide_payload(payload)
 
 
 def load_api_pack_detail(

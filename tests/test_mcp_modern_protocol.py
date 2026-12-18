@@ -64,6 +64,37 @@ def _modern_headers(method: str, name: str | None = None, version: str = MODERN)
     return headers
 
 
+def test_public_tool_examples_validate_on_each_facade():
+    from jsonschema import Draft202012Validator
+    from mapmover.mcp_facade_catalog import _facade_tools
+
+    for facade in (None, "data", "free", "geography", "bridges"):
+        for tool in _facade_tools(facade):
+            schema = tool["inputSchema"]
+            assert schema["examples"], tool["name"]
+            for example in schema["examples"]:
+                Draft202012Validator(schema).validate(example)
+            if tool["name"] == "resolve_point":
+                validator = Draft202012Validator(schema)
+                assert not validator.is_valid({"scope_id": "MARINE", "lat": 1, "lon": 2})
+                assert validator.is_valid({"scope_id": "GLOBAL", "lat": 1, "lon": 2})
+
+
+def test_pack_discovery_respects_price_license_and_publication():
+    from contracts.access_policy import DEFAULT_POLICY
+    from mapmover.mcp_facade_catalog import hosted_pack_access
+
+    material = {"permission": "paid", "hosted_access": {"publication_ready": True}}
+    row = {"pack_id": "example", "paid_data_calls": True, "material_policy": material}
+    with mock.patch("contracts.access_policy.load_access_policy", return_value=DEFAULT_POLICY):
+        assert hosted_pack_access(row) == {"get_pack": "free", "get_data": "metered"}
+        material["permission"] = "free"
+        assert hosted_pack_access(row)["get_data"] == "free"
+        material["hosted_access"]["publication_ready"] = False
+        assert hosted_pack_access(row)["get_data"] == "blocked"
+        assert hosted_pack_access(None)["get_data"] == "unverified"
+
+
 class ModernProtocolTests(unittest.TestCase):
     def setUp(self) -> None:
         env = mock.patch.dict("os.environ", {"MCP_LIVE_TOOL_RATE_LIMIT": "10000"}, clear=False)
@@ -94,6 +125,66 @@ class ModernProtocolTests(unittest.TestCase):
         if rpc_id is not None:
             body["id"] = rpc_id
         return self.client.post(path, headers=headers or _modern_headers(method, name), json=body)
+
+    def test_pack_discovery_access_and_large_roster_expansion(self):
+        from contracts.access_policy import DEFAULT_POLICY
+        from contracts.mcp_data_contract import data_tool_output_schema
+        from jsonschema import Draft202012Validator
+
+        row = {"pack_id": "sample", "paid_data_calls": True, "data_types": ["events"],
+               "material_policy": {"permission": "paid", "hosted_access": {"publication_ready": True}}}
+        catalog = {"packs": [row]}
+        roster = {"pack_id": "sample", "catalog": "data", "detail": "sources",
+                  "citation": "retain", "quick_start": {"query": "retain"},
+                  "sources": [{"source_id": "one", "metric_count": 3000, "metric_ids": ["field"] * 3000}]}
+
+        def call(name, **arguments):
+            reply = self._modern("tools/call", {"name": name, "arguments": arguments},
+                                 path="/mcp/data", name=name).json()
+            if "error" in reply:
+                return reply
+            payload = reply["result"]["structuredContent"]
+            Draft202012Validator(data_tool_output_schema(name)).validate(payload)
+            return payload
+
+        with (
+            mock.patch("mapmover.routes.mcp.load_api_catalog", return_value=catalog),
+            mock.patch("mapmover.mcp_facade_catalog.load_api_catalog", return_value=catalog),
+            mock.patch("mapmover.routes.mcp.load_api_pack_detail", return_value=row),
+            mock.patch("mapmover.routes.mcp.mcp_full_pack_detail", return_value=roster),
+            mock.patch("contracts.access_policy.load_access_policy", return_value={**DEFAULT_POLICY, "mode": "launch_free"}),
+        ):
+            access = call("get_catalog", catalog="data")["packs"][0]["hosted_access"]
+            assert access["get_data"] == access["get_event"] == "free"
+            assert access["waiver"] == "launch_free"
+            assert access["get_event_endpoint"] == "/mcp/data"
+            summary = call("get_pack", pack_id="sample")
+            assert summary["hosted_access"] == access
+            assert summary["sources"] == [{"source_id": "one", "metric_count": 3000}]
+            assert summary["citation"] == "retain" and summary["quick_start"] == roster["quick_start"]
+            full = call("get_pack", **summary["full_call"]["arguments"])
+            assert full["sources"] == roster["sources"]
+            assert call("get_pack", pack_id="sample", detail="full", search="field")["error"]["code"] == -32602
+            assert call("get_pack", pack_id="sample", detail="bad")["error"]["code"] == -32602
+
+    def test_point_default_preserves_scope_and_marine_requires_family(self):
+        from fastapi.responses import JSONResponse
+
+        with (mock.patch("mapmover.routes.mcp._marine_point_routes", return_value=({"water_body"}, False)),
+              mock.patch("mapmover.runtime.marine_geometry.global_point_banks", return_value=[]),
+              mock.patch("mapmover.routes.mcp._execute_point_lookup_tool",
+                         return_value=JSONResponse({"result": {"ok": True}})) as lookup):
+            for scope, coordinates in (("GLOBAL", {"lat": 1, "lon": 2}),
+                                       ("CAN", {"points": [{"lat": 49, "lon": -123}]})):
+                self._modern("tools/call", {"name": "resolve_point", "arguments": {"scope_id": scope, **coordinates}},
+                             name="resolve_point")
+                sent = lookup.await_args.args[1]
+                assert (sent["point_scope_id"], sent["family"]) == (scope, "administrative")
+            for extra in ({"scope_id": "MARINE"}, {"scope_id": "CAN", "family": ""}):
+                response = self._modern("tools/call", {"name": "resolve_point", "arguments": {
+                    **extra, "lat": 1, "lon": 2}}, name="resolve_point")
+                assert response.json()["result"]["structuredContent"]["error"]["code"] == "point_family_required"
+            assert lookup.await_count == 2
 
     # --- discovery ------------------------------------------------------------
 
@@ -329,6 +420,46 @@ class ModernProtocolTests(unittest.TestCase):
             }}, name="get_geography")
             details.assert_called_with(scope_id="CAN", family_id="electoral_district", year=None)
             self.assertEqual(response.json()["result"]["structuredContent"]["coverage"][0]["source_editions"], [source])
+
+    def test_empty_help_lists_executable_tasks_for_each_facade(self) -> None:
+        from jsonschema import Draft202012Validator
+
+        for scope in ("free", "data", "bridges", "geography"):
+            with self.subTest(scope=scope):
+                path = f"/mcp/{scope}"
+                tools = {item["name"]: item["inputSchema"]
+                         for item in self._modern("tools/list", path=path).json()["result"]["tools"]}
+                self.assertTrue(Draft202012Validator(tools["get_tool_help"]).is_valid({}))
+                response = self._modern("tools/call", {"name": "get_tool_help", "arguments": {}},
+                                        path=path, name="get_tool_help")
+                payload = response.json()["result"]["structuredContent"]
+                self.assertEqual(payload["help_topic"], "overview")
+                self.assertIn(payload["next_step"]["tool"], tools)
+                signatures = []
+                for workflow in payload["workflows"]:
+                    call = workflow["next_call"]
+                    self.assertNotIn("mcp_endpoint", call)
+                    Draft202012Validator(tools[call["tool"]]).validate(call["arguments"])
+                    signatures.append((call["tool"], json.dumps(call["arguments"], sort_keys=True)))
+                self.assertEqual(len(signatures), len(set(signatures)))
+
+    def test_remote_data_and_identity_help_stay_on_the_current_facade(self) -> None:
+        for scope, topic, expected_call in (
+            ("data", "remote_data", ("get_catalog", {"catalog": "data", "delivery": "remote"})),
+            ("bridges", "bridges", ("list_bridges", {"type": "identity"})),
+        ):
+            with self.subTest(topic=topic):
+                response = self._modern("tools/call", {"name": "get_tool_help", "arguments": {"topic": topic}},
+                                        path=f"/mcp/{scope}", name="get_tool_help")
+                payload = response.json()["result"]["structuredContent"]
+                call = payload["next_step"]
+                self.assertEqual((call["tool"], call["arguments"]), expected_call)
+                self.assertTrue(all("mcp_endpoint" not in step for step in payload["workflow"]["steps"]))
+                executed = self._modern("tools/call", {"name": call["tool"], "arguments": call["arguments"]},
+                                        path=f"/mcp/{scope}", name=call["tool"])
+                result = executed.json()
+                self.assertIn("result", result, result)
+                self.assertFalse(result["result"].get("isError"), result)
 
     def test_free_point_help_lists_the_bounded_deep_point_tool(self) -> None:
         response = self._modern("tools/call", {"name": "get_tool_help", "arguments": {

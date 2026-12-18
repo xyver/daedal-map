@@ -158,6 +158,76 @@ def test_stale_legacy_index_uses_catalog_selected_country_controls():
     assert set(pin.call_args.args[0]) == set(content) | {'geometry/geometry_catalog.json'}
 
 
+def test_selected_display_prewarm_accepts_detail_layout_only_when_outer_release_pins_it():
+    profile = {
+        'country_code': 'CAN', 'release_id': 'can_display', 'release_version': '1.4.0',
+        'release_status': 'approved_for_publication', 'release_profile': 'selected_display',
+        'detail_release_id': 'can_detail',
+        'query_layout_manifest': 'geometry/countries/CAN/admin_spine/exact/can_detail/manifest.json',
+        'reference_graph_manifest': 'geometry/countries/CAN/releases/1.4.0/reference_graph/manifest.json',
+        'release_manifest_path': 'geometry/countries/CAN/releases/1.4.0/manifest.json',
+    }
+    controls = {
+        profile['query_layout_manifest']: json.dumps({'status': 'PASS', 'release_id': 'can_detail'}).encode(),
+        profile['reference_graph_manifest']: json.dumps({'status': 'PASS', 'release_id': 'can_display'}).encode(),
+    }
+    selected_manifest = {
+        'release_id': 'can_display', 'version': '1.4.0',
+        'objects': [
+            {'source_paths': [path], 'sha256': hashlib.sha256(body).hexdigest()}
+            for path, body in controls.items()
+        ],
+    }
+    manifest_bytes = json.dumps(selected_manifest).encode()
+    profile['release_manifest_sha256'] = hashlib.sha256(manifest_bytes).hexdigest()
+    content = {
+        'geometry/countries/CAN/index.json': json.dumps({
+            'release_unit': {'id': 'CAN'},
+            'current': {'release_id': 'can_prior', 'version': '1.3.6'},
+        }).encode(),
+        profile['release_manifest_path']: manifest_bytes,
+        **controls,
+    }
+    with (patch('mapmover.runtime.published_artifacts.artifact_ref', return_value=SimpleNamespace(prefix='published/')),
+          patch('mapmover.runtime.published_artifacts.artifact_prefix', return_value='published/'),
+          patch('mapmover.runtime.published_artifacts.artifact_cache_enabled', return_value=True),
+          patch('mapmover.runtime.published_artifacts.read_artifact_bytes', side_effect=lambda path, lane: content[path]),
+          patch('mapmover.runtime.published_artifacts.pin_artifact_paths', return_value=0) as pin):
+        result = reference_prewarm.prewarm_country_routing_indexes({'country_profiles': [profile]})
+    assert result['countries'] == ['CAN']
+    assert set(content).issubset(set(pin.call_args.args[0]))
+
+
+def test_selected_display_prewarm_rejects_unpinned_detail_layout():
+    profile = {
+        'country_code': 'CAN', 'release_id': 'can_display', 'release_version': '1.4.0',
+        'release_status': 'approved_for_publication', 'release_profile': 'selected_display',
+        'detail_release_id': 'can_detail',
+        'query_layout_manifest': 'geometry/countries/CAN/admin_spine/exact/can_detail/manifest.json',
+        'reference_graph_manifest': 'geometry/countries/CAN/releases/1.4.0/reference_graph/manifest.json',
+        'release_manifest_path': 'geometry/countries/CAN/releases/1.4.0/manifest.json',
+    }
+    controls = {
+        profile['query_layout_manifest']: json.dumps({'status': 'PASS', 'release_id': 'can_detail'}).encode(),
+        profile['reference_graph_manifest']: json.dumps({'status': 'PASS', 'release_id': 'can_display'}).encode(),
+    }
+    selected_manifest = {'release_id': 'can_display', 'version': '1.4.0', 'objects': []}
+    manifest_bytes = json.dumps(selected_manifest).encode()
+    profile['release_manifest_sha256'] = hashlib.sha256(manifest_bytes).hexdigest()
+    content = {
+        'geometry/countries/CAN/index.json': json.dumps({'release_unit': {'id': 'CAN'}, 'current': {}}).encode(),
+        profile['release_manifest_path']: manifest_bytes,
+        **controls,
+    }
+    with (patch('mapmover.runtime.published_artifacts.artifact_ref', return_value=SimpleNamespace(prefix='published/')),
+          patch('mapmover.runtime.published_artifacts.artifact_prefix', return_value='published/'),
+          patch('mapmover.runtime.published_artifacts.artifact_cache_enabled', return_value=True),
+          patch('mapmover.runtime.published_artifacts.read_artifact_bytes', side_effect=lambda path, lane: content[path]),
+          patch('mapmover.runtime.published_artifacts.pin_artifact_paths', return_value=0)):
+        with pytest.raises(ValueError, match='catalog-selected control differs: CAN'):
+            reference_prewarm.prewarm_country_routing_indexes({'country_profiles': [profile]})
+
+
 def test_reference_identity_prewarm_skips_unselected_global_display():
     with (patch('mapmover.runtime.reference_prewarm.load_reference_dict', return_value={}),
           patch('mapmover.runtime.reference_prewarm.load_country_crosswalk', return_value={}),
