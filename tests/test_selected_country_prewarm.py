@@ -92,22 +92,34 @@ def test_selected_country_prewarm_admits_small_pinned_controls_only(release_unit
     assert release_path in pin.call_args.args[0]
 
 
-def test_display_successor_uses_pinned_unit_detail_with_its_own_graph(tmp_path):
+@pytest.mark.parametrize("inherited", [False, True])
+def test_display_successor_uses_pinned_unit_detail_and_selected_graph(tmp_path, inherited):
     profile, content, path = _selected_controls()
     manifest = json.loads(content[path])
     graph = path.replace("manifest.json", "reference_graph/manifest.json")
+    if inherited:
+        graph = "geometry/units/TST/releases/tst_release/selected/runtime/reference_graph/manifest.json"
     old = manifest["runtime"]["reference_graph"]
     manifest["runtime"]["reference_graph"] = graph
     content[graph] = content.pop(old)
     for obj in manifest["objects"]:
         if obj["source_paths"] == [old]:
             obj["source_paths"] = [graph]
+    if inherited:
+        temporal = "geometry/units/TST/releases/tst_release/selected/temporal_access"
+        control = temporal + "/release_manifest.json"
+        content[control] = b'{"editions":[2025,2026]}'
+        pin = hashlib.sha256(content[control]).hexdigest()
+        manifest["runtime"]["temporal_detail_access"] = control
+        manifest["objects"].append({"source_paths": [control], "sha256": pin})
+        profile["detail_temporal_release"] = dict(path=temporal, manifest_name="release_manifest.json", sha256=pin)
     manifest.update(release_id="successor", detail_release_id="tst_release")
     content[path] = json.dumps(manifest).encode()
     profile.update(release_profile="selected_display", release_id="successor",
                    detail_release_id="tst_release", reference_graph_manifest=graph,
                    release_manifest_sha256=hashlib.sha256(content[path]).hexdigest())
     catalog = {"country_profiles": [profile]}
+    assert country_reference_root(tmp_path, "TST", profile) == (tmp_path / graph).parent
     assert country_admin_spine_root(tmp_path, "TST", profile) == (tmp_path / profile["query_layout_manifest"]).parent
     with (patch.object(admin_spine_query, 'is_cloud_mode', return_value=True),
           patch.object(admin_spine_query, 'load_geometry_catalog', return_value=catalog),
@@ -120,6 +132,13 @@ def test_display_successor_uses_pinned_unit_detail_with_its_own_graph(tmp_path):
           patch('mapmover.runtime.published_artifacts.read_artifact_bytes', side_effect=lambda path, lane: content[path]),
           patch('mapmover.runtime.published_artifacts.pin_artifact_paths', return_value=0)):
         assert reference_prewarm.prewarm_country_routing_indexes(catalog)["countries"] == ["TST"]
+        if inherited:
+            with patch.dict(profile["detail_temporal_release"], sha256="0" * 64):
+                with pytest.raises(ValueError, match="lacks a release pin"):
+                    reference_prewarm.prewarm_country_routing_indexes(catalog)
+            with patch.dict(profile, reference_graph_manifest=graph.replace("tst_release", "unrelated")):
+                with pytest.raises(ValueError, match="predecessor mismatch"):
+                    reference_prewarm.prewarm_country_routing_indexes(catalog)
         content[path] += b" "
         with pytest.raises(ValueError, match="predecessor mismatch"):
             reference_prewarm.prewarm_country_routing_indexes(catalog)

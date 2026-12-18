@@ -48,7 +48,7 @@ def prewarm_country_routing_indexes(catalog: dict[str, Any] | None = None) -> di
     from .geometry_catalog import load_geometry_catalog
     from .geometry_storage_layout import (
         country_admin_spine_relative, country_reference_relative,
-        country_release_manifest_relative,
+        country_release_manifest_relative, selected_detail_graph,
     )
     from .published_artifacts import (
         artifact_cache_enabled, artifact_prefix, artifact_ref,
@@ -96,7 +96,10 @@ def prewarm_country_routing_indexes(catalog: dict[str, Any] | None = None) -> di
             manifest = json.loads(manifest_bytes)
             if owner and (hashlib.sha256(manifest_bytes).hexdigest() != profile["release_manifest_sha256"]
                           or manifest.get("detail_release_id") != owner
-                          or graph_path != manifest_path.removesuffix("manifest.json") + "reference_graph/manifest.json"):
+                          or graph_path not in {
+                              manifest_path.removesuffix("manifest.json") + "reference_graph/manifest.json",
+                              selected_detail_graph(country, profile),
+                          }):
                 raise ValueError(f"Country Display predecessor mismatch: {country}")
             if (_release_unit_id(manifest) != country
                     or manifest.get("release_id") != release_id
@@ -116,7 +119,10 @@ def prewarm_country_routing_indexes(catalog: dict[str, Any] | None = None) -> di
             }
             for role, relative in controls.items():
                 prefix = graph_path if owner and role == "reference_graph" else selected_prefix
-                if (not relative.startswith(prefix) or not relative.endswith("/manifest.json")
+                valid_name = relative.endswith("/manifest.json")
+                if role == "temporal_detail_access" and relative == selected_prefix + "temporal_access/release_manifest.json":
+                    valid_name = temporal.get("sha256") == pins.get(relative)
+                if (not relative.startswith(prefix) or not valid_name
                         or runtime.get(role) != relative
                         or not re.fullmatch(r"[0-9a-f]{64}", pins.get(relative, ""))):
                     raise ValueError(f"Country selected control lacks a release pin: {country} {role}")

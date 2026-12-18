@@ -75,9 +75,19 @@ def country_admin_spine_root(data_root: Path, country: str, profile: dict[str, A
     return legacy_root / release_id
 
 
+def selected_detail_graph(country: str, profile: dict[str, Any]) -> str | None:
+    """The only graph path a Display release may inherit from its selected unit."""
+    owner = selected_unit_detail(country, profile)
+    if owner:
+        return f"geometry/units/{_country(country)}/releases/{owner}/selected/runtime/reference_graph/manifest.json"
+    return None
+
+
 def country_reference_root(data_root: Path, country: str, profile: dict[str, Any]) -> Path:
     code = _country(country)
     declared = catalog_artifact_path(data_root, {"path": profile.get("reference_graph_manifest")})
+    if declared is not None and profile.get("reference_graph_manifest") == selected_detail_graph(code, profile):
+        return declared.parent
     country_root = data_root / "geometry" / "countries" / code
     release_root = (data_root / "geometry" / "units" / code / "releases"
                     / country_release_id(profile) / "selected")
