@@ -131,7 +131,10 @@ def _data_sort_schema() -> dict:
 def build_mcp_instructions(*, safety_notice: str | None = None) -> str:
     flow = " -> ".join(step["tool"] for step in data_access_workflow()["steps"])
     base = (
-        f"Geospatial data MCP server. Autonomous data workflow: {flow}. "
+        "DaedalMap Geography & Data. Use get_catalog for Geography and Data Packs. "
+        "Use list_bridges for Identity Bridges and Remote Data Bridges. "
+        "Resolve places with resolve_point or convert_reference. Use query_bridge for identity relationships. "
+        f"For stored or remote observations follow {flow}. "
         "get_catalog is the current authority for "
         "available packs and each pack's free or paid access lane. The calling "
         "LLM translates the user's natural-language request into strict tool "

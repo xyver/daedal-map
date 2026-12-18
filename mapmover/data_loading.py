@@ -447,6 +447,55 @@ def load_download_catalog() -> dict:
     return result
 
 
+def _apply_download_control(row: dict, control: dict) -> None:
+    """Match the website's Full release identity. A metadata URL is not a ZIP."""
+    import re
+    release = control.get("direct_release") or {}
+    pack, build = row.get("pack_id"), row.get("build_id")
+    policy = row.get("material_policy") or {}
+    eligible = (policy.get("resolution_status") == "resolved"
+                and (policy.get("surface_access") or {}).get("download") is True)
+    valid = (eligible and build and release.get("build_id") == build
+             and release.get("version") == row.get("pack_version") and release.get("files"))
+    files = {item.get("archive_path") for item in release.get("files") or []
+             if isinstance(item, dict) and isinstance(item.get("archive_path"), str)}
+    bundles = [item["id"] for item in release.get("bundles") or []
+               if isinstance(item, dict) and re.fullmatch(r"[a-zA-Z0-9_.-]+", item.get("id") or "")
+               and item.get("members") and all(isinstance(member, dict)
+                   and member.get("archive_path") in files for member in item["members"])] if valid else []
+    row["downloadable_available"] = row["download_available"] = bool(bundles)
+    info = {"available": bool(bundles), "bundle_count": len(bundles)}
+    if bundles:
+        info["selection_url"] = f"https://daedalmap.com/packs/{pack}#downloads"
+        if len(bundles) == 1:
+            info["artifact_url"] = f"https://downloads.daedalmap.com/downloadable/full/{pack}/{build}/bundle/{bundles[0]}.zip"
+    else:
+        info["reason"] = "no_matching_release" if eligible else "not_permitted"
+    row["download"] = info
+
+
+def _hydrate_full_downloads(packs: list[dict]) -> None:
+    """Read controls once per catalog refresh, never from the individual query path."""
+    from concurrent.futures import ThreadPoolExecutor
+    import re
+
+    def hydrate(row):
+        pack = row.get("pack_id", "")
+        if row.get("access_mode") == "remote" or not row.get("build_id") or not re.fullmatch(r"[a-z0-9_-]+", pack):
+            return
+        policy = row.get("material_policy") or {}
+        if not policy:
+            return
+        control = {}
+        if (policy.get("surface_access") or {}).get("download") is True:
+            control = _load_json_from_runtime_or_s3(f"packs/{pack}/download.json") or {}
+        _apply_download_control(row, control)
+
+    if get_data_plane_mode() == "cloud":
+        with ThreadPoolExecutor(max_workers=5) as pool:
+            list(pool.map(hydrate, packs))
+
+
 def load_api_catalog(*, force_refresh: bool = False) -> dict:
     global _api_catalog_cache, _api_catalog_cache_time, _api_catalog_missing_time
 
@@ -465,6 +514,7 @@ def load_api_catalog(*, force_refresh: bool = False) -> dict:
         return {"catalog_version": "1.0", "generated_at": None, "source_mode": "agent_catalog", "pack_count": 0, "packs": []}
 
     payload = _hydrate_api_catalog_payload(payload)
+    _hydrate_full_downloads(payload["packs"])
     _api_catalog_cache = payload
     _api_catalog_cache_time = now
     return payload
@@ -571,6 +621,10 @@ def load_api_pack_detail(
     if isinstance(payload, dict):
         live_row = get_api_catalog_pack(pack_id, load_api_catalog())
         _refresh_product_fields(payload, live_row)
+        if live_row and live_row.get("build_id") == payload.get("build_id"):
+            for key in ("download", "downloadable_available", "download_available"):
+                if key in live_row:
+                    payload[key] = lite_payload[key] = deepcopy(live_row[key])
         if isinstance(lite_payload, dict) and lite_payload is not payload:
             _refresh_product_fields(lite_payload, live_row)
 

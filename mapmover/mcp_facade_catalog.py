@@ -19,7 +19,7 @@ from mapmover.runtime_config import env_int
 
 SERVER_INFO = {
     "name": "com.daedalmap/county-map",
-    "title": "DaedalMap Disaster and Geospatial Data",
+    "title": "DaedalMap Geography & Data",
     "version": "0.4.1",
 }
 
@@ -332,13 +332,12 @@ def get_server_registry_meta(pack_id: str | None = None) -> dict[str, Any]:
     normalized = _normalize_pack_id(pack_id)
     if not normalized:
         return {
-            "categories": ["geospatial", "hazard", "economics", "data"],
+            "categories": ["geography", "data-packs", "identity-bridges", "remote-data-bridges"],
             "highlights": [
-                "Historical earthquake event data",
-                "Volcanic eruption and VEI records",
-                "Tsunami events with wave height metrics",
-                "Historical FX rates for country-level analysis",
-                "Free discovery plus mixed free and paid structured retrieval",
+                "Geography for resolving places and retrieving boundaries",
+                "Data Packs for stored observations by loc_id",
+                "Identity Bridges for translating Overture and Wikidata identifiers",
+                "Remote Data Bridges for NASA POWER and ERA5 observations",
             ],
         }
     profile = _server_profile(normalized)

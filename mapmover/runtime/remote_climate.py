@@ -56,7 +56,7 @@ def describe(row, *, tags, related, release, checked, max_regions, max_months, m
                   descendants=False, lookup="Check the selected source crosswalk for the ID and boundary edition. "
                   "A missing binding requires a crosswalk. Coverage does not guarantee observations.",
                   limits=dict(max_regions=max_regions, max_months=max_months, max_metrics=max_metrics,
-                              max_rows=500, default_rows=100, max_offset=10000, row_order=order,
+                              max_rows=500, runtime_max_rows=500, default_rows=100, max_offset=10000, row_order=order,
                               max_requests=access["direct_requests"], max_values=access["direct_values"],
                               **({"max_values_per_request": per_request} if per_request else {}),
                               handoff=narrow, pagination="Repeat the same selection with next_offset as offset. "

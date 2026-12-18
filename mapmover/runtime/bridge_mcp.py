@@ -146,6 +146,7 @@ def country_bridge_coverage(country_scope: str, *, system: str | None = None) ->
 
 
 def _summary(adapter: Any) -> dict[str, Any]:
+    from contracts.tool_access import tool_public_pricing
     bridge = admitted_bridge(adapter)
     assert bridge is not None
     record = _record(adapter.system)
@@ -167,6 +168,7 @@ def _summary(adapter: Any) -> dict[str, Any]:
         execution_status = "artifact_verified" if adapter_available(adapter) else "artifact_unavailable"
     return {
         "type": "identity", "execution_tool": "query_bridge",
+        "hosted_access": {name: tool_public_pricing(name) for name in ("get_bridge", "query_bridge")},
         "purpose": "Look up external identifiers and distinguish equivalent identity from other relationships.",
         "bridge_id": record.get("bridge_id") or adapter.system,
         "system": adapter.system, "label": adapter.label, "aliases": list(adapter.aliases),

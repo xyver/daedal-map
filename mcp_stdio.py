@@ -30,7 +30,7 @@ from contracts.catalog_prompts import prompt_definitions, render_prompt
 PROTOCOL_VERSION = "2025-06-18"
 SERVER_INFO = {
     "name": "com.daedalmap/county-map",
-    "title": "DaedalMap Disaster and Geospatial Data",
+    "title": "DaedalMap Geography & Data",
     "version": "0.4.0",
 }
 INSTRUCTIONS = build_mcp_instructions(

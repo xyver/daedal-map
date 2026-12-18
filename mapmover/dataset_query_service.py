@@ -250,6 +250,7 @@ class _DatasetQueryRun:
         self.available_end: Any = None
         self.output_format = "rows"
         self.include_provenance = False
+        self.climate_aliases: dict[str, str] | None = {}
         self.settlement_id: str | None = None
         self.settlement_payload: Any = None
         self.amount_charged_usdc_base_units: int | None = None
@@ -1567,6 +1568,11 @@ class _DatasetQueryRun:
         for sort_field, _sort_direction in self.sort_items:
             if sort_field not in select_columns:
                 select_columns.append(sort_field)
+        if spec.source_id == "era5_climate_archive":
+            for column in self.metric_columns:
+                valid = "valid_" + column
+                if valid in self.available_columns and valid not in select_columns:
+                    select_columns.append(valid)
         self.select_columns = select_columns
         self.event_identity_columns = event_identity_columns
         self.event_label_columns = event_label_columns
@@ -1760,6 +1766,11 @@ class _DatasetQueryRun:
             stated_units = {metric: unit for metric, unit in metric_units.items() if unit}
             if stated_units:
                 shaped["metric_units"] = stated_units
+            if spec.source_id == "era5_climate_archive":
+                shaped["valid_area_fraction"] = {
+                    metric: json_safe(row.get("valid_" + spec.metrics[metric].column))
+                    for metric in self.metrics
+                }
             response_rows.append(shaped)
         return response_rows, null_only_rows_omitted
 
@@ -1903,12 +1914,28 @@ class _DatasetQueryRun:
             payload_out["citation"] = result_citation
         if spec.source_id in EVENT_LABEL_FIELDS and self.event_label_columns:
             payload_out["label_fields"] = self.event_label_columns
-        if self.include_provenance:
+        if self.include_provenance or spec.source_id == "era5_climate_archive":
             payload_out["provenance"] = {
                 "pack_id": spec.pack_id,
                 "source_ids": [spec.source_id],
                 "licenses": (result_citation or {}).get("licenses", []),
             }
+        if spec.source_id == "era5_climate_archive":
+            provenance = payload_out["provenance"]
+            provenance.update({key: source_metadata[key] for key in (
+                "geometry_release", "grid_resolution", "native_resolution_deg", "source_release",
+                "spatial_aggregation", "temporal_aggregation", "anomaly_reference_period", "valid_area_fraction"
+            ) if key in source_metadata})
+            provenance["geometry_scope"] = "GLOBAL"
+            returned = {row.get("loc_id") for row in response_rows}
+            if self.climate_aliases is None:
+                provenance["alias_status"] = "unavailable"
+            elif self.climate_aliases:
+                provenance["alias_bindings"] = [
+                    {"requested_loc_id": loc, "resolved_loc_id": target,
+                     "method": "global_to_preferred_lookup"}
+                    for loc, target in self.climate_aliases.items() if target in returned
+                ]
         return payload_out, warnings
 
     # ------------------------------------------------------------------
@@ -1975,6 +2002,31 @@ class _DatasetQueryRun:
         )
         return response
 
+    async def bind_climate_aliases(self) -> None:
+        """Translate only reviewed one-to-one aliases. Keep requested filters in the response."""
+        from .runtime.external_reference_adapters import administrative_loc_id_aliases, ExternalReferenceUnavailable
+        import re
+
+        exact = self.exact_filters.get("loc_id")
+        listed = self.in_filters.get("loc_id") or []
+        ids = [*self.normalized_region_ids, exact, *listed]
+        requested = sorted({loc for loc in ids if isinstance(loc, str) and "-" in loc
+                            and not re.match(r"^[A-Z]{3}-G[12][0-9]", loc)})
+        self.climate_aliases = {}
+        if not requested:
+            return
+        try:
+            pairs = await asyncio.to_thread(administrative_loc_id_aliases, requested)
+        except ExternalReferenceUnavailable:
+            self.climate_aliases = None
+            return
+        self.climate_aliases = {loc: value for loc, value in pairs.items()
+                                if loc in requested and re.match(r"^[A-Z]{3}-G[12][0-9]", value)}
+        if isinstance(exact, str) and exact in self.climate_aliases:
+            self.exact_filters["loc_id"] = self.climate_aliases[exact]
+        if listed:
+            self.in_filters["loc_id"] = [self.climate_aliases.get(loc, loc) for loc in listed]
+
     async def execute(self) -> Response:
         for stage in (
             self.resolve_source,
@@ -1993,6 +2045,8 @@ class _DatasetQueryRun:
         rejection = await self.authorize_access()
         if rejection is not None:
             return rejection
+        if self.spec.source_id == "era5_climate_archive":
+            await self.bind_climate_aliases()
         if not self.archive_plan:
             self.plan_select_columns()
         rows = await self.run_query()

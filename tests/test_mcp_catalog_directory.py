@@ -151,3 +151,50 @@ def test_http_guide_tracks_operator_changes_with_cached_catalog(monkeypatch):
         assert guide["commercial_access"]["required_for_some_data_calls"] == (mode == "enforce")
         assert guide["commercial_access"]["modes"] == ["account_credit"]
         assert "loc_id" in guide["catalog_discovery"]["filters"]
+
+
+def test_retired_climate_pack_is_explicit(client):
+    out = call(client, "get_pack", {"pack_id": "era5_land_temperature"})
+    assert out["error"]["code"] == "pack_retired"
+    assert out["next_step"]["arguments"]["pack_id"] == "era5_climate_archive"
+    assert "1940-2025" in out["error"]["message"] and "1979-2022" in out["error"]["message"]
+    assert "rows" not in out
+
+
+def test_endpoint_limits_preserve_runtime_budget():
+    from mapmover.runtime.catalog_directory import endpoint_limits
+    limits = {"max_rows": 500}
+    free = endpoint_limits(limits, "free")
+    assert free["runtime_max_rows"] == 500
+    assert free["endpoint_max_rows"] == free["effective_max_rows"] == 100
+    assert endpoint_limits(limits, "data")["effective_max_rows"] == 500
+    assert limits == {"max_rows": 500}
+
+
+@pytest.mark.parametrize("build, permitted, available", [
+    ("current", True, True), ("stale", True, False), ("current", False, False),
+])
+def test_download_matches_selected_build_and_policy(build, permitted, available):
+    from mapmover.data_loading import _apply_download_control
+    row = pack(build_id="current", pack_version="1.0.0",
+               material_policy={"resolution_status": "resolved", "surface_access": {"download": permitted}})
+    control = {"direct_release": {"build_id": build, "version": "1.0.0",
+               "files": [{"archive_path": "data.parquet"}],
+               "bundles": [{"id": "full", "members": [{"archive_path": "data.parquet"}]}]}}
+    _apply_download_control(row, control)
+    assert row["download_available"] is available
+    assert bool(row["download"].get("artifact_url")) is available
+
+
+def test_archive_alias_requires_a_reviewed_identity(monkeypatch):
+    import asyncio
+    from types import SimpleNamespace
+    from mapmover.dataset_query_service import _DatasetQueryRun
+    monkeypatch.setattr("mapmover.runtime.external_reference_adapters.administrative_loc_id_aliases",
+                        lambda ids: {"USA-CO": "USA-G123"})
+    run = SimpleNamespace(normalized_region_ids=["USA-CO", "USA-XX"], exact_filters={"loc_id": "USA-CO"},
+                          in_filters={"loc_id": ["USA-XX", "USA-CO"]})
+    asyncio.run(_DatasetQueryRun.bind_climate_aliases(run))
+    assert run.climate_aliases == {"USA-CO": "USA-G123"}
+    assert run.exact_filters["loc_id"] == "USA-G123"
+    assert run.in_filters["loc_id"] == ["USA-XX", "USA-G123"]

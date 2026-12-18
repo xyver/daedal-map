@@ -292,7 +292,7 @@ def data_pack_count_label() -> str:
 def coverage_section(app_origin: str, site_origin: str) -> str:
     return (
         "## Coverage\n\n"
-        f"- Data: {data_pack_count_label()} maintained data packs in the live catalog. "
+        "- Data: The live catalog lists stored data packs and remote data bridges separately. "
         f"Call GET {app_origin}/api/v1/catalog for the live pack index and each pack's access lane.\n"
         "- Geography: global baseline and published country detail. "
         f"Call `get_catalog(catalog='geometry')` or GET {app_origin}/api/v1/geometry/catalog for current country and family coverage.\n"

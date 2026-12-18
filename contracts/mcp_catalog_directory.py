@@ -208,6 +208,8 @@ def directory(rows, args, access, location=None):
             "recommended_use": next(iter(questions), None) or row.get("default_question") or remote.get("summary"),
             "related_packs": row.get("related_packs") or [], "related_bridges": row.get("related_bridges") or [],
         }
+        if item["download_available"] and (row.get("download") or {}).get("selection_url"):
+            item["download_selection_url"] = row["download"]["selection_url"]
         if kind == "remote":
             item.update(bridge_type="remote_data", source_release=row.get("source_release"),
                         runtime_status=row.get("runtime_status") or "admitted")

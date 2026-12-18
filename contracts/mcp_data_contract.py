@@ -346,7 +346,7 @@ def normalize_data_tool_error(
     remote_binding_missing = (code == "invalid_remote_query" and isinstance(details, dict)
                               and details.get("reason") == "no_indexed_region_binding")
     remote_unavailable = code.startswith("remote_") and (normalized.get("api_status") or normalized.get("availability_status"))
-    if isinstance(normalized.get("next_step"), dict) and (remote_unavailable or remote_binding_missing):
+    if isinstance(normalized.get("next_step"), dict) and (remote_unavailable or remote_binding_missing or code == "pack_retired"):
         next_step = normalized["next_step"]
     elif status == 401:
         next_step = {"action": "sign_in", "url": "https://www.daedalmap.com/login"}

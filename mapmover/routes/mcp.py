@@ -6235,7 +6235,7 @@ async def _mcp_endpoint_impl(request: Request, pack_id: str | None = None):
             if kind != "identity":
                 listing = _filter_catalog_payload_for_facade(load_api_catalog() or {}, "free" if normalized_pack_id == "free" else None)
                 payload["bridges"].extend(remote_bridges(listing.get("packs", []),
-                    has_data_tools=_tool_allowed_for_facade("get_data", normalized_pack_id)))
+                    has_data_tools=_tool_allowed_for_facade("get_data", normalized_pack_id), facade=normalized_pack_id))
         elif tool_name == "get_bridge":
             if set(arguments) != {"system"} or not isinstance(arguments.get("system"), str) or not arguments["system"].strip():
                 return _jsonrpc_error(request_id, -32602, "get_bridge requires one nonempty system")
@@ -6280,6 +6280,10 @@ async def _mcp_endpoint_impl(request: Request, pack_id: str | None = None):
                 **directory(source.get("packs") or [], arguments, hosted_pack_access, location),
                 "download_url": CATALOG_DOWNLOADS["data"]["download_url"],
             }
+            from mapmover.runtime.catalog_directory import endpoint_limits
+            for item in payload["packs"]:
+                if "remote_limits" in item:
+                    item["remote_limits"] = endpoint_limits(item["remote_limits"], normalized_pack_id)
         payload["resolved_query"] = _resolved_query(tool_name, arguments)
         return _finish_data_helper(request, tool_name=tool_name, started_at=helper_started_at,
                                    payload=payload, rpc_request_id=request_id, row_count=_payload_row_count(payload))
@@ -6345,6 +6349,19 @@ async def _mcp_endpoint_impl(request: Request, pack_id: str | None = None):
             return _jsonrpc_error(request_id, -32602, "Geometry families use get_geography(family_id=...) instead of get_pack")
         if normalized_pack_id and normalized_pack_id not in PRODUCT_FACADE_PROFILES and normalized_pack_id not in set(tool_family_ids()) | set(tool_family_alias_ids()) and pack_id.lower() != normalized_pack_id:
             return _jsonrpc_error(request_id, -32602, f"Pack '{pack_id}' is not available on this MCP facade")
+        if pack_id.lower() == "era5_land_temperature":
+            replacement = "era5_climate_archive"
+            return _finish_data_helper(
+                request, tool_name=tool_name, started_at=helper_started_at, rpc_request_id=request_id,
+                is_error=True, error_code="pack_retired",
+                payload={"pack_id": pack_id, "replacement_pack_id": replacement,
+                         "error": {"code": "pack_retired", "message": (
+                             "The 1940-2025 country series used land-fraction weighting on a 2-degree grid. "
+                             "ERA5 Historical Climate Archive covers GLOBAL Admin 0-2 for 1979-2022 "
+                             "with full-boundary area weighting including water on a 0.25-degree grid. "
+                             "The series are not interchangeable.")},
+                         "next_step": {"tool": "get_pack", "arguments": {"pack_id": replacement}}},
+            )
         admin_search = arguments.get("search", "").strip()
         if ("indexed_admin1" in arguments
                 or (pack_id.lower().startswith("nasa_power_") and admin_search.lower().startswith("admin1:"))):
@@ -6398,7 +6415,22 @@ async def _mcp_endpoint_impl(request: Request, pack_id: str | None = None):
             payload = mcp_full_pack_detail(payload, catalog="data", source_metadata=load_source_metadata)
             payload = pack_roster_view(payload, arguments.get("detail"))
         if isinstance(payload, dict) and not payload.get("error"):
-            payload["hosted_access"] = hosted_pack_access(_api_catalog_pack(pack_id))
+            row = _api_catalog_pack(pack_id) or {}
+            payload["hosted_access"] = hosted_pack_access(row)
+            if row.get("access_mode") == "remote":
+                from mapmover.runtime.catalog_directory import endpoint_limits
+                limits = endpoint_limits((row.get("remote_access") or {}).get("limits") or {}, normalized_pack_id)
+                payload["remote_limits"] = limits
+                if payload.get("remote_access"):
+                    payload["remote_access"] = {**payload["remote_access"], "limits": limits}
+                payload["download_available"] = False
+            elif "download_available" in row:
+                payload["download_available"] = row["download_available"]
+                download = row.get("download") or {}
+                if download.get("selection_url"):
+                    payload["download_selection_url"] = download["selection_url"]
+                if payload.get("download_url") == payload.get("download_metadata_url"):
+                    payload.pop("download_url", None)
         pack_error = payload.get("error") if isinstance(payload, dict) else None
         return _finish_data_helper(request, tool_name=tool_name, started_at=helper_started_at,
                                    payload=payload, rpc_request_id=request_id,

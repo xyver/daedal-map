@@ -24,7 +24,19 @@ def catalog_location(loc_id):
     return location
 
 
-def remote_bridges(rows, *, has_data_tools):
+def endpoint_limits(limits, facade):
+    """Keep the provider budget distinct from the selected get_data schema."""
+    from mapmover.mcp_facade_catalog import _facade_tools
+    cap = next((tool["inputSchema"]["properties"]["limit"]["maximum"]
+                for tool in _facade_tools(facade) if tool["name"] == "get_data"), None)
+    runtime = limits.get("runtime_max_rows", limits.get("max_rows"))
+    if runtime is None:
+        return limits
+    return {**limits, "runtime_max_rows": runtime, "endpoint_max_rows": cap,
+            "effective_max_rows": min(runtime, cap) if runtime and cap else None}
+
+
+def remote_bridges(rows, *, has_data_tools, facade=None):
     for row in rows:
         if delivery(row) != "remote":
             continue
@@ -38,6 +50,7 @@ def remote_bridges(rows, *, has_data_tools):
             "source_release": row.get("source_release"), "pack_version": row.get("pack_version"),
             "execution_status": row.get("runtime_status") or "admitted",
             "hosted_access": pack["hosted_access"], "execution_tool": "get_data",
+            "remote_limits": endpoint_limits(pack["remote_limits"], facade if has_data_tools else "data"),
             "next_step": {"tool": "get_pack", "arguments": {"pack_id": row["pack_id"]},
                           **({} if has_data_tools else {"endpoint": "/mcp/data"})},
         }
