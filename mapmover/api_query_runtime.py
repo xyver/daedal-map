@@ -78,6 +78,7 @@ class ApiSourceSpec:
     affected_area_path: Path | None = None
     row_key: tuple[str, ...] = ()
     text_dimensions: tuple[str, ...] = ()
+    installed_time_metadata: dict[str, Any] | None = dataclass_field(default=None, repr=False, compare=False)
 
 
 def text_query_fields(spec: ApiSourceSpec) -> set[str]:
@@ -1159,6 +1160,10 @@ def _build_dynamic_source_spec(
     )
     if parquet_path_override is not None:
         object.__setattr__(spec, "local_parquet_path", str(parquet_path))
+        # Cloud installations cache Parquet by hash without a metadata.json sibling.
+        object.__setattr__(spec, "installed_time_metadata", {
+            key: metadata[key] for key in ("time_precision", "temporal_precision") if key in metadata
+        })
     return spec
 
 
@@ -1290,6 +1295,9 @@ def get_mixed_temporal_transition_year(spec: ApiSourceSpec) -> int | None:
     # their transition decision separate and read the candidate's own metadata.
     local_parquet = getattr(spec, "local_parquet_path", None)
     cache_key = f"{spec.source_id}|{local_parquet}" if local_parquet else spec.source_id
+    declared = getattr(spec, "installed_time_metadata", None)
+    if declared:
+        cache_key += "|" + json.dumps(declared, sort_keys=True)
     cached = MIXED_TEMPORAL_TRANSITION_YEARS.get(cache_key, None)
     if cache_key in MIXED_TEMPORAL_TRANSITION_YEARS:
         return cached
@@ -1298,7 +1306,9 @@ def get_mixed_temporal_transition_year(spec: ApiSourceSpec) -> int | None:
         MIXED_TEMPORAL_TRANSITION_YEARS[cache_key] = None
         return None
 
-    if local_parquet:
+    if declared:
+        metadata = declared
+    elif local_parquet:
         local_metadata_path = Path(local_parquet).parent / "metadata.json"
         try:
             metadata = json.loads(local_metadata_path.read_text(encoding="utf-8"))

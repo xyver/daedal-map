@@ -11,6 +11,25 @@ from mapmover.api_query_runtime import build_installed_source_spec, get_api_sour
 from mapmover.runtime.metric_expansion import expand_wildcard_metrics, supports_numeric_map
 
 
+def test_cached_annual_dates_keep_installed_precision(tmp_path):
+    from mapmover.api_query_runtime import resolve_effective_time_spec
+
+    path = tmp_path / "cached.parquet"
+    with duckdb.connect() as db:
+        db.execute("""COPY (SELECT 'ABW' AS loc_id, 2024 AS year,
+                    DATE '2024-01-01' AS timestamp, 17.2 AS share)
+                    TO ? (FORMAT PARQUET)""", [str(path)])
+    metadata = {"pack_id": "annual_test", "time_field": "year", "time_granularity": "yearly",
+                "metrics": {"share": {"value_type": "number"}}}
+    for extra, field in [
+        ({"temporal_precision": {"timestamp_coverage": {"complete_from_year": 2020}}}, "timestamp"),
+        ({"time_precision": "year"}, "year"),
+    ]:
+        spec = build_installed_source_spec("annual_test", catalog_source={}, metadata={**metadata, **extra},
+                                           parquet_path=path)
+        assert resolve_effective_time_spec(spec, {"value": "2024"}).time_field == field
+
+
 @pytest.fixture
 def query(tmp_path, monkeypatch):
     path = tmp_path / "all_countries.parquet"
