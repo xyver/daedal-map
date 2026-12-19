@@ -2113,6 +2113,22 @@ class _DatasetQueryRun:
 async def execute_query_dataset_payload(req: Request, payload: dict[str, Any]) -> Response:
     """Run the paid/agent dataset query; also called in-process by MCP get_data."""
     pack_id = payload.get("pack_id") if isinstance(payload, dict) else None
+    if isinstance(pack_id, str) and pack_id in ("currency_fx", "global_building_atlas", "cmip6"):
+        from mapmover.runtime import place_indexes
+        request_id = normalize_api_request_id(payload)
+        try:
+            result = await run_mcp_blocking("get_data", place_indexes.query,
+                                            {**payload, "request_id": request_id}, timeout_seconds=20)
+        except place_indexes.ProviderBusy as exc:
+            return build_api_error_response(request_id, "remote_provider_busy",
+                                            f"Retry in {exc.seconds} seconds.", 503)
+        except ValueError as exc:
+            return build_api_error_response(request_id, "invalid_remote_query", str(exc), 400)
+        except Exception:
+            logging.getLogger(__name__).exception("Index query failed for %s", pack_id)
+            return build_api_error_response(request_id, "remote_unavailable",
+                                            "Index or provider unavailable. Check get_pack and retry later.", 503)
+        return JSONResponse(result)
     if isinstance(pack_id, str) and pack_id.strip().lower() == "gdex_era5_monthly":
         from mapmover.runtime import gdex
 

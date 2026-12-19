@@ -420,6 +420,10 @@ def load_catalog(*, force_refresh: bool = False):
         from mapmover.runtime.gdex import add_remote_catalog as add_gdex
 
         catalog = add_gdex(catalog)
+    if surface == "api" and (get_data_plane_mode() == "cloud" or os.environ.get("DAEDALMAP_INDEX_ROOT")):
+        from mapmover.runtime.index_catalog import add_remote_catalog as add_indexes
+
+        catalog = add_indexes(catalog)
     return catalog
 
 
