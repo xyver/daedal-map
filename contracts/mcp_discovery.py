@@ -1087,6 +1087,59 @@ def _search_tokens(text: str) -> list[str]:
     return [token for token in "".join(ch.lower() if ch.isalnum() else " " for ch in text).split() if token]
 
 
+def _metric_match(tokens, metric_id, record):
+    """Prefer whole names and IDs. Preserve partial and descriptive discovery."""
+    fields = {"metric_id": metric_id.lower(), "name": str(record.get("name") or "").lower()}
+    keywords = record.get("keywords")
+    fields["keywords"] = " ".join(map(str, keywords)).lower() if isinstance(keywords, list) else ""
+    fields["description"] = str(record.get("description") or "").lower()
+    if not tokens or not all(any(t in value for value in fields.values()) for t in tokens):
+        return None
+    for level, names in enumerate((("metric_id", "name"), ("metric_id", "name", "keywords"), tuple(fields))):
+        if all(any(t in fields[n] for n in names) for t in tokens):
+            matched = [n for n in names if any(t in fields[n] for t in tokens)]
+            words = [_search_tokens(fields[n]) for n in matched]
+            exact = any(tokens == parts for parts in words)
+            whole = all(any(t in parts for parts in words) for t in tokens)
+            return (level, not exact, not whole), matched
+
+
+def _search_next_step(result, best, index):
+    """Keep only compatible example parameters when changing the selected metric."""
+    pack = result["pack_id"]
+    source, metric = best["source_id"], best["metric_id"]
+    inspect = {"tool": "get_pack", "arguments": {"pack_id": pack, "metrics": [metric]}}
+    step = result.get("next_step") or {}
+    selected = next(entry["source"] for entry in index if entry["source_id"] == source)
+    if (pack == census_discovery.PACK_ID or step.get("tool") != "get_data"
+            or "mcp" not in (selected.get("catalog_surfaces") or [])):
+        return inspect
+    args = step.get("arguments") or {}
+    if args.get("source_id") == source and args.get("metrics") == [metric]:
+        return step
+    # WDI topic sources share the country/year selectors. Other source changes
+    # can switch geography, grain or required dimensions.
+    if result.get("access_mode") == "remote" or (
+        source != args.get("source_id") and pack != "world_bank_wdi"
+    ):
+        return inspect
+    filters = args.get("filters") or {}
+    if set(filters) - {"region_ids", "time"}:
+        return inspect
+    years = best.get("years") or []
+    period = filters.get("time") or {}
+    if years and period:
+        value = period.get("value") if isinstance(period, dict) else None
+        if not str(value).isdigit() or not all(str(y).isdigit() for y in years):
+            return inspect
+        if not int(years[0]) <= int(value) <= int(years[-1]):
+            return inspect
+    return {"tool": "get_data", "arguments": {
+        "pack_id": pack, "source_id": source, "metrics": [metric],
+        "filters": deepcopy(filters), "limit": args.get("limit", 25),
+    }}
+
+
 def mcp_pack_metric_search(payload: Any, *, query: str, source_metadata: SourceMetadataLoader = None) -> Any:
     """get_pack(search): compact metric lines whose id, name, description, or keywords match every term."""
     if not isinstance(payload, dict):
@@ -1100,21 +1153,21 @@ def mcp_pack_metric_search(payload: Any, *, query: str, source_metadata: SourceM
     order = 0
     for entry in index:
         for metric_id, record in entry["metrics"].items():
-            title = f"{metric_id} {record.get('name') or ''}".lower()
-            keywords = record.get("keywords") if isinstance(record.get("keywords"), list) else []
-            body = f"{title} {record.get('description') or ''} {' '.join(str(k) for k in keywords)}".lower()
             if is_census:
                 rank = census_discovery.search_rank(query, metric_id, record, entry)
                 if rank is None:
                     continue
             else:
-                if not tokens or not all(token in body for token in tokens):
+                matched = _metric_match(tokens, metric_id, record)
+                if matched is None:
                     continue
-                rank = (0 if all(token in title for token in tokens) else 1,)
+                rank, fields = matched
             others = [s for s in locations[metric_id] if s != entry["source_id"]]
             line = _compact_metric_line(metric_id, record, entry["source_id"], others)
             if is_census:
                 line.update(census_discovery.metric_context(metric_id, record, entry, include_source=True))
+            else:
+                line["matched_fields"] = fields
             ranked.append((rank, order, line))
             order += 1
     ranked.sort(key=lambda item: (item[0], item[1]))
@@ -1124,12 +1177,10 @@ def mcp_pack_metric_search(payload: Any, *, query: str, source_metadata: SourceM
     result["match_count"] = len(matches)
     result["truncated"] = len(matches) > PACK_METRIC_SEARCH_LIMIT
     result["metrics"] = matches[:PACK_METRIC_SEARCH_LIMIT]
-    if is_census:
+    if matches:
+        result["next_step"] = _search_next_step(result, matches[0], index)
+    else:
         result.pop("next_step", None)
-        if matches:
-            result["next_step"] = {"tool": "get_pack", "arguments": {
-                "pack_id": census_discovery.PACK_ID, "metrics": [matches[0]["metric_id"]],
-            }}
     headings = []
     for entry in index:
         if "value" not in entry["metrics"]:

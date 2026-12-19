@@ -76,3 +76,47 @@ def test_text_help_examples_validate_against_shared_tool_schema():
             validator = Draft202012Validator(tool["inputSchema"])
             for example in help_result["examples"]:
                 validator.validate(example)
+
+
+def test_metric_search_retargets_wdi_without_changing_default():
+    template = {"source_id": "wb_economy", "metrics": ["gdp_current_usd"], "limit": 25,
+                "filters": {"region_ids": ["CAN"], "time": {"value": 2024}},
+                "sort": {"field": "gdp_current_usd", "direction": "desc"}}
+    pack = {"pack_id": "world_bank_wdi", "quick_start": {"first_query_template": template},
+            "sources": [{"source_id": "wb_economy", "catalog_surfaces": ["mcp"], "metrics": {"gdp_current_usd": {}}},
+                        {"source_id": "wb_infrastructure", "catalog_surfaces": ["mcp"], "metrics": {
+                            "internet_users_pct": {"name": "Internet users", "years": [1990, 2025]},
+                            "historical": {"name": "Historical", "years": [1990, 2010]}}}]}
+    result = mcp_pack_metric_search(pack, query="internet")
+    assert result["next_step"] == {"tool": "get_data", "arguments": {
+        "pack_id": "world_bank_wdi", "source_id": "wb_infrastructure", "metrics": ["internet_users_pct"],
+        "filters": template["filters"], "limit": 25}}
+    assert mcp_pack_metric_search(pack, query="historical")["next_step"]["tool"] == "get_pack"
+    assert "next_step" not in mcp_pack_metric_search(pack, query="missing")
+    assert template["metrics"] == ["gdp_current_usd"]
+    assert template["sort"]["field"] == "gdp_current_usd"
+
+
+def test_metric_search_explains_secondary_matches_and_drops_stale_sort():
+    pack = {"pack_id": "usa_lodes", "quick_start": {"first_query_template": {
+        "source_id": "lodes", "metrics": ["CNS05"], "sort": {"field": "CNS05", "direction": "desc"}}},
+        "sources": [{"source_id": "lodes", "catalog_surfaces": ["mcp"], "metrics": {
+            "CNS06": {"name": "Wholesale Trade Jobs", "description": "Useful with manufacturing."},
+            "CNS04": {"name": "Employment", "keywords": ["manufacturing"]},
+            "CNS05": {"name": "Manufacturing Jobs"}}}]}
+    result = mcp_pack_metric_search(pack, query="manufacturing")
+    assert [(m["metric_id"], m["matched_fields"]) for m in result["metrics"]] == [
+        ("CNS05", ["name"]), ("CNS04", ["keywords"]), ("CNS06", ["description"])]
+    assert result["next_step"]["arguments"]["sort"]["field"] == "CNS05"
+    args = mcp_pack_metric_search(pack, query="wholesale")["next_step"]["arguments"]
+    assert args["metrics"] == ["CNS06"] and "sort" not in args
+
+
+def test_hosted_concurrency_guidance():
+    from contracts.mcp_tool_help import topic_help_payload
+    for topic in ("overview", "geometry", "data"):
+        assert "retry_after" in topic_help_payload(topic)["concurrency"]
+    tool = next(t for t in build_tool_definitions() if t["name"] == "get_data")
+    args = dict(tool_definition=tool, available_on_facades=["free"])
+    assert "Retry-After" in tool_help_payload("get_data", **args)["concurrency"]
+    assert "concurrency" not in tool_help_payload("get_data", local_installed=True, **args)

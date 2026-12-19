@@ -269,7 +269,7 @@ def build_tool_definitions(*, include_paused: bool = False) -> list[dict]:
                     },
                     "search": {
                         "type": "string", "minLength": 2, "maxLength": 100,
-                        "description": "Optional. Search metric IDs, descriptions and indexed profile headings with optional edition year. For NASA POWER, admin1:MEX lists indexed Global Admin 1 IDs. To page, pass the search value from next_tool.",
+                        "description": "Optional. Search metric IDs, names, keywords, descriptions and indexed profile headings with optional edition year. Direct metric matches rank first. Check matched_fields and next_step. For NASA POWER, admin1:MEX lists indexed Global Admin 1 IDs. To page, pass the search value from next_tool.",
                     },
                     "metrics": {
                         "type": "array", "minItems": 1, "maxItems": 10, "uniqueItems": True,

@@ -290,6 +290,14 @@ def _example(tool: str, purpose: str) -> dict[str, Any]:
     return _step(tool, deepcopy(TOOL_GUIDANCE[tool]["examples"][0]), purpose)
 
 
+HOSTED_CONCURRENCY = (
+    "Start with one hosted request at a time. Use a supported batch for independent items "
+    "within the tool limits. If workers are busy, wait for retry_after or Retry-After, "
+    "then retry only the rejected call. Reduce parallelism if this repeats. "
+    "A timeout can leave work running. Check its status before resubmitting."
+)
+
+
 def topic_help_payload(
     topic: str = "overview",
     *,
@@ -398,6 +406,7 @@ def topic_help_payload(
         "ok": True,
         "tool_name": "get_tool_help",
         "help_topic": selected,
+        "concurrency": HOSTED_CONCURRENCY,
         "summary": TOPIC_SUMMARIES[selected],
         "available_tools": tools,
         "next_step": next((call for call in steps if "mcp_endpoint" not in call), None),
@@ -524,6 +533,7 @@ def tool_help_payload(
         "ok": True,
         "tool_name": name,
         "title": tool_definition.get("title"),
+        **({} if local_installed else {"concurrency": HOSTED_CONCURRENCY}),
         "purpose": tool_definition.get("description"),
         "input_schema": deepcopy(tool_definition.get("inputSchema") or {}),
         "interaction_contract": {
