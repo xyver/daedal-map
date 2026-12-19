@@ -17,6 +17,7 @@ from shapely.ops import transform
 from ..duckdb_helpers import is_cloud_mode
 from ..mcp_execution import mark_mcp_stage
 from ..paths import DATA_ROOT
+from .admin_spine_query import temporal_point_review
 from .bbox_geometry import _AREA_TRANSFORM, MAX_BBOX_CANDIDATES, overlap_percentages, rectangle_bounds
 from .detail_temporal_mcp import selected
 from .detail_temporal_release import AsOfBeforeCoverage, read_shape, read_bbox_shapes, select_edition
@@ -162,13 +163,14 @@ def resolve_points(country: str, owner: str, points: list[dict[str, Any]], *,
                               "geometry_hash": chosen["geometry_hash"]})
         source_years = {str(row["admin_level"]): row["source_year"] for row in stack}
         _link_returned_parents(stack, source_years, geometries, "parent_id")
+        review = temporal_point_review(stack, review)
         results.append({"country": country, "point": {"lon": lon, "lat": lat},
                         "matched": stack[-1], "stack": stack, "deep_scope_loc_id": owner,
                         "deepest_resolved_family": "administrative",
                         "shallow_loc_id": owner, "resolution_mode": "selected_source_edition_exact",
                         "as_of": as_of, "query_layout": "country_admin_spine_temporal_deep",
                         "selected_source_years": source_years,
-                        **({"geometry_review": {"issues": review}} if review else {})})
+                        **({"geometry_review": review} if review else {})})
     return results
 
 

@@ -317,20 +317,47 @@ def _row_without_geometry(row, shape_hashes: dict[str, str]) -> dict[str, Any]:
     return {**row.drop(labels="geometry").to_dict(), "geometry_hash": shape_hashes[loc_id]}
 
 
-def _geometry_review(rows_by_level: dict[int, list[str]]) -> dict[str, Any] | None:
-    """Flag distinct same-level Admin spine polygons covering one point."""
-    conflicts = [
-        {"admin_level": f"admin_{level}", "candidate_loc_ids": sorted(set(ids))}
-        for level, ids in sorted(rows_by_level.items()) if len(set(ids)) > 1
-    ]
-    if not conflicts:
+def point_review(conflicts, issues):
+    """Use one public notice for overlapping boundaries and inconsistent nesting."""
+    if not conflicts and not issues:
         return None
     return {
         "geometry_review_required": True,
         "geometry_review_notice": "Double-check boundary",
-        "reason": "multiple_admin_matches_same_level",
+        "reason": ("multiple_admin_matches_same_level" if conflicts else issues[0]["reason"]),
         "conflicts": conflicts,
+        **({"issues": issues} if issues else {}),
     }
+
+
+def _geometry_review(rows_by_level, rows=(), issues=()):
+    """Compare exact hits before any identity-only ancestors are added."""
+    covering = {int(level): set(ids) for level, ids in rows_by_level.items()}
+    findings = list(issues)
+    for issue in issues:
+        if issue["reason"] == "multiple_exact_matches":
+            covering.setdefault(issue["admin_level"], set()).update(issue["loc_ids"])
+    conflicts = [
+        {"admin_level": f"admin_{level}", "candidate_loc_ids": sorted(ids)}
+        for level, ids in sorted(covering.items()) if len(ids) > 1
+    ]
+    for row in rows:
+        level = int(row["admin_level"])
+        parent = row.get("parent_id")
+        if not level or not parent or "-NULL" in parent or row.get("identity_only"):
+            continue
+        hits = covering.get(level - 1, set())
+        if parent not in hits:
+            finding = {"reason": "source_parent_not_covering_point", "admin_level": level,
+                       "loc_id": row["loc_id"], "parent_loc_id": parent,
+                       "covering_parent_loc_ids": sorted(hits)}
+            if finding not in findings:
+                findings.append(finding)
+    return point_review(conflicts, findings)
+
+
+def temporal_point_review(stack, issues):
+    return _geometry_review({row["admin_level"]: [row["loc_id"]] for row in stack}, stack, issues)
 
 
 def resolve_point(
@@ -383,7 +410,7 @@ def resolve_point(
         covering_by_level: dict[int, list[str]] = {}
         for item in [*shallow, *deep]:
             covering_by_level.setdefault(int(item[0][2]), []).append(str(item[0][0]))
-        geometry_review = _geometry_review(covering_by_level)
+        geometry_review = _geometry_review(covering_by_level, (_row_dict(item[0]) for item in [*shallow, *deep]))
         all_matches = [shallow_by_level[level] for level in sorted(shallow_by_level)] + deep
         by_level: dict[int, tuple[tuple, bytes, float]] = {}
         for item in all_matches:
@@ -588,7 +615,7 @@ def resolve_points(
             geometry_review = _geometry_review({
                 level: row.get("__covering_loc_ids", [str(row.get("loc_id") or "")])
                 for level, row in levels.items()
-            })
+            }, levels.values())
             for row in levels.values():
                 row.pop("__covering_loc_ids", None)
             ordered = [levels[level] for level in sorted(levels)]

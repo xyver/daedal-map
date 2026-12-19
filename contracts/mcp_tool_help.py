@@ -89,10 +89,10 @@ TOOL_GUIDANCE: dict[str, dict[str, Any]] = {
         ["get_loc_id_info", "resolve_point", "get_shape"]
     ),
     "resolve_point": _g(
-        ["You have one WGS84 coordinate or a bounded point array. Pass scope_id. Family defaults to administrative for GLOBAL and country scopes. GLOBAL with administrative reads Global Admin 0-2; a published ISO3 with administrative reads its country layout, which may reach Admin 3. MARINE requires a specific supported Marine family."],
+        ["You have one WGS84 coordinate or a bounded point array. Pass scope_id. Family defaults to administrative for GLOBAL and country scopes. GLOBAL with administrative reads Global Admin 0-2; a published ISO3 with administrative reads its country layout, which may reach Admin 3. MARINE requires a specific supported Marine family. For administrative results, surface geometry_review when present. Double-check boundary means overlapping polygons or a child outside its recorded parent."],
         ["Resolving names or outside codes", "Returning polygons", "Resolving Admin 4-6", "Selecting an Admin level or adding implicit Marine context"],
         {"scope_id": "CAN", "lat": 49.2827, "lon": -123.1207},
-        ["deepest_resolved_loc_id", "deep_scope_loc_id", "stack", "resolution_mode", "available_deeper_admin_levels"],
+        ["deepest_resolved_loc_id", "deep_scope_loc_id", "stack", "resolution_mode", "available_deeper_admin_levels", "geometry_review"],
         ["resolve_deep_point", "get_loc_id_info", "get_shape"]
     ),
     "resolve_bbox": _g(
@@ -114,10 +114,10 @@ TOOL_GUIDANCE: dict[str, dict[str, Any]] = {
         ["selected country Admin 1 partition", "equal-area intersection method"],
     ),
     "resolve_deep_point": _g(
-        ["Pass deep_scope_loc_id (the Admin 1 ID) from resolve_point as shallow_loc_id to query deeper administrative detail or one shape-backed family."],
+        ["Pass deep_scope_loc_id (the Admin 1 ID) from resolve_point as shallow_loc_id to query deeper administrative detail or one shape-backed family. For administrative results, surface geometry_review when present. Double-check boundary means overlapping polygons or a child outside its recorded parent."],
         ["First-pass country discovery", "A coordinate without shallow_loc_id", "Multiple families", "Returning polygons", "Cross-scope point arrays"],
         {"lat": 34.0522, "lon": -118.2437, "shallow_loc_id": "USA-CA", "family": "postal_area"},
-        ["shallow_loc_id", "family", "family_result"],
+        ["shallow_loc_id", "family", "family_result", "geometry_review"],
         ["get_loc_id_info", "get_shape"]
     ),
     "get_loc_id_info": _g(

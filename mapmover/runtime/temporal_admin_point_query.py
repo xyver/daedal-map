@@ -24,6 +24,7 @@ from .detail_temporal_release import AsOfBeforeCoverage, read_bbox_shapes, read_
 from .detail_temporal_mcp import selected
 from .geometry_catalog import load_geometry_catalog
 from .published_artifacts import read_artifact_bytes, relative_data_path
+from .admin_spine_query import temporal_point_review
 from .bbox_geometry import _AREA_TRANSFORM, MAX_BBOX_CANDIDATES, overlap_percentages, rectangle_bounds
 
 
@@ -202,6 +203,7 @@ def resolve_points(country: str, points: list[dict[str, Any]], *, as_of: str) ->
             continue
         _link_returned_parents(stack, {str(k): v["source_year"] for k, v in editions.items()},
                                geometries, "parent_id")
+        review = temporal_point_review(stack, review)
         matched = stack[-1]
         owner = next((row["loc_id"] for row in stack if row["admin_level"] == 1), None)
         results.append({"country": country, "point": {"lon": lon, "lat": lat},
@@ -214,7 +216,7 @@ def resolve_points(country: str, points: list[dict[str, Any]], *, as_of: str) ->
                         }}} if owner and deep_levels else {}),
                         "resolution_mode": "selected_source_edition_exact",
                         "as_of": as_of, "query_layout": "country_admin_spine_temporal_shallow",
-                        **({"geometry_review": {"issues": review}} if review else {})})
+                        **({"geometry_review": review} if review else {})})
     return results
 
 
