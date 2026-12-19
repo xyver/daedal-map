@@ -102,6 +102,17 @@ def _profile(key):
         results={"remote_handoff": "Native cell indexes and instructions for retrieving modeled values."})
 
 
+def public_citation(key, selector):
+    """First-release selectors share a private rights decision across both fields."""
+    if selector.get("license") != selector.get("citation"):
+        return selector["citation"]
+    return {
+        "currency_fx": "Unicode CLDR 49 currency data and European Central Bank reference rates via Frankfurter.",
+        "global_building_atlas": "Zhu et al., GlobalBuildingAtlas, GBA.ODbLPolygon subset (ODbL 1.0).",
+        "cmip6": "NCAR CESM2, CMIP6 ScenarioMIP, monthly near-surface air temperature via Pangeo.",
+    }[key]
+
+
 def _records(key, selector):
     profile = _profile(key)
     metrics = profile["metrics"]
@@ -114,8 +125,8 @@ def _records(key, selector):
                    geometry_release=selector["geometry_version"])]
     release = selector.get("source_release") or selector["revision"]
     reference = selector.get("source_url") or profile["reference"]
-    license_name = selector.get("license") or profile["license"]
-    citation = selector.get("citation") or profile["provider"]
+    license_name = profile["license"] if selector.get("license") == selector["citation"] else (selector.get("license") or profile["license"])
+    citation = public_citation(key, selector)
     if not isinstance(citation, dict):
         citation = {"text": citation, "url": reference}
     limits = dict(max_regions=1, max_metrics=1, max_rows=100, runtime_max_rows=100, default_rows=50,

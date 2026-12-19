@@ -185,3 +185,14 @@ def test_free_facade_examples_and_alias_coverage(monkeypatch):
     records = directory(merged["packs"], {"loc_id": "USA-CO"}, hosted_pack_access, location)["packs"]
     assert len(records) == 3
     assert all(r["join"] == {"method": "verified_alias", "loc_id": location["alias"]} for r in records)
+
+
+
+def test_public_citations_separate_internal_rights_review():
+    for key in indexes.OWNERS:
+        data = dict(selector(key), license="Private review", citation="Private review")
+        pack, _ = indexes._records(key, data)
+        assert pack["license"] == indexes._profile(key)["license"]
+        assert pack["attribution_text"] == indexes.public_citation(key, data)
+        assert "Private review" not in str(pack)
+        assert indexes.public_citation(key, selector(key)) == "Example provider"

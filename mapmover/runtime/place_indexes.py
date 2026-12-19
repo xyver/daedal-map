@@ -12,7 +12,7 @@ import unicodedata
 
 import requests
 
-from .index_catalog import active, OWNERS, ROOT
+from .index_catalog import active, OWNERS, ROOT, public_citation
 from .provider_limits import ProviderBusy, ProviderGate
 from .published_artifacts import read_artifact_bytes
 from mapmover.paths import get_data_plane_mode
@@ -185,7 +185,7 @@ def query(payload):
         provenance=dict(
             build_id=selector["build_id"],
             source_release=selector["revision"],
-            citation=selector["citation"],
+            citation=public_citation(pack, selector),
             global_manifest=selector["global_manifest"],
         ),
     )
