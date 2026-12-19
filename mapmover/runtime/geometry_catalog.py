@@ -479,6 +479,13 @@ def geometry_bank_id_map_for_metadata(rows: list[dict[str, Any]]) -> dict[str, s
     if isinstance(banks, dict):
         banks = list(banks.values())
     banks = [bank for bank in banks if isinstance(bank, dict)]
+    # A selected bank can hold several levels. Its edition rows own the
+    # level declarations, while the exact file distinguishes deep shards.
+    indexed_levels = {
+        (entry.get("scope_id"), entry.get("family_id"), entry.get("bank_id"), entry.get("admin_level"))
+        for entry in catalog.get("family_edition_index") or []
+        if isinstance(entry, dict) and entry.get("family_id") and entry.get("bank_id")
+    }
     known_ids = {
         str(bank.get("bank_id") or bank.get("id") or "").strip()
         for bank in banks
@@ -513,13 +520,17 @@ def geometry_bank_id_map_for_metadata(rows: list[dict[str, Any]]) -> dict[str, s
             bank_scope = str(bank.get("scope") or "").strip().upper()
             if scope and bank_scope != scope:
                 continue
-            if admin_level is not None:
+            pattern = str(bank.get("geometry_path") or "").replace("\\", "/").strip("/")
+            if bank.get("bank_role") == "selected_admin_spine":
+                if (not scope or not reference or reference != pattern or admin_level is None
+                        or (scope, bank.get("family_id"), bank_id, admin_level) not in indexed_levels):
+                    continue
+            elif admin_level is not None:
                 try:
                     if int(bank.get("admin_level")) != admin_level:
                         continue
                 except (TypeError, ValueError):
                     continue
-            pattern = str(bank.get("geometry_path") or "").replace("\\", "/").strip("/")
             if reference and pattern and not fnmatchcase(reference, pattern):
                 continue
             if bank_id:

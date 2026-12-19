@@ -694,6 +694,13 @@ def load_rows_by_loc_ids(iso3: str, loc_ids: list[str], columns: list[str] | Non
                     frame = point_queries.read_spine_rows(
                         connection, path, admin_level, path_loc_ids, projection,
                     )
+                    # A republished shard can retain its original source path.
+                    # Authorize metadata against the selected file actually read.
+                    if ("geometry_bank" in projection and not frame.empty
+                            and path.is_relative_to(DATA_ROOT)):
+                        relative = path.relative_to(DATA_ROOT)
+                        if relative.parts[:4] == ("geometry", "units", iso3, "releases"):
+                            frame["geometry_bank"] = relative.as_posix()
                 if not frame.empty:
                     frames.append(frame)
         if not frames:

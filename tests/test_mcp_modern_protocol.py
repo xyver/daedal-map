@@ -551,6 +551,42 @@ class ModernProtocolTests(unittest.TestCase):
             _annotate_geography_point_routes(coverage)
         self.assertEqual([row["point_route_available"] for row in coverage["coverage"]], [True, True, False])
 
+    def test_free_shape_matches_selected_file_and_indexed_level_before_policy(self) -> None:
+        from pathlib import Path
+        import pandas as pd
+        from mapmover.runtime import admin_spine_query as query, geometry_catalog as catalog
+
+        path = "geometry/units/AAA/releases/current/selected/serving_layout/admin_0_3.parquet"
+        bank = {"bank_id": "selected", "scope": "AAA", "family_id": "administrative",
+                "bank_role": "selected_admin_spine", "geometry_path": path,
+                "material_policy": {"hosted_access": {"free_allowed": True},
+                                    "surface_access": {"hosted_results": True, "client_geometry": False}}}
+        edition = {"scope_id": "AAA", "family_id": "administrative", "bank_id": "selected"}
+        doc = {"geometry_banks": [bank], "family_edition_index": [
+            dict(edition, admin_level=level) for level in (0, 1)]}
+        root = Path("data")
+        frame = pd.DataFrame([{"loc_id": "AAA-01", "admin_level": 1, "iso_a3": "AAA",
+                               "geometry_bank": "old/admin_0_3.parquet"}])
+        with (mock.patch.object(query, "DATA_ROOT", root),
+              mock.patch.object(query, "layout_root", return_value=(root / path).parent),
+              mock.patch.object(query, "layout_available", return_value=True),
+              mock.patch.object(query, "_layout_manifest", return_value={}),
+              mock.patch.object(query, "lease_query_connection"),
+              mock.patch.object(query, "is_cloud_mode", return_value=True),
+              mock.patch.object(query.point_queries, "read_spine_rows", return_value=frame)):
+            rows = query.load_rows_by_loc_ids("AAA", ["AAA-01"], columns=list(frame)).to_dict("records")
+        with mock.patch.object(catalog, "load_geometry_catalog", return_value=doc):
+            resolve = catalog.geometry_bank_id_map_for_metadata
+            self.assertEqual(resolve(rows), {"AAA-01": "selected"})
+            for changes in ({"admin_level": 2}, {"iso_a3": "BBB"}, {"geometry_bank": "old/admin_0_3.parquet"}):
+                self.assertEqual(resolve([{**rows[0], **changes}]), {})
+            for surface, allowed in (("hosted_results", True), ("client_geometry", False)):
+                self.assertEqual(catalog.geometry_bank_access_facts(
+                    bank_ids={"selected"}, free_only=True, surface=surface)[1], allowed)
+            doc["geometry_banks"].append(dict(bank, bank_id="other"))
+            doc["family_edition_index"].append(dict(edition, admin_level=1, bank_id="other"))
+            self.assertEqual(resolve(rows), {})
+
     def test_free_shape_discovery_distinguishes_metadata_from_polygon_access(self) -> None:
         from mapmover.runtime.geometry_catalog import free_shape_access_summary
 
