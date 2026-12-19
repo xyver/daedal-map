@@ -34,6 +34,7 @@ from mapmover.api_query_commercial import (
     settlement_headers,
 )
 from mapmover.resource_policy import current_policy
+from mapmover.runtime_config import mcp_text_inline_limit_bytes
 from mapmover.api_query_limits import QueryConcurrencyLimitError, acquire_query_slot
 from mapmover.mcp_execution import (
     MCPExecutionCapacityError,
@@ -58,6 +59,9 @@ from mapmover.api_query_shared import (
 )
 from mapmover.auth_context import get_authenticated_user
 from mapmover.api_query_runtime import (
+    invalid_profile_fields,
+    stable_row_sort,
+    text_query_fields,
     api_source_ready,
     execute_dataset_query,
     get_api_source_columns,
@@ -95,6 +99,16 @@ EVENT_METRIC_VALUE_SCOPES = {
     "hurricanes": {"nhc_reported_us_damage_usd": "us_storm_total"},
     "tornadoes": {"reported_property_damage_usd": "source_segment", "reported_crop_damage_usd": "source_segment"},
 }
+
+
+def _text_page_length(rows: list[dict], limit: int, budget: int) -> int:
+    """Keep whole records. Even a single oversized record survives in structuredContent."""
+    used = 2
+    for index, row in enumerate(rows[:limit]):
+        used += len(json.dumps(row, ensure_ascii=False).encode("utf-8")) + (2 if index else 0)
+        if used > budget:
+            return max(1, index)
+    return min(limit, len(rows))
 
 
 def _source_access_facts(metadata: dict[str, Any]) -> tuple[set[str], bool]:
@@ -931,6 +945,12 @@ class _DatasetQueryRun:
                 available_columns=self.available_columns,
             )
             resolved_field_name = comparable_metrics.get(resolved_field_name, resolved_field_name)
+            if resolved_field_name in text_query_fields(spec):
+                return self.spec_error(
+                    "field_not_filterable", f"Comparison is unavailable for text field '{field_name}'.", 400,
+                    retry_hint=("Use filters.equals with an exact value." if resolved_field_name in spec.filterable_fields
+                                else "Select the text in metrics and filter by a published identifier."),
+                )
             if resolved_field_name not in available_compare_fields:
                 return self._not_filterable_error(
                     field_name, available_compare_fields,
@@ -966,6 +986,16 @@ class _DatasetQueryRun:
             rejection = stage()
             if rejection is not None:
                 return rejection
+        if "field" in self.exact_filters or "field" in self.in_filters:
+            unknown = invalid_profile_fields(
+                load_source_metadata(self.spec.metadata_source_id or self.spec.source_id) or {},
+                {**self.exact_filters, **self.in_filters},
+            )
+            if unknown:
+                return self.spec_error(
+                    "invalid_profile_field", f"Unknown profile heading: {unknown[0]}.", 400,
+                    retry_hint="Search get_pack for the heading and use its exact spelling in filters.equals.field.",
+                )
         self._apply_disaster_admin_grain()
         return None
 
@@ -1199,6 +1229,13 @@ class _DatasetQueryRun:
         ):
             self.sort_items.append(("event_id", "asc"))
             self.normalized_sort.append({"field": "event_id", "direction": "asc"})
+        if not self.selected_dimensions and getattr(spec, "row_key", ()):
+            ordered = stable_row_sort(spec, self.sort_items)
+            for column, direction in ordered[len(self.sort_items):]:
+                if column not in self.available_columns:
+                    return self.spec_error("source_not_api_ready", "A published row key is unavailable.", 503)
+                self.normalized_sort.append({"field": column, "direction": direction})
+            self.sort_items = ordered
         return None
 
     # ------------------------------------------------------------------
@@ -1561,7 +1598,7 @@ class _DatasetQueryRun:
                     column for column, definition in declared.items()
                     if isinstance(definition, dict) and definition.get("return_in_rows") is True
                     and (applicable_dimensions is None or column in applicable_dimensions)
-                    and column in self.available_columns and column in spec.filterable_fields
+                    and column in self.available_columns and column not in self.metric_columns
                 ]
             for column in row_dimension_columns:
                 if column not in select_columns:
@@ -1834,7 +1871,7 @@ class _DatasetQueryRun:
                                          "More rows match beyond the paging ceiling; narrow the filters to continue."),
                              "next_offset": self.next_offset})
         if (self.normalized_region_ids and not self.selected_dimensions
-                and len(response_rows) < self.limit
+                and len(response_rows) < self.limit and not self.truncated and not self.offset
                 and source_metadata.get("geographic_level") in {"country", "admin_0", 0}):
             returned = {str(row.get("loc_id")) for row in response_rows}
             missing = sorted(set(self.normalized_region_ids) - returned)
@@ -2054,8 +2091,11 @@ class _DatasetQueryRun:
         if isinstance(rows, Response):
             return rows
         response_rows, null_only_rows_omitted = (rows, 0) if self.archive_plan else self.shape_rows(rows)
-        self.truncated = len(response_rows) > self.limit
-        response_rows = response_rows[:self.limit]
+        page_length = self.limit
+        if current_policy().hosted and not self.archive_plan and text_query_fields(self.spec).intersection(self.metrics):
+            page_length = _text_page_length(response_rows, self.limit, mcp_text_inline_limit_bytes())
+        self.truncated = len(response_rows) > page_length
+        response_rows = response_rows[:page_length]
         self.next_offset = (
             self.offset + len(response_rows)
             if self.truncated and (not current_policy().hosted or self.offset + len(response_rows) <= 10000) else None

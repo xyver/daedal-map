@@ -3,6 +3,14 @@ from __future__ import annotations
 import logging
 
 
+def supports_numeric_map(definition) -> bool:
+    """Older numeric layers predate field typing. Prose and codes are never magnitudes."""
+    return not isinstance(definition, dict) or (
+        definition.get("value_type") not in {"string", "text", "date"}
+        and definition.get("role") not in {"identifier", "categorical", "date", "narrative", "short_text"}
+    )
+
+
 def expand_wildcard_metrics(
     items: list,
     *,
@@ -48,7 +56,9 @@ def expand_wildcard_metrics(
         single_metric_default = str(
             (((metadata.get("routing_hints") or {}).get("single_metric_default")) or "")
         ).strip()
-        metric_keys = [single_metric_default] if single_metric_default in metrics else list(metrics.keys())
+        metric_keys = [key for key, definition in metrics.items() if supports_numeric_map(definition)]
+        if single_metric_default in metric_keys:
+            metric_keys = [single_metric_default]
 
         for metric_key in metric_keys:
             new_item = dict(item)

@@ -176,6 +176,10 @@ def _research_tool_definitions() -> list[dict[str, Any]]:
                         "type": "string",
                         "description": "One pack id selected for the Research corpus.",
                     },
+                    "search": {
+                        "type": "string", "minLength": 1,
+                        "description": "Search selectable fields and profile headings with editions. Optionally restrict by source_ids.",
+                    },
                     "source_ids": {
                         "anyOf": [{"type": "array", "items": {"type": "string"}}, {"type": "string"}],
                         "description": "Optional source ids from this pack. Use this to load full exact metric definitions after the compact pack overview.",
@@ -239,7 +243,7 @@ def _research_tool_definitions() -> list[dict[str, Any]]:
                                 "type": "array",
                                 "items": {"type": "string"},
                                 "minItems": 1,
-                                "description": "Exact metric ids from get_research_pack; do not invent names.",
+                                "description": "Exact selectable ids from get_research_pack, including numeric measures, text and codes.",
                             },
                             "filters": {
                                 "type": "object",
@@ -330,6 +334,10 @@ def _research_tool_definitions() -> list[dict[str, Any]]:
                                 },
                                 "required": ["dimensions"],
                                 "additionalProperties": False,
+                            },
+                            "offset": {
+                                "type": "integer", "minimum": 0,
+                                "description": "Row offset. Use next_offset from the previous page with unchanged query and sort.",
                             },
                             "limit": {
                                 "type": "integer",

@@ -5,6 +5,8 @@ import re
 from calendar import monthrange
 from datetime import date
 
+from contracts.mcp_discovery import selectable_field_counts
+
 from contracts.catalog_coverage import (
     coverage_contract, coverage_matches_country, normalize_geographic_levels,
     normalize_time_range, temporal_intersects,
@@ -208,6 +210,15 @@ def directory(rows, args, access, location=None):
             "recommended_use": next(iter(questions), None) or row.get("default_question") or remote.get("summary"),
             "related_packs": row.get("related_packs") or [], "related_bridges": row.get("related_bridges") or [],
         }
+        counts = row.get("field_counts")
+        if not counts:
+            records = {key: record for source in row.get("sources") or [] if isinstance(source, dict)
+                       and isinstance(source.get("metrics"), dict) for key, record in source["metrics"].items()}
+            if isinstance(row.get("metrics"), dict):
+                records = {**row["metrics"], **records}
+            counts = selectable_field_counts(records)
+        if counts:
+            item["field_counts"] = counts
         if item["download_available"] and (row.get("download") or {}).get("selection_url"):
             item["download_selection_url"] = row["download"]["selection_url"]
         if kind == "remote":

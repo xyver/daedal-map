@@ -93,7 +93,7 @@ from mapmover.point_bulk_policy import (
     point_bulk_shape_error, point_lookup_request_options, point_lookup_target_admin_level,
 )
 from mapmover.api_query_shared import json_safe
-from mapmover.runtime_config import env_int
+from mapmover.runtime_config import env_int, mcp_text_inline_limit_bytes
 from mapmover.paths import public_app_url, public_site_url
 
 
@@ -1161,7 +1161,7 @@ def _json_size_bytes(payload: Any) -> int | None:
 
 
 def _mcp_text_inline_limit_bytes() -> int:
-    return env_int("MCP_TOOL_TEXT_INLINE_MAX_BYTES", None) or 750_000
+    return mcp_text_inline_limit_bytes()
 
 
 def _summarize_structured_tool_payload(payload: Any, payload_bytes: int) -> str:

@@ -40,7 +40,7 @@ DATA_TOOL_IDS = frozenset().union(
 
 DATA_TOOL_DESCRIPTIONS = {
     "get_catalog": "Use catalog='data' for pack IDs and current hosted_access by operation, or catalog='geometry' for family and scope IDs. Filter data by topic, country, loc_id, geographic_level, start, end or delivery. Example: country=USA, geographic_level=3, topic=population. Coverage describes candidates. The response includes a complete catalog download URL. Use get_pack for data or get_geography for geometry.",
-    "get_pack": "Use pack_id from get_catalog to list sources and hosted_access. Large rosters are summarized. Use detail='full' for all fields or choose one selector instead: source_id for fields, search for keywords, metrics for up to 10 IDs, indexed_admin1 for NASA POWER.",
+    "get_pack": "Use pack_id from get_catalog to list sources and hosted_access. Large rosters are summarized. Use detail='full' for all fields or choose one selector. Use source_id for field types and operations, search for keywords or profile headings, metrics for up to 10 IDs, or indexed_admin1 for NASA POWER.",
     "get_geography": "Choose scope_id from get_catalog(catalog='geometry'). Use GLOBAL for worldwide Admin 0-2, MARINE for ocean families, or a listed ISO3 for a detailed country pack. Supply family_id alone to list its scopes or add it to narrow a scope. Use detail='full' for the complete source roster. Optional year selects the latest admitted edition no later than that year when an edition index is available.",
     "get_data": "Supply pack_id, metrics and filters for one source per call. Split metrics across sources into separate calls. Check get_pack(pack_id, source_id) for filterable_fields and sortable_fields. Use exact metrics, loc_id-based region filters, time/metric filters, sorting, and a row limit. Remote packs can return query_mode=remote_handoff with provider queries in next_step for larger requests. Disaster event rows include stable event_id values for get_event drill-down. A parent administrative loc_id selects matching descendant rows at the pack's published grain. Call get_pack first; geometry families use their focused next-step tools.",
     "get_live_earthquake_events": "Fetch recent preliminary USGS earthquake events in the shared data-result shape. Use get_data with pack_id='earthquakes' for canonical enriched history.",
@@ -157,6 +157,10 @@ def data_tool_output_schema(tool_name: str) -> dict[str, Any] | None:
                 "catalog": {"type": "string", "enum": ["data"]},
                 "pack_id": {"type": "string"},
                 "detail": {"type": "string", "enum": ["lite", "full", "download", "summary", "sources", "source_metrics", "metric_detail", "metric_search", "indexed_admin1"]},
+                "field_counts": {"type": "object"},
+                "profile_matches": {"type": "array", "items": {"type": "object"}},
+                "profile_match_count": {"type": "integer", "minimum": 0},
+                "profile_fields": {"type": "array", "items": {"type": "object"}},
                 "hosted_access": {"type": "object"},
                 "access_mode": {"type": "string"},
                 "access_label": {"type": "string"},

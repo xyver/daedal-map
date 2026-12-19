@@ -120,6 +120,7 @@ def _compact_pack_row(pack: dict[str, Any]) -> dict[str, Any]:
             "live_updates_enabled",
             "processing_state",
             "metric_count",
+            "field_counts",
             "source_count",
             "free_detail",
             "paid_data_calls",
@@ -436,6 +437,7 @@ def compact_pack_detail(payload: Any, *, catalog: str = "data") -> Any:
             "source_count",
             "source_ids",
             "metric_count",
+            "field_counts",
             "supported_query_shapes",
             "preferred_tool",
             "live_fallback_tool",
@@ -543,10 +545,11 @@ PACK_SEARCH_MAX_CHARS = 100
 _METRIC_SOURCE_CODE_FIELDS = ("wdi_code", "indicator_code", "source_code", "series_code")
 # Fields copied into every compact metric line; full detail adds the rest.
 _CODEBOOK_FIELDS = ("category_ranges_usd", "category_source_url", "category_unknown")
-_COMPACT_METRIC_FIELDS = ("name", "unit", "aggregation", *_CODEBOOK_FIELDS)
+_COMPACT_METRIC_FIELDS = ("name", "unit", "aggregation", "value_type", "role", "supported_operations",
+                          "required_context", *_CODEBOOK_FIELDS)
 _QUERY_CONTRACT_FIELDS = (
     "time_field", "time_granularity", "location_field", "geographic_level",
-    "filterable_fields", "sortable_fields", "default_limit",
+    "filterable_fields", "sortable_fields", "default_limit", "row_key",
 )
 _LEGACY_DATA_TOOLS = {
     "query_dataset", "get_earthquake_events", "get_volcanic_activity", "get_tsunami_events", "get_fx_rates",
@@ -579,7 +582,29 @@ def _source_metadata(source_id: str, loader: SourceMetadataLoader) -> dict[str, 
     return metadata if isinstance(metadata, dict) else {}
 
 
-def _source_metric_records(source: dict[str, Any], metadata: dict[str, Any]) -> dict[str, dict[str, Any]]:
+def selectable_field_counts(metrics: dict[str, Any]) -> dict[str, int]:
+    """Count selectable IDs by declared type. Legacy IDs alone give no type evidence."""
+    counts = dict(numeric=0, text=0, date=0, other=0)
+    types = {"integer": "numeric", "number": "numeric", "string": "text", "date": "date"}
+    for record in metrics.values():
+        value_type = record.get("value_type") if isinstance(record, dict) else None
+        counts[types.get(value_type, "other")] += 1
+    return counts if counts["other"] < len(metrics) else {}
+
+
+def _profile_fields(entry: dict[str, Any]) -> list[dict[str, Any]]:
+    fields = entry["metadata"].get("profile_fields") or entry["source"].get("profile_fields") or []
+    return [item for item in fields if isinstance(item, dict) and isinstance(item.get("field"), str)
+            and isinstance(item.get("editions"), list)]
+
+
+def factbook_profile_example() -> dict[str, Any]:
+    return {"pack_id": "world_factbook", "source_id": "world_factbook_profiles", "metrics": ["value"],
+            "filters": {"region_ids": ["CAN"], "equals": {"field": "Currency", "factbook_edition": 2001}},
+            "limit": 1}
+
+
+def source_metric_records(source: dict[str, Any], metadata: dict[str, Any]) -> dict[str, dict[str, Any]]:
     """Merge catalog metric facts with the richer source metadata record."""
     records: dict[str, dict[str, Any]] = {}
     catalog_metrics = source.get("metrics") if isinstance(source.get("metrics"), dict) else {}
@@ -593,6 +618,15 @@ def _source_metric_records(source: dict[str, Any], metadata: dict[str, Any]) -> 
                 merged.setdefault("description", layer)
         if source.get("source_id") == "earthquakes_events" and metric_id == "reported_deaths":
             merged.setdefault("description", "Deaths attributed to the earthquake. Excludes tsunami deaths. Use reported_total_deaths for the combined toll when reported.")
+        if (merged.get("value_type") in ("number", "integer", "string", "date")
+                and (source.get("access_mode") or metadata.get("access_mode")) != "remote"):
+            operations = ["select", "sort"]
+            fields = metadata.get("filterable_fields") or source.get("filterable_fields") or []
+            if metric_id in fields or merged.get("column") in fields:
+                operations.append("equals")
+            if merged["value_type"] in ("number", "integer"):
+                operations.append("compare")
+            merged.setdefault("supported_operations", operations)
         records[str(metric_id)] = metric_coverage_record(str(metric_id), merged, metadata or source)
     return records
 
@@ -642,7 +676,7 @@ def _pack_metric_index(payload: dict[str, Any], loader: SourceMetadataLoader) ->
             "source": source,
             "metadata": metadata,
             "source_id": source_id,
-            "metrics": _source_metric_records(source, metadata),
+            "metrics": source_metric_records(source, metadata),
         })
     return index
 
@@ -696,6 +730,12 @@ def _source_summary(entry: dict[str, Any], pack_id: str) -> dict[str, Any]:
     if temporal:
         summary["temporal_coverage"] = temporal
     summary["metric_count"] = len(entry["metrics"])
+    counts = selectable_field_counts(entry["metrics"]) or source.get("field_counts")
+    if counts:
+        summary["field_counts"] = counts
+    if _profile_fields(entry):
+        summary["profile_field_count"] = len(_profile_fields(entry))
+        summary["profile_search"] = "Use get_pack search to find exact headings and editions. Search covers headings only."
     if pack_id == census_discovery.PACK_ID:
         summary.update(census_discovery.source_context(entry))
     metric_ids = list(entry["metrics"])
@@ -748,6 +788,20 @@ def _query_contract(entry: dict[str, Any]) -> dict[str, Any]:
         contract["temporal_coverage"] = summary["temporal_coverage"]
     contract["filterable_fields"] = summary.get("filterable_fields", [])
     contract["sortable_fields"] = summary.get("sortable_fields", [])
+    dimensions = entry["metadata"].get("dimensions") or entry["source"].get("dimensions")
+    if isinstance(dimensions, dict) and summary.get("field_counts"):
+        contract["row_context"] = [key for key, value in dimensions.items()
+                                   if isinstance(value, dict) and value.get("return_in_rows") is True]
+    if _profile_fields(entry):
+        coverage = entry["metadata"].get("geographic_coverage") or entry["source"].get("geographic_coverage") or {}
+        if coverage.get("marine"):
+            contract["marine"] = deepcopy(coverage["marine"])
+        contract["profile_lookup"] = {
+            "metric_id": "value",
+            "filters": "Use filters.equals with field and factbook_edition. Select a loc_id in filters.region_ids "
+                       "or specify source_factbook_code in filters.equals for a native profile.",
+            "edition": "The edition identifies the publication. An observation may refer to a different year.",
+        }
     return contract
 
 
@@ -855,6 +909,9 @@ def mcp_full_pack_detail(payload: Any, *, catalog: str, source_metadata: SourceM
             result["metric_availability"] = coverage
         result["source_count"] = len(index)
         result["metric_count"] = len(_metric_locations(index))
+        counts = selectable_field_counts({key: record for entry in index for key, record in entry["metrics"].items()})
+        if counts:
+            result["field_counts"] = counts
         if result.get("next_step", {}).get("tool") != "get_data":
             for entry in index:
                 if "mcp" not in (entry["source"].get("catalog_surfaces") or []):
@@ -895,7 +952,7 @@ def pack_roster_view(result: dict, detail: str | None = None) -> dict:
         omitted.add("location")
     view = {key: value for key, value in result.items() if key not in omitted}
     if result.get("sources"):
-        fields = ("source_id", "source_name", "metric_count")
+        fields = ("source_id", "source_name", "metric_count", "field_counts", "profile_field_count")
         if result.get("pack_id") == census_discovery.PACK_ID:
             fields += ("geographies",)
         view["sources"] = [_copy_present(source, fields)
@@ -940,13 +997,21 @@ def mcp_pack_source_detail(payload: Any, *, source_id: str, source_metadata: Sou
             metric_id = line["metric_id"]
             line.update(census_discovery.metric_context(metric_id, entry["metrics"][metric_id], entry))
     result["selected_metric_count"] = len(result["metrics"])
+    if _profile_fields(entry):
+        result["profile_fields"] = deepcopy(_profile_fields(entry))
     result["metric_count"] = len(_metric_locations(index))
     exclusive = [metric["metric_id"] for metric in result["metrics"]
                  if len(locations[metric["metric_id"]]) == 1]
     exclusive_metric = next((metric for metric in exclusive if metric.endswith("_record_count")), None)
     exclusive_metric = exclusive_metric or next(iter(exclusive), None)
     metric = exclusive_metric or next(iter(entry["metrics"]), None)
-    if metric and "mcp" in (entry["source"].get("catalog_surfaces") or []):
+    example = factbook_profile_example()
+    filters = example["filters"]["equals"]
+    if pack_id == example["pack_id"] and source_id == example["source_id"] and "value" in entry["metrics"] and any(
+        item["field"] == filters["field"] and filters["factbook_edition"] in item["editions"] for item in _profile_fields(entry)
+    ):
+        result["next_step"] = {"tool": "get_data", "arguments": example}
+    elif metric and "mcp" in (entry["source"].get("catalog_surfaces") or []):
         if result.get("access_mode") == "remote" and result.get("next_step", {}).get("tool") == "get_data":
             result["next_step"]["arguments"].update(source_id=source_id, metrics=[metric])
             return result
@@ -1064,8 +1129,28 @@ def mcp_pack_metric_search(payload: Any, *, query: str, source_metadata: SourceM
             result["next_step"] = {"tool": "get_pack", "arguments": {
                 "pack_id": census_discovery.PACK_ID, "metrics": [matches[0]["metric_id"]],
             }}
-    if not matches:
-        result["retry_hint"] = "No metric matched every term. Try fewer or broader terms, or list a source with source_id."
+    headings = []
+    for entry in index:
+        if "value" not in entry["metrics"]:
+            continue
+        for item in _profile_fields(entry):
+            field = item["field"]
+            editions = item["editions"]
+            body = " ".join(_search_tokens(field))
+            years = {str(year) for year in editions}
+            if tokens and all(token in body or token in years for token in tokens):
+                headings.append({"source_id": entry["source_id"], "metric_id": "value",
+                                 "field": field, "editions": list(editions)})
+    if headings:
+        headings.sort(key=lambda item: (item["field"].casefold() != query.strip().casefold(),
+                                        item["field"].casefold(), item["source_id"]))
+        result["profile_matches"] = headings[:PACK_METRIC_SEARCH_LIMIT]
+        result["profile_match_count"] = len(headings)
+        result["truncated"] |= len(headings) > PACK_METRIC_SEARCH_LIMIT
+        result["next_step"] = {"tool": "get_pack", "arguments": {
+            "pack_id": result["pack_id"], "source_id": headings[0]["source_id"]}}
+    if not matches and not headings:
+        result["retry_hint"] = "No field matched every term. Try fewer or broader terms, or list a source with source_id."
     return result
 
 

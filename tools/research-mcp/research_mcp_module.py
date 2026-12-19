@@ -467,6 +467,7 @@ def get_research_catalog(catalog: str) -> dict[str, Any]:
             "description": str(pack.get("short_description") or pack.get("description") or ""),
             "source_count": len(source_ids),
             "source_ids": source_ids,
+            **({"field_counts": pack["field_counts"]} if pack.get("field_counts") else {}),
             "category": pack.get("category"),
             "data_types": pack.get("data_types") or [],
             "scopes": pack.get("scopes") or [],
@@ -666,6 +667,7 @@ def resolve_research_corpus_intent(
 def get_research_pack(
     pack_id: str,
     source_ids: list[str] | str | None = None,
+    search: str | None = None,
 ) -> dict[str, Any]:
     normalized_pack_id = str(pack_id or "").strip()
     if not normalized_pack_id:
@@ -700,6 +702,25 @@ def get_research_pack(
                 "available_source_ids": available_source_ids,
             },
         )
+    if search is not None:
+        from contracts.mcp_discovery import mcp_pack_metric_search
+
+        if not isinstance(search, str) or not search.strip():
+            return _error_result("get_research_pack", "invalid_search", "Pass a nonempty search term.")
+        selected = {source["source_id"]: source for source in detail.get("sources", [])
+                    if not requested_source_ids or source["source_id"] in requested_source_ids}
+        result = mcp_pack_metric_search(
+            {**detail, "sources": list(selected.values())},
+            query=search.strip(), source_metadata=selected.get,
+        )
+        return {
+            "tool_name": "get_research_pack", "outcome": OUTCOME_OK,
+            "pack_id": normalized_pack_id, "selected_source_ids": list(selected),
+            **{key: result[key] for key in ("search", "match_count", "metrics", "profile_matches",
+                                            "profile_match_count", "truncated") if key in result},
+            "next_tool_step": "Use get_research_pack with matching source_ids for the query contract. "
+                              "Use exact profile headings in filters.equals.field.",
+        }
     full_source_ids = (
         requested_source_ids
         if requested_source_ids
@@ -750,7 +771,8 @@ def _scoped_pack_detail(
             continue
         source_id = str(source.get("source_id") or "").strip()
         if source_id in full_source_set:
-            scoped_sources.append(deepcopy(source))
+            # Keep the heading index local. Search returns matching headings with editions.
+            scoped_sources.append(deepcopy({k: v for k, v in source.items() if k != "profile_fields"}))
             continue
         metric_ids = _normalize_id_list(source.get("metric_ids"))
         if not metric_ids and isinstance(source.get("metrics"), dict):
@@ -769,6 +791,8 @@ def _scoped_pack_detail(
                     "time_field",
                     "filterable_fields",
                     "sortable_fields",
+                    "field_counts",
+                    "profile_field_count",
                 )
                 if source.get(key) is not None
             }
@@ -806,6 +830,11 @@ def _build_research_query_contract(
             "time_field": source.get("time_field"),
             "temporal_coverage": deepcopy(source.get("temporal_coverage")),
         }
+        for key in ("field_counts", "row_key", "profile_field_count"):
+            if source.get(key):
+                contract[key] = deepcopy(source[key])
+        if source.get("profile_field_count"):
+            contract["profile_search"] = "Use get_research_pack with search for original headings and editions. Use filters.equals.field and filters.equals.factbook_edition."
         metric_response_semantics = {
             str(metric_id): deepcopy(metric.get("response_semantics"))
             for metric_id, metric in (source.get("metrics") or {}).items()
@@ -877,11 +906,12 @@ def _build_research_query_contract(
         ),
         "query_payload": {
             "source_id": "One source_id from the active corpus.",
-            "metrics": "One or more exact metric_ids from that source contract.",
+            "metrics": "Exact selectable IDs from the source, including numbers, text and codes. Use value_type and role to interpret each field.",
+            "offset": "Start at zero. Continue with next_offset and the same filters, metrics and sort until has_more is false.",
             "filters.region_ids": "Geographic loc_ids; do not place these in filters.equals.",
             "filters.time": "Use {value} or {start, end} when the source has a time_field.",
             "filters.equals": "Exact matches for other published filterable_fields.",
-            "filters.compare": "Comparison objects with field, op, and value.",
+            "filters.compare": "Comparison objects with field, op, and value. Use filters.equals for filterable strings.",
             "aggregation": "Optional event-count aggregate: {dimensions: [published dimension ids], include_labels: [approved label fields]}. Use this for 'most active' entity rankings; do not invent dimensions.",
             "sort": "Objects using exact sortable_fields; value is an alias for one selected metric.",
             "limit": "Positive integer. A null max_limit means no hosted row ceiling.",
@@ -1409,6 +1439,9 @@ def _execute_source_data_query_impl(*, payload: dict[str, Any], boundary_source_
         get_api_source_time_bounds,
         normalize_time_granularity,
         resolve_effective_time_spec,
+        invalid_profile_fields,
+        stable_row_sort,
+        text_query_fields,
     )
     from mapmover.api_query_scope import format_query_time_value, normalize_region_ids, parse_time_filter
     from mapmover.api_query_shared import json_safe, normalize_api_request_id, request_fingerprint
@@ -1570,6 +1603,13 @@ def _execute_source_data_query_impl(*, payload: dict[str, Any], boundary_source_
             metric_error_details,
         )
 
+    pack_detail = _load_pack_detail(spec.pack_id) or {}
+    source_detail = next(
+        (item for item in pack_detail.get("sources", [])
+         if isinstance(item, dict) and item.get("source_id") == source_id),
+        {},
+    )
+    text_fields = text_query_fields(spec)
     equals_filters = filters.get("equals") or {}
     if equals_filters and not isinstance(equals_filters, dict):
         return _error_result("query_research_source_data", "field_not_filterable", "filters.equals must be an object.")
@@ -1582,18 +1622,44 @@ def _execute_source_data_query_impl(*, payload: dict[str, Any], boundary_source_
                 f"Field '{field_name}' is not filterable for source '{source_id}'.",
                 {"filterable_fields": sorted(spec.filterable_fields)},
             )
-        exact_filters[field_name] = value
+        if isinstance(value, list):
+            if not value or any(item is None or isinstance(item, (dict, list)) for item in value):
+                return _error_result("query_research_source_data", "field_not_filterable",
+                                     "Pass a nonempty list of scalar values in filters.equals.")
+            in_filters[field_name] = value
+        elif value is None or isinstance(value, dict):
+            return _error_result("query_research_source_data", "field_not_filterable",
+                                 "Pass a scalar or nonempty list in filters.equals.")
+        else:
+            exact_filters[field_name] = value
+
+    unknown_headings = invalid_profile_fields(source_detail, equals_filters)
+    if unknown_headings:
+        return _error_result(
+            "query_research_source_data", "invalid_profile_field",
+            "Use get_research_pack with search to find exact headings for filters.equals.field.",
+            {"unknown_fields": unknown_headings},
+        )
 
     raw_compare_filters = filters.get("compare") or []
     if raw_compare_filters and not isinstance(raw_compare_filters, list):
         return _error_result("query_research_source_data", "field_not_filterable", "filters.compare must be a list.")
-    available_compare_fields = spec.filterable_fields | {spec.metrics[metric].column for metric in metrics}
+    comparable_metrics = {key: metric.column for key, metric in spec.metrics.items()
+                          if metric.column in available_columns or key in metrics}
+    available_compare_fields = spec.filterable_fields | set(comparable_metrics.values())
     for entry in raw_compare_filters:
         if not isinstance(entry, dict):
             return _error_result("query_research_source_data", "field_not_filterable", "Each compare filter must be an object.")
         field_name = str(entry.get("field") or "").strip()
         op = str(entry.get("op") or "").strip()
         value = entry.get("value")
+        field_name = comparable_metrics.get(field_name, field_name)
+        if field_name in text_fields:
+            return _error_result(
+                "query_research_source_data", "field_not_filterable",
+                f"Text field '{field_name}' does not support compare. Use filters.equals on a filterable field.",
+                {"filterable_fields": sorted(spec.filterable_fields)},
+            )
         if field_name not in available_compare_fields:
             return _error_result(
                 "query_research_source_data",
@@ -1648,6 +1714,10 @@ def _execute_source_data_query_impl(*, payload: dict[str, Any], boundary_source_
             {"invalid_labels": invalid_labels, "allowed_label_fields": sorted(allowed_labels)},
         )
 
+    offset = payload.get("offset", 0)
+    if type(offset) is not int or not 0 <= offset < 2**63:
+        return _error_result("query_research_source_data", "invalid_offset",
+                             "query.offset must be a nonnegative row offset.")
     requested_limit = payload.get("limit", spec.default_limit)
     try:
         row_limit = int(requested_limit)
@@ -1676,8 +1746,14 @@ def _execute_source_data_query_impl(*, payload: dict[str, Any], boundary_source_
     if sort and not isinstance(sort, list):
         return _error_result("query_research_source_data", "invalid_sort_field", "query.sort must be a list.")
     metric_columns = [spec.metrics[metric].column for metric in metrics]
-    default_sort_field = metric_columns[0] if metric_columns else spec.time_field
-    sort_entries = sort or [{"field": default_sort_field, "direction": "asc"}]
+    sort_entries = sort
+    if not sort:
+        if spec.row_key and not selected_dimensions:
+            sort_entries = [{"field": spec.location_field, "direction": "asc"}]
+            if spec.time_field:
+                sort_entries.append({"field": spec.time_field, "direction": "asc"})
+        else:
+            sort_entries = [{"field": metric_columns[0], "direction": "asc"}]
     normalized_sort: list[dict[str, str]] = []
     sort_items: list[tuple[str, str]] = []
     for entry in sort_entries:
@@ -1698,19 +1774,20 @@ def _execute_source_data_query_impl(*, payload: dict[str, Any], boundary_source_
         normalized_sort.append({"field": sort_field, "direction": sort_direction})
         sort_items.append((actual_sort_field, sort_direction))
 
+    if not selected_dimensions:
+        stable_sort = stable_row_sort(spec, sort_items)
+        normalized_sort.extend({"field": field, "direction": direction}
+                               for field, direction in stable_sort[len(sort_items):])
+        sort_items = stable_sort
+
     # Return declared row identity fields with each value, separate from
     # optional event-count aggregation dimensions.
-    pack_detail = _load_pack_detail(spec.pack_id) or {}
-    source_detail = next(
-        (item for item in pack_detail.get("sources", [])
-         if isinstance(item, dict) and item.get("source_id") == source_id),
-        {},
-    )
     declared_dimensions = source_detail.get("dimensions") or {}
     row_dimension_columns = [
         column for column, definition in declared_dimensions.items()
         if isinstance(definition, dict) and definition.get("return_in_rows") is True
-        and column in available_columns and column in spec.filterable_fields
+        and column in available_columns and column not in metric_columns
+        and column not in (spec.location_field, spec.time_field)
     ] if isinstance(declared_dimensions, dict) and not selected_dimensions else []
 
     select_columns = [] if selected_dimensions else [spec.location_field]
@@ -1735,7 +1812,8 @@ def _execute_source_data_query_impl(*, payload: dict[str, Any], boundary_source_
         hierarchical_prefix_filters=hierarchical_prefix_filters or None,
         compare_filters=compare_filters or None,
         sort_items=sort_items,
-        limit=row_limit,
+        limit=row_limit + 1,
+        offset=offset,
         aggregate_dimension_columns=[dimension.column for dimension in selected_dimensions] if selected_dimensions else None,
         aggregate_label_columns=label_columns or None,
         require_any_non_null_columns=metric_columns if not selected_dimensions else None,
@@ -1743,7 +1821,8 @@ def _execute_source_data_query_impl(*, payload: dict[str, Any], boundary_source_
 
     response_rows: list[dict[str, Any]] = []
     null_only_rows_omitted = 0
-    for row in rows:
+    has_more = len(rows) > row_limit
+    for row in rows[:row_limit]:
         shaped: dict[str, Any] = {}
         if selected_dimensions:
             shaped["dimensions"] = {
@@ -1757,10 +1836,15 @@ def _execute_source_data_query_impl(*, payload: dict[str, Any], boundary_source_
         if spec.time_field and not selected_dimensions:
             shaped[spec.time_field] = json_safe(format_query_time_value(row.get(spec.time_field)))
         if row_dimension_columns:
-            shaped["row_dimensions"] = {
-                column: json_safe(row.get(column))
-                for column in row_dimension_columns if row.get(column) is not None
-            }
+            shaped["row_dimensions"] = {}
+            for column in row_dimension_columns:
+                value = json_safe(row.get(column))
+                if value is None:
+                    continue
+                if (declared_dimensions[column].get("value_type") == "integer"
+                        and isinstance(value, float) and value.is_integer()):
+                    value = int(value)
+                shaped["row_dimensions"][column] = value
         non_null_metric_count = 0
         for metric in metrics:
             metric_value = json_safe(row.get(spec.metrics[metric].column))
@@ -1798,6 +1882,7 @@ def _execute_source_data_query_impl(*, payload: dict[str, Any], boundary_source_
             "include_labels": label_columns,
         } if selected_dimensions else None,
         "limit": row_limit,
+        "offset": offset,
     }
     available_start, available_end = (None, None)
     if spec.time_field and spec.time_field in available_columns:
@@ -1810,14 +1895,13 @@ def _execute_source_data_query_impl(*, payload: dict[str, Any], boundary_source_
     )
     warnings.extend(metric_response_contract["warnings"])
     zero_result_boundary = None
-    if not response_rows:
+    if not response_rows and offset == 0:
         zero_result_boundary = {
             "outcome": "confirmed_data_boundary",
             "message": (
                 "This successful local query returned zero rows inside the requested "
-                "source boundary and filters. Treat this as a data boundary, rather "
-                "than absence in the real world, unless a broader or corrected query "
-                "returns rows."
+                "source boundary and filters. Rows with all selected values missing are omitted. "
+                "Select a related text field to include records with qualitative data."
             ),
             "source_id": spec.source_id,
             "source_boundary": list(boundary_source_ids),
@@ -1842,6 +1926,10 @@ def _execute_source_data_query_impl(*, payload: dict[str, Any], boundary_source_
         "sort": normalized_sort,
         "aggregation": fingerprint_payload["aggregation"],
         "limit": row_limit,
+        "offset": offset,
+        "has_more": has_more,
+        "truncated": has_more,
+        "next_offset": offset + row_limit if has_more else None,
         "available_time": {"start": available_start, "end": available_end} if spec.time_field else None,
         "request_fingerprint": request_fingerprint(fingerprint_payload),
         "source_boundary": list(boundary_source_ids),
@@ -1863,9 +1951,11 @@ def _local_catalog_raw() -> dict[str, Any]:
     return raw if isinstance(raw, dict) else {}
 
 
-def _local_source_entries() -> list[dict[str, Any]]:
+def _local_source_entries(catalog: dict[str, Any] | None = None) -> list[dict[str, Any]]:
     entries: list[dict[str, Any]] = []
-    for source in _local_catalog_raw().get("sources") or []:
+    if catalog is None:
+        catalog = _local_catalog_raw()
+    for source in catalog.get("sources") or []:
         if isinstance(source, dict) and str(source.get("source_id") or "").strip():
             entries.append(source)
     return entries
@@ -1913,9 +2003,9 @@ def _source_metadata_for_obligations(source_id: str) -> dict[str, Any]:
     return metadata if isinstance(metadata, dict) else {}
 
 
-def _local_grouped_sources() -> dict[str, list[dict[str, Any]]]:
+def _local_grouped_sources(catalog: dict[str, Any] | None = None) -> dict[str, list[dict[str, Any]]]:
     groups: dict[str, list[dict[str, Any]]] = {}
-    for entry in _local_source_entries():
+    for entry in _local_source_entries(catalog):
         pack_id = str(entry.get("pack_id") or "").strip() or LOCAL_DEFAULT_PACK_ID
         groups.setdefault(pack_id, []).append(entry)
     return groups
@@ -1925,8 +2015,15 @@ def _local_research_catalog() -> dict[str, Any]:
     catalog_name = str(
         (_LOCAL_DATA_SOURCE or {}).get("catalog_name") or "catalog.json"
     )
+    from contracts.mcp_discovery import selectable_field_counts
+
     packs: list[dict[str, Any]] = []
-    for pack_id, entries in sorted(_local_grouped_sources().items()):
+    catalog = _local_catalog_raw()
+    declared = {item["pack_id"]: item for item in catalog.get("packs") or []
+                if isinstance(item, dict) and item.get("pack_id")}
+    for pack_id, entries in sorted(_local_grouped_sources(catalog).items()):
+        pack = declared.get(pack_id, {})
+        title = pack.get("title") or pack.get("pack_name") or pack_id.replace("_", " ").title()
         data_types = sorted(
             {
                 str(entry.get("data_type") or "").strip()
@@ -1934,12 +2031,28 @@ def _local_research_catalog() -> dict[str, Any]:
                 if str(entry.get("data_type") or "").strip()
             }
         )
+        # Sum only disjoint inventories without loading metadata for every installed pack.
+        ids = [key for entry in entries for key in entry.get("metric_ids") or [] if isinstance(key, str)]
+        counts = {}
+        if all(isinstance(entry.get("metrics"), dict) and entry["metrics"] for entry in entries):
+            counts = selectable_field_counts({key: metric for entry in entries
+                                              for key, metric in entry["metrics"].items()})
+        elif ids and len(ids) == len(set(ids)) and all(
+            isinstance(entry.get("field_counts"), dict)
+            and sum(entry["field_counts"].values()) == len(entry.get("metric_ids") or [])
+            for entry in entries
+        ):
+            counts = {kind: sum(entry["field_counts"].get(kind, 0) for entry in entries)
+                      for kind in ("numeric", "text", "date", "other")}
         packs.append(
             {
                 "pack_id": pack_id,
-                "pack_name": pack_id.replace("_", " ").title(),
-                "title": pack_id.replace("_", " ").title(),
-                "short_description": f"Local sources from {catalog_name}",
+                **({"field_counts": counts} if counts else {}),
+                "pack_name": title,
+                "title": title,
+                "short_description": pack.get("short_description") or pack.get("description") or f"Local sources from {catalog_name}",
+                "category": pack.get("category"),
+                "scopes": pack.get("scopes") or [],
                 "data_types": data_types,
                 "sources": [
                     {"source_id": str(entry.get("source_id") or "").strip()}
@@ -1951,6 +2064,8 @@ def _local_research_catalog() -> dict[str, Any]:
 
 
 def _local_pack_detail(pack_id: str) -> dict[str, Any] | None:
+    from contracts.mcp_discovery import selectable_field_counts, source_metric_records
+
     entries = _local_grouped_sources().get(pack_id)
     if not entries:
         return None
@@ -1971,10 +2086,12 @@ def _local_pack_detail(pack_id: str) -> dict[str, Any] | None:
             temporal = entry.get("temporal_coverage")
             if not isinstance(temporal, dict) or not temporal:
                 temporal = metadata_temporal
-        metrics = entry.get("metrics")
-        if not isinstance(metrics, dict) or not metrics:
-            metrics = metadata.get("metrics")
-            metrics = metrics if isinstance(metrics, dict) else {}
+        metrics = metadata.get("metrics") or entry.get("metrics")
+        metrics = metrics if isinstance(metrics, dict) else {}
+        field_counts = selectable_field_counts(metrics)
+        if field_counts:
+            metrics = source_metric_records(entry, metadata)
+        profile_fields = metadata.get("profile_fields") or []
         filterable = entry.get("filterable_fields")
         if not isinstance(filterable, list) or not filterable:
             filterable = metadata.get("filterable_fields")
@@ -2003,6 +2120,13 @@ def _local_pack_detail(pack_id: str) -> dict[str, Any] | None:
         sources.append(
             {
                 **({"archive_query": archive} if archive else {}),
+                **({"field_counts": field_counts} if field_counts else {}),
+                **{key: metadata[key] for key in ("customer_notice", "source_url", "license",
+                                                  "factbook_editions", "attribution") if metadata.get(key)},
+                **({"row_key": metadata["row_key"]} if metadata.get("row_key") else {}),
+                **({"profile_field_count": len(profile_fields), "profile_fields": profile_fields,
+                    "geographic_coverage": deepcopy(metadata.get("geographic_coverage") or {})}
+                   if profile_fields else {}),
                 "source_id": source_id,
                 "source_name": str(
                     entry.get("source_name") or metadata.get("source_name") or source_id

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import pandas as pd
 from import_kit.time import period_year
+from mapmover.runtime.metric_expansion import supports_numeric_map
 
 from mapmover.runtime.source_hints import (
     derive_source_geo_level_from_loc_id,
@@ -343,6 +344,15 @@ def process_metric_items(
                 "type": "error", "error_code": "metric_column_unavailable",
                 "source_id": source_id,
                 "message": f"Requested metric {metric} is unavailable in {source_id}.",
+                "geojson": {"type": "FeatureCollection", "features": []}, "count": 0,
+            }}
+
+        definitions = (metadata or {}).get("metrics") or {}
+        if isinstance(definitions, dict) and not supports_numeric_map(definitions.get(metric_col)):
+            return {"early_result": {
+                "type": "error", "error_code": "non_numeric_map_field",
+                "source_id": source_id,
+                "message": f"Use get_data to read {metric_col}. Choose a numeric measure for a colour scale.",
                 "geojson": {"type": "FeatureCollection", "features": []}, "count": 0,
             }}
 

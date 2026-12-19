@@ -37,6 +37,8 @@ class ApiMetricSpec:
     metric_id: str
     column: str
     description: str
+    value_type: str = "number"
+    role: str = "measure"
 
 
 @dataclass(frozen=True)
@@ -74,6 +76,33 @@ class ApiSourceSpec:
     metadata_source_id: str | None = None
     analysis_dimensions: dict[str, ApiAnalysisDimensionSpec] = dataclass_field(default_factory=dict)
     affected_area_path: Path | None = None
+    row_key: tuple[str, ...] = ()
+    text_dimensions: tuple[str, ...] = ()
+
+
+def text_query_fields(spec: ApiSourceSpec) -> set[str]:
+    """Published string IDs and columns, including contextual labels."""
+    return set(getattr(spec, "text_dimensions", ())) | {
+        name for key, metric in spec.metrics.items()
+        if getattr(metric, "value_type", None) in {"string", "text"}
+        for name in (key, metric.column)
+    }
+
+
+def stable_row_sort(spec: ApiSourceSpec, sort_items: list[tuple[str, str]]) -> list[tuple[str, str]]:
+    """Preserve explicit ordering, then break ties by the declared record identity."""
+    seen = {name for name, _ in sort_items}
+    return [*sort_items, *((key, "asc") for key in getattr(spec, "row_key", ()) if key not in seen)]
+
+
+def invalid_profile_fields(metadata: dict[str, Any], equals: dict[str, Any]) -> list[str]:
+    headings = {item["field"] for item in metadata.get("profile_fields") or []
+                if isinstance(item, dict) and item.get("field")}
+    if not headings or "field" not in equals:
+        return []
+    requested = equals["field"]
+    return [str(name) for name in (requested if isinstance(requested, list) else [requested])
+            if str(name) not in headings]
 
 
 CURRENCY_SOURCE_SPEC = ApiSourceSpec(
@@ -902,10 +931,13 @@ def _build_metric_specs_from_metadata(metadata: dict[str, Any] | None) -> dict[s
             )
         else:
             description = str(metric_info).strip()
+        definition = metric_info if isinstance(metric_info, dict) else {}
         built[metric_key] = ApiMetricSpec(
             metric_id=metric_key,
             column=metric_key,
             description=description,
+            value_type=str(definition.get("value_type") or "number"),
+            role=str(definition.get("role") or "measure"),
         )
     return built
 
@@ -1057,7 +1089,7 @@ def _build_dynamic_source_spec(
     # available as filters without having to repeat them in filterable_fields.
     metadata_dimensions = metadata.get("dimensions") if isinstance(metadata.get("dimensions"), dict) else {}
     for dim_key, dim_spec in metadata_dimensions.items():
-        if isinstance(dim_spec, dict):
+        if isinstance(dim_spec, dict) and dim_spec.get("filterable") is not False:
             column = str(dim_spec.get("column") or dim_key).strip()
             if column:
                 filterable_fields.add(column)
@@ -1095,6 +1127,10 @@ def _build_dynamic_source_spec(
         metrics=metrics,
         filterable_fields=filterable_fields,
         sortable_fields=sortable_fields,
+        row_key=_normalize_string_tuple(metadata.get("row_key")),
+        text_dimensions=tuple(str(info.get("column") or key) for key, info in metadata_dimensions.items()
+                              if isinstance(info, dict) and info.get("value_type") in {"string", "text"}
+                              and metadata.get("row_key")),
         location_filter_mode=location_filter_mode,
         location_lookup_field=location_lookup_field,
         hierarchical_filter_fields=_normalize_string_tuple(

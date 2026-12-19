@@ -24,6 +24,11 @@ STATIC_ROOT = APP_ROOT / "static"
 TEMPLATES_ROOT = APP_ROOT / "templates"
 
 
+def mcp_text_inline_limit_bytes() -> int:
+    """Target for the inline MCP text representation. Structured rows remain complete."""
+    return env_int("MCP_TOOL_TEXT_INLINE_MAX_BYTES", None) or 750_000
+
+
 def env_int(
     name: str,
     default: int | None,

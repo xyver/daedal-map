@@ -269,7 +269,7 @@ def build_tool_definitions(*, include_paused: bool = False) -> list[dict]:
                     },
                     "search": {
                         "type": "string", "minLength": 2, "maxLength": 100,
-                        "description": "Optional. Search metric IDs and descriptions. For NASA POWER, admin1:MEX lists indexed Global Admin 1 IDs. To page, pass the search value from next_tool.",
+                        "description": "Optional. Search metric IDs, descriptions and indexed profile headings with optional edition year. For NASA POWER, admin1:MEX lists indexed Global Admin 1 IDs. To page, pass the search value from next_tool.",
                     },
                     "metrics": {
                         "type": "array", "minItems": 1, "maxItems": 10, "uniqueItems": True,
@@ -965,7 +965,7 @@ def build_tool_definitions(*, include_paused: bool = False) -> list[dict]:
                     "request_id": {"type": "string", "description": "Optional caller-supplied request id for tracing and idempotency."},
                     "pack_id": {"type": "string", "minLength": 1, "description": _pack_id_description()},
                     "source_id": {"type": "string", "minLength": 1, "description": "Optional exact source_id returned by get_pack for this pack. Use it to select event versus aggregate rows when they share a metric."},
-                    "metrics": {"type": "array", "minItems": 1, "uniqueItems": True, "items": {"type": "string", "minLength": 1}, "description": "Choose metrics from one source per call. Split other sources into separate get_data calls. event_count must be requested by itself; use source metrics separately for event rankings."},
+                    "metrics": {"type": "array", "minItems": 1, "uniqueItems": True, "items": {"type": "string", "minLength": 1}, "description": "Choose numeric or text field IDs from one source per call. Check get_pack for supported operations. Split other sources into separate get_data calls. Request event_count alone and use source metrics separately for event rankings."},
                     "filters": _data_filters_schema(),
                     "sort": _data_sort_schema(),
                     "limit": {"type": "integer", "minimum": 1, "maximum": 500, "description": "Maximum number of rows to return for the requested source or pack."},
