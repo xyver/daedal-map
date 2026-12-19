@@ -405,8 +405,8 @@ def load_country_display_rows(
     """Read simplified rows for a browser/display payload only.
 
     Active country Display releases own enriched countries. The original
-    GeoBoundaries country shard remains the global default for countries that
-    do not yet publish a Display family. Full/query banks are never candidates.
+    GeoBoundaries country shard remains available for older installs. A local
+    GLOBAL-only install uses its manifest-selected administrative family.
     """
     normalized = str(iso3 or "").strip().upper()
     requested_ids = [canonicalize_loc_id(value) for value in (loc_ids or []) if value]
@@ -438,7 +438,11 @@ def load_country_display_rows(
         loc_ids=requested_ids,
     )
     if not paths:
-        return pd.DataFrame()
+        from .runtime.global_admin0_display import local_global_admin_rows
+        return _project_frame(local_global_admin_rows(
+            normalized, level=admin_level, parents=parent_ids, ids=requested_ids, bbox=bbox,
+            shapes=FILE_SCHEMA in columns or "geometry" in columns,
+        ), columns)
 
     frames: list[pd.DataFrame] = []
     for parquet_file in paths:
@@ -3603,12 +3607,12 @@ def get_selection_geometries(loc_ids: list):
 
 
 def get_display_geometries(loc_ids: list):
-    """Return reusable browser shapes without opening Full/query geometry.
+    """Return browser shapes from selected display sources.
 
     Administrative country roots use the compact global Admin0 bank. Enriched
-    sub-country ids follow their admitted Display release; all other countries
-    use the GeoBoundaries display shard. Explicit families keep their
-    own already-display-oriented banks.
+    sub-country IDs use the country Display release when present. Local
+    GLOBAL-only installations can resolve Admin 1 and 2 from the selected
+    domain display family. Older installs can use GeoBoundaries shards.
     """
     requested_ids = list(dict.fromkeys(
         canonicalize_loc_id(value) for value in (loc_ids or []) if str(value or "").strip()

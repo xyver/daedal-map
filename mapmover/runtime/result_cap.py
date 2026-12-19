@@ -17,6 +17,8 @@ from copy import deepcopy
 from typing import Any, Optional, Tuple
 
 
+from mapmover.resource_policy import current_policy
+
 DEFAULT_RENDER_CAP = 5000
 MAX_RENDER_CAP = 5000
 
@@ -47,10 +49,8 @@ def apply_runtime_result_cap(
 ) -> Tuple[Any, Optional[dict]]:
     """Cap a result DataFrame and return `(df_capped, cap_info)`.
 
-    The cap value is the minimum of:
-      - `requested_limit` if positive
-      - `runtime.default_render_cap` from source metadata (default 1000)
-      - `runtime.max_render_cap` from source metadata (default 5000)
+    Hosted requests use the requested or default count up to the source maximum.
+    Installed requests preserve only explicit positive limits.
 
     `cap_info` is None when the cap was not hit. When the cap is hit it is a
     dict with: `cap_hit, returned_rows, available_rows, cap_value, cap_reason,
@@ -70,17 +70,13 @@ def apply_runtime_result_cap(
     default_cap = _read_metadata_cap(source_metadata, "default_render_cap", DEFAULT_RENDER_CAP)
     max_cap = _read_metadata_cap(source_metadata, "max_render_cap", MAX_RENDER_CAP)
 
-    cap_value = min(default_cap, max_cap)
+    policy = current_policy()
+    cap_value = policy.display_limit(requested_limit, default_cap, max_cap)
+    if cap_value is None:
+        return df, None
     cap_reason = "runtime.default_render_cap"
-    if requested_limit is not None:
-        try:
-            requested_int = int(requested_limit)
-        except (TypeError, ValueError):
-            requested_int = 0
-        if requested_int > 0:
-            bounded = min(requested_int, max_cap)
-            cap_value = bounded
-            cap_reason = "requested_limit" if requested_int <= max_cap else "runtime.max_render_cap"
+    if policy.display_limit(requested_limit, 0, max_cap):
+        cap_reason = "runtime.max_render_cap" if policy.hosted and int(requested_limit) > max_cap else "requested_limit"
 
     if available_rows <= cap_value:
         if isinstance(source_metadata, dict):

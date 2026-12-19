@@ -1,6 +1,8 @@
 # Historical Version Generator changelog
 
-Versions below describe published program changes.
+## 1.0.4 - candidate
+
+- Reconstruct current geometry releases in manifest order. For pinned archives, also support the earlier 1.0.3 ZIP layout.
 
 ## 1.0.3 (baseline)
 

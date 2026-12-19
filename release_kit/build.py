@@ -69,7 +69,8 @@ def _now() -> str:
 def write_release(content: dict[str, bytes] | Path, package_root: Path, *, package_id: str, profile: str,
                   version: str, channel: str = "stable", published_at: str | None = None,
                   source: dict[str, Any] | None = None, extra: dict[str, Any] | None = None,
-                  set_current: bool = True) -> dict[str, Path]:
+                  set_current: bool = True, artifact_filename: str | None = None,
+                  download_url: str | None = None) -> dict[str, Path]:
     """Write the artifact and manifest for one version, then point the channel at it."""
     files = collect(content) if isinstance(content, Path) else dict(content)
     package_id, version, channel = token(package_id, "package_id"), token(version, "version"), token(channel, "channel")
@@ -88,19 +89,26 @@ def write_release(content: dict[str, bytes] | Path, package_root: Path, *, packa
             raise ReleaseFormatError(f"a program release needs {CHANGELOG_FILE} with an entry for {version}")
     notes = notes_for(files[CHANGELOG_FILE].decode("utf-8"), version) if CHANGELOG_FILE in files else None
     artifact_bytes = deterministic_zip(files)
-    artifact_name = f"{package_id}-{version}.zip"
+    artifact_name = token(artifact_filename or f"{package_id}-{version}.zip", "artifact filename")
     manifest = build_manifest(
         package_id=package_id, profile=profile, version=version, channel=channel,
         published_at=published_at or _now(),
         artifact={"filename": artifact_name, "size_bytes": len(artifact_bytes), "sha256": sha256_bytes(artifact_bytes)},
         files=[{"path": name, "size_bytes": len(data), "sha256": sha256_bytes(data)} for name, data in files.items()],
         source=source, notes=notes, extra=extra)
+    # Older desktop updaters require an absolute URL in addition to the filename.
+    if download_url is not None:
+        if not download_url.endswith("/" + artifact_name):
+            raise ReleaseFormatError("download URL must end with the artifact filename")
+        manifest["artifact"]["download_url"] = download_url
     version_dir = Path(package_root) / channel / version
     manifest_path, artifact_path = version_dir / MANIFEST_FILE, version_dir / artifact_name
     if manifest_path.exists():
         existing = json.loads(manifest_path.read_bytes())
         if existing.get("artifact", {}).get("sha256") != manifest["artifact"]["sha256"]:
             raise ReleaseFormatError(f"{package_id} {version} is already released with different content")
+        if existing.get("artifact") != manifest["artifact"]:
+            raise ReleaseFormatError(f"{package_id} {version} already has different artifact metadata")
         manifest_bytes = manifest_path.read_bytes()
     else:
         write_bytes_atomic(artifact_path, artifact_bytes)

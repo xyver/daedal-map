@@ -770,7 +770,8 @@ def test_tool_tabs_follow_local_installs() -> None:
     assert dict(launcher.NAV_TABS)["research"] == "Research MCP"
     assert dict(launcher.NAV_TABS)["geometry_mcp"] == "Geometry MCP"
     assert launcher.visible_launcher_tabs(False, set()) == {"home", "library", "geometry", "programs", "advanced"}
-    assert "runtime" in launcher.visible_launcher_tabs(True, set())
+    assert {"runtime", "llm"} <= launcher.visible_launcher_tabs(True, set())
+    assert "llm" in launcher.visible_launcher_tabs(False, {"daedalmap-geometry-mcp"})
     assert "research" in launcher.visible_launcher_tabs(False, {"daedalmap-research-mcp"})
     assert "geometry_mcp" in launcher.visible_launcher_tabs(False, {"daedalmap-geometry-mcp"})
     assert "llm" not in launcher.visible_launcher_tabs(False, {"daedalmap-ai-expansion"})
@@ -1204,7 +1205,7 @@ def test_explicit_local_source_uses_source_network_and_shared_library(tmp_path, 
     assert env["DAEDALMAP_NETWORK_AUTO_START"] == "0"
     assert env["DAEDALMAP_LOCAL_SOURCE_MODE"] == "1"
     assert launcher.visible_launcher_tabs(True, set()) == {
-        "home", "programs", "library", "geometry", "advanced", "runtime", "network"}
+        "home", "programs", "library", "geometry", "advanced", "runtime", "network", "llm"}
     assert {"programs", "research", "geometry_mcp"} <= launcher.visible_launcher_tabs(
         True, {"daedalmap-research-mcp", "daedalmap-geometry-mcp"})
 
@@ -1481,6 +1482,9 @@ def test_failed_new_program_version_preserves_prior_install(tmp_path, monkeypatc
 
 
 def test_programs_page_is_reachable_from_navigation(monkeypatch, tmp_path) -> None:
+    # Do not let live downloads replace the fixture while Tk processes events.
+    monkeypatch.setattr(launcher.LauncherApp, "refresh_store_clicked", lambda self: None)
+    monkeypatch.setattr(launcher.LauncherApp, "kick_launcher_update_check", lambda self: None)
     monkeypatch.setattr(launcher, "PROGRAMS_STATE_PATH", tmp_path / "programs.json")
     monkeypatch.setattr(launcher, "STATE_PATH", tmp_path / "mapping-state.json")
     monkeypatch.setattr(launcher, "load_pack_state", lambda: {"installed_packs": [], "active_pack_ids": []})
@@ -1778,3 +1782,87 @@ def test_online_map_is_default_without_accepting_custom_remote_url(tmp_path, mon
         launcher.save_map_tile_preferences("remote")
     launcher.save_map_tile_preferences("online")
     assert launcher.load_map_tile_preferences()["mode"] == "online"
+
+def test_chat_connects_only_to_live_launcher_services(monkeypatch):
+    live, dead = SimpleNamespace(poll=lambda: None), SimpleNamespace(poll=lambda: 1)
+    monkeypatch.setattr(launcher, "load_state", lambda: SimpleNamespace(runtime_pid=0))
+    monkeypatch.setattr(launcher, "chat_viewer_count", lambda: 1)
+    monkeypatch.setattr(launcher, "DEFAULT_PORT", 17400)
+    processes = {"daedalmap-geometry-mcp": live, "daedalmap-research-mcp": dead, "unknown": live}
+    assert launcher.chat_servers(None, {}) == {}
+    assert launcher.chat_servers(live, processes) == {
+        "mapping": "http://127.0.0.1:17400/mcp/mapping",
+        "geometry": "http://127.0.0.1:7010/mcp/geometry",
+    }
+    processes["daedalmap-research-mcp"] = live
+    monkeypatch.setattr(launcher, "chat_viewer_count", lambda: 0)
+    assert launcher.chat_servers(live, processes) == {
+        "geometry": "http://127.0.0.1:7010/mcp/geometry",
+        "research": "http://127.0.0.1:7011/mcp/research",
+    }
+
+
+def test_chat_ui_resumes_sessions_and_cancels(monkeypatch, tmp_path):
+    import time
+    try:
+        root = launcher.Tk()
+    except launcher.TclError as exc:
+        pytest.skip(f"Tk runtime unavailable in this execution context: {exc}")
+    root.withdraw()
+    try:
+        app = launcher.LauncherApp.__new__(launcher.LauncherApp)
+        app.root = root
+        app.tab_frames = {}
+        app.llm_var = launcher.StringVar(root)
+        app.process = None
+        app.worker = None
+        app.program_processes = {}
+        app._build_llm_tab(root, 5)
+        monkeypatch.setattr(launcher, "APP_ROOT", tmp_path)
+        monkeypatch.setattr(launcher, "load_state", lambda: SimpleNamespace(runtime_pid=0))
+        monkeypatch.setattr(launcher.agent_chat, "find_cli", lambda provider: "fake")
+        monkeypatch.setattr(launcher.agent_chat, "login_status", lambda provider: "Signed in")
+        monkeypatch.setattr(launcher.agent_chat, "cli_version", lambda provider: "1.0")
+        calls = []
+
+        def run(provider, prompt, servers, workdir, on_event, cancel, session):
+            calls.append((provider, prompt, servers, session))
+            on_event("activity", "Checking location")
+            on_event("text", "Denver")
+            if prompt == "Stop this":
+                cancel.wait(5)
+            return "next"
+
+        def wait(predicate):
+            deadline = time.monotonic() + 4
+            while not predicate() and time.monotonic() < deadline:
+                root.update()
+                time.sleep(.01)
+            assert predicate()
+
+        monkeypatch.setattr(launcher.agent_chat, "run_turn", run)
+        app.chat_input.insert("1.0", "Find Denver")
+        app.send_chat()
+        wait(lambda: app.chat_cancel is None)
+        assert not calls
+        assert "Open an updated map" in app.chat_transcript.get("1.0", "end")
+        assert app.chat_input.get("1.0", "end").strip() == "Find Denver"
+        app.program_processes["daedalmap-geometry-mcp"] = SimpleNamespace(poll=lambda: None)
+        app.send_chat()
+        wait(lambda: app.chat_cancel is None)
+        assert calls == [("Codex", "Find Denver", {"geometry": "http://127.0.0.1:7010/mcp/geometry"}, "")]
+        assert "Denver" in app.chat_transcript.get("1.0", "end")
+        assert app.chat_session == "next"
+        app.chat_input.insert("1.0", "Stop this")
+        app.send_chat()
+        wait(lambda: len(calls) == 2)
+        assert calls[1][-1] == "next"
+        app.send_chat()
+        wait(lambda: app.chat_cancel is None)
+        assert app.chat_activity.get() == "Stopped"
+        app.select_chat_provider("Claude")
+        assert app.chat_session == ""
+        wait(lambda: "Signed in" in app.llm_var.get())
+        assert "Denver" not in app.chat_transcript.get("1.0", "end")
+    finally:
+        root.destroy()

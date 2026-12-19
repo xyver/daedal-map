@@ -8,6 +8,7 @@ import pandas as pd
 
 from mapmover.api_query_runtime import execute_dataset_query, get_api_source_columns, get_source_parquet_path
 from mapmover.data_loading import load_source_metadata
+from mapmover.runtime.execution_normalization import normalize_geo_level
 
 
 def query_display_rows(
@@ -35,10 +36,17 @@ def query_display_rows(
     # A source fixed at one declared geography need not repeat that value in
     # every row. Keep the filter only when the physical column exists.
     if "geo_level" in exact and "geo_level" not in available:
-        declared_level = str((load_source_metadata(spec.source_id) or {}).get("geographic_level") or "").strip()
-        if str(exact["geo_level"]).strip() != declared_level:
-            raise ValueError(f"Requested geography is unavailable for {spec.source_id}: {exact['geo_level']}")
-        exact.pop("geo_level")
+        metadata = load_source_metadata(spec.source_id) or {}
+        requested = str(exact.pop("geo_level")).strip()
+        level = normalize_geo_level(requested)
+        declared = str(metadata.get("geographic_level") or "").strip()
+        if level and "admin_level" in available:
+            number = int(level[6:])
+            if "admin_level" in exact and str(exact["admin_level"]) != str(number):
+                raise ValueError("Conflicting geography and admin level filters")
+            exact["admin_level"] = number
+        elif requested != declared and (not level or level != normalize_geo_level(declared)):
+            raise ValueError(f"Requested geography is unavailable for {spec.source_id}: {requested}")
     filter_columns = set(exact) | set(in_filters or {}) | set(starts_with_filters or {})
     filter_columns.update(column for column, _op, _value in (compare_filters or []))
     missing = filter_columns - set(available)

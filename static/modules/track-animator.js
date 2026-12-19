@@ -1,3 +1,4 @@
+import { animationTime } from './shared/time.mjs';
 /**
  * Track Animator - Animates storm tracks with progressive drawing and wind radii.
  *
@@ -138,9 +139,12 @@ export const TrackAnimator = {
     }
 
     // Sort positions by timestamp
-    this.positions = [...positions].sort((a, b) =>
-      new Date(a.timestamp) - new Date(b.timestamp)
-    );
+    const timed = positions.filter(p => Number.isFinite(animationTime(p?.timestamp)));
+    if (!timed.length) {
+      console.warn('TrackAnimator: No valid observation times');
+      return;
+    }
+    this.positions = timed.sort((a, b) => animationTime(a.timestamp) - animationTime(b.timestamp));
 
     this.stormId = stormId;
     this.stormName = options.stormName || stormId;
@@ -149,8 +153,8 @@ export const TrackAnimator = {
     this.trackCoords = [];
 
     // Calculate time range
-    this.startTime = new Date(this.positions[0].timestamp).getTime();
-    this.endTime = new Date(this.positions[this.positions.length - 1].timestamp).getTime();
+    this.startTime = animationTime(this.positions[0].timestamp);
+    this.endTime = animationTime(this.positions[this.positions.length - 1].timestamp);
 
     console.log(`TrackAnimator: Starting ${this.stormName} with ${this.positions.length} positions`);
     console.log(`  Time range: ${new Date(this.startTime).toISOString()} to ${new Date(this.endTime).toISOString()}`);
@@ -345,7 +349,7 @@ export const TrackAnimator = {
     this.updateWindRadii(pos);
 
     // Update TimeSlider display
-    const timestamp = new Date(pos.timestamp).getTime();
+    const timestamp = animationTime(pos.timestamp);
     if (TimeSlider.updateLabel) {
       TimeSlider.updateLabel(timestamp);
     }
@@ -356,20 +360,14 @@ export const TrackAnimator = {
    * @param {number} timestamp - Unix timestamp in ms
    */
   setTimestamp(timestamp) {
-    // Find closest position to timestamp
-    let closestIndex = 0;
-    let closestDiff = Infinity;
-
-    for (let i = 0; i < this.positions.length; i++) {
-      const posTime = new Date(this.positions[i].timestamp).getTime();
-      const diff = Math.abs(posTime - timestamp);
-      if (diff < closestDiff) {
-        closestDiff = diff;
-        closestIndex = i;
-      }
+    // Hold the last observed position until the next fix actually occurs.
+    let low = 0, high = this.positions.length;
+    while (low < high) {
+      const mid = (low + high) >>> 1;
+      if (animationTime(this.positions[mid].timestamp) <= timestamp) low = mid + 1;
+      else high = mid;
     }
-
-    this.setPosition(closestIndex);
+    if (low > 0) this.setPosition(low - 1);
   },
 
   /**
@@ -419,12 +417,12 @@ export const TrackAnimator = {
     }
 
     // Build timestamp array from positions
-    const timestamps = this.positions.map(p => new Date(p.timestamp).getTime());
+    const timestamps = this.positions.map(p => animationTime(p.timestamp));
 
     // Build timeData structure for TimeSlider (position index keyed by timestamp)
     const timeData = {};
     for (let i = 0; i < this.positions.length; i++) {
-      const ts = new Date(this.positions[i].timestamp).getTime();
+      const ts = animationTime(this.positions[i].timestamp);
       timeData[ts] = { positionIndex: i };
     }
 

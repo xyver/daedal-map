@@ -11,6 +11,9 @@ export function buildExploreWelcomeMessage() {
     'anytime for a full guide.<br><br>' +
     '<div class="welcome-action-row">' +
     '<button class="chat-action-btn" data-action="run-preset" data-preset-id="explore:disasters_2020_2025" data-mode="explore">Load 10-year disasters</button> ' +
+    (globalThis.DAEDALMAP_LOCAL_WRAPPER
+      ? '<button class="chat-action-btn" data-action="run-preset" data-preset-id="explore:disasters_dense" data-mode="explore">Load more disasters (10 years)</button> '
+      : '') +
     '<button id="tutorialToggleBtn" class="chat-action-btn tutorial-toggle-btn" data-action="tutorial-toggle" type="button" aria-pressed="false">Tutorial Off</button>' +
     '</div>'
   );

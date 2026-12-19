@@ -20,10 +20,13 @@ from contracts.mcp_runtime import jsonrpc_error_envelope, jsonrpc_result_envelop
 
 PROVIDER_SLUG = "research"
 MCP_PROTOCOL_VERSION = "2025-06-18"
+_PROGRAM = BUNDLE_DIR / "program.json"
+if not _PROGRAM.is_file():
+    _PROGRAM = BUNDLE_DIR.parents[1] / "program.json"
 SERVER_INFO = {
     "name": "com.daedalmap/research-local",
     "title": "DaedalMap Local Research MCP",
-    "version": "0.1.0",
+    "version": json.loads(_PROGRAM.read_bytes())["version"] if _PROGRAM.is_file() else "0.1.0",
 }
 INSTRUCTIONS = (
     "Local source-bound Research MCP. This server prepares explicit "

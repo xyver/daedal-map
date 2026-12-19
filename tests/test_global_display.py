@@ -218,3 +218,45 @@ def test_admin0_metadata_excludes_subdivisions_and_identity_only_rows(selected, 
         return result
     monkeypatch.setattr(runtime, "read_admin0_source", read)
     assert runtime.load_global_display_rows(include_geometry=False)["loc_id"].tolist() == ["FRA", "JPN"]
+
+
+def test_local_global_index_and_shape_follow_the_same_release(selected, monkeypatch):
+    from mapmover.runtime import family_display
+    root, layout = selected
+    full = root / "geometry/full"
+    ref = layout["full_release"]
+    manifest = json.loads((full / "manifest.json").read_bytes())
+    ids = ["FRA-G1A", "FRA-G1A-G2B"]
+    identity = full / "reference_graph/partitions/administrative/identities.parquet"
+    bounds = full / "predicate/bbox_index.parquet"
+    shapes = full / "families/administrative/shapes.parquet"
+    for path in (identity, bounds, shapes):
+        path.parent.mkdir(parents=True, exist_ok=True)
+    pd.DataFrame(dict(loc_id=ids, admin_level=[1, 2], parent_loc_id=["FRA", ids[0]],
+                      name=["Parent", "Child"], has_shape=[True, True])).to_parquet(identity)
+    pd.DataFrame(dict(loc_id=ids, family=["administrative"] * 2, bbox_min_lon=[0, 0],
+                      bbox_min_lat=[0, 0], bbox_max_lon=[2, 1], bbox_max_lat=[2, 1])).to_parquet(bounds)
+    pd.DataFrame(dict(loc_id=ids, geometry=[box(0, 0, size, size).wkb for size in (2, 1)])).to_parquet(shapes)
+    manifest["artifacts"].extend(record(path, full) for path in (identity, bounds, shapes))
+    src = record(shapes, root)
+    manifest["display_selection"] = dict(contract="domain_display_selection_v1", families=[
+        dict(family="administrative", source=src["path"], source_sha256=src["sha256"],
+             representation="exact", identity=["loc_id"])])
+    (full / "manifest.json").write_text(json.dumps(manifest))
+    ref["manifest_sha256"] = record(full / "manifest.json", root)["sha256"]
+    display_path = root / layout["display_release"]["manifest_path"]
+    display = json.loads(display_path.read_bytes())
+    display["full_manifest_sha256"] = ref["manifest_sha256"]
+    display_path.write_text(json.dumps(display))
+    layout["display_release"]["manifest_sha256"] = record(display_path, root)["sha256"]
+    monkeypatch.setattr(family_display, "apply_family_display", lambda unit, frame: frame)
+    read = runtime.local_global_admin_rows
+    assert read("FRA", level=2, bbox=(1.5, 1.5, 2, 2)).empty
+    assert read("FRA", level=2, parents=[ids[0]]).loc_id.tolist() == ids[1:]
+    assert read("FRA", ids=[ids[1]], shapes=True).geometry.iloc[0] == box(0, 0, 1, 1).wkb
+    shapes.write_bytes(b"bad")
+    assert read("FRA", level=1).loc_id.tolist() == ids[:1]
+    with pytest.raises(ValueError, match="hash mismatch"):
+        read("FRA", ids=ids, shapes=True)
+    monkeypatch.setattr(runtime, "is_cloud_mode", lambda: True)
+    assert read("FRA", level=1).empty

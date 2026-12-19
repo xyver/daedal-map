@@ -1,6 +1,8 @@
 # Research MCP changelog
 
-Versions below describe published program changes.
+## 1.0.5 - candidate
+
+- Use the local resource policy for installed datasets and preserve explicit query limits.
 
 ## 1.0.4 (baseline)
 

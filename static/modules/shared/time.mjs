@@ -177,3 +177,24 @@ export function format(epochMs, precision) {
   }
   throw new Error(`unknown precision ${precision}`);
 }
+
+/** Read an animation instant in UTC. Null and malformed frames never become epoch zero. */
+export function animationTime(value) {
+  if (typeof value === 'number') return Number.isSafeInteger(value) ? value : NaN;
+  if (value instanceof Date) return value.getTime();
+  if (typeof value !== 'string') return NaN;
+  const text = value.trim();
+  try {
+    if (DAY.test(text)) return parse(text, 'day')[0];
+    const match = INSTANT.exec(text);
+    if (!match || +match[4] > 23 || +match[5] > 59 || +(match[6] || 0) > 59) return NaN;
+    if (match[8] && match[8].toUpperCase() !== 'Z') {
+      const offset = match[8].slice(1).replace(':', '');
+      if (+offset.slice(0, 2) > 23 || +offset.slice(2) > 59) return NaN;
+    }
+    parse(text.split(/[T ]/i)[0], 'day');
+    return parse(text, 'instant')[0];
+  } catch {
+    return NaN;
+  }
+}

@@ -5,6 +5,8 @@ from __future__ import annotations
 from pathlib import Path
 
 import pandas as pd
+
+from mapmover.resource_policy import current_policy
 import os
 
 from mapmover.catalog_surface import get_catalog_surface_override
@@ -256,14 +258,7 @@ def load_source_data(
         max_render_cap = 5000
     if max_render_cap <= 0:
         max_render_cap = 5000
-    pushdown_cap = min(default_render_cap, max_render_cap)
-    if requested_limit is not None:
-        try:
-            requested_limit_int = int(requested_limit)
-        except (TypeError, ValueError):
-            requested_limit_int = 0
-        if requested_limit_int > 0:
-            pushdown_cap = min(requested_limit_int, max_render_cap)
+    pushdown_cap = current_policy().display_limit(requested_limit, default_render_cap, max_render_cap) or 0
     pushdown_limit = pushdown_cap + 1 if pushdown_cap > 0 else None
 
     runtime_block_for_file = metadata.get("runtime") if isinstance(metadata.get("runtime"), dict) else {}

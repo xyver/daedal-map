@@ -107,6 +107,7 @@ import {
   formatSurfaceLabel
 } from './shared/surface-messaging.js';
 import { MapAdapter } from './map-adapter.js';
+import { ViewportLoader } from './viewport-loader.js';
 import { ModelRegistry } from './models/model-registry.js';
 import { ChatManager } from './chat-panel.js';
 import { App } from './app.js';
@@ -483,7 +484,6 @@ const OVERLAY_ENDPOINTS = {
     geometryEndpoint: '/api/floods/{event_id}/geometry',
     eventType: 'flood',
     yearField: 'year',
-    maxYear: 2019  // Flood data ends at 2019
   },
   // WIP boundary-comparison layer. Reference geometry, not events, so it has
   // no year field and is served local-or-admin only.
@@ -3446,7 +3446,18 @@ export const OverlayController = {
         }
       : endpointBase;
 
-    const loaded = await loadRangeData(overlayId, startMs, endMs, endpoint, options.signal || null);
+    // A preset replaces its previous filter selection. Do not mix the
+    // previous, denser response into the requested event collection.
+    if (options.report) {
+      const signature = buildRangeRequestSignature(endpoint, overlayId);
+      if (overlayLedger.claimsFor(overlayId).some(claim => claim.filters !== signature)) {
+        clearOverlayData(overlayId);
+      }
+    }
+    const loaded = await loadRangeData(overlayId, startMs, endMs, endpoint, options.signal || null, options.report);
+    if (loaded && options.report && dataCache[overlayId]?.features?.length) {
+      OverlaySelector.confirmLocalDisaster(overlayId);
+    }
     const hasCachedData = Boolean(dataCache[overlayId]?.features?.length);
 
     if (hasCachedData) {
@@ -3457,7 +3468,7 @@ export const OverlayController = {
       }
     }
 
-    return Boolean(loaded || hasCachedData);
+    return Boolean(loaded || (!options.report && hasCachedData));
   },
 
   /**
@@ -3974,13 +3985,16 @@ export const OverlayController = {
         // Default view: the latest year of the prepared window; the full
         // prepared span stays available so chat can ask for more time.
         const latest = range.max;
-        const defaultMin = Math.max(range.min, latest - 365.25 * 24 * 3600 * 1000);
+        const defaultMin = globalThis.DAEDALMAP_LOCAL_WRAPPER
+          ? range.min : Math.max(range.min, latest - 365.25 * 24 * 3600 * 1000);
         const visibleTimestamps = timestamps.filter(
           (timestamp) => timestamp >= defaultMin && timestamp <= latest
         );
         TimeSlider.setTimeRange({
           min: defaultMin,
           max: latest,
+          replace: globalThis.DAEDALMAP_LOCAL_WRAPPER === true &&
+            OverlaySelector.getActiveOverlays().every(id => id === overlayId || id === 'admin_layers'),
           granularity: cadence,
           available: visibleTimestamps.length ? visibleTimestamps : timestamps,
         });
@@ -4104,7 +4118,7 @@ export const OverlayController = {
       }
       let startMs = endMs - initialWindowMs;
 
-      // Respect maxYear constraint (e.g., floods end at 2019)
+      // Respect any source-specific time bound.
       if (endpoint.maxYear) {
         const maxEndMs = new Date(endpoint.maxYear, 11, 31).getTime();
         if (endMs > maxEndMs) {
@@ -4453,7 +4467,8 @@ export const OverlayController = {
 
     for (const overlayId of activeOverlayIds) {
       // Event overlays: real event timestamps from the cache
-      timestamps.push(...collectOverlayEventTimestamps(overlayId));
+      // A dense decade can exceed the JS function argument limit.
+      for (const stamp of collectOverlayEventTimestamps(overlayId)) timestamps.push(stamp);
 
       // Frame-stack rasters (ocean grid): the merged bundle timeline, now
       // read via the ledger's stamps-kind claims (Task L6 item 1 records
@@ -4463,7 +4478,7 @@ export const OverlayController = {
       // otherwise also fold in Jan-1 stamps from any years-kind claims an
       // event overlay holds, which is not the union this branch is for.
       if (OceanRasterModel.hasInstance(overlayId)) {
-        timestamps.push(...overlayLedger.timestampsUnion([overlayId]));
+        for (const stamp of overlayLedger.timestampsUnion([overlayId])) timestamps.push(stamp);
       }
 
       // Year-keyed overlays (weather grid, event year ranges). Weather grid
@@ -4880,7 +4895,7 @@ export const OverlayController = {
     });
 
     if (newFeatures.length > 0) {
-      dataCache[overlayId].features.push(...newFeatures);
+      for (const feature of newFeatures) dataCache[overlayId].features.push(feature);
       console.log(`OverlayController: Ingested ${newFeatures.length} ${overlayId} features from order (total: ${dataCache[overlayId].features.length})`);
     } else {
       console.log(`OverlayController: Order result had no new ${overlayId} features (all duplicates)`);

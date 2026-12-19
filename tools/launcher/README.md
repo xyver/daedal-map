@@ -11,6 +11,38 @@ This is the public source for the Windows launcher. The portable ZIP contains
 environments, settings, logs, and data stay there by default. Settings can
 move the data library to another location.
 
+## AI Chat
+
+Install Mapping, Geometry MCP or Research MCP to show **AI Chat**. Select
+Codex or Claude. The launcher looks for an existing CLI. If missing, **Install
+guide** opens the provider's instructions. Sign in through the provider and
+select **Refresh**. No separate DaedalMap AI package is required.
+
+Open Mapping or start the local services you need from this tab. To choose
+between several open maps, focus the desired map before returning to chat.
+Type a request and press Enter. Shift + Enter starts another line. **Stop**
+cancels the current turn. **New chat** or changing providers starts a fresh
+conversation. The launcher keeps its transcript in memory. The provider CLI
+can retain sessions under its own settings.
+
+Only local DaedalMap MCP endpoints are configured for these turns. There is
+no automatic fallback to hosted DaedalMap data. Prompts and tool results
+go to your AI provider, whose subscription limits still apply. Use Mapping
+directly to keep data out of an AI conversation.
+
+### Adding a provider
+
+The chat window uses the provider registry in `agent_chat.py`. For a new
+CLI, register an adapter for executable discovery, installation guidance,
+account status, login, a restricted MCP command and event decoding. The
+current runner expects JSON lines on stdout and UUID session IDs. Keep the
+loopback endpoint checks and explicit tool lists in the shared runner.
+An API-only model or a local inference server would need a transport that
+handles tool calls and session state. Mapping uses the same MCP contract
+regardless of provider.
+
+## Local files
+
 In Settings, **Open Data Folder** opens `launcher-data/runtime/data` by default.
 Drop a folder containing Parquet files there. The launcher detects changes and
 offers **Update Catalog**; the same action is always available in Settings.

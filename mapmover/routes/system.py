@@ -2113,8 +2113,10 @@ async def get_catalog_overlays(req: Request):
     }
 
     catalog_surface = "wip" if using_wip else "published"
+    from mapmover.routes.raster import installed_raster_periods
     return msgpack_response(
         {
+            **({"installed_raster_periods": installed_raster_periods()} if local_library else {}),
             "sources": filtered_sources,
             # Build the tree from the exact same authorized source set.  This
             # prevents a draft source from leaking through the tree while its
@@ -2453,7 +2455,7 @@ def _render_app_shell() -> str:
         ('href="/static/vendor/maplibre-gl/maplibre-gl.css"', "vendor/maplibre-gl/maplibre-gl.css"),
         ("'/static/vendor/maplibre-gl/maplibre-gl.js'", "vendor/maplibre-gl/maplibre-gl.js"),
         ("'/static/vendor/msgpack/msgpack.min.js'", "vendor/msgpack/msgpack.min.js"),
-        ("'/static/modules/app.js'", "modules/app.js"),
+        (':"/static/modules/app.js"', "modules/app.js"),
         ("'/static/modules/feedback-bubble.js'", "modules/feedback-bubble.js"),
     )
     for needle, rel in versioned:

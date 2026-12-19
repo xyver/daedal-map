@@ -552,7 +552,7 @@ def select_event_rows_ordered(
     where_params: list,
     sort_column: str | None,
     sort_order: str,
-    limit: int,
+    limit: int | None,
 ) -> pd.DataFrame:
     """Event rows under prebuilt WHERE clauses, sorted descending/ascending with NULLs last, capped by limit.
 
@@ -566,8 +566,11 @@ def select_event_rows_ordered(
     if sort_column:
         order = "ASC" if str(sort_order).upper() == "ASC" else "DESC"
         sql += f" ORDER BY {quote_ident(sort_column)} {order} NULLS LAST"
-    sql += " LIMIT ?"
-    return run_df(sql, [path_to_uri(parquet_path), *where_params, limit])
+    params = [path_to_uri(parquet_path), *where_params]
+    if limit is not None:
+        sql += " LIMIT ?"
+        params.append(limit)
+    return run_df(sql, params)
 
 
 def select_event_row_by_id(

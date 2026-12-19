@@ -34,7 +34,7 @@ New-Item -ItemType Directory -Force -Path $output | Out-Null
 & $BuildPython -m PyInstaller --noconfirm --clean --onedir --windowed `
     --name DaedalMapLauncher --collect-all tkinterdnd2 `
     --paths $publicRoot `
-    --add-data $brandData `
+    --add-data $brandData --add-data "$(Join-Path $wrapperRoot 'program.json');." `
     --distpath $dist --workpath $build --specpath $spec `
     (Join-Path $wrapperRoot 'launcher.py')
 if ($LASTEXITCODE -ne 0) { throw "PyInstaller exited $LASTEXITCODE" }

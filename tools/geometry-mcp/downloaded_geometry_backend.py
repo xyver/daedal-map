@@ -25,7 +25,7 @@ from contracts.mcp_surface import (MARINE_JURISDICTION_FAMILIES, MARINE_POINT_FA
                                 build_tool_definitions, public_geometry_family_id)
 from bridge_tools_shared import bridge_query_result
 from mapmover.runtime.bbox_geometry import (
-    MAX_BBOX_CANDIDATES, overlap_percentages, projected_viewport, rectangle_bounds,
+    overlap_percentages, projected_viewport, rectangle_bounds,
 )
 from mapmover.runtime.global_admin_spine_policy import GLOBAL_ADMIN2_SYSTEMS, admitted_admin_match
 
@@ -43,25 +43,41 @@ TOOLS = {
     "convert_reference", "compare_geographies", "get_shape",
     "list_bridges", "get_bridge", "query_bridge",
 }
-MAX_INLINE_GEOMETRY_BYTES = 16 * 1024 * 1024
 MAX_BBOX_CACHE_BYTES = 64 * 1024 * 1024
 MAX_BBOX_CACHE_ROWS = 128
 
 
-def _check_inline_geometry_budget(rows):
-    for row in rows:
-        value = row.get("geometry")
-        if value is None:
-            continue
-        size = len(value.encode("utf-8") if isinstance(value, str) else value)
-        if size > MAX_INLINE_GEOMETRY_BYTES:
-            raise ValueError(
-                "geometry_too_large_for_inline: "
-                f"{row['loc_id']} has {size} geometry bytes; use the extracted Parquet file"
-            )
 def tool_definitions():
-    """Use the same public machine contracts as the hosted Geography facade."""
-    return [definition for definition in build_tool_definitions() if definition["name"] in TOOLS]
+    """Keep selector shapes and coordinate bounds, drop hosted resource maxima."""
+    from copy import deepcopy
+    from mapmover.resource_policy import INSTALLED
+
+    def adapt(schema):
+        if not isinstance(schema, dict):
+            return
+        for name, field in schema.get("properties", {}).items():
+            if name in {"points", "items", "loc_ids", "identifiers", "values", "column_names", "columns"}:
+                field.pop("maxItems", None)
+            if name == "limit" and INSTALLED.ceiling(field.get("maximum")) is None:
+                field.pop("maximum", None)
+            adapt(field)
+        adapt(schema.get("items"))
+
+    tools = [deepcopy(item) for item in build_tool_definitions() if item["name"] in TOOLS]
+    for tool in tools:
+        adapt(tool["inputSchema"])
+        if tool["name"] == "convert_reference":
+            tool["description"] = "Convert references within one declared scope and route using installed files."
+            tool["inputSchema"]["properties"]["items"]["description"] = "Conversions sharing one scope and route."
+        # Claude Code drops tools with top-level composition. Advertise the
+        # selector alternatives in text and enforce them in the backend.
+        schema = tool["inputSchema"]
+        for keyword in ("oneOf", "anyOf"):
+            branches = schema.pop(keyword, [])
+            if branches:
+                choices = [" + ".join(branch["required"]) for branch in branches]
+                tool["description"] += " Supply one selector: " + " or ".join(choices) + "."
+    return tools
 
 
 TOOL_DEFINITIONS = {item["name"]: item for item in tool_definitions()}
@@ -151,8 +167,7 @@ class DownloadedGeometryBackend:
         self.schemas[path] = pq.read_schema(path)
 
     def _reference_rows(self, kind: str, *, country: str | None = None,
-                        filters: list[tuple[str, str, Any]] | None = None,
-                        limit: int = 10000, truncate: bool = False) -> list[dict[str, Any]]:
+                        filters: list[tuple[str, str, Any]] | None = None) -> list[dict[str, Any]]:
         rows: list[dict[str, Any]] = []
         for package, file in self._records():
             archive = file["archive_path"].replace("\\", "/")
@@ -165,20 +180,10 @@ class DownloadedGeometryBackend:
             if filters and any(item[0] not in schema.names for item in filters):
                 continue
             local_filters = filters or None
-            if truncate:
-                import pyarrow.dataset as ds
-                dataset = ds.dataset(file["local_path"], format="parquet")
-                expression = pq.filters_to_expression(local_filters) if local_filters else None
-                selected = dataset.head(limit - len(rows), filter=expression).to_pylist()
-            else:
-                selected = pq.read_table(file["local_path"], filters=local_filters).to_pylist()
+            selected = pq.read_table(file["local_path"], filters=local_filters).to_pylist()
             for row in selected:
                 row["_package_id"] = package["metadata"].get("package_id")
             rows.extend(selected)
-            if truncate and len(rows) >= limit:
-                return rows
-            if len(rows) > limit:
-                raise ValueError(f"Reference {kind} selection exceeds {limit} rows; narrow the request")
         return rows
 
     def _bridge_rows(self, *, scope: str, column: str, value: str) -> list[dict[str, Any]]:
@@ -239,8 +244,8 @@ class DownloadedGeometryBackend:
         if ("external_id" in args) == ("loc_id" in args):
             return _error("invalid_bridge_selector", "Supply exactly one of external_id or loc_id")
         limit = args.get("limit", 25)
-        if type(limit) is not int or not 1 <= limit <= 100:
-            return _error("invalid_limit", "limit must be an integer from 1 to 100")
+        if type(limit) is not int or limit < 1:
+            return _error("invalid_limit", "limit must be a positive integer")
         external = "external_id" in args
         value = str(args["external_id"] if external else args["loc_id"]).strip()
         if not value:
@@ -318,8 +323,6 @@ class DownloadedGeometryBackend:
                 row["polygon_kind"] = {"exact": "exact", "display": "simplified"}.get(file.get("component"))
                 if geometry and row.get("geometry") is None: continue
                 rows.append(row)
-                if len(rows) > 100000:
-                    raise ValueError("Selection exceeds local tool limit; narrow country/admin_level or loc_ids")
         return rows
 
     @staticmethod
@@ -362,7 +365,7 @@ class DownloadedGeometryBackend:
         }
         if name in choices and sum(key in args for key in choices[name]) != 1:
             raise ValueError(f"Supply exactly one {choices[name]} selector for {name}")
-        if name in {"resolve_point", "resolve_deep_point"} and "lat" in args and "lon" not in args:
+        if name in {"resolve_point", "resolve_deep_point"} and ("lat" in args) != ("lon" in args):
             raise ValueError("lat and lon are required together")
         if name == "resolve_deep_point" and not str(args.get("shallow_loc_id") or ""):
             raise ValueError("shallow_loc_id is required")
@@ -465,8 +468,8 @@ class DownloadedGeometryBackend:
     @staticmethod
     def _points(args: dict[str, Any]) -> list[dict[str, Any]]:
         points = args.get("points") if "points" in args else [{"lat": args.get("lat"), "lon": args.get("lon")}]
-        if not isinstance(points, list) or not 1 <= len(points) <= 100:
-            raise ValueError("points must contain 1 to 100 coordinates")
+        if not isinstance(points, list) or not points:
+            raise ValueError("points must contain at least one coordinate")
         for item in points:
             if not isinstance(item, dict) or any(type(item.get(key)) not in (int, float) for key in ("lat", "lon")):
                 raise ValueError("each point needs numeric lat and lon")
@@ -498,8 +501,6 @@ class DownloadedGeometryBackend:
                          ("bbox_max_lat", ">=", item["lat"])]).to_pylist()
             break
         ids = {row["loc_id"] for row in candidates}
-        if len(ids) > 1000:
-            raise ValueError("family_point_shape_budget_exceeded")
         shapes = {row["loc_id"]: row for row in
                   self._load(geometry=True, loc_ids=sorted(ids), selected_path=selected_path)
                   } if ids else {}
@@ -799,7 +800,7 @@ class DownloadedGeometryBackend:
         self.bbox_indexes[path] = table
         return ds.dataset(table)
 
-    def _bbox_candidates(self, package, file, level, bounds, *, owner, owner_of, limit):
+    def _bbox_candidates(self, package, file, level, bounds, *, owner, owner_of):
         index = self._bbox_index(package, file, level)
         west, south, east, north = bounds
         expression = ((ds.field("bbox_min_lon") < east) & (ds.field("bbox_max_lon") > west)
@@ -815,8 +816,6 @@ class DownloadedGeometryBackend:
                 if owner and (row.get("admin_1_loc_id") or (owner if level is not None else owner_of(row["loc_id"]))) != owner:
                     continue
                 rows.append(row)
-                if len(rows) >= limit:
-                    return rows
         return rows
 
     def _bbox_shape_rows(self, file, ids):
@@ -915,14 +914,10 @@ class DownloadedGeometryBackend:
         banks = self._bbox_banks(package, scope, owner)
         if not banks:
             return error("selected_scope_unavailable", "The selected package has no complete administrative bbox layout")
-        selections, count = [], 0
+        selections = []
         for file, level in banks:
             candidates = self._bbox_candidates(package, file, level, bounds, owner=owner,
-                                               owner_of=owner_of, limit=MAX_BBOX_CANDIDATES + 1 - count)
-            count += len(candidates)
-            if count > MAX_BBOX_CANDIDATES:
-                return {**error("bbox_too_broad", "Viewport intersects too many admin candidates; zoom in"),
-                        "candidate_limit": MAX_BBOX_CANDIDATES}
+                                               owner_of=owner_of)
             if scope == "GLOBAL":
                 candidates = [r for r in candidates if admitted_admin_match(r["loc_id"], r["admin_level"])]
             selections.append((file, {r["loc_id"]: r for r in candidates}))
@@ -967,7 +962,7 @@ class DownloadedGeometryBackend:
         levels = range(1, 7) if deep else range(3 if scope == "GLOBAL" else 4)
         result = {"request_id": request_id, "bbox": dict(zip(("west", "south", "east", "north"), bounds)),
                   "best_match": matches[0] if matches else None,
-                  "matches_by_admin_level": {str(level): [r for r in matches if r["admin_level"] == level][:5] for level in levels},
+                  "matches_by_admin_level": {str(level): [r for r in matches if r["admin_level"] == level] for level in levels},
                   "ranking": "highest equal-area intersection-over-union"}
         if deep:
             result.update(shallow_loc_id=shallow, admin_1_scope=owner, query_layout="country_admin_spine_deep")
@@ -997,9 +992,9 @@ class DownloadedGeometryBackend:
             return {"loc_id": loc_id, "error": {"code": "not_found", "message": "loc_id has no installed identity"}}
         country = identity["country"]
         edges = self._reference_rows("relationships", country=country,
-                                     filters=[("source_loc_id", "=", loc_id)], limit=51, truncate=True)
+                                     filters=[("source_loc_id", "=", loc_id)])
         incoming = self._reference_rows("relationships", country=country,
-                                        filters=[("target_loc_id", "=", loc_id)], limit=51, truncate=True)
+                                        filters=[("target_loc_id", "=", loc_id)])
         connections = []
         for edge, direction in [(edge, "outgoing") for edge in edges] + [(edge, "incoming") for edge in incoming]:
             connections.append({"loc_id": edge["target_loc_id"] if direction == "outgoing" else edge["source_loc_id"],
@@ -1010,13 +1005,13 @@ class DownloadedGeometryBackend:
                                 "relationship_vintage": edge.get("relationship_vintage")})
         return {"loc_id": loc_id, "name": identity.get("name"), "family": identity.get("family"),
                 "admin_level": identity.get("admin_level"), "parent_id": identity.get("parent_id"),
-                "connections": connections[:50], "connection_count": min(len(connections), 50),
-                "connection_limit": 50, "has_more": len(connections) > 50}
+                "connections": connections, "connection_count": len(connections),
+                "connection_limit": None, "has_more": False}
 
     def _call_get_loc_id_info(self, args: dict[str, Any]) -> dict[str, Any]:
         ids = args.get("loc_ids") if "loc_ids" in args else [args["loc_id"]]
-        if not isinstance(ids, list) or not 1 <= len(ids) <= 10 or any(not isinstance(x, str) or not x.strip() for x in ids):
-            raise ValueError("loc_ids must contain 1 to 10 nonempty strings")
+        if not isinstance(ids, list) or not ids or any(not isinstance(x, str) or not x.strip() for x in ids):
+            raise ValueError("loc_ids must contain nonempty strings")
         results = [self._loc_info_item(value.strip().upper()) for value in ids]
         if "loc_id" in args:
             return {"request_id": args.get("request_id"), **results[0]}
@@ -1042,7 +1037,7 @@ class DownloadedGeometryBackend:
         systems: dict[str, dict[str, list[str]]] = {}
         for value in dict.fromkeys(values):
             for row in self._reference_rows("aliases", country=scope,
-                                            filters=[("external_id", "=", value)], limit=10000):
+                                            filters=[("external_id", "=", value)]):
                 system = str(row.get("reference_system"))
                 ids = systems.setdefault(system, {}).setdefault(value, [])
                 if row.get("loc_id") and row["loc_id"] not in ids:
@@ -1160,8 +1155,8 @@ class DownloadedGeometryBackend:
         if not any(p["metadata"].get("country_code") in {scope, "GLOBAL"} for p in self.packages) and not self.bridges:
             return _error("scope_not_found", "No installed reference graph covers this scope", iso3=scope)
         items = args.get("items") if "items" in args else [{"value": args["value"]}]
-        if not isinstance(items, list) or not 1 <= len(items) <= 25000:
-            raise ValueError("items must contain 1 to 25000 entries")
+        if not isinstance(items, list) or not items:
+            raise ValueError("items must contain at least one entry")
         results = [self._conversion_item(args, item) for item in items]
         if "value" in args:
             return {"request_id": args.get("request_id"), **results[0]}
@@ -1195,8 +1190,8 @@ class DownloadedGeometryBackend:
 
     def _call_compare_geographies(self, args: dict[str, Any]) -> dict[str, Any]:
         items = args.get("items") if "items" in args else [args]
-        if not isinstance(items, list) or not 1 <= len(items) <= 100:
-            raise ValueError("items must contain 1 to 100 pairs")
+        if not isinstance(items, list) or not items:
+            raise ValueError("items must contain at least one pair")
         results = []
         for item in items:
             selectors = [key for key in ("as_of", "left_as_of", "right_as_of")
@@ -1233,14 +1228,13 @@ class DownloadedGeometryBackend:
         if not has_shape:
             out["error"] = {"code": "shape_unavailable", "message": "No installed polygon exists for this loc_id"}
         if include:
-            _check_inline_geometry_budget(rows)
             out["geometry"] = mapping(_shape(shape_row["geometry"]))
         return out
 
     def _call_get_shape(self, args: dict[str, Any]) -> dict[str, Any]:
         ids = args.get("loc_ids") if "loc_ids" in args else [args["loc_id"]]
-        if not isinstance(ids, list) or not 1 <= len(ids) <= (10 if args.get("include_polygon") else 100):
-            raise ValueError("loc_ids exceeds the local shape lookup limit")
+        if not isinstance(ids, list) or not ids or any(not isinstance(x, str) or not x.strip() for x in ids):
+            raise ValueError("loc_ids must contain nonempty strings")
         results = [self._shape_item(value, bool(args.get("include_polygon", False))) for value in ids]
         if "loc_id" in args:
             return {"request_id": args.get("request_id"), **results[0]}

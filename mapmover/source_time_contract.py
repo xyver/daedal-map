@@ -7,6 +7,7 @@ effective year bounds.
 
 from __future__ import annotations
 
+from numbers import Integral, Real
 from typing import Any
 from import_kit.time import epoch_ms_of, year_of
 
@@ -39,6 +40,8 @@ GRANULARITY_ALIASES = {
     "month": "monthly", "monthly": "monthly",
     "week": "weekly", "weekly": "weekly",
     "day": "daily", "daily": "daily", "date": "daily",
+    "hour": "timestamp", "hourly": "timestamp", "minute": "timestamp", "minutely": "timestamp",
+    "second": "timestamp", "instant": "timestamp",
     "timestamp": "timestamp", "datetime": "timestamp", "event": "timestamp", "events": "timestamp",
 }
 
@@ -88,7 +91,8 @@ def resolve_temporal_axis(metadata: dict | None, available_columns: list[str] | 
     if granularity == "yearly" and "year" in cols:
         return "year", "yearly", False
 
-    use_timestamps = granularity in {"timestamp", "daily", "weekly", "monthly"}
+    use_timestamps = granularity in {"timestamp", "daily", "weekly", "monthly", "seconds",
+                                     "12m", "1h", "2h", "6h", "12h", "2d"}
     return field, granularity, use_timestamps
 
 
@@ -96,4 +100,7 @@ def coerce_temporal_key(value: Any, granularity: str | None) -> int | None:
     """Time key for a row value: the year for yearly sources, else epoch ms."""
     if (normalize_time_granularity(granularity) or "yearly") == "yearly":
         return year_of(value)
+    # pandas.unique can yield NumPy scalars rather than Python numbers.
+    if isinstance(value, Real) and not isinstance(value, bool):
+        value = int(value) if isinstance(value, Integral) else float(value)
     return epoch_ms_of(value)

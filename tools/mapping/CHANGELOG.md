@@ -1,6 +1,24 @@
 # Mapping changelog
 
-Versions below describe published program changes.
+## 0.1.2 - candidate
+
+- Move desktop chat to Launcher and keep the order and cache logic internal.
+  Add a compact Map menu and six local MCP tools on the Mapping server.
+
+- Read Global Admin 1 and 2 from the selected local Global release when
+  country display files are absent. Viewport indexes need no polygon read.
+- Use UTC for animation times, preserve epoch zero and skip unplaced times.
+  Keep track positions and polygon snapshots until the next observation.
+  Date range queries include the final microsecond of a selected day.
+
+- Load one version of the Mapping entry module throughout the browser and
+  initialize Admin Layers when the user enables it. Keep cached parent
+  boundaries visible when a more detailed viewport has no rows.
+- Recognize administrative packs with multiple numeric levels and apply
+  the requested level to their admin_level column.
+- Use Mapping's MessagePack catalog and framed chat protocol in mapctl.
+  The status command checks the catalog so a website on the same port
+  cannot be mistaken for Mapping.
 
 ## 0.1.1 - released (2026-10-27)
 

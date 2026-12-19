@@ -1121,6 +1121,10 @@ export const App = {
     console.log('Map Explorer ready');
     console.log('Press D to toggle debug mode (hierarchy depth colors)');
     this.markStartupComplete();
+    if (document.body.dataset.localWrapper === 'true' && ChatManager.mode === 'explore') {
+      const { connectLocalMap } = await import('./local-mapping.js');
+      connectLocalMap(this, { ChatManager, OverlaySelector, OverlayController, TimeSlider });
+    }
 
   },
 

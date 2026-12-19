@@ -390,7 +390,7 @@ export class OrderPanel {
         ? `${parseFloat(info.sizeMB).toFixed(1)} MB`
         : `${Math.round(parseFloat(info.sizeMB) * 1024)} KB`;
 
-      const details = [featureStr, rangeStr, sizeStr].filter(Boolean).join(' - ');
+      const details = [featureStr, rangeStr, `~${sizeStr}`].filter(Boolean).join(' - ');
 
       html += `
         <div class="loaded-item" data-overlay-id="${overlayId}">
@@ -409,7 +409,7 @@ export class OrderPanel {
     const totalStr = totalMB >= 1
       ? `${totalMB.toFixed(1)} MB`
       : `${Math.round(totalMB * 1024)} KB`;
-    html += `<div class="loaded-totals">${totalFeatures.toLocaleString()} features total (${totalStr})</div>`;
+    html += `<div class="loaded-totals">${totalFeatures.toLocaleString()} features total (~${totalStr})</div>`;
 
     loadedItems.innerHTML = html;
     if (loadedActions) loadedActions.style.display = 'flex';

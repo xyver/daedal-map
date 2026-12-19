@@ -153,6 +153,13 @@ def _local_mode_allowed() -> bool:
         return False
 
 
+def _query_policy():
+    from mapmover.resource_policy import HOSTED, INSTALLED
+    if _local_override_active() and _LOCAL_DATA_SOURCE["source"].kind == "local":
+        return INSTALLED
+    return HOSTED
+
+
 def _local_override_active() -> bool:
     return _LOCAL_DATA_SOURCE is not None and (
         _local_mode_allowed()
@@ -576,7 +583,7 @@ def search_research_sources(
     if not query_text:
         return _error_result("search_research_sources", "invalid_query", "query is required.")
 
-    limit = _bounded_int(limit, default=10, minimum=1, maximum=50)
+    limit = _bounded_int(limit, default=10, minimum=1, maximum=_query_policy().ceiling(50))
     matches = _score_packs(query_text)[:limit]
     return {
         "tool_name": "search_research_sources",
@@ -615,7 +622,7 @@ def resolve_research_corpus_intent(
             )
 
     if not resolved_pack_ids:
-        for match in _score_packs(query_text)[: _bounded_int(limit, default=10, minimum=1, maximum=50)]:
+        for match in _score_packs(query_text)[: _bounded_int(limit, default=10, minimum=1, maximum=_query_policy().ceiling(50))]:
             pack_id = str(match.get("pack_id") or "").strip()
             if not pack_id:
                 continue
@@ -825,7 +832,7 @@ def _build_research_query_contract(
                 defaults = SUPPORTED_DYNAMIC_SOURCES[source_id]
                 contract.update(archive_query=deepcopy(source["archive_query"]),
                                 filterable_fields=sorted(nws_archive.FIELDS), sortable_fields=[],
-                                default_limit=defaults["default_limit"], max_limit=defaults["max_limit"])
+                                default_limit=defaults["default_limit"], max_limit=_query_policy().ceiling(defaults["max_limit"]))
                 spec = None
             elif _local_override_active():
                 spec = _local_source_spec(source_id)
@@ -842,14 +849,14 @@ def _build_research_query_contract(
                     "filterable_fields": sorted(spec.filterable_fields),
                     "sortable_fields": sorted(spec.sortable_fields),
                     "default_limit": spec.default_limit,
-                    "max_limit": spec.max_limit,
+                    "max_limit": _query_policy().ceiling(spec.max_limit),
                     "time_granularity": spec.time_granularity,
                     "location_filter_mode": spec.location_filter_mode,
                     "analysis_dimensions": {
                         dimension_id: {
                             "column": dimension.column,
                             "label_fields": list(dimension.label_fields),
-                            "max_groups": dimension.max_groups,
+                            "max_groups": _query_policy().ceiling(dimension.max_groups),
                             "requires_time_filter": dimension.requires_time_filter,
                         }
                         for dimension_id, dimension in sorted(spec.analysis_dimensions.items())
@@ -877,7 +884,7 @@ def _build_research_query_contract(
             "filters.compare": "Comparison objects with field, op, and value.",
             "aggregation": "Optional event-count aggregate: {dimensions: [published dimension ids], include_labels: [approved label fields]}. Use this for 'most active' entity rankings; do not invent dimensions.",
             "sort": "Objects using exact sortable_fields; value is an alias for one selected metric.",
-            "limit": "Positive integer no greater than the selected source max_limit.",
+            "limit": "Positive integer. A null max_limit means no hosted row ceiling.",
         },
         "rules": [
             "Do not invent source ids, metric ids, filter fields, sort fields, or time formats.",
@@ -1344,7 +1351,7 @@ def _query_installed_nws(payload, boundary, request_id):
         bulletin = plan["metric"] == "bulletin_text"
         limit = payload.get("limit", len(plan["ids"]) if bulletin else defaults["default_limit"])
         offset = payload.get("offset", 0)
-        if (type(limit) is not int or not 1 <= limit <= defaults["max_limit"]
+        if (type(limit) is not int or limit < 1 or (_query_policy().hosted and limit > defaults["max_limit"])
                 or type(offset) is not int or not 0 <= offset < 2**63):
             raise ValueError("Invalid archive limit or offset.")
         if bulletin and (offset or limit != len(plan["ids"])):
@@ -1648,7 +1655,7 @@ def _execute_source_data_query_impl(*, payload: dict[str, Any], boundary_source_
         return _error_result("query_research_source_data", "invalid_limit", "query.limit must be an integer.")
     if row_limit <= 0:
         return _error_result("query_research_source_data", "invalid_limit", "query.limit must be greater than zero.")
-    if row_limit > spec.max_limit:
+    if _query_policy().hosted and row_limit > spec.max_limit:
         return _error_result(
             "query_research_source_data",
             "result_too_large",
@@ -1657,7 +1664,7 @@ def _execute_source_data_query_impl(*, payload: dict[str, Any], boundary_source_
         )
     if selected_dimensions:
         max_groups = min(dimension.max_groups for dimension in selected_dimensions)
-        if row_limit > max_groups:
+        if _query_policy().hosted and row_limit > max_groups:
             return _error_result(
                 "query_research_source_data", "result_too_large",
                 f"aggregation limit {row_limit} exceeds the approved maximum of {max_groups} groups.",
@@ -2295,12 +2302,12 @@ def _tokens(value: str) -> list[str]:
     return [token for token in re.findall(r"[a-z0-9_]+", _clean_text(value)) if len(token) > 2]
 
 
-def _bounded_int(value: Any, *, default: int, minimum: int, maximum: int) -> int:
+def _bounded_int(value: Any, *, default: int, minimum: int, maximum: int | None) -> int:
     try:
         parsed = int(value)
     except Exception:
         parsed = default
-    return max(minimum, min(maximum, parsed))
+    return max(minimum, parsed if maximum is None else min(maximum, parsed))
 
 
 def _reject_unknown_arguments(

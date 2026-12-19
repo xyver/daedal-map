@@ -33,6 +33,7 @@ from mapmover.api_query_commercial import (
     settle_commercial_access,
     settlement_headers,
 )
+from mapmover.resource_policy import current_policy
 from mapmover.api_query_limits import QueryConcurrencyLimitError, acquire_query_slot
 from mapmover.mcp_execution import (
     MCPExecutionCapacityError,
@@ -1102,7 +1103,7 @@ class _DatasetQueryRun:
                 400,
                 retry_hint="Use a positive integer limit.",
             )
-        if limit > spec.max_limit:
+        if current_policy().hosted and limit > spec.max_limit:
             return self.spec_error(
                 "result_too_large",
                 f"limit {limit} exceeds the maximum of {spec.max_limit}.",
@@ -1110,7 +1111,7 @@ class _DatasetQueryRun:
                 retry_hint=f"Reduce limit to {spec.max_limit} or less.",
             )
         requested_offset = self.payload.get("offset", 0)
-        if type(requested_offset) is not int or not 0 <= requested_offset <= 10000:
+        if type(requested_offset) is not int or requested_offset < 0 or (current_policy().hosted and requested_offset > 10000):
             return self.spec_error(
                 "invalid_offset", "offset must be an integer from 0 to 10000.", 400,
                 retry_hint="Use next_offset from the previous response.",
@@ -1118,7 +1119,7 @@ class _DatasetQueryRun:
         self.offset = requested_offset
         if self.selected_dimensions:
             max_groups = min(dimension.max_groups for dimension in self.selected_dimensions)
-            if limit > max_groups:
+            if current_policy().hosted and limit > max_groups:
                 return self.spec_error(
                     "result_too_large", f"aggregation limit {limit} exceeds the approved maximum of {max_groups} groups.", 400,
                     details={"max_groups": max_groups}, retry_hint=f"Reduce limit to {max_groups} or less.",
@@ -1308,7 +1309,7 @@ class _DatasetQueryRun:
             query_scope=self.query_scope,
             access_lane=self.current_access_lane(pack_id_hint=spec.pack_id),
         )
-        scope_rejection = query_scope_rejection(self.query_scope)
+        scope_rejection = query_scope_rejection(self.query_scope) if current_policy().hosted else None
         if scope_rejection and self.limit <= 100:
             excluded_fields = {spec.time_field, spec.location_field, "year"}
             has_lookup_filter = any(
@@ -1359,7 +1360,7 @@ class _DatasetQueryRun:
             limit=self.limit,
             output_format=output_format,
         )
-        if self.archive_plan:
+        if self.archive_plan or self.offset:
             request_fingerprint_payload.update(archive_filters=self.filters, offset=self.offset)
         self.request_fingerprint = build_request_fingerprint_hash(request_fingerprint_payload)
         return None
@@ -1607,7 +1608,7 @@ class _DatasetQueryRun:
             if self.caller_identity.is_anonymous and self.ip_hash:
                 concurrency_keys.append(f"ip:{self.ip_hash}")
             async with AsyncExitStack() as concurrency_stack:
-                for concurrency_key in dict.fromkeys(concurrency_keys):
+                for concurrency_key in (dict.fromkeys(concurrency_keys) if current_policy().hosted else ()):
                     await concurrency_stack.enter_async_context(acquire_query_slot(concurrency_key))
                 if self.archive_plan:
                     from duckdb import Error as DuckDBError
@@ -2057,7 +2058,7 @@ class _DatasetQueryRun:
         response_rows = response_rows[:self.limit]
         self.next_offset = (
             self.offset + len(response_rows)
-            if self.truncated and self.offset + len(response_rows) <= 10000 else None
+            if self.truncated and (not current_policy().hosted or self.offset + len(response_rows) <= 10000) else None
         )
         payload_out, warnings = self.build_response_payload(response_rows, null_only_rows_omitted)
         if self.archive_plan:

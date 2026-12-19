@@ -1,3 +1,4 @@
+import { animationTime } from './shared/time.mjs';
 /**
  * EventAnimator - Unified animation controller for time-based event visualization.
  *
@@ -446,9 +447,8 @@ export const EventAnimator = {
   setTime(timestamp) {
     if (!this.isActive) return;
 
-    // Find closest timestamp index
-    const index = this._findClosestIndex(timestamp);
-    if (index === this.currentIndex) return;
+    const index = this._frameAtOrBefore(timestamp);
+    if (index < 0 || index === this.currentIndex) return;
 
     this.currentIndex = index;
     this._renderAtTime(this.timestamps[index]);
@@ -488,8 +488,8 @@ export const EventAnimator = {
 
   /**
    * Build sorted timestamp array from events.
-   * Generates exactly ANIMATION_FRAME_COUNT (150) evenly-spaced frames for smooth playback.
-   * This ensures consistent animation regardless of event duration (hours to years).
+   * Polygon snapshots use their actual observation times. Continuous playback
+   * uses evenly spaced frames spanning the observed event range.
    * @private
    */
   _buildTimestamps() {
@@ -510,8 +510,8 @@ export const EventAnimator = {
     for (const event of this.events) {
       const props = event.properties || event;
       const timeVal = props[timeField];
-      if (timeVal) {
-        const ts = new Date(timeVal).getTime();
+      if (timeVal != null) {
+        const ts = animationTime(timeVal);
         if (!isNaN(ts)) {
           eventTimes.push({ ts, event });
           if (ts < minTime) minTime = ts;
@@ -527,6 +527,17 @@ export const EventAnimator = {
       return;
     }
 
+    // Unknown and local-only times cannot participate in a UTC sequence.
+    this.events = eventTimes.map(row => row.event);
+    if (this.mode === AnimationMode.POLYGON) {
+      // Perimeters are discrete snapshots. Preserve simultaneous parts and
+      // their true observation times, even for irregular sub-day updates.
+      this._eventsByTime = {};
+      for (const {ts, event} of eventTimes) (this._eventsByTime[ts] ??= []).push(event);
+      this.timestamps = Object.keys(this._eventsByTime).map(Number).sort((a, b) => a - b);
+      return;
+    }
+
     // Ensure some minimum time range for very short sequences
     const MIN_RANGE_MS = 60 * 1000; // 1 minute minimum
     if (maxTime - minTime < MIN_RANGE_MS) {
@@ -538,9 +549,9 @@ export const EventAnimator = {
     // Average tornado speed is ~30 mph, so duration = length_mi / 30 hours
     if (this.mode === AnimationMode.TORNADO_SEQUENCE && eventTimes.length > 0) {
       // Find the last event (by time) and get its track length
-      const lastEvent = eventTimes[eventTimes.length - 1]?.event;
-      const lastProps = lastEvent?.properties || {};
-      const trackLengthMi = lastProps.tornado_length_mi || 0;
+      const lastEvent = eventTimes.reduce((a, b) => a.ts > b.ts ? a : b).event;
+      const lastProps = lastEvent.properties || lastEvent;
+      const trackLengthMi = Number(lastProps.tornado_length_mi) || 0;
 
       // Estimate duration: track_length / 30 mph, minimum 5 minutes
       const TORNADO_AVG_SPEED_MPH = 30;
@@ -559,14 +570,14 @@ export const EventAnimator = {
     const timeStep = (maxTime - minTime) / (frameCount - 1);
     this.timestamps = [];
     for (let i = 0; i < frameCount; i++) {
-      this.timestamps.push(minTime + (i * timeStep));
+      this.timestamps.push(i === frameCount - 1 ? maxTime : minTime + Math.round(i * timeStep));
     }
 
-    // Build event lookup - map each event to its nearest timestamp
+    // Build event lookup - use the first frame at or after the event
     this._eventsByTime = {};
     for (const { ts, event } of eventTimes) {
       // Find the timestamp bucket this event belongs to
-      const bucketIndex = Math.round((ts - minTime) / timeStep);
+      const bucketIndex = Math.ceil((ts - minTime) / timeStep);
       const bucket = this.timestamps[Math.min(bucketIndex, frameCount - 1)];
       if (!this._eventsByTime[bucket]) {
         this._eventsByTime[bucket] = [];
@@ -599,7 +610,7 @@ export const EventAnimator = {
     }
 
     const sourceProps = sourceEvent.properties || sourceEvent;
-    const sourceTime = new Date(sourceProps[timeField]).getTime();
+    const sourceTime = animationTime(sourceProps[timeField]);
 
     if (isNaN(sourceTime)) {
       console.warn('EventAnimator: Source event has no valid timestamp');
@@ -754,7 +765,7 @@ export const EventAnimator = {
     if (!MapAdapter.map) return;
 
     // Initialize last simulation time to source time
-    this._smoothWaveLastSim = this._radialSourceTime || this.timestamps[0];
+    this._smoothWaveLastSim = this._radialSourceTime ?? this.timestamps[0];
 
     // Monitor TimeSlider playback state
     const checkPlaybackAndRender = () => {
@@ -840,7 +851,7 @@ export const EventAnimator = {
     if (!MapAdapter.map) return;
 
     const sourceTime = this._radialSourceTime;
-    if (!sourceTime) return;
+    if (!Number.isFinite(sourceTime)) return;
 
     // Normalize ring radius to the event's furthest observed runup. During
     // the short terminal hold it stays on that evidence-backed boundary.
@@ -906,22 +917,16 @@ export const EventAnimator = {
   },
 
   /**
-   * Find closest timestamp index for a given time.
-   * @private
+   * Hold the latest frame at or before the playhead.
    */
-  _findClosestIndex(timestamp) {
-    let closest = 0;
-    let minDiff = Math.abs(this.timestamps[0] - timestamp);
-
-    for (let i = 1; i < this.timestamps.length; i++) {
-      const diff = Math.abs(this.timestamps[i] - timestamp);
-      if (diff < minDiff) {
-        minDiff = diff;
-        closest = i;
-      }
+  _frameAtOrBefore(timestamp) {
+    let low = 0, high = this.timestamps.length;
+    while (low < high) {
+      const mid = (low + high) >>> 1;
+      if (this.timestamps[mid] <= timestamp) low = mid + 1;
+      else high = mid;
     }
-
-    return closest;
+    return low - 1;
   },
 
   /**
@@ -1092,12 +1097,12 @@ export const EventAnimator = {
 
     // For continuous events, check if there's a later update within threshold
     const timeField = this.config.timeField;
-    const eventTime = new Date((event.properties || event)[timeField]).getTime();
+    const eventTime = animationTime((event.properties || event)[timeField]);
 
     // If this event has an explicit end time, use that
-    const endTime = (event.properties || event).end_time || (event.properties || event).endTime;
-    if (endTime) {
-      return new Date(endTime).getTime() < timestamp;
+    const endTime = (event.properties || event).end_time ?? (event.properties || event).endTime;
+    if (Number.isFinite(animationTime(endTime))) {
+      return animationTime(endTime) < timestamp;
     }
 
     // Otherwise, check if this is the last observation within threshold window
@@ -1123,7 +1128,7 @@ export const EventAnimator = {
     return this.events
       .filter(event => {
         const props = event.properties || event;
-        const t = new Date(props[timeField]).getTime();
+        const t = animationTime(props[timeField]);
 
         // Event must be before or at current time
         if (t > timestamp) return false;
@@ -1137,7 +1142,7 @@ export const EventAnimator = {
       })
       .map(event => {
         const props = event.properties || event;
-        const eventTime = new Date(props[timeField]).getTime();
+        const eventTime = animationTime(props[timeField]);
 
         // Calculate recency for opacity
         const recency = useFade ? this._calculateRecency(eventTime, timestamp, windowMs) : 1.0;
@@ -1177,15 +1182,15 @@ export const EventAnimator = {
     const useFade = this.config.useFade;
 
     const sorted = [...this.events].sort((a, b) => {
-      const ta = new Date((a.properties || a)[timeField]).getTime();
-      const tb = new Date((b.properties || b)[timeField]).getTime();
+      const ta = animationTime((a.properties || a)[timeField]);
+      const tb = animationTime((b.properties || b)[timeField]);
       return ta - tb;
     });
 
     // Find index of current position
     let currentIdx = 0;
     for (let i = 0; i < sorted.length; i++) {
-      const t = new Date((sorted[i].properties || sorted[i])[timeField]).getTime();
+      const t = animationTime((sorted[i].properties || sorted[i])[timeField]);
       if (t <= timestamp) {
         currentIdx = i;
       } else {
@@ -1199,7 +1204,7 @@ export const EventAnimator = {
     // Enrich past positions with recency for trail fade
     const enrichedTrack = sorted.slice(0, currentIdx + 1).map((event, idx) => {
       const props = event.properties || event;
-      const eventTime = new Date(props[timeField]).getTime();
+      const eventTime = animationTime(props[timeField]);
 
       // Only calculate recency for positions within window
       let recency = 1.0;
@@ -1239,16 +1244,11 @@ export const EventAnimator = {
   },
 
   /**
-   * Get polygon state at timestamp.
-   * For wildfires: find the polygon closest to this time.
-   * @private
+   * Use the same observation keys as the slider and frame lookup.
    */
   _getPolygonState(timestamp) {
-    const granularityMs = GRANULARITY_MS[this.config.granularity] || GRANULARITY_MS['daily'];
-
-    // Find events within this time bucket
-    const bucket = Math.floor(timestamp / granularityMs) * granularityMs;
-    return this._eventsByTime[bucket] || [];
+    const index = this._frameAtOrBefore(timestamp);
+    return index < 0 ? [] : this._eventsByTime[this.timestamps[index]] || [];
   },
 
   /**
@@ -1279,7 +1279,7 @@ export const EventAnimator = {
 
     // Get source time
     const sourceProps = sourceEvent.properties || sourceEvent;
-    const sourceTime = new Date(sourceProps[timeField]).getTime();
+    const sourceTime = animationTime(sourceProps[timeField]);
 
     // Source not yet visible
     if (timestamp < sourceTime) {
@@ -1442,12 +1442,12 @@ export const EventAnimator = {
 
       // Add runup events
       if (eventsOrState.runups && eventsOrState.runups.length > 0) {
-        features.push(...eventsOrState.runups);
+        for (const feature of eventsOrState.runups) features.push(feature);
       }
 
       // Add connection lines
       if (eventsOrState.connections && eventsOrState.connections.length > 0) {
-        features.push(...eventsOrState.connections);
+        for (const feature of eventsOrState.connections) features.push(feature);
       }
 
       return {
@@ -1859,7 +1859,7 @@ export const EventAnimator = {
     // Find which events should be visible at this time
     for (const event of this.events) {
       const eventId = event.properties?.event_id;
-      const eventTime = new Date(event.properties?.[timeField]).getTime();
+      const eventTime = animationTime(event.properties?.[timeField]);
 
       // Mainshock always visible, others appear when time is reached
       if (eventId === mainshockId) {
@@ -1953,12 +1953,12 @@ export const EventAnimator = {
 
     const mainCoords = this._eqMainshock.geometry.coordinates;
     const mainId = this._eqMainshock.properties?.event_id;
-    const mainTime = new Date(this._eqMainshock.properties?.timestamp).getTime();
+    const mainTime = animationTime(this._eqMainshock.properties?.timestamp);
     const timeField = this.config.timeField || 'timestamp';
     const lines = [];
 
     // Get current animation time
-    const currentTime = this.timestamps[this.currentIndex] || mainTime;
+    const currentTime = this.timestamps[this.currentIndex] ?? mainTime;
 
     if (this.mode === AnimationMode.CHAIN && this._chainLinks.length > 0) {
       const featureById = new Map();
@@ -1977,8 +1977,8 @@ export const EventAnimator = {
         const parentCoords = [...parent.geometry.coordinates];
         let childCoords = [...child.geometry.coordinates];
         const childProps = child.properties || {};
-        const childTime = new Date(childProps?.[timeField] || childProps?.timestamp).getTime();
-        const sourceTime = new Date(parent.properties?.[timeField] || parent.properties?.timestamp).getTime();
+        const childTime = animationTime(childProps?.[timeField] ?? childProps?.timestamp);
+        const sourceTime = animationTime(parent.properties?.[timeField] ?? parent.properties?.timestamp);
         const timelineStart = Number.isNaN(sourceTime) ? mainTime : sourceTime;
         const timelineEnd = Number.isNaN(childTime) ? timelineStart : childTime;
         const timeRange = timelineEnd - timelineStart;
@@ -2024,7 +2024,7 @@ export const EventAnimator = {
       if (eventId === mainId) continue;
 
       // Get event time to calculate time-based progress
-      const eventTime = new Date(event.properties?.[timeField]).getTime();
+      const eventTime = animationTime(event.properties?.[timeField]);
 
       // Line starts drawing from mainshock time, completes at event time
       // The line grows progressively as animation time approaches event time
@@ -2269,16 +2269,16 @@ export const EventAnimator = {
         ? parseInt(scaleRaw.replace(/[^0-9]/g, ''), 10) || 0
         : scaleRaw;
       const scaleLabel = `EF${scale}`;
-      const date = new Date(props.timestamp);
-      const dateStr = date.toLocaleDateString('en-US', { month: 'short', day: 'numeric', year: 'numeric' });
-      const timeStr = date.toLocaleTimeString('en-US', { hour: 'numeric', minute: '2-digit' });
+      const date = new Date(animationTime(props.timestamp));
+      const dateStr = date.toLocaleDateString('en-US', { timeZone: 'UTC', month: 'short', day: 'numeric', year: 'numeric' });
+      const timeStr = date.toLocaleTimeString('en-US', { timeZone: 'UTC', hour: 'numeric', minute: '2-digit' });
       const length = props.tornado_length_mi ? `${props.tornado_length_mi.toFixed(1)} mi` : 'Unknown';
       const width = props.tornado_width_yd ? `${props.tornado_width_yd} yd` : 'Unknown';
 
       const html = `
         <div style="min-width: 180px;">
           <div style="font-weight: bold; font-size: 14px; margin-bottom: 4px;">${scaleLabel} Tornado</div>
-          <div style="font-size: 12px; color: #666;">${dateStr} ${timeStr}</div>
+          <div style="font-size: 12px; color: #666;">${dateStr} ${timeStr} UTC</div>
           <div style="margin-top: 6px; font-size: 12px;">
             <div>Path length: ${length}</div>
             <div>Width: ${width}</div>
@@ -2366,8 +2366,8 @@ export const EventAnimator = {
 
     // Sort events by timestamp
     this._tornadoSortedEvents = [...this.events].sort((a, b) => {
-      const ta = new Date(a.properties?.[timeField]).getTime();
-      const tb = new Date(b.properties?.[timeField]).getTime();
+      const ta = animationTime(a.properties?.[timeField]);
+      const tb = animationTime(b.properties?.[timeField]);
       return ta - tb;
     });
 
@@ -2386,7 +2386,7 @@ export const EventAnimator = {
       const eventId = props.event_id || `tornado-${i}`;
 
       // Get timestamps
-      const startTime = new Date(props[timeField]).getTime();
+      const startTime = animationTime(props[timeField]);
       const trackLengthMi = props.tornado_length_mi || 0;
 
       // Estimate duration: track_length / avg_speed, minimum 1 minute

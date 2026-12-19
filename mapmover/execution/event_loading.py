@@ -6,6 +6,8 @@ from pathlib import Path
 
 import pandas as pd
 
+from mapmover.resource_policy import current_policy
+
 from mapmover.queries.events import select_event_rows_ordered
 from mapmover.runtime.filter_primitives import (
     partition_region_filter_codes,
@@ -227,7 +229,7 @@ def load_event_data_duckdb(
     # payload is the file's column set until a display-field list exists.
     select_columns = sorted(available_cols)
 
-    limit = min(requested_limit or default_event_limit, max_event_limit)
+    limit = current_policy().display_limit(requested_limit, default_event_limit, max_event_limit)
     sort_col = None
     sort_order = "DESC"
     if sort_spec:

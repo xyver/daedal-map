@@ -64,6 +64,7 @@ from mapmover.caller_identity import (
 )
 from mapmover.logging_analytics import hash_ip_for_analytics, log_app_error, log_route_request_event
 from mapmover.mcp_admission import MCPAdmissionMiddleware
+from mapmover.resource_policy import request_resources
 from mapmover.request_body_limit import RequestBodyLimitMiddleware
 from mapmover.security import (
     get_allowed_origins,
@@ -759,7 +760,8 @@ async def static_no_cache(request: Request, call_next):
             )
             return finalize_identity(response)
 
-    response = await call_next(request)
+    with request_resources(local=local_unrestricted):
+        response = await call_next(request)
     _apply_common_security_headers(response, request, path)
     _apply_surface_headers(response, request, surface)
     finalize_identity(response)
@@ -932,6 +934,11 @@ async def redirect_login():
     return RedirectResponse(f"{_site_url()}/login", status_code=302)
 
 app.include_router(system_router)
+# Register the desktop endpoint before the generic pack facade.
+if os.getenv("DAEDALMAP_ACCESS_MODE") == "local_wrapper":
+    from mapmover.routes.local_mapping import router as local_mapping_router
+    app.include_router(local_mapping_router)
+
 app.include_router(mcp_router)
 app.include_router(private_mcp_router)
 app.include_router(api_query_router)

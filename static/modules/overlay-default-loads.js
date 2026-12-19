@@ -285,7 +285,7 @@ function buildPresetActionFromPackDefaults(packIds, fallbackSummary = '') {
   };
 }
 
-function buildExploreDisasterRangeAction(relativeYears = 10) {
+function buildExploreDisasterRangeAction(relativeYears = 10, dense = false) {
   // This is intentionally not a pack-default expansion. Explore's seven-
   // disaster button is one bounded global event request per overlay, using the
   // same endpoint defaults as the one-year overlay controls and Railway's
@@ -308,24 +308,20 @@ function buildExploreDisasterRangeAction(relativeYears = 10) {
 
   return {
     type: 'multi_default_load',
-    timeoutMs: 180_000,
+    timeoutMs: globalThis.DAEDALMAP_LOCAL_WRAPPER ? 0 : 180_000,
     concurrency: 1,
     actions: overlayIds.map((overlayId) => ({
       type: 'overlay_range_load',
       overlayId,
       startMs,
       endMs,
-      // null means use OVERLAY_ENDPOINTS[overlayId].params. Keeping those
-      // defaults authoritative makes the one-year overlay and this range
-      // preset send identical threshold filters.
-      params: null
+      params: dense ? ({
+        earthquakes: { min_magnitude: '4.5' },
+        wildfires: { min_area_km2: '100' },
+        tornadoes: { min_scale: 'EF1' }
+      }[overlayId] || null) : null
     })),
-    summary:
-      `Showing seven global disaster event layers for ${startYear}-${endYear}: ` +
-      'earthquakes (M5.5+), hurricanes (Cat1+), volcanoes (VEI 3+), ' +
-      'wildfires (500 km2+), all recorded tsunami events, tornadoes (EF2+), and floods (severity 2+). ' +
-      'Flood records in this pack end in 2019, so they appear only in the earlier part of this timeline. ' +
-      'Use the timeline to move through the available history, or ask to narrow by place, time, or event.',
+    disasterSummary: true,
     // This preset owns its bounded Explore timeline. The range must not be
     // inherited from an earlier overlay/chat load (for example 1970-2026).
     // An empty available list selects the shared linear timestamp animator;
@@ -533,6 +529,9 @@ function buildExactEventLoadAction({ lane = 'explore', packId = '', sourceId = '
 export function resolveDefaultLoadAction({ lane = 'explore', overlayId = '', packId = '', sourceId = '', feedId = '', presetId = '', eventId = '' } = {}) {
   const normalizedLane = String(lane || 'explore').trim().toLowerCase();
   const normalizedPresetId = String(presetId || '').trim();
+  if (normalizedPresetId === 'explore:disasters_dense' && globalThis.DAEDALMAP_LOCAL_WRAPPER) {
+    return buildExploreDisasterRangeAction(10, true);
+  }
   if (normalizedPresetId.startsWith('explore:')) {
     const viewPreset = resolveRouteViewPreset('explore', normalizedPresetId.slice('explore:'.length));
     const presetAction = buildPresetActionFromPackDefaults(

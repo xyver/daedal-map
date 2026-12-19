@@ -77,6 +77,7 @@ import {
 } from './overlay-default-loads.js';
 import { MapAdapter } from './map-adapter.js';
 import { App } from './app.js';
+import { disasterSummary } from './shared/disaster-summary.mjs';
 import { OverlayController } from './overlay-controller.js';
 import { TimeSlider } from './time-slider.js';
 
@@ -1405,6 +1406,7 @@ export const ChatManager = {
       let successCount = 0;
       const loadedLabels = [];
       const loadedOverlayIds = [];
+      const facts = new Map();
       const failedLabels = [];
       const concurrency = Math.max(1, Math.min(Number(action.concurrency) || 3, 3, actions.length));
       let nextIndex = 0;
@@ -1418,6 +1420,7 @@ export const ChatManager = {
           try {
             const childResult = await this.executeDefaultLoadAction(childAction, {
               ...options,
+              report: action.disasterSummary ? fact => facts.set(fact.id, fact) : null,
               signal: batchController?.signal || options.signal,
               onProgress: null,
               suppressResultMessage: true
@@ -1491,7 +1494,9 @@ export const ChatManager = {
 
       if (successCount > 0 && !options.suppressResultMessage) {
         const labelText = joinLabelsForMessage(loadedLabels);
-        const configuredSummary = String(action.summary || '').trim();
+        const configuredSummary = action.disasterSummary && timeline && facts.size
+          ? disasterSummary(timeline.overlayIds.map(id => facts.get(id)).filter(Boolean), timeline.min, timeline.max)
+          : String(action.summary || '').trim();
         const baseSummary = successCount === requestedCount && configuredSummary
           ? configuredSummary
           : successCount === requestedCount
@@ -1622,7 +1627,7 @@ export const ChatManager = {
         overlayId,
         action.startMs,
         action.endMs,
-        { params: action.params || null, signal: options.signal || null }
+        { params: action.params || null, signal: options.signal || null, report: options.report }
       );
 
       const rangeMessage = options.message || action.message;
@@ -1818,10 +1823,10 @@ export const ChatManager = {
   async handlePresetButton(btn) {
     btn.disabled = true;
     const originalText = btn.textContent;
-    const isDisasterPreset = ['explore:disasters_2020_2025', 'explore:disasters_10_years'].includes(btn.dataset.presetId);
+    const isDisasterPreset = ['explore:disasters_2020_2025', 'explore:disasters_10_years', 'explore:disasters_dense'].includes(btn.dataset.presetId);
     btn.innerHTML = '<span class="btn-spinner"></span> Loading...';
     try {
-      if (isDisasterPreset) {
+      if (isDisasterPreset && !globalThis.DAEDALMAP_LOCAL_WRAPPER) {
         const controller = new AbortController();
         const timer = window.setTimeout(() => controller.abort(), 30000);
         let response;
@@ -1883,7 +1888,7 @@ export const ChatManager = {
     } catch (error) {
       console.error('Preset action failed:', error);
       if (isDisasterPreset) {
-        this.addMessage('The disaster layers could not be loaded. Please try again shortly.', 'assistant', { mode: 'explore' });
+        this.addMessage(globalThis.DAEDALMAP_LOCAL_WRAPPER ? 'Check the installed disaster packs in the Launcher and retry.' : 'The disaster layers could not be loaded. Please try again shortly.', 'assistant', { mode: 'explore' });
       }
       btn.textContent = originalText;
       return;

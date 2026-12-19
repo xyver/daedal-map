@@ -174,15 +174,17 @@ def _timestamp_pushdown_bounds(item: dict, year: int | None, year_start: int | N
     if pd.isna(end):
         selected_end = year_end if year_end is not None else year
         if selected_end is not None:
-            end = pd.Timestamp(int(selected_end), 12, 31, 23, 59, 59, tz="UTC")
+            end = pd.Timestamp(int(selected_end), 12, 31, 23, 59, 59, 999999, tz="UTC")
 
     # A bare YYYY-MM end means the whole calendar month, rather than midnight
     # at its first day.
     if isinstance(raw_end, str) and re.fullmatch(r"\d{4}-\d{2}", raw_end.strip()) and not pd.isna(end):
-        end = end + pd.offsets.MonthEnd(1) + pd.Timedelta(days=1) - pd.Timedelta(seconds=1)
+        end = end + pd.offsets.MonthEnd(1) + pd.Timedelta(days=1) - pd.Timedelta(microseconds=1)
+    elif isinstance(raw_end, str) and re.fullmatch(r"\d{4}-\d{2}-\d{2}", raw_end.strip()) and not pd.isna(end):
+        end = end + pd.Timedelta(days=1) - pd.Timedelta(microseconds=1)
 
     def format_bound(value):
-        return None if pd.isna(value) else value.strftime("%Y-%m-%dT%H:%M:%SZ")
+        return None if pd.isna(value) else value.isoformat().replace("+00:00", "Z")
 
     return format_bound(start), format_bound(end)
 

@@ -407,7 +407,11 @@ def load_catalog(*, force_refresh: bool = False):
         return load_full_catalog(force_refresh=force_refresh)
     raw = _load_raw_catalog("published", force_refresh=force_refresh)
     surface = _requested_product_surface()
-    catalog = build_active_catalog(raw, catalog_surface=surface)
+    from mapmover.resource_policy import current_policy
+    installed_map = (surface == "explore" and not current_policy().hosted
+                     and os.getenv("DAEDALMAP_ACCESS_MODE", "").strip().lower() == "local_wrapper"
+                     and get_data_plane_mode() == "local")
+    catalog = build_active_catalog(raw, catalog_surface=surface, include_all_installed_sources=installed_map)
     if surface == "api" and (get_data_plane_mode() == "cloud" or os.environ.get("NASA_POWER_CROSSWALK_ROOT")):
         from mapmover.runtime.nasa_power import add_remote_catalog
 
@@ -981,9 +985,16 @@ def _build_catalog_packs_from_sources(catalog: dict) -> list[dict]:
 def get_catalog_packs(catalog: dict | None = None) -> list[dict]:
     payload = catalog or load_catalog() or {}
     packs = payload.get("packs")
-    if isinstance(packs, list) and packs:
-        return deepcopy(packs)
-    return _build_catalog_packs_from_sources(payload)
+    from mapmover.resource_policy import current_policy
+    result = deepcopy(packs) if isinstance(packs, list) and packs else _build_catalog_packs_from_sources(payload)
+    if not current_policy().hosted:
+        for pack in result:
+            policy = pack.get("load_policy")
+            if isinstance(policy, dict):
+                policy.update(can_load_all_sources=True, reason="Local files use this machine's resources.",
+                              max_sources=None, max_file_size_mb=None, max_row_count=None)
+                policy.pop("gate", None)
+    return result
 
 
 def get_pack_metadata(pack_id: str, catalog: dict | None = None) -> dict | None:

@@ -15,6 +15,8 @@ import ctypes
 import argparse
 import base64
 import hashlib
+import http.client
+import queue
 import json
 import os
 import re
@@ -71,10 +73,11 @@ except ImportError:
     DND_FILES = None
     TkinterDnD = None
 
+import agent_chat
 from theme import THEME, app_root_kwargs, button_kwargs, label_kwargs, listbox_kwargs, panel_kwargs, scrollbar_kwargs, tab_button_kwargs, text_kwargs
 from runtime_manager import RuntimeSetupError, bundled_uv_executable, prepare_shared_environment
 from map_launch_page import MapLaunchPage
-from launcher_release import LAUNCHER_VERSION, PUBLIC_BASE_URL as LAUNCHER_RELEASE_BASE_URL, check_release, download_release, is_newer_version
+from launcher_release import HTTP_USER_AGENT, LAUNCHER_VERSION, PUBLIC_BASE_URL as LAUNCHER_RELEASE_BASE_URL, check_release, download_release, is_newer_version
 from geometry_store import (GEOMETRY_TIERS, GeometryStoreError, geometry_info_url, group_geometry_releases,
                             installed_geometry, install_geometry_zip, releases_from_storefront)
 from styled_dialog import messagebox
@@ -147,10 +150,9 @@ PACKS_PREFIX = "downloadable/packs/"
 DEFAULT_PUBLIC_BASE_URL = "https://downloads.daedalmap.com"
 DEFAULT_STOREFRONT_CATALOG_URL = "https://www.daedalmap.com/downloadable/storefront_catalog.json"
 NAV_TABS = (("home", "Home"), ("programs", "Programs"), ("library", "Data"), ("geometry", "Geometry"),
-            ("advanced", "Settings"), ("runtime", "Explore Map"),
+            ("advanced", "Settings"), ("llm", "AI Chat"), ("runtime", "Explore Map"),
             ("network", "Network"),
-            ("research", "Research MCP"), ("geometry_mcp", "Geometry MCP"), ("llm", "AI"))
-HTTP_USER_AGENT = "DaedalMapLauncher/0.1 (+https://daedalmap.com)"
+            ("research", "Research MCP"), ("geometry_mcp", "Geometry MCP"))
 PROGRAM_SITE_PAGES = {
     "daedalmap": "/explore",
     "daedalmap-mapping": "/explore",
@@ -669,6 +671,39 @@ def has_usable_installed_engine(state: EngineState | None = None) -> bool:
     return True
 
 
+CHAT_MCP_PORTS = {"geometry": 7010, "research": 7011}
+
+
+def chat_viewer_count() -> int:
+    """A running older Mapping build might not support live map control."""
+    connection = http.client.HTTPConnection(DEFAULT_HOST, DEFAULT_PORT, timeout=1.5)
+    try:
+        connection.request("GET", "/api/local/mapping/status")
+        response = connection.getresponse()
+        if response.status == 200:
+            status = json.loads(response.read(4096))
+            if isinstance(status, dict) and status.get("service") == "mapping":
+                return int(status["viewers"])
+    except (OSError, http.client.HTTPException, ValueError, TypeError, KeyError):
+        pass
+    finally:
+        connection.close()
+    return -1
+
+
+def chat_servers(mapping, processes: dict) -> dict[str, str]:
+    """Recompute on every turn. Never attach to unrelated listeners or hosted MCPs."""
+    servers = {}
+    owned = mapping.poll() is None if mapping is not None else _pid_is_alive(load_state().runtime_pid)
+    if owned and chat_viewer_count() > 0:
+        servers["mapping"] = f"http://{DEFAULT_HOST}:{DEFAULT_PORT}/mcp/mapping"
+    for name, port in CHAT_MCP_PORTS.items():
+        process = processes.get(f"daedalmap-{name}-mcp")
+        if process is not None and process.poll() is None:
+            servers[name] = f"http://{DEFAULT_HOST}:{port}/mcp/{name}"
+    return servers
+
+
 def visible_launcher_tabs(mapping_installed: bool, installed_products: set[str]) -> set[str]:
     tabs = {"home", "library", "geometry", "programs", "advanced"}
     if mapping_installed or local_source_mode():
@@ -679,8 +714,7 @@ def visible_launcher_tabs(mapping_installed: bool, installed_products: set[str])
         tabs.add("research")
     if "daedalmap-geometry-mcp" in installed_products:
         tabs.add("geometry_mcp")
-    if mapping_installed and any(product == "daedalmap-ai" or product.startswith("daedalmap-ai-")
-                                 for product in installed_products):
+    if "runtime" in tabs or installed_products & MCP_PRODUCTS:
         tabs.add("llm")
     return tabs
 
@@ -1972,7 +2006,7 @@ class LauncherApp:
 
         top = Frame(root, **panel_kwargs())
         top.pack(fill="x", padx=page_pad, pady=page_pad)
-        header_row = Frame(top, bg=THEME["colors"]["panel_bg"])
+        self.library_header = header_row = Frame(top, bg=THEME["colors"]["panel_bg"])
         header_row.pack(fill="x", padx=14, pady=(12, 8))
         if self.brand_mark is not None:
             Label(header_row, image=self.brand_mark, bg=THEME["colors"]["panel_bg"]).pack(
@@ -2003,7 +2037,7 @@ class LauncherApp:
                                              command=self.download_launcher_update_clicked,
                                              **button_kwargs("accent"))
 
-        accent_line = Frame(top, height=2, bg=THEME["colors"]["accent_strong"])
+        self.library_accent = accent_line = Frame(top, height=2, bg=THEME["colors"]["accent_strong"])
         accent_line.pack(fill="x", padx=14, pady=(0, 4))
 
         self.installed_text = self._create_selectable_text(top, height=1, muted=True)
@@ -2419,14 +2453,244 @@ class LauncherApp:
     def _build_llm_tab(self, parent: Frame, section_gap: int) -> None:
         frame = Frame(parent, bg=THEME["colors"]["app_bg"])
         self.tab_frames["llm"] = frame
+        self.chat_provider = agent_chat.PROVIDERS[0]
+        self.chat_session = ""
+        self.chat_cancel = None
+        self.ui_callbacks = queue.SimpleQueue()
+        self.chat_probe = 0
+        self.chat_map_checking = False
+        self.chat_installed_products = set()
+        self.chat_map_status = StringVar(value="Open a map to control it here.")
+        self.chat_activity = StringVar(value="Enter to send  /  Shift + Enter for a new line")
+        self.chat_provider_buttons = {}
+        self.chat_service_buttons = {}
 
-        llm_panel = Frame(frame, **panel_kwargs())
-        llm_panel.pack(fill="x", pady=(0, section_gap))
-        Label(llm_panel, text="AI connections", **label_kwargs("section")).pack(anchor="w", padx=12, pady=(12, 0))
-        Label(llm_panel, text="AI provider status for local tools.",
-              **label_kwargs("muted")).pack(anchor="w", padx=12, pady=(4, 8))
-        self.llm_status_text = self._create_selectable_text(llm_panel, height=5, muted=False)
-        self.llm_status_text.pack(fill="x", padx=12, pady=(0, 12))
+        controls = Frame(frame, **panel_kwargs())
+        controls.pack(fill="x", pady=(0, section_gap))
+        top = Frame(controls, bg=THEME["colors"]["panel_bg"])
+        top.pack(fill="x", padx=12, pady=(10, 6))
+        for name in agent_chat.PROVIDERS:
+            button = Button(top, text=name, command=lambda p=name: self.select_chat_provider(p),
+                            **tab_button_kwargs(name == self.chat_provider))
+            button.pack(side=LEFT, padx=(0, 5))
+            self.chat_provider_buttons[name] = button
+        self.chat_account_button = Button(top, text="Sign in", command=self.chat_account, **button_kwargs())
+        self.chat_account_button.pack(side=RIGHT)
+        self.chat_refresh = Button(top, text="Refresh", command=self.check_chat_provider, **button_kwargs())
+        self.chat_refresh.pack(side=RIGHT, padx=6)
+        Label(top, textvariable=self.llm_var, **label_kwargs()).pack(side=LEFT, padx=10)
+
+        services = Frame(controls, bg=THEME["colors"]["panel_bg"])
+        services.pack(fill="x", padx=12, pady=4)
+        self.chat_open_map = Button(services, text="Open map", command=self.launch_clicked, **button_kwargs())
+        self.chat_open_map.pack(side=LEFT, padx=(0, 6))
+        for service in CHAT_MCP_PORTS:
+            product = f"daedalmap-{service}-mcp"
+            button = Button(services, command=lambda p=product: self.toggle_mcp_service(p), **button_kwargs())
+            button.pack(side=LEFT, padx=(0, 6))
+            self.chat_service_buttons[service] = button
+        Label(services, textvariable=self.chat_map_status, **label_kwargs("muted")).pack(side=LEFT, padx=6)
+        Label(controls, text="Only local DaedalMap tools are connected. Your AI provider receives prompts and tool results.",
+              **label_kwargs("muted")).pack(anchor="w", padx=12, pady=(4, 10))
+
+        conversation = Frame(frame, **panel_kwargs())
+        conversation.pack(fill=BOTH, expand=True)
+        composer = Frame(conversation, bg=THEME["colors"]["panel_bg"])
+        composer.pack(side="bottom", fill="x", padx=12, pady=(5, 12))
+        self.chat_send_button = Button(composer, text="Send", command=self.send_chat, **button_kwargs("accent"))
+        self.chat_send_button.pack(side=RIGHT, padx=(8, 0))
+        self.chat_input = Text(composer, height=2, wrap="word", **dict(text_kwargs(), font=THEME["fonts"]["body"]))
+        self.chat_input.pack(fill="x", expand=True)
+        self.chat_input.bind("<Return>", self.chat_return)
+        self.chat_input.bind("<Shift-Return>", lambda _event: None)
+        actions = Frame(conversation, bg=THEME["colors"]["panel_bg"])
+        actions.pack(side="bottom", fill="x", padx=12)
+        self.chat_new_button = Button(actions, text="New chat", command=self.new_chat, **button_kwargs())
+        self.chat_new_button.pack(side=RIGHT)
+        Label(actions, textvariable=self.chat_activity, **label_kwargs("muted")).pack(side=LEFT)
+        self.chat_transcript = self._create_selectable_text(conversation, height=4, muted=False)
+        scroll = Scrollbar(conversation, command=self.chat_transcript.yview, **scrollbar_kwargs())
+        scroll.pack(side=RIGHT, fill=Y)
+        self.chat_transcript.configure(yscrollcommand=scroll.set, state=DISABLED)
+        self.chat_transcript.tag_configure("speaker", foreground=THEME["colors"]["accent"], font=THEME["fonts"]["button"])
+        self.chat_transcript.pack(fill=BOTH, expand=True, padx=16, pady=12)
+        self.new_chat()
+        self.root.after(100, self.drain_ui_events)
+
+    def drain_ui_events(self) -> None:
+        # Workers never call Tk, including while an interactive sign-in window is open.
+        for _ in range(128):
+            try:
+                callback, args = self.ui_callbacks.get_nowait()
+            except queue.Empty:
+                break
+            callback(*args)
+        self.root.after(75 if self.chat_cancel else 250, self.drain_ui_events)
+
+    def check_chat_provider(self) -> None:
+        self.chat_probe += 1
+        probe, provider = self.chat_probe, self.chat_provider
+        self.llm_var.set("Checking account...")
+        self.chat_account_button.configure(state=DISABLED)
+        self.chat_refresh.configure(state=DISABLED)
+
+        def done(status, version):
+            if probe != self.chat_probe:
+                return
+            self.llm_var.set("  /  ".join(filter(None, (version, status))))
+            account_label = {"Not installed": "Install guide", "Signed in": "Switch account"}.get(status, "Sign in")
+            self.chat_account_button.configure(text=account_label, state=DISABLED if self.chat_cancel else NORMAL)
+            self.chat_refresh.configure(state=NORMAL)
+
+        def work():
+            try:
+                status = agent_chat.login_status(provider)
+                version = agent_chat.cli_version(provider) if status != "Not installed" else ""
+            except (OSError, RuntimeError, subprocess.SubprocessError):
+                status, version = "Status unavailable", ""
+            self.ui_callbacks.put((done, (status, version)))
+
+        threading.Thread(target=work, daemon=True).start()
+
+    def chat_account(self) -> None:
+        if not agent_chat.find_cli(self.chat_provider):
+            webbrowser.open(agent_chat.INSTALL_URLS[self.chat_provider])
+            self.llm_var.set("Install the CLI, then select Refresh.")
+            return
+        try:
+            agent_chat.sign_in(self.chat_provider)
+            self.llm_var.set("Complete sign-in, then select Refresh.")
+            self.new_chat()
+        except (OSError, RuntimeError, subprocess.SubprocessError) as exc:
+            self.llm_var.set(str(exc))
+
+    def new_chat(self) -> None:
+        self.chat_session = ""
+        self._set_selectable_text(self.chat_transcript, "Ask about an installed pack or change the open map.\n")
+        self.chat_activity.set("Enter to send  /  Shift + Enter for a new line")
+
+    def select_chat_provider(self, provider: str) -> None:
+        if provider == self.chat_provider or self.chat_cancel:
+            return
+        self.chat_provider = provider
+        for name, button in self.chat_provider_buttons.items():
+            button.configure(**tab_button_kwargs(name == provider))
+        self.new_chat()
+        self.check_chat_provider()
+
+    def refresh_chat_services(self) -> None:
+        busy = bool(self.worker and self.worker.is_alive())
+        for name, button in self.chat_service_buttons.items():
+            product = f"daedalmap-{name}-mcp"
+            installed = product in self.chat_installed_products
+            process = self.program_processes.get(product)
+            running = process is not None and process.poll() is None
+            title = name.title()
+            button.configure(text=f"{title} running" if running else f"Start {title}" if installed else f"Install {title}",
+                             command=(lambda p=product: self.toggle_mcp_service(p)) if installed else lambda: self.show_tab("programs"),
+                             state=DISABLED if running or busy else NORMAL)
+        self.chat_open_map.configure(state=DISABLED if busy else NORMAL)
+        if self.chat_map_checking:
+            return
+        process = self.process
+        owned = (process.poll() is None if process is not None else _pid_is_alive(load_state().runtime_pid))
+        if not owned:
+            self.chat_map_status.set("Open a map to control it here.")
+            return
+        self.chat_map_checking = True
+
+        def done(count):
+            self.chat_map_checking = False
+            self.chat_map_status.set("Mapping unavailable. Check for updates." if count < 0 else
+                                     "Waiting for a map tab..." if not count else "Map connected" if count == 1 else
+                                     f"{count} maps connected. Focus the one to use.")
+
+        def work():
+            self.ui_callbacks.put((done, (chat_viewer_count(),)))
+
+        threading.Thread(target=work, daemon=True).start()
+
+    def chat_return(self, event):
+        if not self.chat_cancel:
+            self.send_chat()
+        return "break"
+
+    def append_chat(self, text: str, speaker: str = "") -> None:
+        self.chat_transcript.configure(state=NORMAL)
+        if speaker:
+            self.chat_transcript.insert(END, f"\n{speaker}\n", "speaker")
+        self.chat_transcript.insert(END, text)
+        self.chat_transcript.see(END)
+        self.chat_transcript.configure(state=DISABLED)
+
+    def send_chat(self) -> None:
+        if self.chat_cancel:
+            self.chat_cancel.set()
+            self.chat_activity.set("Stopping...")
+            return
+        prompt = self.chat_input.get("1.0", END).strip()
+        if not prompt:
+            return
+        provider, session = self.chat_provider, self.chat_session
+        if not agent_chat.find_cli(provider):
+            self.chat_activity.set(f"Install {provider} first. Open the install guide above.")
+            return
+        processes = dict(self.program_processes)
+        mapping = self.process
+        cancel = self.chat_cancel = threading.Event()
+        self.chat_send_button.configure(text="Stop", **button_kwargs("danger"))
+        for button in [self.chat_account_button, self.chat_new_button, *self.chat_provider_buttons.values()]:
+            button.configure(state=DISABLED)
+        self.chat_activity.set("Checking local services...")
+
+        def begin(servers):
+            if self.chat_input.get("1.0", END).strip() == prompt:
+                self.chat_input.delete("1.0", END)
+            self.append_chat(prompt + "\n", "You")
+            self.append_chat("", provider)
+            self.chat_activity.set("Connected to " + ", ".join(servers))
+
+        def event(kind, text):
+            if kind == "text":
+                self.append_chat(text)
+            elif kind == "activity":
+                self.chat_activity.set(text[:100])
+
+        def done(new_session, error):
+            self.chat_cancel = None
+            self.chat_send_button.configure(text="Send", **button_kwargs("accent"))
+            for button in [self.chat_account_button, self.chat_new_button, *self.chat_provider_buttons.values()]:
+                button.configure(state=NORMAL)
+            if cancel.is_set():
+                self.chat_activity.set("Stopped")
+            elif error:
+                self.append_chat(error + "\n", "Launcher")
+                self.chat_activity.set("Check the message above.")
+            else:
+                self.chat_session = new_session
+                self.chat_activity.set("Ready")
+            self.append_chat("\n")
+
+        def work():
+            new_session, error = "", ""
+            try:
+                servers = chat_servers(mapping, processes)
+                if not servers:
+                    raise RuntimeError("Open an updated map or start Geometry or Research above, then send again.")
+                if cancel.is_set():
+                    return
+                self.ui_callbacks.put((begin, (servers,)))
+                new_session = agent_chat.run_turn(
+                    provider, prompt, servers, APP_ROOT / "chat-workspace",
+                    lambda kind, text: self.ui_callbacks.put((event, (kind, text))), cancel, session,
+                )
+            except Exception as exc:
+                error = str(exc) or "The provider could not complete this request."
+            finally:
+                self.ui_callbacks.put((done, (new_session, error)))
+
+        # Let cancellation reap the provider process before the launcher exits.
+        threading.Thread(target=work, daemon=False).start()
 
     def _build_runtime_tab(self, parent: Frame) -> None:
         frame = Frame(parent, bg=THEME["colors"]["app_bg"])
@@ -2662,6 +2926,9 @@ class LauncherApp:
             self.run_selected_program_clicked(program)
 
     def refresh_mcp_service_views(self, installed_products: set[str]) -> None:
+        self.chat_installed_products = installed_products
+        if self.active_tab == "llm":
+            self.refresh_chat_services()
         busy = bool(self.worker and self.worker.is_alive())
         for product, button, status_text, title, port, path, data_tab in (
             ("daedalmap-research-mcp", self.research_mcp_button, self.research_status_text,
@@ -2689,6 +2956,11 @@ class LauncherApp:
         if tab_id not in self.visible_tab_ids:
             tab_id = "home"
         self.active_tab = tab_id
+        # Leave more room for the transcript on smaller laptop screens.
+        if tab_id == "llm":
+            self.library_header.pack_forget()
+        elif not self.library_header.winfo_manager():
+            self.library_header.pack(fill="x", padx=14, pady=(12, 8), before=self.library_accent)
         for name, frame in self.tab_frames.items():
             if name == tab_id:
                 frame.pack(fill=BOTH, expand=True)
@@ -2698,6 +2970,10 @@ class LauncherApp:
             button.configure(**tab_button_kwargs(name == tab_id))
         if tab_id == "research":
             self.refresh_research_views()
+        elif tab_id == "llm":
+            self.refresh_chat_services()
+            self.check_chat_provider()
+            self.chat_input.focus_set()
 
     def _animate_mapping_install(self) -> None:
         if self.mapping_spinner_job is None:
@@ -3221,8 +3497,6 @@ class LauncherApp:
                                   not any(entry.get("product") == NETWORK_PRODUCT for entry in installed_programs))
         self.sync_navigation(mapping_installed, installed_products)
         self.refresh_network_settings()
-        openai_ready = bool(os.environ.get("OPENAI_API_KEY", "").strip())
-        anthropic_ready = bool(os.environ.get("ANTHROPIC_API_KEY", "").strip())
         runtime_running = is_runtime_reachable()
         source_root = local_mapping_source_root()
         mapping_version = ("local source" if source_root else
@@ -3247,15 +3521,6 @@ class LauncherApp:
         self._set_selectable_text(self.runtime_overview_text, runtime_text)
         self._set_selectable_text(self.runtime_detail_text, runtime_text)
         self.refresh_saved_corpora_list()
-        llm_text = "\n".join(
-            [
-                f"OpenAI key: {'configured' if openai_ready else 'not configured'}",
-                f"Anthropic key: {'configured' if anthropic_ready else 'not configured'}",
-                "Provider keys are read from the launcher environment at startup.",
-            ]
-        )
-        self.llm_var.set(llm_text)
-        self._set_selectable_text(self.llm_status_text, llm_text)
         advanced_text = "\n".join([
             "DaedalMap connection: disabled" if local_source_mode() else f"Downloads: {public_base_url()}",
             f"Mapping source: {local_mapping_source_root()}" if local_source_mode() else
@@ -3844,18 +4109,26 @@ class LauncherApp:
             return
         self.catalog_refresh_in_flight = True
 
+        def log(message):
+            self.ui_callbacks.put((self.append_log, (message,)))
+
+        def finish(catalog):
+            self.catalog_refresh_in_flight = False
+            if catalog is None:
+                self.set_store_status("disconnected" if not self.store_loaded_once else "saved")
+            else:
+                self.apply_storefront_catalog(catalog, source="online")
+
         def work() -> None:
             try:
-                catalog = fetch_storefront_catalog(self.append_log)
-                _programs_from_catalog(catalog, self.append_log)
-                _packs_from_catalog(catalog, self.append_log)
+                catalog = fetch_storefront_catalog(log)
+                _programs_from_catalog(catalog, log)
+                _packs_from_catalog(catalog, log)
                 releases_from_storefront(catalog)
-                self.root.after(0, lambda value=catalog: self.apply_storefront_catalog(value, source="online"))
             except Exception as exc:
-                self.append_log(f"Downloads list unavailable: {exc}")
-                self.root.after(0, lambda: self.set_store_status("disconnected" if not self.store_loaded_once else "saved"))
-            finally:
-                self.catalog_refresh_in_flight = False
+                log(f"Downloads list unavailable: {exc}")
+                catalog = None
+            self.ui_callbacks.put((finish, (catalog,)))
 
         threading.Thread(target=work, daemon=True).start()
 
@@ -3871,9 +4144,9 @@ class LauncherApp:
         def work() -> None:
             try:
                 release = check_release(base_url)
-                self.root.after(0, lambda value=release: self.apply_launcher_release(value))
+                self.ui_callbacks.put((self.apply_launcher_release, (release,)))
             except Exception as exc:
-                self.append_log(f"Launcher release check unavailable: {exc}")
+                self.ui_callbacks.put((self.append_log, (f"Launcher release check unavailable: {exc}",)))
 
         threading.Thread(target=work, daemon=True).start()
 
@@ -4718,6 +4991,8 @@ class LauncherApp:
             self.append_log("Runtime stopped")
 
     def on_close(self, *, restart_command: list[str] | None = None) -> None:
+        if getattr(self, "chat_cancel", None) is not None:
+            self.chat_cancel.set()
         if getattr(self, "map_detail_cancel_event", None) is not None:
             self.map_detail_cancel_event.set()
         if getattr(self, "pack_download_cancel_event", None) is not None:

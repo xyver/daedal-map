@@ -2,6 +2,7 @@
  * Shared overlay cache state and cache-related helpers.
  */
 
+import { estimateGeometryFeatureBytes } from './cache.js';
 import { createLedger, SEEDED_FILTERS } from './coverage-ledger.js';
 
 export { SEEDED_FILTERS };
@@ -425,7 +426,7 @@ export function buildRangeRequestSignature(endpoint, overlayId = null) {
 }
 
 /**
- * Calculate total cache size - exact bytes via JSON serialization.
+ * Estimate resident size without serializing a whole map into one JS string.
  * @returns {{ totalFeatures: number, bytes: number, sizeMB: string, perOverlay: Object }}
  */
 export function calculateCacheSize() {
@@ -436,7 +437,7 @@ export function calculateCacheSize() {
   for (const overlayId of Object.keys(dataCache)) {
     const features = dataCache[overlayId]?.features || [];
     if (features.length > 0) {
-      const bytes = new Blob([JSON.stringify(features)]).size;
+      const bytes = features.reduce((sum, feature) => sum + estimateGeometryFeatureBytes(feature), 0);
       perOverlay[overlayId] = { features: features.length, bytes, type: 'events' };
       totalFeatures += features.length;
       totalBytes += bytes;
@@ -448,8 +449,10 @@ export function calculateCacheSize() {
     const features = cached?.geojson?.features || [];
     const timeData = cached?.time_data || {};
     if (features.length > 0 || Object.keys(timeData).length > 0) {
-      const dataToSize = { features, time_data: timeData };
-      const bytes = new Blob([JSON.stringify(dataToSize)]).size;
+      let bytes = features.reduce((sum, feature) => sum + estimateGeometryFeatureBytes(feature), 0);
+      for (const frame of Object.values(timeData)) {
+        if (frame && typeof frame === 'object') bytes += Object.keys(frame).length * 64;
+      }
       perOverlay[sourceId] = { features: features.length, bytes, type: 'metrics' };
       totalFeatures += features.length;
       totalBytes += bytes;

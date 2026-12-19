@@ -479,7 +479,7 @@ export const TimeSlider = {
 
       // Reconfigure slider scale (indexed vs linear) based on new data
       this.configureSliderScale();
-    } else if (this.sortedTimes.length === 0 && this.minTime && this.maxTime) {
+    } else if (this.sortedTimes.length === 0 && this.minTime != null && this.maxTime != null) {
       // No available times provided - generate yearly range for step buttons
       // Calculate year span from timestamps
       const minYear = this.timestampToYear(this.minTime);
@@ -487,7 +487,7 @@ export const TimeSlider = {
       const yearSpan = maxYear - minYear;
       if (yearSpan <= 200) {
         for (let year = minYear; year <= maxYear; year++) {
-          this.sortedTimes.push(this.yearToTimestamp(year));
+          if (year !== 0) this.sortedTimes.push(this.yearToTimestamp(year));
         }
         this.availableTimes = [...this.sortedTimes];
         console.log('TimeSlider: Generated', this.sortedTimes.length, 'yearly steps');
@@ -1500,7 +1500,7 @@ export const TimeSlider = {
       baseGeojson: scaleConfig.baseGeojson || this.baseGeojson,
       metricKey: scaleConfig.metricKey || this.metricKey,
       mapRenderer: scaleConfig.mapRenderer || 'choropleth',
-      currentTime: scaleConfig.currentTime || scaleConfig.timeRange?.min || scaleConfig.timeRange?.max
+      currentTime: scaleConfig.currentTime ?? scaleConfig.timeRange?.min ?? scaleConfig.timeRange?.max
     };
 
     this.scales.push(scale);
@@ -1572,7 +1572,7 @@ export const TimeSlider = {
     const rawTimes = scale.timeRange.available || scale.timeRange.available_years || [];
     this.availableTimes = rawTimes.map(t => this.normalizeToTimestamp(t));
     this.sortedTimes = [...this.availableTimes].sort((a, b) => a - b);
-    this.currentTime = scale.currentTime
+    this.currentTime = scale.currentTime != null
       ? this.normalizeToTimestamp(scale.currentTime)
       : this.maxTime;
 

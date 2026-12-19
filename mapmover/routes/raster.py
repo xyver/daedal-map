@@ -1,6 +1,7 @@
 """Generic scene-raster API endpoints."""
 
 import io
+import json
 import os
 from pathlib import Path
 
@@ -80,6 +81,34 @@ def _cloud_object_bytes(relative_path: str, *, published: bool = False) -> bytes
         return None
 
 
+def _desktop_files():
+    from mapmover.resource_policy import current_policy
+    return (not current_policy().hosted and not is_cloud_mode()
+            and os.getenv("DAEDALMAP_ACCESS_MODE", "").strip().lower() == "local_wrapper")
+
+
+def installed_raster_periods():
+    """Expose only known local scenes with an actual, nonempty bundle."""
+    result = {}
+    if not _desktop_files():
+        return result
+    for source_id in ("ocean_sst", "era5_land_temperature", "cams_air_quality"):
+        catalog = _load_scene_catalog(source_id)
+        if not catalog:
+            continue
+        folder, _ = _raster_dirs_for_source(source_id, catalog)
+        if not folder:
+            continue
+        for scene in catalog["scenes"]:
+            period = scene.get("period")
+            if not isinstance(period, str) or not period.replace("_", "").isalnum():
+                continue
+            file = folder / "clip_bundles" / f"{period}.msgpack"
+            if file.is_file() and file.stat().st_size:
+                result.setdefault(source_id, []).append(period)
+    return result
+
+
 def _prefer_published_raster_reads() -> bool:
     """Read published raster artifacts when this runtime has R2 configured.
 
@@ -87,6 +116,8 @@ def _prefer_published_raster_reads() -> bool:
     published bundle, not a possibly stale developer data mirror. Local files
     remain an offline fallback if storage is unavailable.
     """
+    if _desktop_files():
+        return False
     if is_cloud_mode():
         return True
     cloud_cfg = get_runtime_config().get("cloud", {})
@@ -110,6 +141,21 @@ def _source_supports_scene_rasters(source_id: str) -> bool:
 
 
 def _load_scene_catalog(source_id: str) -> dict | None:
+    # Older standalone ocean libraries contain only the original scene
+    # metadata and clips. Never replace a selected release with these files.
+    if source_id == "ocean_sst" and _desktop_files() and not get_source_path(source_id):
+        folder = GLOBAL_DIR / "climate" / "ocean_sst"
+        try:
+            metadata = json.loads((folder / "metadata.json").read_text(encoding="utf-8-sig"))
+        except (OSError, ValueError):
+            return None
+        if not isinstance(metadata, dict) or metadata.get("source_id") != source_id:
+            return None
+        scenes = (metadata.get("raster_products") or {}).get("scene_rasters") or {}
+        allowed = {"OCEAN", "OCEAN_WEEKLY_1DEG_20250701", "OCEAN_LATEST"}
+        return {"source_id": source_id, "relative_dir": "global/climate/ocean_sst/rasters",
+                "scenes": [s for s in scenes.get("scenes", []) if isinstance(s, dict) and s.get("period") in allowed]}
+
     # Local-WIP climate grid: it deliberately stays out of the public catalog
     # until release QA, but uses the same immutable raster endpoint contract.
     if source_id == "era5_land_temperature":
@@ -189,7 +235,11 @@ def _raster_dirs_for_source(source_id: str, catalog: dict | None) -> tuple[Path 
         return GLOBAL_DIR / "climate" / "land_temperature" / "rasters", "global/climate/land_temperature/rasters"
     if source_id == "cams_air_quality":
         return GLOBAL_DIR / "climate" / "cams_air_quality" / "rasters", "global/climate/cams_air_quality/rasters"
+    if source_id == "ocean_sst" and is_cloud_mode() and (catalog or {}).get("ops_snapshot"):
+        return None, "global/climate/ocean_sst/rasters"
     source_path = get_source_path(source_id)
+    if source_id == "ocean_sst" and _desktop_files() and not source_path:
+        return GLOBAL_DIR / "climate" / source_id / "rasters", "global/climate/ocean_sst/rasters"
     local_dir = source_path / "rasters" if source_path else None
     relative_dir = _normalize_raster_relative_dir((catalog or {}).get("relative_dir"))
     if not relative_dir and source_path is not None:
@@ -342,7 +392,12 @@ async def get_raster_clip_bundle(source_id: str, period: str, req: Request):
     server reset). See CACHING.md (Layer 0 artifact, browser-cached + revalidated)."""
     import hashlib
 
-    catalog = _load_scene_catalog(source_id)
+    # Ops publishes its own rolling snapshot even when the historical pack
+    # is absent from the data catalog. Do not infer other periods from it.
+    if source_id == "ocean_sst" and period == "OCEAN_LATEST" and is_cloud_mode():
+        catalog = {"ops_snapshot": True, "scenes": [{"period": period}]}
+    else:
+        catalog = _load_scene_catalog(source_id)
     if catalog is None:
         return msgpack_error(f"Raster scene catalog not found for {source_id}", 404)
 

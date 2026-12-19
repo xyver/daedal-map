@@ -181,6 +181,7 @@ const HIDDEN_CATALOG_OVERLAY_IDS = new Set([
 let ALL_CATEGORIES = [];
 let CATEGORIES = [];
 let ALL_OVERLAYS = [];
+let localDisasterOptions = [];
 let VISIBLE_OVERLAYS = [];
 // Pack-level default overrides (pack_id -> {default_load, default_question,
 // default_response}) from /api/catalog/overlays. Override wins over source defaults.
@@ -1020,6 +1021,7 @@ export function applyOverlayCatalogResponse(response = {}) {
   PACK_DEFAULTS = response.pack_defaults || {};
   SOURCE_DEFAULTS = response.source_defaults || {};
   ALL_CATEGORIES = buildCategoriesFromTree(overlayTree);
+  localDisasterOptions = [];
   if (response.catalog_surface === 'wip') {
     // WIP is an explicitly authorized local/admin test surface.  Its draft
     // and can-share catalog sources must not be hidden behind the normal
@@ -1140,6 +1142,7 @@ export function applyOverlayCatalogResponse(response = {}) {
     }
   }
   if (document.body?.dataset.localWrapper === 'true') {
+    localDisasterOptions = ALL_CATEGORIES.find(cat => cat.id === 'disasters')?.overlays || [];
     const installedPackIds = new Set(
       (Array.isArray(response.sources) ? response.sources : [])
         .map((source) => String(source?.pack_id || '').trim()).filter(Boolean)
@@ -1148,10 +1151,31 @@ export function applyOverlayCatalogResponse(response = {}) {
       (Array.isArray(response.sources) ? response.sources : [])
         .map((source) => String(source?.source_id || '').trim()).filter(Boolean)
     );
-    const hasInstalledSource = (overlay) =>
-      overlay.id === 'admin_layers'
+    const hasInstalledSource = (overlay) => {
+      if (overlay.rasterSource && getCurrentOverlayLaneMode() === 'ops' && response.installed_raster_periods) {
+        const periods = new Set(response.installed_raster_periods[overlay.rasterSource] || []);
+        const latest = overlay.rasterBasinsByLane?.ops || [];
+        return latest.length > 0 && latest.every(id => periods.has(id));
+      }
+      if (overlay.rasterSource && getCurrentOverlayLaneMode() === 'explore' && response.installed_raster_periods) {
+        const periods = new Set(response.installed_raster_periods[overlay.rasterSource] || []);
+        const recent = overlay.rasterBasinsByLane?.explore || overlay.rasterBasins || [];
+        const history = overlay.rasterHistoryBasinsByLane?.explore || [];
+        const hasHistory = history.length > 0 && history.every(id => periods.has(id));
+        if (!recent.length || !recent.every(id => periods.has(id))) {
+          if (!hasHistory) return false;
+          overlay.rasterBasinsByLane = { ...overlay.rasterBasinsByLane, explore: history };
+          overlay.rasterCadenceByLane = { ...overlay.rasterCadenceByLane, explore: overlay.rasterHistoryCadence };
+          overlay.rasterPreloadHistory = false;
+        } else if (!hasHistory) overlay.rasterPreloadHistory = false;
+        overlay.alwaysVisible = true;
+        if (overlay.rasterSource === 'era5_land_temperature') overlay.label = 'Air Temperature (legacy grid)';
+        return true;
+      }
+      return overlay.id === 'admin_layers'
       || (overlay.packIds || []).some((id) => installedPackIds.has(id))
       || (overlay.sourceIds || []).some((id) => installedSourceIds.has(id));
+    };
     ALL_CATEGORIES = ALL_CATEGORIES.flatMap((category) => {
       if (category.isCategory) {
         const overlays = category.overlays.filter(hasInstalledSource);
@@ -1929,6 +1953,22 @@ export const OverlaySelector = {
    */
   addListener(callback) {
     this.listeners.push(callback);
+  },
+
+  // Some older local catalogs omit an installed event source. Restore its
+  // existing control only after the local endpoint has returned actual events.
+  confirmLocalDisaster(overlayId) {
+    if (!globalThis.DAEDALMAP_LOCAL_WRAPPER || this.currentLaneMode !== 'explore') return;
+    const overlay = localDisasterOptions.find(item => item.id === overlayId);
+    if (!overlay || ALL_OVERLAYS.some(item => item.id === overlayId)) return;
+    let category = ALL_CATEGORIES.find(cat => cat.id === 'disasters');
+    if (!category) {
+      category = { id: 'disasters', label: 'Disasters', icon: '!', isCategory: true, expanded: true, overlays: [] };
+      ALL_CATEGORIES.push(category);
+    }
+    category.overlays.push(overlay);
+    ALL_OVERLAYS = getAllOverlaysFromCategories(ALL_CATEGORIES);
+    this.refreshVisibility();
   },
 
   showOverlay(overlayId, mode = this.currentLaneMode) {

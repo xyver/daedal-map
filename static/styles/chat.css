@@ -260,6 +260,9 @@ body.chat-mode-ops {
   border-bottom: 1px solid rgba(255, 255, 255, 0.06);
 }
 
+/* Keep shared order/cache logic mounted without a desktop chat surface. */
+body[data-local-wrapper="true"] #sidebar,
+body[data-local-wrapper="true"] #sidebarToggle,
 body[data-local-wrapper="true"] #authBtn,
 body[data-local-wrapper="true"] #authStatusBar {
   display: none;

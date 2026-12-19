@@ -100,7 +100,7 @@ export function seedEventData(overlayId, geojson, timeRangeMs = null) {
     const id = f.properties?.event_id || f.properties?.storm_id || f.id;
     return !id || !existingIds.has(id);
   });
-  dataCache[overlayId].features.push(...newFeatures);
+  for (const feature of newFeatures) dataCache[overlayId].features.push(feature);
 
   const minMs = Number(timeRangeMs?.min);
   const maxMs = Number(timeRangeMs?.max);

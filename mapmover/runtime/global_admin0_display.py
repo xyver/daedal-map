@@ -159,3 +159,71 @@ def load_global_display_rows(loc_ids=None, *, include_geometry=True):
         raise ValueError("Selected Global Display has missing shapes")
     joined.attrs = rows.attrs.copy()
     return joined
+
+
+@lru_cache(maxsize=2)
+def _subnational_index(identity_path, bounds_path, identity_pin, bounds_pin):
+    from ..queries.geometry import select_bank
+
+    ids = select_bank(identity_path, ["loc_id", "name", "admin_level", "parent_loc_id", "has_shape"],
+                      in_filters={"admin_level": [1, 2]}, exact_filters={"has_shape": True})
+    bounds = ["bbox_min_lon", "bbox_max_lon", "bbox_min_lat", "bbox_max_lat"]
+    boxes = select_bank(bounds_path, ["loc_id", *bounds], exact_filters={"family": "administrative"})
+    frame = ids.merge(boxes, on="loc_id", how="left", validate="one_to_one")
+    if frame[bounds].isna().any().any():
+        raise ValueError("Selected Global admin display index lacks bounds")
+    frame.rename(columns={"parent_loc_id": "parent_id", "has_shape": "has_polygon"}, inplace=True)
+    frame["iso_a3"] = frame["loc_id"].str[:3]
+    return {country: group for country, group in frame.groupby("iso_a3")}
+
+
+def local_global_admin_rows(country, *, level=None, parents=None, ids=None, bbox=None, shapes=False):
+    """Use the installed GLOBAL administrative display selection, never a remote Full scan."""
+    import pandas as pd
+    from ..queries.geometry import select_bank
+    from .family_display import apply_family_display
+
+    if is_cloud_mode() or level not in (None, 1, 2) or (level is None and not ids):
+        return pd.DataFrame()
+    layout = (load_geometry_catalog().get("runtime_query_layouts") or {}).get("global_admin0_display") or {}
+    if layout.get("layout_id") != "global_admin0_display_v1":
+        return pd.DataFrame()
+    release = layout["full_release"]
+    full = _manifest(release)
+    selection = full.get("display_selection") or {}
+    if selection.get("contract") != "domain_display_selection_v1":
+        return pd.DataFrame()
+    selected = selected_global_display()
+    banks = [b for b in selection["families"] if b["family"] == "administrative"]
+    if len(banks) != 1:
+        raise ValueError("Missing or ambiguous Global administrative display bank")
+    bank = banks[0]
+    source = _member(full, release, "families/administrative/shapes.parquet")
+    if (bank["source"], bank["source_sha256"], bank["identity"]) != (
+            source["path"], source["sha256"], ["loc_id"]) or bank["representation"] not in ("display", "exact"):
+        raise ValueError("Global administrative display selection mismatch")
+    identity = _member(full, release, "reference_graph/partitions/administrative/identities.parquet")
+    bounds = _member(full, release, "predicate/bbox_index.parquet")
+    index = _subnational_index(_source(identity), _source(bounds), identity["sha256"], bounds["sha256"])
+    frame = index.get(country)
+    if frame is None:
+        return pd.DataFrame()
+    if level is not None:
+        frame = frame[frame.admin_level == level]
+    if ids:
+        frame = frame[frame.loc_id.isin(ids)]
+    if parents:
+        frame = frame[frame.parent_id.isin(parents)]
+    if bbox:
+        west, south, east, north = bbox
+        frame = frame[(frame.bbox_max_lon >= west) & (frame.bbox_min_lon <= east)
+                      & (frame.bbox_max_lat >= south) & (frame.bbox_min_lat <= north)]
+    if shapes and not frame.empty:
+        wkb = select_bank(_source(source), ["loc_id", "geometry"], in_filters={"loc_id": frame.loc_id.tolist()})
+        frame = frame.merge(wkb, on="loc_id", how="left", validate="one_to_one")
+        if frame.geometry.isna().any():
+            raise ValueError("Selected Global administrative geometry missing")
+        frame = apply_family_display("GLOBAL", frame)
+    frame = frame.copy()
+    frame.attrs.update(geometry_release=selected["version"], geometry_source_kind="global_admin_display")
+    return frame

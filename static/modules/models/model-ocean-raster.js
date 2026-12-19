@@ -108,6 +108,7 @@ class OceanBasinLayer {
 }
 
 export const OceanRasterModel = {
+  pendingLoads: new Map(),
   instances: new Map(),   // overlayId -> { variable, opacity, basins: [OceanBasinLayer], timestamps }
 
   hasInstance(overlayId) {
@@ -170,7 +171,29 @@ export const OceanRasterModel = {
    * @param {string} variable - "sst_c" | "sst_anom_c"
    */
   async load(overlayId, sourceId, basinIds, variable = 'sst_c', maskMode = 'water') {
+    // Two controls can activate one snapshot before its first request finishes.
+    // Serialize tier changes and share identical requests for the same overlay.
+    const key = JSON.stringify([sourceId, basinIds, variable, maskMode]);
+    const pending = this.pendingLoads.get(overlayId);
+    if (pending?.key === key) return pending.promise;
+    const entry = { key };
+    const run = async () => {
+      if (pending) await pending.promise.catch(() => false);
+      if (this.pendingLoads.get(overlayId) !== entry) return false;
+      return this._load(overlayId, sourceId, basinIds, variable, maskMode, entry);
+    };
+    this.pendingLoads.set(overlayId, entry);
+    entry.promise = run();
+    try {
+      return await entry.promise;
+    } finally {
+      if (this.pendingLoads.get(overlayId) === entry) this.pendingLoads.delete(overlayId);
+    }
+  },
+
+  async _load(overlayId, sourceId, basinIds, variable, maskMode, entry) {
     const { fetchMsgpack } = await import('../utils/fetch.js');
+    if (this.pendingLoads.get(overlayId) !== entry) return false;
     const isNewInstance = !this.instances.has(overlayId);
     let inst = this.instances.get(overlayId);
     if (!inst) {
@@ -220,11 +243,13 @@ export const OceanRasterModel = {
       } catch (err) {
         console.warn('OceanRasterModel: physical coastline mask unavailable; retaining source validity only', err);
       }
+      if (this.instances.get(overlayId) !== inst) return false;
       ensureDecoded(layer, variable);  // decode only the active variable now
       inst.basins.push(layer);
       addedLayer = true;
     }
 
+    if (this.instances.get(overlayId) !== inst) return false;
     if (!inst.basins.length) {
       this.instances.delete(overlayId);
       console.error('OceanRasterModel: no basins loaded for', overlayId);
@@ -484,6 +509,7 @@ export const OceanRasterModel = {
   },
 
   cleanup(overlayId) {
+    this.pendingLoads.delete(overlayId);
     const map = MapAdapter.map;
     const inst = this.instances.get(overlayId);
     if (inst && map) {

@@ -118,9 +118,9 @@ example `D:\DaedalMapData\Germany`, `D:\DaedalMapData\France`, and
 parent directory to `server.py --data-root`; single-package roots also work.
 Restart the server after installing/removing packages to refresh discovery.
 
-Downloaded-package mode exposes the current 12-tool Geography MCP roster
-and the same tool schemas as the hosted facade: `get_tool_help`, `get_catalog`,
+In this source revision, downloaded-package mode supports `get_tool_help`, `get_catalog`,
 `get_pack`, `get_geography`, `resolve_point`, `resolve_deep_point`,
+`resolve_bbox`, `resolve_deep_bbox`, `list_bridges`, `get_bridge`, `query_bridge`,
 `get_loc_id_info`, `identify_dataset_geography`,
 `identify_reference_system`, `convert_reference`, `compare_geographies`, and
 `get_shape`. It returns typed unavailable results when installed packages lack
@@ -249,3 +249,14 @@ Then use this sequence:
    `identify_reference_system` for an identifier in a declared country scope.
 4. `get_loc_id_info` to inspect the resolved identity and direct relationships.
 5. `get_shape` for an exact ID; request `include_polygon=true` only when coordinates are needed.
+
+## Local result sizes
+
+Local Research queries retain default page sizes for clients that omit
+`limit`. Request a larger positive limit as needed. A null maximum means
+that the installed source has no hosted row ceiling. Downloaded Geometry
+accepts larger batches and bounding boxes and can return large polygons.
+The client must have enough memory for the response. Coordinate ranges,
+required selectors, archive formats and package integrity checks still apply.
+See `mapmover/resource_policy.py` for the shared policy. Cloud and upstream
+services have separate constraints.

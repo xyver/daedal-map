@@ -18,14 +18,44 @@ import webbrowser
 from collections import deque
 from pathlib import Path
 
+import msgpack
+
 
 DEFAULT_BASE_URL = "http://127.0.0.1:7000"
 DEFAULT_HISTORY_FILE = Path(os.environ.get("LOCALAPPDATA", Path.home() / ".local" / "state")) / "DaedalMap" / "mapctl" / "history.json"
 
 
-def request_json(base_url: str, path: str) -> dict:
-    with urllib.request.urlopen(base_url.rstrip("/") + path, timeout=20) as response:
-        return json.load(response)
+MEDIA_TYPE = "application/msgpack"
+
+
+def require_msgpack(response):
+    if response.headers.get_content_type() != MEDIA_TYPE:
+        raise ValueError("Expected a Mapping MessagePack response. Check --base-url and port.")
+
+
+def request_catalog(base_url: str, path: str) -> dict:
+    request = urllib.request.Request(base_url.rstrip("/") + path, headers={"Accept": MEDIA_TYPE})
+    with urllib.request.urlopen(request, timeout=20) as response:
+        require_msgpack(response)
+        data = msgpack.unpackb(response.read(), raw=False)
+        if not isinstance(data, dict):
+            raise ValueError("Invalid Mapping catalog response")
+        return data
+
+
+def stream_events(response):
+    require_msgpack(response)
+    while header := response.read(4):
+        if len(header) != 4:
+            raise ValueError("Truncated Mapping stream header")
+        size = int.from_bytes(header, "big")
+        body = response.read(size)
+        if len(body) != size:
+            raise ValueError("Truncated Mapping stream frame")
+        event = msgpack.unpackb(body, raw=False)
+        if not isinstance(event, dict):
+            raise ValueError("Invalid Mapping stream event")
+        yield event
 
 
 def build_view_url(base_url: str, *, pack_id: str = "", source_id: str = "", metric: str = "",
@@ -55,24 +85,20 @@ def build_view_url(base_url: str, *, pack_id: str = "", source_id: str = "", met
 
 
 def ask(base_url: str, query: str, *, session_id: str = "mapctl", chat_history: list | None = None) -> dict:
-    payload = json.dumps({
+    payload = msgpack.packb({
         "query": query, "sessionId": session_id,
         "chatHistory": (chat_history or [])[-10:],
-    }).encode()
+    }, use_bin_type=True)
     request = urllib.request.Request(
         base_url.rstrip("/") + "/chat/stream",
         data=payload,
-        headers={"Content-Type": "application/json", "Accept": "text/event-stream"},
+        headers={"Content-Type": MEDIA_TYPE, "Accept": MEDIA_TYPE},
         method="POST",
     )
     final = None
     last_stage = "initial"
     with urllib.request.urlopen(request, timeout=180) as response:
-        for raw_line in response:
-            line = raw_line.decode("utf-8", errors="replace").strip()
-            if not line.startswith("data: "):
-                continue
-            event = json.loads(line[6:])
+        for event in stream_events(response):
             last_stage = event.get("stage") or last_stage
             if last_stage == "complete":
                 final = event.get("result")
@@ -112,16 +138,18 @@ def main(argv: list[str] | None = None) -> int:
     args = parser.parse_args(argv)
     try:
         if args.command == "status":
-            with urllib.request.urlopen(args.base_url.rstrip("/") + "/", timeout=10) as response:
-                print(f"Mapping app: HTTP {response.status} at {args.base_url}")
+            data = request_catalog(args.base_url, "/api/catalog/packs")
+            if not isinstance(data.get("packs"), list):
+                raise ValueError("Mapping pack catalog missing. Check --base-url and port.")
+            print(f"Mapping app: {len(data['packs'])} packs at {args.base_url}")
         elif args.command == "packs":
-            data = request_json(args.base_url, "/api/catalog/packs?format=json")
+            data = request_catalog(args.base_url, "/api/catalog/packs")
             for pack in data.get("packs", []):
                 print(f"{pack.get('pack_id', '')}\t{pack.get('pack_name') or pack.get('title') or ''}")
             print(f"{data.get('total', 0)} packs", file=sys.stderr)
         elif args.command == "pack":
             pack_id = urllib.parse.quote(args.pack_id, safe="")
-            data = request_json(args.base_url, f"/api/catalog/packs/{pack_id}?format=json")
+            data = request_catalog(args.base_url, f"/api/catalog/packs/{pack_id}")
             pack = data.get("pack") or {}
             print(f"{pack.get('pack_name') or pack.get('title') or args.pack_id} ({args.pack_id})")
             print(f"Sources: {', '.join(pack.get('source_ids') or [])}")

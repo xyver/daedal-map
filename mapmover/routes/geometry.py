@@ -3,9 +3,11 @@
 import asyncio
 import os
 import time
+
 from fastapi import APIRouter, Request
 from fastapi.responses import JSONResponse
 
+from mapmover.resource_policy import current_policy
 from mapmover.logging_analytics import logger
 from mapmover.auth_context import get_authenticated_user
 from mapmover.hosted_runtime_account import load_account_context
@@ -300,7 +302,7 @@ async def get_selection_geometry_endpoint(req: Request):
         loc_ids = body.get("loc_ids", [])
         if not loc_ids:
             return msgpack_response({"type": "FeatureCollection", "features": []})
-        if not isinstance(loc_ids, list) or len(loc_ids) > MAX_SELECTION_LOC_IDS:
+        if not isinstance(loc_ids, list) or (current_policy().hosted and len(loc_ids) > MAX_SELECTION_LOC_IDS):
             return msgpack_error(
                 f"loc_ids must be a list of at most {MAX_SELECTION_LOC_IDS} ids",
                 413,
@@ -320,7 +322,7 @@ async def _explicit_geometry_features(req: Request, handler, *, route_name: str)
         loc_ids = body.get("loc_ids", [])
         if not loc_ids:
             return msgpack_response({"type": "FeatureCollection", "features": []})
-        if not isinstance(loc_ids, list) or len(loc_ids) > MAX_SELECTION_LOC_IDS:
+        if not isinstance(loc_ids, list) or (current_policy().hosted and len(loc_ids) > MAX_SELECTION_LOC_IDS):
             return msgpack_error(
                 f"loc_ids must be a list of at most {MAX_SELECTION_LOC_IDS} ids",
                 413,

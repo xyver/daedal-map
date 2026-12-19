@@ -315,6 +315,37 @@ body.tutorial-mode #tutorialTimelineRegion {
   filter: invert(91%) sepia(14%) saturate(820%) hue-rotate(174deg) brightness(104%) contrast(101%);
 }
 
+#localMapActions {
+  position: absolute;
+  left: 16px;
+  top: 16px;
+  z-index: 5201;
+  color: #e6f3ff;
+  background: rgba(6, 16, 27, .94);
+  border: 1px solid rgba(123, 231, 255, .24);
+  border-radius: 12px;
+  font-size: 13px;
+  max-width: 240px;
+  overflow: hidden;
+}
+#localMapActions summary, #localMapActions button {
+  display: block;
+  padding: 10px 14px;
+  cursor: pointer;
+  background: transparent;
+  border: 0;
+  text-align: left;
+  color: inherit;
+  font: inherit;
+  width: 100%;
+}
+#localMapActions summary { font-weight: bold; }
+#localMapActions summary::after { content: ' +'; }
+#localMapActions[open] summary::after { content: ' -'; }
+#localMapActions button:hover { background: #183549; }
+#localMapActions output:not(:empty) { display: block; padding: 10px 14px; color: #7be7ff; }
+body.map-ui-fullscreen #localMapActions { display: none; }
+
 #fullscreenUiToggle {
   position: absolute;
   top: 16px;

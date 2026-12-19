@@ -12,6 +12,7 @@
  */
 
 import { extendBoundsWithCoordinateList } from '../map-focus.mjs';
+import { escapeHtml } from '../chat/message-renderer.js';
 import { MapAdapter } from '../map-adapter.js';
 
 
@@ -62,6 +63,9 @@ const TYPE_NAMES = {
   tribal: 'Tribal Land',
   watershed: 'Watershed',
   park: 'Park',
+  climate_zone: 'Climate zone',
+  geological_fault: 'Geological fault',
+  ecological_region: 'Ecological region',
   building: 'Building Footprint'
 };
 
@@ -125,10 +129,11 @@ export const GeometryModel = {
    * @returns {string} HTML string
    */
   buildPopupHtml(props, geometryType) {
-    const typeName = TYPE_NAMES[geometryType] || 'Area';
+    props = Object.fromEntries(Object.entries(props).map(([key, value]) => [key, typeof value === 'string' ? escapeHtml(value) : value]));
+    const typeName = TYPE_NAMES[geometryType] || 'Feature';
     const colors = this._getColors(geometryType);
 
-    const name = props.name || props.NAME || props.name_local || props.feature_id || props.BLDGIDENT || 'Unknown';
+    const name = props.name || props.NAME || props.name_local || props.feature_id || props.BLDGIDENT || props.loc_id || 'Unknown';
     const code = props.code || null;
     const landArea = this._formatArea(props.land_area);
     const waterArea = this._formatArea(props.water_area);
@@ -189,10 +194,11 @@ export const GeometryModel = {
    * @returns {string} HTML string
    */
   buildHoverHtml(props, geometryType) {
-    const typeName = TYPE_NAMES[geometryType] || 'Area';
+    props = Object.fromEntries(Object.entries(props).map(([key, value]) => [key, typeof value === 'string' ? escapeHtml(value) : value]));
+    const typeName = TYPE_NAMES[geometryType] || 'Feature';
     const colors = this._getColors(geometryType);
 
-    const name = props.name || props.NAME || props.name_local || props.feature_id || props.BLDGIDENT || 'Unknown';
+    const name = props.name || props.NAME || props.name_local || props.feature_id || props.BLDGIDENT || props.loc_id || 'Unknown';
     const code = props.code || null;
 
     let extraRows = '';
@@ -237,6 +243,9 @@ export const GeometryModel = {
     const sourceId = this._layerId('source', geometryType);
     const fillId = this._layerId('fill', geometryType);
     const strokeId = this._layerId('stroke', geometryType);
+    const pointId = this._layerId('point', geometryType);
+    const lineId = this._layerId('line', geometryType);
+    const targets = [fillId, lineId, pointId];
     const labelId = this._layerId('label', geometryType);
 
     // Check if source already exists - if so, just update data
@@ -262,6 +271,7 @@ export const GeometryModel = {
       id: fillId,
       type: 'fill',
       source: sourceId,
+      filter: ['match', ['geometry-type'], ['Polygon', 'MultiPolygon'], true, false],
       paint: {
         'fill-color': colors.fill,
         'fill-opacity': colors.fillOpacity
@@ -273,11 +283,25 @@ export const GeometryModel = {
       id: strokeId,
       type: 'line',
       source: sourceId,
+      filter: ['match', ['geometry-type'], ['Polygon', 'MultiPolygon'], true, false],
       paint: {
         'line-color': colors.stroke,
         'line-width': colors.strokeWidth,
         'line-opacity': 0.8
       }
+    });
+
+    // Separate hit targets keep a polygon outline from opening a second popup.
+    map.addLayer({
+      id: lineId, type: 'line', source: sourceId,
+      filter: ['match', ['geometry-type'], ['LineString', 'MultiLineString'], true, false],
+      paint: { 'line-color': colors.stroke, 'line-width': Math.max(2, colors.strokeWidth) }
+    });
+    map.addLayer({
+      id: pointId, type: 'circle', source: sourceId,
+      filter: ['match', ['geometry-type'], ['Point', 'MultiPoint'], true, false],
+      paint: { 'circle-radius': 5, 'circle-color': colors.fill,
+        'circle-stroke-width': 1, 'circle-stroke-color': '#ffffff' }
     });
 
     // Add labels if requested
@@ -320,7 +344,7 @@ export const GeometryModel = {
     };
 
     this.clickHandlers.set(geometryType, clickHandler);
-    map.on('click', fillId, clickHandler);
+    map.on('click', targets, clickHandler);
 
     // Setup hover handlers
     const mouseenterHandler = () => {
@@ -349,10 +373,10 @@ export const GeometryModel = {
       mouseleavePopup: mouseleavePopupHandler
     });
 
-    map.on('mouseenter', fillId, mouseenterHandler);
-    map.on('mouseleave', fillId, mouseleaveHandler);
-    map.on('mousemove', fillId, mousemoveHandler);
-    map.on('mouseleave', fillId, mouseleavePopupHandler);
+    map.on('mouseenter', targets, mouseenterHandler);
+    map.on('mouseleave', targets, mouseleaveHandler);
+    map.on('mousemove', targets, mousemoveHandler);
+    map.on('mouseleave', targets, mouseleavePopupHandler);
 
     console.log(`GeometryModel: Loaded ${geojson.features.length} ${geometryType} features`);
   },
@@ -383,27 +407,30 @@ export const GeometryModel = {
     const sourceId = this._layerId('source', geometryType);
     const fillId = this._layerId('fill', geometryType);
     const strokeId = this._layerId('stroke', geometryType);
+    const pointId = this._layerId('point', geometryType);
+    const lineId = this._layerId('line', geometryType);
+    const targets = [fillId, lineId, pointId];
     const labelId = this._layerId('label', geometryType);
 
     // Remove click handler
     const clickHandler = this.clickHandlers.get(geometryType);
     if (clickHandler) {
-      map.off('click', fillId, clickHandler);
+      map.off('click', targets, clickHandler);
       this.clickHandlers.delete(geometryType);
     }
 
     // Remove hover handlers
     const hoverH = this.hoverHandlers.get(geometryType);
     if (hoverH) {
-      map.off('mouseenter', fillId, hoverH.mouseenter);
-      map.off('mouseleave', fillId, hoverH.mouseleave);
-      map.off('mousemove', fillId, hoverH.mousemove);
-      map.off('mouseleave', fillId, hoverH.mouseleavePopup);
+      map.off('mouseenter', targets, hoverH.mouseenter);
+      map.off('mouseleave', targets, hoverH.mouseleave);
+      map.off('mousemove', targets, hoverH.mousemove);
+      map.off('mouseleave', targets, hoverH.mouseleavePopup);
       this.hoverHandlers.delete(geometryType);
     }
 
     // Remove layers
-    const layerIds = [labelId, strokeId, fillId];
+    const layerIds = [labelId, pointId, lineId, strokeId, fillId];
     for (const layerId of layerIds) {
       if (map.getLayer(layerId)) {
         map.removeLayer(layerId);
@@ -466,7 +493,9 @@ export const GeometryModel = {
   _extendBoundsWithGeometry(bounds, geometry) {
     // Holes never extend past the outer ring, so walking every ring via the
     // shared union yields the same bounds as walking outer rings only.
-    if (geometry.type === 'Polygon' || geometry.type === 'MultiPolygon' || geometry.type === 'Point') {
+    if (geometry.type === 'GeometryCollection') {
+      for (const child of geometry.geometries || []) this._extendBoundsWithGeometry(bounds, child);
+    } else if (Array.isArray(geometry.coordinates)) {
       extendBoundsWithCoordinateList(bounds, geometry.coordinates);
     }
   },

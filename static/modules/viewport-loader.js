@@ -73,46 +73,32 @@ export const ViewportLoader = {
     this.orderModeLevelHoldUntil = Date.now() + durationMs;
   },
 
-  renderViewportFromCache(level = this.currentAdminLevel, bboxOverride = null) {
-    if (!MapAdapter.map) return 0;
+  renderCachedFeatures(level, features) {
+    MapAdapter.loadGeoJSONWithFade({ type: 'FeatureCollection', features });
+    document.getElementById('totalAreas').textContent = features.length;
+    this.lastRenderedLevel = level;
+  },
+
+  renderBestAvailableViewport(preferredLevel = this.currentAdminLevel, bboxOverride = null) {
+    if (!MapAdapter.map) return null;
     const bounds = MapAdapter.map.getBounds();
-    const bboxObject = bboxOverride || {
+    const bbox = bboxOverride || {
       west: Number(bounds.getWest().toFixed(3)),
       south: Number(bounds.getSouth().toFixed(3)),
       east: Number(bounds.getEast().toFixed(3)),
       north: Number(bounds.getNorth().toFixed(3))
     };
-    const visibleCached = GeometryCache.getForViewport(level, bboxObject);
-    if (visibleCached.length > 0 || GeometryCache.isCovered(level, bboxObject)) {
-      MapAdapter.loadGeoJSONWithFade({
-        type: 'FeatureCollection',
-        features: visibleCached
-      });
-      document.getElementById('totalAreas').textContent = visibleCached.length;
-      this.lastRenderedLevel = level;
-    }
-    return visibleCached.length;
-  },
-
-  renderBestAvailableViewport(preferredLevel = this.currentAdminLevel, bboxOverride = null) {
-    const tryLevels = [];
+    // A covered empty index means there is no detail at this level.
+    // Keep looking for visible parents before clearing the existing map.
     for (let level = preferredLevel; level >= 0; level -= 1) {
-      tryLevels.push(level);
-    }
-    if (!tryLevels.includes(this.lastRenderedLevel)) {
-      tryLevels.push(this.lastRenderedLevel);
-    }
-
-    for (const level of tryLevels) {
-      const count = this.renderViewportFromCache(level, bboxOverride);
-      if (count > 0 || GeometryCache.isCovered(level, bboxOverride || {
-        west: Number(MapAdapter.map.getBounds().getWest().toFixed(3)),
-        south: Number(MapAdapter.map.getBounds().getSouth().toFixed(3)),
-        east: Number(MapAdapter.map.getBounds().getEast().toFixed(3)),
-        north: Number(MapAdapter.map.getBounds().getNorth().toFixed(3))
-      })) {
+      const features = GeometryCache.getForViewport(level, bbox);
+      if (features.length) {
+        this.renderCachedFeatures(level, features);
         return level;
       }
+    }
+    if (GeometryCache.isCovered(preferredLevel, bbox)) {
+      this.renderCachedFeatures(preferredLevel, []);
     }
     return null;
   },
@@ -350,14 +336,14 @@ export const ViewportLoader = {
 
     if (GeometryCache.isCovered(adminLevel, bboxObject)) {
       console.log(`[${thisRequestId}] Level ${adminLevel} viewport already covered, rendering from cache`);
-      this.renderViewportFromCache(adminLevel, bboxObject);
+      this.renderBestAvailableViewport(adminLevel, bboxObject);
       return;
     }
 
     requestKey = GeometryCache.startInFlight(adminLevel, bboxObject);
     if (requestKey === null) {
       console.log(`[${thisRequestId}] Level ${adminLevel} viewport already in flight, rendering cached subset`);
-      this.renderViewportFromCache(adminLevel, bboxObject);
+      this.renderBestAvailableViewport(adminLevel, bboxObject);
       return;
     }
 
@@ -382,10 +368,7 @@ export const ViewportLoader = {
           GeometryCache.markCoverage(adminLevel, bboxObject);
         }
         if (visibleCached.length > 0 || fullyLoaded || requestedLocIds.length === 0) {
-          const renderedLevel = this.renderViewportFromCache(adminLevel, bboxObject);
-          if (renderedLevel === 0 && visibleCached.length === 0) {
-            this.renderBestAvailableViewport(Math.min(adminLevel - 1, this.lastRenderedLevel), bboxObject);
-          }
+          this.renderBestAvailableViewport(adminLevel, bboxObject);
         }
         return;
       }
@@ -401,7 +384,7 @@ export const ViewportLoader = {
           { loc_ids: batch },
           { signal: requestController.signal }
         );
-        if (batchData.features?.length) features.push(...batchData.features);
+        for (const feature of batchData.features || []) features.push(feature);
         if (thisRequestId !== this.requestId || adminLevel !== this.currentAdminLevel) break;
       }
       const data = { type: 'FeatureCollection', features };
@@ -431,10 +414,8 @@ export const ViewportLoader = {
 
       if (featureCount > 0) {
         GeometryCache.markCoverage(adminLevel, bboxObject);
-        this.renderViewportFromCache(adminLevel, bboxObject);
-      } else {
-        this.renderBestAvailableViewport(Math.min(adminLevel - 1, this.lastRenderedLevel), bboxObject);
       }
+      this.renderBestAvailableViewport(adminLevel, bboxObject);
     } catch (err) {
       // Ignore abort errors - they're expected when we cancel requests
       if (err.name === 'AbortError') {
@@ -446,7 +427,7 @@ export const ViewportLoader = {
       const cached = GeometryCache.getForViewport(adminLevel, bboxObject);
       if (cached.length === 0) {
         console.warn('No cached data available');
-        this.renderBestAvailableViewport(Math.min(adminLevel - 1, this.lastRenderedLevel), bboxObject);
+        this.renderBestAvailableViewport(adminLevel, bboxObject);
       }
     } finally {
       GeometryCache.clearLocIdsInFlight(adminLevel, missingLocIds);

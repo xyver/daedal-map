@@ -179,21 +179,24 @@ def reconstruct_archive(manifest: dict, object_root: Path, output: Path, *,
     descriptor, name = tempfile.mkstemp(prefix=f".{output.name}.", suffix=".building", dir=output.parent)
     os.close(descriptor)
     temporary = Path(name)
-    try:
+    def write_archive(*, legacy=False):
+        # The 1.0.3 download sorted all payloads and streamed changelog and
+        # release metadata. Only retry this layout for a strict archive pin.
+        def generated(path):
+            return path in GENERATED if legacy else is_generated_archive_member(path)
+
+        def order(item):
+            path = item["path"]
+            return (not generated(path), path if legacy or generated(path) else "")
+
         with zipfile.ZipFile(temporary, "w", allowZip64=True) as archive:
-            for item in sorted(
-                manifest["files"],
-                key=lambda item: (
-                    not is_generated_archive_member(item["path"]),
-                    item["path"] if is_generated_archive_member(item["path"]) else "",
-                ),
-            ):
+            for item in sorted(manifest["files"], key=order):
                 path = safe_path(item["path"])
                 info = zipfile.ZipInfo(path, (1980, 1, 1, 0, 0, 0))
                 info.compress_type = zipfile.ZIP_STORED if path.lower().endswith(".parquet") else zipfile.ZIP_DEFLATED
                 info.external_attr = 0o644 << 16
                 source = sources[item["sha256"]]
-                if is_generated_archive_member(path):
+                if generated(path):
                     payload = source.read_bytes()
                     if len(payload) != item["size_bytes"] or hashlib.sha256(payload).hexdigest() != item["sha256"]:
                         raise ValueError(f"Content object changed during reconstruction: {path}")
@@ -207,7 +210,12 @@ def reconstruct_archive(manifest: dict, object_root: Path, output: Path, *,
                             target.write(chunk)
                     if size != item["size_bytes"] or digest.hexdigest() != item["sha256"]:
                         raise ValueError(f"Content object changed during reconstruction: {path}")
-        actual = sha256_file(temporary)
+        return sha256_file(temporary)
+
+    try:
+        actual = write_archive()
+        if expected and actual != expected:
+            actual = write_archive(legacy=True)
         if expected and actual != expected:
             raise ValueError(f"Deterministic reconstruction differs from original archive: expected={expected} actual={actual}")
         artifact_size = (manifest.get("artifact") or {}).get("size_bytes")

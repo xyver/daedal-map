@@ -85,8 +85,8 @@ export function getCacheStats() {
       if (overlayId === 'earthquakes') {
         const mags = features.map(f => f.properties?.magnitude).filter(m => m != null);
         if (mags.length > 0) {
-          stats[overlayId].minMag = Math.min(...mags);
-          stats[overlayId].maxMag = Math.max(...mags);
+          stats[overlayId].minMag = mags.reduce((a, b) => Math.min(a, b));
+          stats[overlayId].maxMag = mags.reduce((a, b) => Math.max(a, b));
         }
       } else if (overlayId === 'hurricanes') {
         const cats = features.map(f => f.properties?.max_category).filter(c => c != null);
@@ -96,14 +96,14 @@ export function getCacheStats() {
       } else if (overlayId === 'wildfires') {
         const areas = features.map(f => f.properties?.area_km2).filter(a => a != null);
         if (areas.length > 0) {
-          stats[overlayId].minAreaKm2 = Math.min(...areas);
-          stats[overlayId].maxAreaKm2 = Math.max(...areas);
+          stats[overlayId].minAreaKm2 = areas.reduce((a, b) => Math.min(a, b));
+          stats[overlayId].maxAreaKm2 = areas.reduce((a, b) => Math.max(a, b));
         }
       } else if (overlayId === 'volcanoes') {
         const veis = features.map(f => f.properties?.vei).filter(v => v != null);
         if (veis.length > 0) {
-          stats[overlayId].minVei = Math.min(...veis);
-          stats[overlayId].maxVei = Math.max(...veis);
+          stats[overlayId].minVei = veis.reduce((a, b) => Math.min(a, b));
+          stats[overlayId].maxVei = veis.reduce((a, b) => Math.max(a, b));
         }
       } else if (overlayId === 'tornadoes') {
         const scales = features.map(f => f.properties?.scale).filter(s => s != null);

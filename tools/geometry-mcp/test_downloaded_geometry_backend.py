@@ -35,6 +35,15 @@ def _package(root: Path, name: str, profile: str, unit: str, files: dict[str, tu
     (base / "geometry.json").write_text(json.dumps(sidecar), encoding="utf-8")
 
 
+class DesktopSchemaTest(unittest.TestCase):
+    def test_selectors_remain_enforced_for_cli_clients(self):
+        for tool in backend_module.tool_definitions():
+            self.assertFalse({"oneOf", "anyOf", "allOf"} & tool["inputSchema"].keys())
+        for args in ({"points": [], "lon": 1}, {"lat": 0}, {"lat": 0, "lon": 0, "points": []}):
+            with self.assertRaises(ValueError):
+                DownloadedGeometryBackend._validate_call("resolve_point", args)
+
+
 class InstalledBBoxTest(unittest.TestCase):
     corners = [{"lat": 0, "lon": 0}, {"lat": 0, "lon": 2},
                {"lat": 2, "lon": 0}, {"lat": 2, "lon": 2}]
@@ -148,18 +157,17 @@ class InstalledBBoxTest(unittest.TestCase):
                 empty = backend.call("resolve_bbox", {"corners": [{"lat": lat, "lon": lon} for lat in (20, 21) for lon in (20, 21)]})
             self.assertIsNone(empty["best_match"])
 
-    def test_candidate_limit_applies_before_geometry_and_across_admin_levels(self):
+    def test_downloaded_bbox_exceeds_hosted_candidate_limit(self):
         with tempfile.TemporaryDirectory() as temp:
             root = Path(temp)
             candidates = [{"loc_id": f"AAA-{i}", "admin_level": 0 if i < 300 else 1,
                            "bbox_min_lon": 0., "bbox_min_lat": 0., "bbox_max_lon": 2., "bbox_max_lat": 2.} for i in range(501)]
             self.global_package(root, tier="detail", extra={"predicate/admin_bbox_index.parquet": ("predicate", candidates)})
             backend = DownloadedGeometryBackend(root)
-            with mock.patch.object(backend, "_bbox_shape_rows", side_effect=AssertionError("geometry opened")):
+            shapes = [self.row(row["loc_id"], row["admin_level"]) for row in candidates]
+            with mock.patch.object(backend, "_bbox_shape_rows", side_effect=lambda file, ids: [r for r in shapes if r["loc_id"] in ids]):
                 result = backend.call("resolve_bbox", {"corners": self.corners})
-            self.assertEqual(result["error"]["code"], "bbox_too_broad")
-            self.assertEqual(result["candidate_limit"], 500)
-            self.assertEqual({p.name for p in backend.verified}, {"admin_bbox_index.parquet"})
+            self.assertEqual(sum(map(len, result["matches_by_admin_level"].values())), 501)
 
     def test_cached_shapes_skip_parquet_but_still_reject_changed_member(self):
         with tempfile.TemporaryDirectory() as temp:
@@ -308,9 +316,10 @@ class InstalledSideFamilyTest(unittest.TestCase):
                 "display/families/watershed.parquet": ("display", [row("WATERSHED-1")]),
             }, tier="display")
             backend = DownloadedGeometryBackend(root)
-            self.assertEqual(backend.call("resolve_point", {
-                "lat": 0, "lon": 0, "family": "administrative",
-            })["error"]["code"], "point_scope_required")
+            with self.assertRaisesRegex(ValueError, "Missing required arguments for resolve_point"):
+                backend.call("resolve_point", {
+                    "lat": 0, "lon": 0, "family": "administrative",
+                })
             self.assertFalse(backend.verified)
             global_result = backend.call("resolve_point", {
                 "lat": 0, "lon": 0, "scope_id": "GLOBAL", "family": "administrative",

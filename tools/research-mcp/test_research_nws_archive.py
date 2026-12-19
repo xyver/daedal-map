@@ -79,7 +79,9 @@ def test_archive_modes_and_paging(installation):
     second = query("revisions", SEARCH, limit=1, offset=first["next_offset"])
     assert not second["has_more"] and second["rows"][0]["event_id"] == "b"
     assert query("bulletin_text", dict(TEXT, bulletin_offset=5))["rows"][0]["raw_text"] == "bulletin"
-    for bad in (query("alerts", SEARCH, limit=501), query("bulletin_text", TEXT, offset=1),
+    assert contract["max_limit"] is None
+    assert query("alerts", SEARCH, limit=501)["row_count"] == 1
+    for bad in (query("alerts", SEARCH, limit=0), query("bulletin_text", TEXT, offset=1),
                 query("alerts", dict(SEARCH, equals={"loc_id": "USA-CO-031"}))):
         assert bad["error"]["code"] == "invalid_archive_query"
 

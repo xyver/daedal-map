@@ -37,3 +37,16 @@ test('year ranges', () => {
   assert.equal(kitTime.yearRangeMs(-1).end + 1, kitTime.parse(1, 'year')[0]);
   assert.equal(kitTime.yearRangeMs(50).start, kitTime.parse(50, 'year')[0]);
 });
+
+test('animation times keep epoch zero and use UTC regardless of local timezone', () => {
+  const time = kitTime.animationTime;
+  assert.equal(time(0), 0);
+  assert.equal(time(-1), -1);
+  assert.equal(time('1970-01-01 00:00:00'), 0);
+  assert.equal(time('1970-01-01T01:00:00+01:00'), 0);
+  assert.equal(time('1969-12-31T23:59:59.999999Z'), -1);
+  assert.equal(time('-0001-01-01'), kitTime.parse(-1, 'year')[0]);
+  for (const bad of [null, '', 'local_only', '2025-02-29T12:00:00', '2000-01-01T25:00:00Z', false, NaN]) {
+    assert.ok(Number.isNaN(time(bad)));
+  }
+});

@@ -1,6 +1,10 @@
 # Launcher changelog
 
-Versions below describe published program changes.
+## 0.1.7 - candidate
+
+- Add AI Chat for existing Codex and Claude Code installations. Connect
+  Launcher-managed Mapping, Geometry and Research over loopback. Keep CLI
+  account management with the provider and isolate each session's tools.
 
 ## 0.1.6 - released (2026-10-27)
 

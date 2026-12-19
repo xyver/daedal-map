@@ -17,7 +17,9 @@ if not getattr(sys, "frozen", False) and str(PUBLIC_ROOT) not in sys.path:
     sys.path.insert(0, str(PUBLIC_ROOT))
 from release_kit.verify import ReleaseCheckError, verify_release_metadata, verify_release_payload
 
-LAUNCHER_VERSION = "0.1.6"
+# PyInstaller includes this same program.json beside the frozen module.
+LAUNCHER_VERSION = json.loads(Path(__file__).with_name("program.json").read_bytes())["version"]
+HTTP_USER_AGENT = f"DaedalMapLauncher/{LAUNCHER_VERSION} (+https://daedalmap.com)"
 PRODUCT = "daedalmap-launcher"
 PLATFORM = "windows-x86_64"
 CHANNEL = "stable"
@@ -51,7 +53,8 @@ def _same_origin(url: str, base_url: str) -> str:
 
 
 def _read(url: str) -> bytes:
-    with urllib.request.urlopen(url, timeout=30) as response:
+    request = urllib.request.Request(url, headers={"User-Agent": HTTP_USER_AGENT})
+    with urllib.request.urlopen(request, timeout=30) as response:
         return response.read(1024 * 1024 + 1)
 
 
@@ -100,7 +103,8 @@ def download_release(manifest: dict, destination: Path) -> Path:
     digest = hashlib.sha256()
     size = 0
     try:
-        with urllib.request.urlopen(artifact["download_url"], timeout=60) as response, pending.open("wb") as output:
+        request = urllib.request.Request(artifact["download_url"], headers={"User-Agent": HTTP_USER_AGENT})
+        with urllib.request.urlopen(request, timeout=60) as response, pending.open("wb") as output:
             while chunk := response.read(1024 * 1024):
                 size += len(chunk)
                 if size > artifact["size_bytes"]:

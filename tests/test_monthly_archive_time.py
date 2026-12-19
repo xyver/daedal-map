@@ -45,3 +45,26 @@ def test_monthly_bounds_match_scan_and_fall_back_without_stats(tmp_path, monkeyp
     monkeypatch.setattr(datasets, "source_time_bounds", scan)
     assert datasets.monthly_timestamp_bounds(path) == (values[2], values[0])
     assert scan.call_count == (0 if stats else 1)
+
+
+def test_display_epoch_ms_and_iso_week_filter_use_same_keys():
+    import pandas as pd
+    from mapmover.execution.item_processing import _temporal_years_for_filter, _build_temporal_key_series
+    from mapmover.source_time_contract import resolve_temporal_axis
+
+    frame = pd.DataFrame({"timestamp": [-1, 0, 31536000000]})
+    assert _build_temporal_key_series(frame, "timestamp", "daily").tolist() == [-1, 0, 31536000000]
+    assert _temporal_years_for_filter(frame, "timestamp", "daily").tolist() == [1969, 1970, 1971]
+    week = pd.DataFrame({"timestamp": pd.to_datetime(["2019-12-30", None], utc=True)})
+    result = _temporal_years_for_filter(week, "timestamp", "weekly")
+    assert result[0] == 2020 and pd.isna(result[1])
+    for unit in ["hour", "minute", "second", "instant", "6h"]:
+        assert resolve_temporal_axis({"temporal_coverage": {"granularity": unit}}, ["timestamp"])[2]
+
+
+def test_mapping_preserves_subsecond_bounds_and_whole_end_days():
+    from mapmover.execution.load_strategies import _timestamp_pushdown_bounds as bounds
+    assert bounds({}, 2020, None, None)[1] == "2020-12-31T23:59:59.999999Z"
+    for end in ("2020-02", "2020-02-29"):
+        assert bounds({"date_end": end}, None, None, None)[1] == "2020-02-29T23:59:59.999999Z"
+    assert bounds({"date_start": "2020-01-01T01:00:00.123456+01:00"}, None, None, None)[0] == "2020-01-01T00:00:00.123456Z"

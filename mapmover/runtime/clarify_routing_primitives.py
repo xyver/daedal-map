@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from mapmover.resource_policy import current_policy
 from .order_execution_policy import MAX_EVENT_LIMIT
 from .source_hints import get_routing_hints
 
@@ -34,7 +35,7 @@ def detect_full_pack_load_clarify(
         pack = get_catalog_pack_func(catalog, item.get("pack_id"))
         if not pack:
             return f"Pack '{item.get('pack_id')}' was not found."
-        if not (pack.get("load_policy") or {}).get("can_load_all_sources"):
+        if current_policy().hosted and not (pack.get("load_policy") or {}).get("can_load_all_sources"):
             return build_pack_load_clarify_func(item, pack)
     return None
 
@@ -86,7 +87,8 @@ def expand_full_pack_loads(
                 new_item.pop("metric", None)
                 # "Load all" should cover the full archive, not just the
                 # default slice of the most significant events.
-                new_item.setdefault("limit", MAX_EVENT_LIMIT)
+                if current_policy().hosted:
+                    new_item.setdefault("limit", MAX_EVENT_LIMIT)
             elif not new_item.get("metric") and source_has_metrics_func(source):
                 new_item["metric"] = "*"
             elif not source_has_metrics_func(source):

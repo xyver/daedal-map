@@ -351,6 +351,10 @@ def _metadata_supported_runtime_levels(metadata: dict | None) -> set[str]:
         return set()
 
     values = metadata.get("geographic_level")
+    if not values and (metadata.get("geography_family") or metadata.get("geometry_family")) == "administrative":
+        levels = metadata.get("geographic_levels")
+        if isinstance(levels, list):
+            values = [f"admin_{v}" if str(v).isdigit() else v for v in levels]
     if isinstance(values, list):
         levels = {
             _normalize_runtime_geo_level(value)

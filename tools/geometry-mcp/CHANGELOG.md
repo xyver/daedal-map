@@ -1,6 +1,8 @@
 # Geometry MCP changelog
 
-Versions below describe published program changes.
+## 1.0.10 - candidate
+
+- Use installed geometry and bridge packages without hosted query ceilings. Describe alternative selectors for clients that require object schemas.
 
 ## 1.0.4 (baseline)
 

@@ -156,9 +156,11 @@ def create_app(
 
     _configure_environment(data_path, runtime_path, cloud_source=cloud_source,
                            cache_dir=data_path if cloud_source is not None else None)
+    descriptor = BUNDLE_ROOT / "program.json"
+    version = json.loads(descriptor.read_bytes())["version"] if descriptor.is_file() else "0.1.0"
     app = FastAPI(
         title="DaedalMap Local MCP Runtime",
-        version="0.1.0",
+        version=version,
         docs_url=None,
         redoc_url=None,
         openapi_url=None,
@@ -179,7 +181,7 @@ def create_app(
         else:
             from downloaded_geometry_backend import tool_definitions
             async def geometry_info():
-                return JSONResponse({"serverInfo": {"name": "daedalmap/downloaded-geometry", "version": "0.1.0"}, "transport": "streamable-http", "scoped": True, "catalog": downloaded_backend.catalog()})
+                return JSONResponse({"serverInfo": {"name": "daedalmap/downloaded-geometry", "version": version}, "transport": "streamable-http", "scoped": True, "catalog": downloaded_backend.catalog()})
 
             async def geometry_endpoint(request: Request):
                 body = await request.json()
@@ -188,7 +190,7 @@ def create_app(
                 method = body.get("method")
                 request_id = body.get("id")
                 if method == "notifications/initialized": return JSONResponse({}, status_code=202)
-                if method == "initialize": result = {"protocolVersion": "2025-06-18", "capabilities": {"tools": {"listChanged": False}}, "serverInfo": {"name": "daedalmap/downloaded-geometry", "version": "0.1.0"}}
+                if method == "initialize": result = {"protocolVersion": "2025-06-18", "capabilities": {"tools": {"listChanged": False}}, "serverInfo": {"name": "daedalmap/downloaded-geometry", "version": version}}
                 elif method == "tools/list": result = {"tools": tool_definitions()}
                 elif method == "tools/call":
                     params = body.get("params") or {}
@@ -252,7 +254,7 @@ def create_app(
             {
                 "ok": True,
                 "server": "daedalmap-local-mcp-runtime",
-                "version": "0.1.0",
+                "version": version,
                 "runtime_mode": "local",
                 "data_source": source.kind,
                 "source_folder": source.location(),

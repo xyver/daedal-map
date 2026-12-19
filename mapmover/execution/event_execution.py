@@ -3,6 +3,8 @@ import re
 
 import pandas as pd
 
+from mapmover.resource_policy import current_policy
+
 from mapmover.runtime.filter_primitives import (
     partition_region_filter_codes,
     resolve_exact_id_filter_field,
@@ -576,7 +578,7 @@ def execute_event_order_impl(
 
         print(f"  After filters: {len(df)} events")
 
-        limit = min(requested_limit or default_event_limit, max_event_limit)
+        limit = current_policy().display_limit(requested_limit, default_event_limit, max_event_limit)
 
         sort_col = None
         ascending = False
@@ -599,7 +601,7 @@ def execute_event_order_impl(
         if sort_col and sort_col in df.columns:
             df = df.sort_values(sort_col, ascending=ascending, na_position="last")
 
-        if len(df) > limit:
+        if limit is not None and len(df) > limit:
             df = df.head(limit)
             print(f"  Limited to {limit} events (sorted by {sort_col or 'order'})")
     else:

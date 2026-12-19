@@ -212,3 +212,56 @@ def test_source_time_bounds_preserve_pre_epoch_and_year_columns(source, monkeypa
     start, end = api.get_api_source_time_bounds(temporal)
     assert start == "0001-01-01T00:00:00"
     assert end == "2026-11-13T00:00:00+00:00"
+
+
+def test_admin_levels_use_physical_column_across_multiple_geographies(source):
+    from mapmover.runtime.source_hints import resolve_geo_contract
+
+    spec, path, metadata = source
+    metadata.pop("geographic_level")
+    metadata.update(geographic_levels=["0", "1", "2"], geography_family="administrative")
+    frame = pd.read_parquet(path)
+    frame["admin_level"] = [0, 1, 2]
+    frame.to_parquet(path, index=False)
+    for index in range(3):
+        contract = resolve_geo_contract(f"admin_{index}", metadata)
+        result = display.query_display_rows(spec, path, columns=["gdp"],
+                                            exact_filters={"geo_level": contract.source_level_value})
+        assert result.gdp.tolist() == [index + 1]
+    with pytest.raises(ValueError, match="Conflicting"):
+        display.query_display_rows(spec, path, columns=["loc_id"],
+                                   exact_filters={"geo_level": "country", "admin_level": 1})
+
+
+def test_country_synonym_for_fixed_admin_zero(source):
+    spec, path, _ = source
+    assert display.count_display_rows(spec, path, exact_filters={"geo_level": "country"}) == 3
+
+
+def test_local_display_and_query_policy_is_scoped():
+    from types import SimpleNamespace
+    from mapmover.resource_policy import current_policy, request_resources
+    from mapmover.runtime.result_cap import apply_runtime_result_cap
+    from mapmover.dataset_query_service import _DatasetQueryRun
+    from mapmover.data_loading import get_catalog_packs
+
+    rows = list(range(7000))
+    query = SimpleNamespace(spec=SimpleNamespace(max_limit=500, default_limit=25),
+                            payload={"limit": 6000, "offset": 11000},
+                            selected_dimensions=[SimpleNamespace(max_groups=100)],
+                            spec_error=lambda code, *args, **kwargs: code)
+    catalog = {"packs": [{"load_policy": {"can_load_all_sources": False}}]}
+    assert _DatasetQueryRun.parse_limit(query) == "result_too_large"
+    with request_resources(local=True):
+        assert apply_runtime_result_cap(rows) == (rows, None)
+        assert len(apply_runtime_result_cap(rows, requested_limit=6000)[0]) == 6000
+        assert _DatasetQueryRun.parse_limit(query) is None
+        assert (query.limit, query.offset) == (6000, 11000)
+        query.payload["limit"] = -1
+        assert _DatasetQueryRun.parse_limit(query) == "invalid_limit"
+        assert get_catalog_packs(catalog)[0]["load_policy"]["can_load_all_sources"]
+        with request_resources(local=False):
+            assert len(apply_runtime_result_cap(rows)[0]) == 5000
+        assert not current_policy().hosted
+    assert current_policy().hosted
+    assert not get_catalog_packs(catalog)[0]["load_policy"]["can_load_all_sources"]

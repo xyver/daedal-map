@@ -211,7 +211,20 @@ def build_metrics_response(
             if not country_loc_ids:
                 continue
 
-            country_geom = load_geometry_rows_by_loc_ids_func(iso3, country_loc_ids, [FILE_SCHEMA])
+            country_geom = None
+            from mapmover.resource_policy import current_policy
+            if not current_policy().hosted and primary_admin_num in (1, 2):
+                from ..geometry_handlers import load_country_display_rows
+                country_geom = load_country_display_rows(
+                    iso3, admin_level=primary_admin_num, loc_ids=country_loc_ids,
+                    columns=["loc_id", "name", "geometry"],
+                )
+            if country_geom is None or country_geom.empty:
+                country_geom = load_geometry_rows_by_loc_ids_func(iso3, country_loc_ids, [FILE_SCHEMA])
+            if country_geom is None or country_geom.empty:
+                if primary_admin_num in (1, 2):
+                    from ..runtime.global_admin0_display import local_global_admin_rows
+                    country_geom = local_global_admin_rows(iso3, level=primary_admin_num, ids=country_loc_ids, shapes=True)
             if country_geom is None or country_geom.empty:
                 country_geom = load_country_parquet_func(iso3, admin_level=primary_admin_num, columns=[FILE_SCHEMA])
                 if country_geom is not None and not country_geom.empty:
@@ -245,51 +258,26 @@ def build_metrics_response(
         geom_lookup = geometry_df.set_index("loc_id")[["name", "geometry"]].to_dict("index")
         t_after_geom_lookup = executor_log_func(trace_id, "geometry_lookup_built", t_geom_lookup, f"entries={len(geom_lookup)}")
 
-        if temporal_mode:
-            for loc_id in geom_lookup.keys():
-                geom_data = geom_lookup.get(loc_id)
-                if not geom_data:
-                    continue
-
-                geom_str = geom_data.get("geometry")
-                if pd.isna(geom_str) or not geom_str:
-                    continue
-
+        for loc_id, geom_data in geom_lookup.items():
+            raw = geom_data.get("geometry")
+            if isinstance(raw, (bytes, bytearray, memoryview)):
+                from ..geometry_handlers import wkb_to_geojson
+                geom = wkb_to_geojson(raw)
+            elif isinstance(raw, str):
                 try:
-                    geom = json.loads(geom_str) if isinstance(geom_str, str) else geom_str
-                except (json.JSONDecodeError, TypeError):
+                    geom = json.loads(raw)
+                except json.JSONDecodeError:
                     continue
-
-                properties = {"loc_id": loc_id, "name": geom_data.get("name", loc_id)}
-                features.append({
-                    "type": "Feature",
-                    "geometry": geom,
-                    "properties": properties,
-                })
-        else:
-            for loc_id in geom_lookup.keys():
-                geom_data = geom_lookup.get(loc_id)
-                if not geom_data:
-                    continue
-
-                geom_str = geom_data.get("geometry")
-                if pd.isna(geom_str) or not geom_str:
-                    continue
-
-                try:
-                    geom = json.loads(geom_str) if isinstance(geom_str, str) else geom_str
-                except (json.JSONDecodeError, TypeError):
-                    continue
-
-                properties = {"loc_id": loc_id, "name": geom_data.get("name", loc_id)}
-                if boxes and loc_id in boxes:
-                    properties.update(boxes[loc_id])
-
-                features.append({
-                    "type": "Feature",
-                    "geometry": geom,
-                    "properties": properties,
-                })
+            elif isinstance(raw, dict):
+                geom = raw
+            else:
+                continue
+            if not geom:
+                continue
+            properties = {"loc_id": loc_id, "name": geom_data.get("name", loc_id)}
+            if not temporal_mode and boxes and loc_id in boxes:
+                properties.update(boxes[loc_id])
+            features.append({"type": "Feature", "geometry": geom, "properties": properties})
         executor_log_func(trace_id, "features_built", t_after_geom_lookup, f"features={len(features)} temporal={temporal_mode}")
     else:
         executor_log_func(trace_id, "geometry_lookup_skipped", t_execute_start, "no_geometry_rows")

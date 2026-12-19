@@ -18,6 +18,7 @@ import {
   VARIABLE_OVERLAY_MAP,
   yearRangeCache
 } from './overlay-cache.js';
+import { rangeFacts } from './shared/disaster-summary.mjs';
 import { fetchMsgpack } from './utils/fetch.js';
 import { DetailedEventCache } from './cache.js';
 
@@ -166,7 +167,7 @@ export async function loadWeatherYearData(overlayId, year, endpoint, signal = nu
  * Load data for a time range and merge into cache.
  * Skips if range is already fully covered by loaded ranges.
  */
-export async function loadRangeData(overlayId, startMs, endMs, endpoint, signal = null) {
+export async function loadRangeData(overlayId, startMs, endMs, endpoint, signal = null, report = null) {
   if (!endpoint) return false;
 
   if (endpoint.isWeatherGrid) {
@@ -187,6 +188,7 @@ export async function loadRangeData(overlayId, startMs, endMs, endpoint, signal 
   // compared.
   const needClaim = buildEventRangeClaim(overlayId, startMs, endMs, filterSignature);
   if (overlayLedger.covers(needClaim, { includeInFlight: false })) {
+    report?.(rangeFacts(dataCache[overlayId], overlayId, buildRangeUrl(endpoint, startMs, endMs, overlayId)));
     console.log(`OverlayController: ${overlayId} range already cached; treating request as loaded`);
     return true;
   }
@@ -215,6 +217,8 @@ export async function loadRangeData(overlayId, startMs, endMs, endpoint, signal 
       dataCache[overlayId] = { type: 'FeatureCollection', features: [] };
     }
 
+    if (report) report(rangeFacts(dataCache[overlayId], overlayId, url, geojson.features || []));
+
     // An endpoint may describe the scale it encoded, so the browser can label
     // the whole range instead of only the values this payload happened to
     // contain. Kept beside the features rather than parsed per renderer.
@@ -234,7 +238,7 @@ export async function loadRangeData(overlayId, startMs, endMs, endpoint, signal 
         return !id || !existingIds.has(id);
       });
 
-      dataCache[overlayId].features.push(...newFeatures);
+      for (const feature of newFeatures) dataCache[overlayId].features.push(feature);
       console.log(`OverlayController: Added ${newFeatures.length} ${overlayId} features (total: ${dataCache[overlayId].features.length})`);
 
       const cacheSize = calculateCacheSize();
