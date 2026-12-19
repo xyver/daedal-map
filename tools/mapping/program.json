@@ -4,7 +4,7 @@
   "title": "DaedalMap Mapping",
   "description": "Explore installed data and geometry on a local map.",
   "info_url": "https://www.daedalmap.com/explore",
-  "version": "0.1.2",
+  "version": "0.1.3",
   "kind": "map_app",
   "start": {
     "command": ["{python}", "-m", "uvicorn", "app:app", "--host", "{host}", "--port", "{port}"],

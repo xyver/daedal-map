@@ -1,6 +1,11 @@
 # Mapping changelog
 
-## 0.1.2 - candidate
+## 0.1.3
+
+- Use the same DuckDB version as Geometry MCP and Research MCP in the
+  Launcher environment. Update Mapping first if dependency setup failed.
+
+## 0.1.2
 
 - Move desktop chat to Launcher and keep the order and cache logic internal.
   Add a compact Map menu and six local MCP tools on the Mapping server.
