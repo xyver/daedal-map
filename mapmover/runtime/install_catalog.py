@@ -5,28 +5,35 @@ import re
 
 
 def project(catalog, read_control):
-    from mapmover.data_loading import _apply_download_control
-
     def select(pack):
         key = pack.get("pack_id", "")
         if not re.fullmatch(r"[a-z0-9_-]+", key) or not pack.get("build_id"):
             return None
-        if (pack.get("material_policy", {}).get("surface_access") or {}).get("download") is not True:
+        policy = pack.get("material_policy") or {}
+        if (policy.get("resolution_status") != "resolved" or
+                (policy.get("surface_access") or {}).get("download") is not True):
             return None
         control = read_control(f"packs/{key}/download.json") or {}
-        row = dict(pack)
-        _apply_download_control(row, control)
-        if not row.get("download_available"):
+        release = control.get("direct_release") or {}
+        if (release.get("build_id") != pack["build_id"] or release.get("version") != pack.get("pack_version")
+                or not release.get("files")):
             return None
-        release = control["direct_release"]
-        if row["download"]["bundle_count"] != len(release["bundles"]):
-            return None
+        row = dict(pack, download_available=True, downloadable_available=True,
+                   download={"available": True, "delivery": "full_files"})
         files = [{k: f[k] for k in ("archive_path", "bytes", "sha256")} for f in release["files"]]
-        bundles = [{"id": b["id"], "members": [
-            {k: m[k] for k in ("name", "archive_path", "crc32")} for m in b["members"]
-        ]} for b in release["bundles"]]
-        if {m["archive_path"] for b in bundles for m in b["members"]} != {f["archive_path"] for f in files}:
+        paths = {f["archive_path"] for f in files}
+        if (len(paths) != len(files) or any(
+                not path.startswith("data/") or path.startswith("data/evidence/")
+                or any(part in {"", ".", ".."} for part in path.split("/")) for path in paths)
+                or any(not re.fullmatch("[a-f0-9]{64}", f["sha256"]) or f["bytes"] <= 0 for f in files)):
             return None
+        # Optional compatibility for manually imported single ZIPs only.
+        bundles = []
+        offers = release.get("bundles") or []
+        if len(offers) == 1 and {m["archive_path"] for m in offers[0]["members"]} == paths:
+            bundles.append({"id": offers[0]["id"], "members": [
+                {k: m[k] for k in ("name", "archive_path")} for m in offers[0]["members"]
+            ]})
         sources = [s for s in catalog["sources"] if s.get("pack_id") == key]
         if not sources:
             return None

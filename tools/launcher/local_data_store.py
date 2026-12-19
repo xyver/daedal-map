@@ -292,9 +292,8 @@ def _materialize(data_root: Path, entries: list[dict], active_ids: list[str], st
     return catalog
 
 
-def install_data_pack(current_url: str, storage_root: Path, *, fetch_json, download,
-                      archive_path: Path | None = None, log=lambda _: None) -> dict:
-    """Install a published data ZIP without requiring Mapping or an MCP runtime."""
+def _check_store(storage_root: Path) -> None:
+    """Refuse to replace a shared catalog outside Launcher management."""
     storage_root = Path(storage_root)
     data_root = storage_root / "data"
     packs_root = storage_root / "packs"
@@ -310,6 +309,14 @@ def install_data_pack(current_url: str, storage_root: Path, *, fetch_json, downl
             raise ValueError("Pack state exists without its managed data marker; review the data store before installing")
     elif marker.exists() or existing_catalog.get("generated_by") != "local_runtime" or existing_catalog.get("sources"):
         raise ValueError("Existing data catalog requires review before launcher-managed installation")
+
+
+def install_data_pack(current_url: str, storage_root: Path, *, fetch_json, download,
+                      archive_path: Path | None = None, log=lambda _: None) -> dict:
+    """Install a published data ZIP without requiring Mapping or an MCP runtime."""
+    storage_root = Path(storage_root)
+    _check_store(storage_root)
+    cache_root = storage_root / "cache"
     current = fetch_json(current_url)
     version_url = str(current.get("version_manifest_url") or "")
     if not version_url:
@@ -353,61 +360,72 @@ def install_data_pack(current_url: str, storage_root: Path, *, fetch_json, downl
         package = _extract_verified(archive, extract_root, version)
         prepared = work / "prepared"
         fragment = _prepare_pack_data(extract_root, prepared, package, version)
-        old_state = _json(state_path) if state_path.exists() else {"installed_packs": [], "active_pack_ids": []}
-        old_entries = [dict(item) for item in old_state.get("installed_packs") or []]
-        old_active = [str(item) for item in old_state.get("active_pack_ids") or []]
-        install_root = packs_root / pack_id
-        old_install = packs_root / f".{pack_id}.previous.{uuid.uuid4().hex}"
-        old_data = data_root.resolve()
-        staged_data = Path(tempfile.mkdtemp(prefix=".daedal_stage_", dir=old_data.parent))
-        data_backup = old_data.parent / f".daedal_pre_materialize_{uuid.uuid4().hex}"
-        replaced_install = False
-        replaced_data = False
-        try:
-            if install_root.exists():
-                install_root.rename(old_install)
-                for prior in old_entries:
-                    if prior.get("pack_id") == pack_id:
-                        prior["data_root"] = str(old_install / "data")
-            prepared.rename(install_root)
-            replaced_install = True
-            entries = [item for item in old_entries if item.get("pack_id") != pack_id]
-            entry = {"pack_id": pack_id, "version": pack_version, "install_root": str(install_root),
-                     "data_root": str(install_root / "data"), "catalog_path": str(install_root / "data" / "catalog.json"),
-                     "manifest_path": str(install_root / "data" / "package_manifest.json"),
-                     "manifest_hash": _hash(install_root / "data" / "package_manifest.json"),
-                     "source_ids": [item["source_id"] for item in fragment["sources"]],
-                     "installed_at": _stamp(), "status": "installed"}
-            entries.append(entry)
-            active = list(dict.fromkeys([*old_active, pack_id]))
-            catalog = _materialize(old_data, entries, active, staged_data, old_entries)
-            old_data.rename(data_backup)
-            staged_data.rename(old_data)
-            replaced_data = True
-            state = {"version": 1, "catalog_mode": "managed_packs", "installed_packs": entries,
-                     "active_pack_ids": active, "updated_at": _stamp()}
-            _write_json(state_path, state)
-        except Exception:
-            if replaced_data and data_backup.exists():
-                failed_data = old_data.parent / f".daedal_failed_install_{uuid.uuid4().hex}"
-                old_data.rename(failed_data)
-                data_backup.rename(old_data)
-            elif data_backup.exists() and not old_data.exists():
-                data_backup.rename(old_data)
-            if replaced_install and install_root.exists():
-                failed_pack = packs_root / f".{pack_id}.failed_install.{uuid.uuid4().hex}"
-                install_root.rename(failed_pack)
-            if old_install.exists() and not install_root.exists():
-                old_install.rename(install_root)
-            raise
-        finally:
-            if staged_data.exists():
-                shutil.rmtree(staged_data)
-        for recovery in (data_backup, old_install):
-            if recovery.exists():
-                try:
-                    shutil.rmtree(recovery)
-                except OSError:
-                    log(f"Previous install retained at {recovery}")
-        return {"pack_id": pack_id, "version": pack_version, "source_count": catalog["total_sources"],
-                "data_root": str(data_root), "catalog_path": str(data_root / "catalog.json")}
+        return _activate_pack(storage_root, prepared, fragment, pack_id, pack_version, log=log)
+
+
+def _activate_pack(storage_root: Path, prepared: Path, fragment: dict, pack_id: str,
+                   pack_version: str, *, log, build_id: str = "") -> dict:
+    """Commit a verified catalog fragment and its data as one managed update."""
+    data_root = storage_root / "data"
+    packs_root = storage_root / "packs"
+    state_path = storage_root / "state" / "pack_state.json"
+    old_state = _json(state_path) if state_path.exists() else {"installed_packs": [], "active_pack_ids": []}
+    old_entries = [dict(item) for item in old_state.get("installed_packs") or []]
+    old_active = [str(item) for item in old_state.get("active_pack_ids") or []]
+    install_root = packs_root / pack_id
+    old_install = packs_root / f".{pack_id}.previous.{uuid.uuid4().hex}"
+    old_data = data_root.resolve()
+    staged_data = Path(tempfile.mkdtemp(prefix=".daedal_stage_", dir=old_data.parent))
+    data_backup = old_data.parent / f".daedal_pre_materialize_{uuid.uuid4().hex}"
+    replaced_install = False
+    replaced_data = False
+    try:
+        if install_root.exists():
+            install_root.rename(old_install)
+            for prior in old_entries:
+                if prior.get("pack_id") == pack_id:
+                    prior["data_root"] = str(old_install / "data")
+        prepared.rename(install_root)
+        replaced_install = True
+        entries = [item for item in old_entries if item.get("pack_id") != pack_id]
+        entry = {"pack_id": pack_id, "version": pack_version, "install_root": str(install_root),
+                 "data_root": str(install_root / "data"), "catalog_path": str(install_root / "data" / "catalog.json"),
+                 "manifest_path": str(install_root / "data" / "package_manifest.json"),
+                 "manifest_hash": _hash(install_root / "data" / "package_manifest.json"),
+                 "source_ids": [item["source_id"] for item in fragment["sources"]],
+                 "installed_at": _stamp(), "status": "installed"}
+        if build_id:
+            entry["build_id"] = build_id
+        entries.append(entry)
+        active = list(dict.fromkeys([*old_active, pack_id]))
+        catalog = _materialize(old_data, entries, active, staged_data, old_entries)
+        old_data.rename(data_backup)
+        staged_data.rename(old_data)
+        replaced_data = True
+        state = {"version": 1, "catalog_mode": "managed_packs", "installed_packs": entries,
+                 "active_pack_ids": active, "updated_at": _stamp()}
+        _write_json(state_path, state)
+    except Exception:
+        if replaced_data and data_backup.exists():
+            failed_data = old_data.parent / f".daedal_failed_install_{uuid.uuid4().hex}"
+            old_data.rename(failed_data)
+            data_backup.rename(old_data)
+        elif data_backup.exists() and not old_data.exists():
+            data_backup.rename(old_data)
+        if replaced_install and install_root.exists():
+            failed_pack = packs_root / f".{pack_id}.failed_install.{uuid.uuid4().hex}"
+            install_root.rename(failed_pack)
+        if old_install.exists() and not install_root.exists():
+            old_install.rename(install_root)
+        raise
+    finally:
+        if staged_data.exists():
+            shutil.rmtree(staged_data)
+    for recovery in (data_backup, old_install):
+        if recovery.exists():
+            try:
+                shutil.rmtree(recovery)
+            except OSError:
+                log(f"Previous install retained at {recovery}")
+    return {"pack_id": pack_id, "version": pack_version, "source_count": catalog["total_sources"],
+            "data_root": str(data_root), "catalog_path": str(data_root / "catalog.json")}

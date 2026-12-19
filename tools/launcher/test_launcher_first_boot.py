@@ -1102,7 +1102,7 @@ def test_program_discovery_reads_the_website_catalog(tmp_path, monkeypatch) -> N
     monkeypatch.setattr(launcher, "read_json_url", lambda url, **kwargs: (calls.append(url), catalog)[1])
     monkeypatch.setattr(launcher, "CACHE_ROOT", tmp_path / "cache")
     programs = launcher._programs_from_catalog(launcher.fetch_storefront_catalog(lambda _: None), lambda _: None)
-    assert calls == [launcher.storefront_catalog_url()]
+    assert calls == [launcher.storefront_catalog_url(), launcher.INSTALL_URL]
     assert len(programs) == 1
     assert programs[0].product == "daedalmap-research-mcp"
     assert programs[0].title == "Research MCP"
@@ -1283,8 +1283,10 @@ def test_local_mapping_rebuild_reuses_one_install_slot(tmp_path, monkeypatch) ->
     source.mkdir()
     subprocess.run(["git", "-C", str(source), "init"], check=True, capture_output=True)
     (source / "app.py").write_text("first", encoding="utf-8")
-    (source / "requirements.txt").write_text("fastapi\n", encoding="utf-8")
-    subprocess.run(["git", "-C", str(source), "add", "app.py", "requirements.txt"],
+    (source / "requirements.txt").write_text("fastapi\nduckdb==1.3.2\n", encoding="utf-8")
+    (source / "tools/mcp-runtime").mkdir(parents=True)
+    (source / "tools/mcp-runtime/requirements.txt").write_text("duckdb==1.4.1\n", encoding="utf-8")
+    subprocess.run(["git", "-C", str(source), "add", "app.py", "requirements.txt", "tools"],
                    check=True, capture_output=True)
     subprocess.run(["git", "-C", str(source), "-c", "user.name=Test", "-c",
                     "user.email=test@example.invalid", "commit", "-m", "fixture"],
@@ -1344,7 +1346,7 @@ def test_local_mapping_rebuild_reuses_one_install_slot(tmp_path, monkeypatch) ->
     assert (tmp_path / "library" / "runtime_config.json").is_file()
 
 
-def test_data_discovery_uses_one_storefront_request(tmp_path, monkeypatch) -> None:
+def test_data_discovery_uses_live_full_inventory_over_legacy_cards(tmp_path, monkeypatch) -> None:
     calls = []
     catalog = {"categories": {"data": [{
         "packageId": "cejst-lite", "title": "Climate and Economic Justice Screening Tool",
@@ -1352,15 +1354,20 @@ def test_data_discovery_uses_one_storefront_request(tmp_path, monkeypatch) -> No
         "tier": "lite",
         "manifestUrl": "https://downloads.daedalmap.com/downloadable/packs/cejst/cejst-lite/stable/20260816.1/version.json",
     }]}}
-    monkeypatch.setattr(launcher, "read_json_url", lambda url, **kwargs: (calls.append(url), catalog)[1])
+    row = dict(pack_id="fresh", pack_version="1.3.0", build_id="a"*16, download_available=True)
+    live = {"schema_version": 1, "releases": [
+        dict(pack_id="fresh", pack_name="New dataset", version="1.3.0", build_id="a"*16,
+             pack=row, sources=[dict(pack_id="fresh")], files=[dict(archive_path="data/a", bytes=7)])]}
+    def fetch(url, **kwargs):
+        calls.append(url)
+        return live if url == launcher.INSTALL_URL else catalog
+    monkeypatch.setattr(launcher, "read_json_url", fetch)
     monkeypatch.setattr(launcher, "CACHE_ROOT", tmp_path / "cache")
     packs = launcher._packs_from_catalog(launcher.fetch_storefront_catalog(lambda _: None), lambda _: None)
-    assert calls == [launcher.storefront_catalog_url()]
-    assert [(pack.pack_id, pack.package_id, pack.version) for pack in packs] == [
-        ("cejst", "cejst-lite", "20260816.1")]
-    assert packs[0].current_manifest_url == (
-        "https://downloads.daedalmap.com/downloadable/packs/cejst/cejst-lite/stable/current.json")
-    assert packs[0].source_name == catalog["categories"]["data"][0]["title"]
+    assert calls == [launcher.storefront_catalog_url(), launcher.INSTALL_URL]
+    assert [(p.pack_id, p.package_id, p.version, p.size_bytes) for p in packs] == [
+        ("fresh", "fresh-full", "1.3.0", 7)]
+    assert launcher.cached_storefront_catalog()["install_catalog"] == live
 
 
 def test_data_zip_matches_downloads_release_by_size_and_hash(tmp_path) -> None:

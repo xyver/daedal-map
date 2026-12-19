@@ -13,7 +13,9 @@ def test_install_catalog_requires_complete_current_permitted_downloads():
         assert key == "packs/new_pack/download.json"
         return {"direct_release":release}
     assert project(catalog, read)["releases"][0]["sources"] == catalog["sources"]
-    release["files"].append(dict(archive_path="data/b", bytes=1, sha256="d"*64))
+    release.pop("bundles")
+    assert project(catalog, read)["releases"][0]["bundles"] == []
+    release["files"].append(dict(archive_path="data/evidence/b", bytes=1, sha256="d"*64))
     assert not project(catalog, read)["releases"]
     release["files"].pop()
     release["build_id"] = "old"

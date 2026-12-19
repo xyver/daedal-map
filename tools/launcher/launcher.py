@@ -311,6 +311,8 @@ LAUNCHER_NAVIGATION_PATH = RUNTIME_STATE_DIR / "launcher_navigation.json"
 PUBLIC_REPO_ROOT = Path(__file__).resolve().parents[2]
 WRAPPER_ROOT = PUBLIC_REPO_ROOT.parent / "county-map-private"
 from local_data_store import ensure_empty_catalog, install_data_pack, install_verified_data_zip
+from launcher_live_catalog import INSTALL_URL, releases as live_releases
+from full_pack_install import install_full_pack, matches_full_zip
 from local_catalog import catalog_needs_refresh, refresh_catalog, save_snapshot, scan_data_folder
 
 
@@ -336,6 +338,7 @@ class AvailablePack:
     topic_category: str = ""
     size_bytes: int = 0
     sha256: str = ""
+    full_release: dict | None = None
 
 
 @dataclass
@@ -1167,8 +1170,23 @@ def storefront_catalog_url() -> str:
 
 
 def fetch_storefront_catalog(log, *, attempts: int = HTTP_RETRY_ATTEMPTS) -> dict:
-    """Read and cache the same discovery catalog as the Downloads page."""
-    catalog = read_json_url(storefront_catalog_url(), log=log, attempts=attempts)
+    """Keep software and geometry cards separate from live Full data offers."""
+    try:
+        catalog = dict(read_json_url(storefront_catalog_url(), log=log, attempts=attempts))
+    except Exception:
+        catalog = cached_storefront_catalog()
+        if not catalog:
+            raise
+        log("Using saved program and geometry cards while refreshing data packs.")
+    try:
+        live = read_json_url(INSTALL_URL, log=log, attempts=attempts)
+        list(live_releases(live))
+        catalog["install_catalog"] = live
+    except Exception as exc:
+        saved = (cached_storefront_catalog() or {}).get("install_catalog")
+        catalog["install_catalog"] = saved or {"schema_version": 1, "releases": []}
+        log(f"Live data catalog unavailable ({exc}). " +
+            ("Using the saved data list." if saved else "Refresh to load data packs."))
     CACHE_ROOT.mkdir(parents=True, exist_ok=True)
     cache = CACHE_ROOT / "storefront_catalog.json"
     temp_cache = cache.with_suffix(".json.tmp")
@@ -1244,6 +1262,12 @@ def identify_data_zip_release(zip_path: Path, catalog: dict) -> dict:
     """Match a local data ZIP to exactly one published Downloads entry."""
     if not zip_path.is_file() or zip_path.suffix.lower() != ".zip":
         raise LauncherError("Choose a data pack ZIP file")
+    if "install_catalog" in catalog:
+        matches = [r for r in live_releases(catalog["install_catalog"]) if matches_full_zip(zip_path, r)]
+        if len(matches) == 1:
+            item = matches[0]
+            return dict(item, packageId=item["pack_id"]+"-full", title=item["pack_name"])
+        raise LauncherError("Choose a complete current Full ZIP. For split releases, install from the data list.")
     categories = catalog.get("categories", {}) if isinstance(catalog, dict) else {}
     entries = categories.get("data", []) if isinstance(categories, dict) else []
     size = zip_path.stat().st_size
@@ -1649,6 +1673,14 @@ def install_published_program(program: AvailableProgram, log, prepare_runtime) -
 
 
 def _packs_from_catalog(catalog: dict, log) -> list[AvailablePack]:
+    if "install_catalog" in catalog:
+        return [AvailablePack(
+            pack_id=r["pack_id"], version=r["version"], package_id=r["pack_id"]+"-full",
+            package_tier="full", source_name=r["pack_name"],
+            description=r["pack"].get("description") or "",
+            topic_category=next(iter(r["pack"].get("categories") or []), "") or "",
+            size_bytes=r["transfer_bytes"], full_release=r,
+        ) for r in live_releases(catalog["install_catalog"])]
     categories = catalog.get("categories") if isinstance(catalog, dict) else None
     entries = categories.get("data") if isinstance(categories, dict) else None
     if not isinstance(entries, list):
@@ -4725,10 +4757,11 @@ class LauncherApp:
 
     def import_data_zip_path(self, zip_path: Path, *, confirmed: bool = False) -> None:
         def work() -> None:
-            release = identify_data_zip_release(zip_path, storefront_catalog_for_import(self.append_log))
+            catalog = storefront_catalog_for_import(self.append_log)
+            release = identify_data_zip_release(zip_path, catalog)
             package_id = str(release.get("packageId") or "")
             version = str(release.get("version") or "")
-            packs = self.available_packs or []
+            packs = _packs_from_catalog(catalog, self.append_log) if "install_catalog" in catalog else self.available_packs or []
             selected = next((pack for pack in packs if pack.package_id == package_id and pack.version == version), None)
             if selected is None:
                 parts = urllib.parse.urlparse(str(release.get("artifactUrl") or "")).path.split("/")
@@ -4740,7 +4773,7 @@ class LauncherApp:
                                          description=str(release.get("description") or ""))
                 packs = [*packs, selected]
             self.available_packs = packs
-            if get_local_pack_status(selected.pack_id).installed_version == selected.version:
+            if not selected.full_release and get_local_pack_status(selected.pack_id).installed_version == selected.version:
                 self.append_log(f"{selected.source_name} {selected.version} is already in the library")
                 return
             if not confirmed:
@@ -4751,7 +4784,7 @@ class LauncherApp:
                     try:
                         decision["approved"] = messagebox.askyesno(
                             "Add data pack?",
-                            f"{zip_path.name}\n\nVerified as {selected.source_name}, release {selected.version}.\n\nCopy this ZIP into your library and install the data pack?")
+                            f"{zip_path.name}\n\n{selected.source_name}, release {selected.version}.\n\nVerify the files and install this data pack?")
                     finally:
                         ready.set()
 
@@ -4768,10 +4801,7 @@ class LauncherApp:
         self.append_log(f"Preparing data pack: {selected.pack_id}")
         initialize_runtime_root(self.append_log)
         was_running = self.process is not None and self.process.poll() is None
-        manifest_ref = selected.current_manifest_url or stable_pack_current_url(
-            selected.pack_id, package_id=selected.package_id
-        )
-        if archive_path is not None and release is not None:
+        if archive_path is not None and release is not None and not selected.full_release:
             imports_root = RUNTIME_ROOT / "imports"
             imports_root.mkdir(parents=True, exist_ok=True)
             saved_archive = imports_root / f"{selected.package_id}-{selected.version}.zip"
@@ -4801,17 +4831,22 @@ class LauncherApp:
                         and self.pack_download_cancel_event.is_set()):
                     raise PackDownloadCancelled()
 
-            result = install_data_pack(
-                manifest_ref, RUNTIME_ROOT,
-                fetch_json=lambda url: read_json_url(url, log=self.append_log),
-                download=download_pack,
-                archive_path=archive_path,
-                log=self.append_log,
-                on_download_complete=download_complete,
-                expected_version=selected.version,
-                expected_size=selected.size_bytes,
-                selected_sha=selected.sha256,
-            )
+            if selected.full_release:
+                result = install_full_pack(
+                    RUNTIME_ROOT, pack_id=selected.pack_id, release=selected.full_release,
+                    download=download_pack, archive_path=archive_path, log=self.append_log,
+                    on_download_complete=download_complete,
+                )
+            else:
+                manifest_ref = selected.current_manifest_url or stable_pack_current_url(
+                    selected.pack_id, package_id=selected.package_id
+                )
+                result = install_data_pack(
+                    manifest_ref, RUNTIME_ROOT,
+                    fetch_json=lambda url: read_json_url(url, log=self.append_log),
+                    download=download_pack, archive_path=archive_path, log=self.append_log,
+                )
+                download_complete()
         self.append_log(f"Added {selected.source_name or selected.pack_id} {result['version']} to the shared library ({result['source_count']} sources)")
         self.invalidate_size_cache()
 

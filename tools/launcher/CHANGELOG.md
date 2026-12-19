@@ -1,6 +1,11 @@
 # Launcher changelog
 
-## 0.1.7 - candidate
+## 0.1.8
+
+- Discover current downloadable data packs from the live catalog. Refresh the list after a publication to see new releases.
+- Download Full files directly into the shared library and check each file against its published hash.
+
+## 0.1.7
 
 - Add AI Chat for existing Codex and Claude Code installations. Connect
   Launcher-managed Mapping, Geometry and Research over loopback. Keep CLI
