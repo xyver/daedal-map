@@ -1,6 +1,12 @@
 # Research MCP changelog
 
-## 1.0.5 - candidate
+## 1.1.0
+
+- Search pack metadata for text fields and historical profile headings.
+- Read narratives and labels alongside numeric measures. Keep repeated rows in a stable order across pages.
+- Preserve annual dates in cloud caches so exchange rates, trade and other yearly queries use the correct year.
+
+## 1.0.5
 
 - Use the local resource policy for installed datasets and preserve explicit query limits.
 
