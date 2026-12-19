@@ -683,3 +683,22 @@ def electoral_identity_metadata(identity: dict[str, Any]) -> dict[str, Any]:
 def is_deprecated_geometry_loc_id(value: str | None) -> bool:
     entry = _named_index(_catalog_cache_epoch()).get(_normalize(value))
     return bool(entry and entry.get("loc_id") == str(value or "").strip().upper() and not entry.get("resolvable", True))
+
+
+def selected_family_inventory_bank(profile: dict, family: str, banks: list[dict]) -> dict | None:
+    """Return a single selected family bank whose inventory and material pins agree."""
+    if (len(banks) != 1 or not profile.get("release_id")
+            or profile.get("release_status") not in {"published", "approved_for_publication"}
+            or family not in (profile.get("available_family_ids") or [])):
+        return None
+    item = (profile.get("family_inventory") or {}).get(f"family:{family}") or {}
+    bank = banks[0]
+    if (item.get("family") != family or bank.get("family_id") != family
+            or bank.get("scope") != profile.get("country_code")
+            or bank.get("bank_role") != "selected_source_editions_detail"
+            or not item.get("path") or bank.get("geometry_path") != item["path"]
+            or not item.get("sha256") or bank.get("geometry_sha256") != item["sha256"]
+            or type(item.get("row_count")) is not int or item["row_count"] < 0
+            or bank.get("row_count") != item["row_count"]):
+        return None
+    return bank

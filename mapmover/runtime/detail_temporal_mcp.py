@@ -178,6 +178,37 @@ def _route_banks(catalog: dict) -> dict[tuple, str]:
     return {key: next(iter(ids)) for key, ids in matches.items() if len(ids) == 1}
 
 
+def _selected_spine_bank(catalog: dict, loc_id: str, spec: dict, metadata: dict, bank_id: str) -> str | None:
+    """Bind a release-owned temporal package to its selected spine by source ID."""
+    scope = loc_id.split("-", 1)[0].upper()
+    profile = next((p for p in catalog.get("country_profiles", []) if p.get("country_code") == scope), {})
+    source = metadata.get("source_release")
+    level, year = metadata["admin_level"], metadata["source_year"]
+    if (not source or not bank_id or profile.get("detail_temporal_release") != spec
+            or profile.get("release_status") not in {"published", "approved_for_publication"}
+            or not profile.get("release_id")
+            or (metadata.get("source_edition") or {}).get("source_release_id") != profile["release_id"]):
+        return None
+    matches = [b for b in catalog["geometry_banks"] if b.get("bank_id") == bank_id]
+    if len(matches) != 1:
+        return None
+    bank = matches[0]
+    sources = (profile.get("sources_by_bank") or {}).get(bank.get("geometry_path"), {})
+    if (bank.get("scope") != scope or bank.get("bank_role") != "selected_admin_spine"
+            or bank.get("family_id") != "administrative" or source not in sources.get(str(level), [])
+            or source not in (bank.get("source_release_ids") or [])):
+        return None
+    editions = [e for e in catalog.get("family_edition_index", [])
+                if e.get("scope_id") == scope and e.get("family_id") == "administrative"
+                and e.get("admin_level") == level and e.get("edition_year") == year
+                and e.get("source_release_id") == source]
+    if (len(editions) != 1 or editions[0].get("bank_id") != bank_id
+            or editions[0].get("source_package_manifest_sha256")
+            or editions[0].get("publication_status") not in {"published", "approved_for_publication"}):
+        return None
+    return bank_id
+
+
 def access_rows(loc_ids: list[str], *, source_year=None, as_of=None, legacy_reader=None) -> list[dict]:
     rows, legacy = [], []
     route_banks = None
@@ -195,7 +226,11 @@ def access_rows(loc_ids: list[str], *, source_year=None, as_of=None, legacy_read
                         route_banks = _route_banks(load_geometry_catalog())
                     key = (metadata["source_package_manifest"], metadata["source_package_manifest_sha256"],
                            level, year, metadata["source_owner"])
-                    bank_id = route_banks.get(key)
+                    pinned = route_banks.get(key)
+                    if pinned:
+                        bank_id = pinned if bank_id in (None, pinned) else None
+                    elif bank_id:
+                        bank_id = _selected_spine_bank(load_geometry_catalog(), loc_id, spec, metadata, bank_id)
                 rows.append({**metadata, "bank_id": bank_id})
         except Exception as exc:
             # Preserve an item-level failure through authorization preflight so

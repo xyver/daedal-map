@@ -16,7 +16,7 @@ from ..paths import DATA_ROOT
 from ..queries.points import read_bounded_family_shape_rows
 from .bbox_geometry import MAX_BBOX_CANDIDATES, overlap_percentages, projected_viewport, rectangle_bounds
 from .family_artifacts import MANIFEST_FAMILY_ALIASES
-from .geometry_catalog import load_geometry_catalog
+from .geometry_catalog import load_geometry_catalog, selected_family_inventory_bank
 from .geometry_predicate_query import read_bbox_candidates_for_points
 from .geometry_storage_layout import catalog_artifact_path
 
@@ -32,6 +32,7 @@ class SelectedFamilyPointRoute:
     index_sha256: str
     banks: dict[str, dict]
     editions: dict[tuple[str, str], dict]
+    embedded_current_source: str | None = None
 
 
 def _selected_family_layout(catalog: dict, country: str, family: str) -> dict | None:
@@ -50,7 +51,7 @@ def _selected_family_layout(catalog: dict, country: str, family: str) -> dict | 
 def _selected_shape_path(catalog: dict, country: str, family: str, route: dict) -> Path | None:
     bank = next((row for row in catalog.get("geometry_banks", [])
                  if row.get("scope") == country
-                 and MANIFEST_FAMILY_ALIASES.get(row.get("family"), row.get("family")) == family
+                 and (MANIFEST_FAMILY_ALIASES.get(row.get("family"), row.get("family")) or row.get("family_id")) == family
                  and row.get("bank_id") == route.get("bank_id")
                  and row.get("geometry_path") == route.get("shape_path")), None)
     if bank is None:
@@ -82,10 +83,41 @@ def selected_family_paths(country: str, family: str) -> tuple[Path, Path] | None
     return (index, shapes) if index and shapes else None
 
 
+def _inventory_point_route(catalog: dict, country: str, family: str) -> SelectedFamilyPointRoute | None:
+    """Selected edition banks carry bbox columns alongside their exact geometry."""
+    profile = next((p for p in catalog.get("country_profiles", []) if p.get("country_code") == country), {})
+    banks = [b for b in catalog.get("geometry_banks", [])
+             if b.get("scope") == country and b.get("family_id") == family]
+    bank = selected_family_inventory_bank(profile, family, banks)
+    if not bank or not bank.get("bank_id"):
+        return None
+    key = bank["bank_id"]
+    path = _selected_shape_path(catalog, country, family, {
+        "bank_id": key, "shape_path": bank["geometry_path"], "shape_sha256": bank["geometry_sha256"],
+    })
+    sources = (profile.get("sources_by_bank") or {}).get(bank["geometry_path"], {}).get(family, [])
+    rows = [e for e in catalog.get("family_edition_index", [])
+            if e.get("scope_id") == country and e.get("family_id") == family and e.get("bank_id") == key]
+    if (not path or not sources or len(rows) != len(set(sources))
+            or set(sources) != set(bank.get("source_release_ids") or [])
+            or {e.get("source_release_id") for e in rows} != set(sources)
+            or len({e.get("authority") for e in rows}) != 1
+            or len({e.get("edition_year") for e in rows}) != len(rows)
+            or any(type(e.get("edition_year")) is not int or not e.get("authority")
+                   or e.get("publication_status") not in {"published", "approved_for_publication"} for e in rows)):
+        return None
+    current = max(rows, key=lambda e: e["edition_year"])["source_release_id"]
+    return SelectedFamilyPointRoute(path, {key: (path, "source_release")}, False, bank["geometry_sha256"],
+                                    {key: bank}, {(key, e["source_release_id"]): e for e in rows}, current)
+
+
 def selected_family_point_route(country: str, family: str) -> SelectedFamilyPointRoute | None:
     """Admit a multi-bank point route against the selected country and material catalog."""
     catalog = load_geometry_catalog()
     route = _selected_family_layout(catalog, country, family)
+    layouts = (catalog.get("runtime_query_layouts") or {}).get("family_bounds") or {}
+    if family not in layouts.get(country, {}):
+        return _inventory_point_route(catalog, country, family)
     if route is None or not isinstance(route.get("shape_routes"), dict) or not route["shape_routes"]:
         return None
     index = _selected_bounds_path(route)
@@ -142,7 +174,12 @@ def dated_family_coverage(route: SelectedFamilyPointRoute) -> list[dict]:
 
 def selected_country_family_routes() -> dict[str, list[str]]:
     """List the currently admitted country families for direct spatial lookup."""
-    layouts = (load_geometry_catalog().get("runtime_query_layouts") or {}).get("family_bounds") or {}
+    catalog = load_geometry_catalog()
+    declared = (catalog.get("runtime_query_layouts") or {}).get("family_bounds") or {}
+    layouts = {country: set(routes) for country, routes in declared.items()}
+    for bank in catalog.get("geometry_banks", []):
+        if bank.get("bank_role") == "selected_source_editions_detail" and bank.get("scope") and bank.get("family_id"):
+            layouts.setdefault(bank["scope"], set()).add(bank["family_id"])
     return {
         country: sorted(family for family in families if selected_family_point_available(country, family))
         for country, families in layouts.items()
@@ -239,10 +276,21 @@ def resolve_routed_family_points(
         raise ValueError("Selected family bounds are unavailable")
     if as_of and not route.supports_as_of:
         raise ValueError("This family route has no dated source editions")
-    rows = read_bbox_candidates_for_points(
-        route.index, points,
-        columns=(*_ROUTED_ATTRIBUTES, "shape_route", "is_current", "supports_as_of"),
-    ).to_dict("records")
+    if route.embedded_current_source:
+        bank = next(iter(route.shapes))
+        source = route.embedded_current_source
+        edition = route.editions[bank, source]
+        candidates = read_bbox_candidates_for_points(
+            route.index, points, columns=("loc_id", "name", "source_release"),
+        ).to_dict("records")
+        rows = [dict(row, shape_route=bank, source_edition=source, source_authority=edition["authority"],
+                     is_current=True, subtype=None, valid_from=None, valid_to=None)
+                for row in candidates if row["source_release"] == source]
+    else:
+        rows = read_bbox_candidates_for_points(
+            route.index, points,
+            columns=(*_ROUTED_ATTRIBUTES, "shape_route", "is_current", "supports_as_of"),
+        ).to_dict("records")
     by_bank: dict[str, list[dict]] = {}
     for row in rows:
         if as_of:

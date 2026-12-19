@@ -1969,6 +1969,16 @@ def geography_detail(*, family_id: str | None = None, scope_id: str | None = Non
                 "selected_release_parquet_footer" if selected_bank_count is not None else
                 "sum_of_distinct_selected_bank_feature_counts" if legacy_bank_count is not None else None
             )
+            if shape_count is None and unit in country_profiles:
+                from .geometry_catalog import selected_family_inventory_bank
+                # The public profile omits release_id and release_status. Validate the
+                # selected profile against only the banks admitted to this response.
+                selected_profile = next((p for p in catalog.get("country_profiles", [])
+                                         if p.get("country_code") == unit), {})
+                inventory_bank = selected_family_inventory_bank(selected_profile, fid, banks)
+                if inventory_bank:
+                    shape_count = inventory_bank["row_count"]
+                    shape_count_basis = "selected_family_inventory_rows_across_editions"
             snapshot_levels = _snapshot_levels(spine_banks, unit)
             if spine_banks:
                 shape_count = sum(item["node_count"] for item in snapshot_levels) if snapshot_levels else None
@@ -2004,6 +2014,8 @@ def geography_detail(*, family_id: str | None = None, scope_id: str | None = Non
                    "selected_shape_count_status": "declared" if shape_count is not None else "not_declared",
                    "selected_shape_count_basis": shape_count_basis,
                    "edition_index_status": "available" if has_edition_index else "not_published"}
+            if shape_count_basis == "selected_family_inventory_rows_across_editions":
+                row["coverage_note"] = "Shape records across all selected source editions. An ID can occur in multiple editions."
             row["free_shape_access"] = free_shape_access_summary(banks)
             authority_scopes = [
                 {"scope": bank["electoral_authority_scope"], "bank_id": bank["bank_id"],
