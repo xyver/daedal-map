@@ -1866,6 +1866,15 @@ async def get_v1_catalog(request: Request = None):
     return await get_v1_agent_catalog(request)
 
 
+@router.get("/api/v1/catalog/install")
+def get_install_catalog():
+    """Return public Full pack files and source records for desktop installation."""
+    from mapmover.catalog_cache_policy import control_catalog_cache_epoch
+    from mapmover.runtime.install_catalog import current
+
+    return _catalog_public_response(current(control_catalog_cache_epoch()))
+
+
 @router.get("/api/v1/catalog/download")
 async def download_v1_catalog():
     """Download the public API catalog including source records and remote packs."""
