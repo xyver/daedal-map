@@ -13,6 +13,30 @@ does not require the separate embedded provider extension in
 
 Current source-run instructions: [repository README](../../README.md#run-it-yourself).
 
+## Show a result in Mapping
+
+1. In Launcher, choose the library containing the data. [Install a released
+   pack](../launcher/README.md#install-data-from-the-catalog) or [register
+   local files](../launcher/README.md#local-files). For a regional map,
+   include Display geometry matching the IDs, geography level and edition.
+   A plain Parquet research entry may still need a geographic binding.
+2. Open Mapping in Explore. Restart Mapping if the catalog changed. From
+   the public repository root, run `python tools/mapping/mapctl.py packs`
+   and then `python tools/mapping/mapctl.py pack PACK_ID`, replacing
+   `PACK_ID` with the installed pack. Check the source ID, metric and year.
+3. Choose how to display the result.
+   - **Open a new view** with [the CLI](#local-cli). For example, with
+     Earthquakes installed, run `python tools/mapping/mapctl.py view --pack-id earthquakes`.
+   - **Change an open map** by focusing its Explore tab. Through
+     [Launcher AI Chat](../launcher/README.md#ai-chat) or a local MCP
+     client, check `get_map_state`, then use `show_map_data` with the
+     installed `source_id` and applicable `metric`, `geo_level` and `year`.
+     For a raster, choose an available overlay ID and use `set_map_overlay`.
+4. Confirm the layer is visible and inspect a popup or legend. For an
+   animation, check [available dates](#local-layers-and-time-coverage)
+   and move the timeline between two frames. A catalog entry alone
+   cannot confirm that the map rendered.
+
 ## Desktop map controls
 
 Open Explore through the Launcher. The **Map** menu offers two ten-year
@@ -46,7 +70,6 @@ python tools/mapping/mapctl.py pack world_factbook --filter population
 python tools/mapping/mapctl.py logs --kind conversations --tail 5
 python tools/mapping/mapctl.py ask "what data do you have for Africa?"
 python tools/mapping/mapctl.py view --pack-id earthquakes
-python tools/mapping/mapctl.py view --source-id world_factbook --metric population --year 2020
 ```
 
 The CLI uses the same MessagePack catalog and framed chat responses as
@@ -62,10 +85,10 @@ IDs, names, and available years; `--filter` narrows that list. `view` opens the 
 or versioned Explore share-state URL; use `--print-only` to return the link for
 an agent or script. `--base-url` selects another local app port.
 
-The current handoff opens a view in a browser tab. A future live-tab control
-channel needs an applied-state acknowledgement from the browser; the CLI does
-not claim that opening a URL changed a tab that was already open. Keep that
-channel on the same validated order and display contracts.
+For a regional layer, use `view --source-id SOURCE_ID --metric METRIC_ID --year YEAR`
+with values from the installed catalog. The CLI opens a view URL. Use
+[Mapping MCP](#desktop-map-controls) to control the focused tab and read
+back its state.
 
 ## Local resource policy
 

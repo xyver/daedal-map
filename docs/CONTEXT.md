@@ -1,55 +1,76 @@
-# Public redo branch context
+# DaedalMap public runtime guide
 
-Redo is intended to **replace main**, with intentionally independent history.
-Old design decisions and backward compatibility are not constraints here. Keep
-useful product requirements, choose better implementations, and use main's later
-fixes as evidence to review selectively before replacement cutover.
+[xyver/daedal-map](https://github.com/xyver/daedal-map) uses `main`. This
+checkout contains the app, HTTP and MCP interfaces, shared readers, import
+and release kits, and desktop program source. Start with the [README](../README.md)
+for setup and [agent documentation](https://www.daedalmap.com/agents) for
+hosted connections. The [free plugin](../plugins/daedalmap-free/) contains
+client connection metadata. The MCP route owns the hosted tool interface.
 
-This public `redo` branch and the sibling private `redo` branch are experiments toward the same result: a cleaner, smaller, better-performing DaedalMap. Neither branch has a fixed architecture or a checklist that defines when experimentation is done. Keep a change when it proves useful in real product behavior and maintainability; revise or discard it when it does not.
+## Trace a request
 
-## How the two branches are being shaped
+1. Start at [app.py](../app.py). Follow the [MCP route](../mapmover/routes/mcp.py),
+   [HTTP query route](../mapmover/routes/api_query.py) or [geometry route](../mapmover/routes/geometry.py).
+   Keep authentication, endpoint limits and tool admission at the interface.
+   [Resource policy](../mapmover/resource_policy.py) distinguishes hosted and
+   local execution.
+2. Check [catalog loading](../mapmover/data_loading.py), [catalog contracts](../contracts/)
+   and [discovery](../mapmover/runtime/catalog_directory.py). Select the
+   catalog for the requested surface. Keep published and work-in-progress
+   data separate, and distinguish installed files from cloud artifacts.
+3. Follow the reader in the table below. Use [artifact resolution](../mapmover/runtime/published_artifacts.py)
+   and the selected manifest for release files. Keep metadata reads small.
+   Open shape geometry when the operation needs it.
+4. Check the result in the consuming interface. Map interaction belongs in
+   [frontend assets](../static/) and [templates](../templates/). Reuse the
+   shared readers for the map, API and MCP. Look for regressions in
+   [tests](../tests/) and the relevant program folder.
 
-| Branch | Main approach | Shared outcome |
-|---|---|---|
-| Public `county-map/` | Subtract unused code and compatibility paths, consolidate duplicated routes and helpers, and simplify the runtime and programs. | Fewer paths to understand and maintain, with working product behavior. |
-| Private `county-map-private/` | Bring over old code only when a redo experiment or adopted path proves it worth keeping; build and discard new trials freely. | A small, purposeful set of builders and services that support the chosen public product. |
+## Find a capability
 
-Optimization means less code and fewer special cases where possible, along with acceptable performance on real data. It is not a mandate to preserve the current design or to implement every idea in the planning documents. Tests and measurements help compare alternatives; release checks are chosen for a specific publication candidate.
+| User question | Interface | Source |
+| --- | --- | --- |
+| Which place, boundary edition or shape applies? | Geography tools such as `resolve_point`, `get_geography` and `get_shape` | [Geometry catalog](../mapmover/runtime/geometry_catalog.py), [point lookup](../mapmover/runtime/point_lookup_service.py), [Global and country crosswalks](../mapmover/runtime/global_country_crosswalk.py) |
+| What observations or events are stored for a place? | `get_catalog`, `get_pack`, `get_data`, `get_event` | [Dataset queries](../mapmover/dataset_query_service.py), [event results](../mapmover/runtime/event_payload_service.py) |
+| Which Wikidata or Overture ID corresponds to this place? | Identity Bridges via `list_bridges`, `convert_reference` and `query_bridge` | [Bridge lookups](../mapmover/runtime/bridge_mcp.py), [reference handling](../mapmover/runtime/geography_reference.py) |
+| Which external data apply here? | Index Bridges via `list_bridges` with type `remote_data`, then `get_pack` and `get_data` | [NASA POWER](../mapmover/runtime/nasa_power.py), [ERA5](../mapmover/runtime/gdex.py), [index discovery](../mapmover/runtime/index_catalog.py), [currency, building files and CMIP6](../mapmover/runtime/place_indexes.py) |
 
-## Shared app and MCP runtime
+For identity results, preserve the requested ID and distinguish a verified
+alias from a partial overlap. For data, inspect the source, measurement,
+time grain, units and provenance. Keep text values as text. When a result
+is truncated, use the returned `next_offset` with the same selection.
+A remote handoff supplies provider instructions or file and cell selections.
+It does not contain retrieved observations.
 
-The app is another consumer of the shared source, identity, artifact-resolution
-and query runtime. Keep map rendering/interaction in the app and admission/auth
-in the transport boundaries. Do not create a second app filesystem layout or
-copy old main compatibility paths. Explore metric queries and installed Research
-source specs now share the runtime builder/engine. Global Display, identity names
-and shared bounds now resolve through one catalog-selected, manifest-pinned reader;
-metadata reads use the identity and bounds tables without opening Display WKB;
-WKB conversion belongs to the rendering adapter. The coordinated catalog still
-needs to publish that selector. Check main's dirty working
-tree for existing solutions whenever a defect is found. Current verification
-and remaining gaps live in the private Redo working notes below.
+## Desktop programs and downloads
 
-## Current checkpoint and next work
+**Show a result on the map** using [Mapping in Explore](../tools/mapping/README.md#show-a-result-in-mapping).
+For unpublished data, start with [local files and the selected library](../tools/launcher/README.md#local-files).
+Use [Mapping MCP](../tools/mapping/README.md#desktop-map-controls) for the
+focused tab or [the CLI](../tools/mapping/README.md#local-cli) for a new view.
 
-The next focused session is Marine geometry preparation. Public Redo's shared
-query, Global geometry, auth bridge, and source-catalog slices are verified by
-automated checks; this is not final cutover acceptance. Source paths, metadata,
-and reference files now use the selected catalog, with WIP/published and
-local/cloud caches kept separate. Main has the equivalent focused bug repairs.
+- [Launcher](../tools/launcher/README.md) manages [installs and updates](../tools/launcher/README.md#install-data-from-the-catalog)
+  and optional [AI Chat](../tools/launcher/README.md#ai-chat). [Provider adapters](../tools/launcher/agent_chat.py)
+  connect existing Codex or Claude CLIs to local services. The AI provider
+  can receive prompts and results. Mapping works independently.
+- [Mapping](../tools/mapping/README.md) uses the app runtime and
+  [local map controls](../mapmover/routes/local_mapping.py). Test layer
+  visibility, raster alignment, popups and timeline timestamps. [Network](../tools/network/README.md)
+  also has a standalone workflow.
+- [Geometry MCP](../tools/geometry-mcp/README.md) and [Research MCP](../tools/research-mcp/README.md)
+  share a [local server](../tools/mcp-runtime/server.py). Check the selected
+  data root, installed sources and service availability before debugging a query.
+  The [Historical Version Generator](../tools/historical-version-generator/README.md)
+  is a separate program.
+- The [install catalog](../mapmover/runtime/install_catalog.py) supplies
+  eligible Full releases at `/api/v1/catalog/install`. Trace the
+  [Launcher catalog reader](../tools/launcher/launcher_live_catalog.py)
+  and [file installer](../tools/launcher/full_pack_install.py) for build
+  selection, verification and upgrades. Hosted queries and local downloads
+  have separate access rules. Program updates use the software registry.
 
-See the [current checkpoint and Marine handoff](../../county-map-private/docs/REDO_STATUS.md#current-checkpoint-and-next-session-2026-11-26)
-for exact results and remaining work. Continue public fixes driven by Marine
-consumer tests. General public cleanup can resume afterward. Manual login,
-visual and customer-install checks stay at the end; no release is authorized by
-the local smoke. Fix confirmed shared defects in both main and Redo, while
-keeping Redo's structural rewrites separate.
-
-## Where to start
-
-- [Private redo context](../../county-map-private/docs/CONTEXT.md): workspace map and document roles.
-- [Redo working notes](../../county-map-private/docs/REDO_STATUS.md): current experiments, findings, and available checks.
-- [Suggested data design](../../county-map-private/docs/importing/data_redo_design.md): the best developed option so far, open to revision.
-- [Possible publication changes](../../county-map-private/docs/importing/redo_publication_changes.md): source and code inventory under that option.
-
-The root [README](../README.md) describes the product and its public interfaces. The private `main` checkout retains older operational records and experiments for reference.
+See the [import kit](../import_kit/) for shared data preparation contracts.
+For a program, follow [Making programs](MAKING_PROGRAMS.md) and the
+[release kit](../release_kit/). Keep user libraries and credentials out of
+source exports. Use the [live catalog](https://www.daedalmap.com/packs)
+to check published availability independently of the source checkout.

@@ -11,10 +11,11 @@ download and source export, even when it imports shared runtime code.
 | [Network](network/README.md) | `tools/network/` | `network/` | Optional Mapping overlay plus a standalone spreadsheet and Parquet CLI |
 | [Research MCP](research-mcp/README.md) | `tools/research-mcp/` | Local facade and selected requirements here; shared server in `tools/mcp-runtime/` | Headless standalone program |
 | [Geometry MCP](geometry-mcp/README.md) | `tools/geometry-mcp/` | Downloaded-package backend and selected requirements here; shared server in `tools/mcp-runtime/` | Headless standalone program |
-| [AI](ai/README.md) | `tools/ai/` | Chat/provider code currently mixed into Mapping | Optional Mapping expansion |
+| [Launcher](launcher/README.md) | `tools/launcher/` | Program and library management, optional AI Chat | Connects CLI providers to local MCP services |
+| [Historical Version Generator](historical-version-generator/README.md) | `tools/historical-version-generator/` | Historical edition tools | Standalone program |
 
 The entry folders establish ownership. Mapping and Network still run from
-their current source locations; AI still needs a contained source move. The MCP exporter assembles each MCP's public tool
+their current source locations. The MCP exporter assembles each MCP's public tool
 folder and its exact shared-runtime closure into a separate ZIP; archiving a
 single folder without that closure would be incomplete.
 
@@ -28,13 +29,12 @@ Every tool follows the same delivery contract:
    The launcher resolves compatible dependencies in a shared environment and
    passes the same `DATA_ROOT` to all installed tools.
 3. The source export and program artifact identify the same public commit and
-   have separate verified manifests. AI additionally records its compatible
-   Mapping interface/version range.
+   have separate verified manifests.
 4. A failed install or update leaves the previous working program and shared
    data intact. Data packs and projects never enter the source export.
 
 For usable commands and the present gaps, see
-[Work on one local tool](../docs/WORK_ON_ONE_TOOL.md). GitHub forks of this
+[Making programs](../docs/MAKING_PROGRAMS.md). GitHub forks of this
 repository include all source history; a person starting a separate project
 can instead initialize a new repository from one complete source export.
 
