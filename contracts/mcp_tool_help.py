@@ -44,7 +44,7 @@ TOOL_GUIDANCE: dict[str, dict[str, Any]] = {
         ["workflows", "next_step", "input_schema", "examples", "access", "recommended_next_calls"],
     ),
     "list_bridges": _g(
-        ["Discover Identity Bridges for typed identity lookup or Remote Data Bridges for provider data."],
+        ["Discover Identity Bridges for typed identity lookup or Index Bridges for provider data."],
         ["Assuming admission proves current source availability"],
         [{}, {"type": "identity"}, {"type": "remote_data"}],
         ["bridges", "row_count", "execution_status"], ["get_bridge", "query_bridge", "get_pack", "get_data"],
@@ -278,7 +278,7 @@ TOPIC_SUMMARIES = {
     "disasters": "Find published disaster events, then use exact event IDs to inspect details and relationships.",
     "custom_data": "Identify geography in a bounded column sample and convert confirmed identifiers through loc_id.",
     "bridges": "Identity Bridges connect external place IDs to loc_id. Only equivalent_identity establishes identity.",
-    "remote_data": "Remote Data Bridges query a provider using supported DaedalMap geography bindings.",
+    "remote_data": "Index Bridges connect a supported place to observations, files or model cells.",
 }
 
 
@@ -319,7 +319,7 @@ def topic_help_payload(
     historical = _step("get_catalog", {"catalog": "data", "delivery": "stored", "country": "CAN", "start": 2020, "end": 2020},
                        "Find matching sources, then inspect one source in get_pack before using get_data with a bounded time filter.")
     remote = _step("get_catalog", {"catalog": "data", "delivery": "remote"},
-                   "Find Remote Data Bridges for meteorology, solar radiation, and precipitation.")
+                   "Find Index Bridges for provider data and retrieval plans.")
     disasters = _step("get_catalog", {"catalog": "data", "topic": "disasters"},
                       "Find event sources with the requested disaster type and coverage.")
     identity = _step("list_bridges", {"type": "identity"},
@@ -334,7 +334,7 @@ def topic_help_payload(
     if scoped_pack and data_calls:
         catalog_data = data_calls[0]
     if not data_calls and "list_bridges" in available:
-        remote = _step("list_bridges", {"type": "remote_data"}, "List published Remote Data Bridges.")
+        remote = _step("list_bridges", {"type": "remote_data"}, "List published Index Bridges.")
 
     tasks = [
         ("Find a location", location),
@@ -419,10 +419,10 @@ def topic_help_payload(
             payload["notes"].append("For deeper point results, pass the returned deep_scope_loc_id as shallow_loc_id to resolve_deep_point.")
     if selected in {"remote_data", "data"} and data_calls:
         payload["remote_packs"] = {
-            "summary": "Remote Data Bridges read the provider at query time. Catalog discovery uses DaedalMap metadata, and provider fetch latency can vary.",
+            "summary": "Index Bridges use remote_fetch for direct results, file_index for provider files and cell_index for model cells. Check query_mode for the actual response.",
             "direct_fetch": "Check remote_limits in the catalog before requesting rows. A remote_handoff contains an upstream plan. Narrow the places, months or metrics to reduce work. A smaller page alone does not reduce computation.",
             "geographic_binding": "Check the indexed scope and edition. When a provider supports aliases, region_id_bindings identifies the indexed boundaries. Inspect valid_area_fraction and aggregation before comparing values.",
-            "inputs": "Use one listed pack, source and metric with a supported loc_id and a bounded time filter. Follow next_offset for more rows.",
+            "inputs": "Choose one supported loc_id and metric. Use YYYY-MM for CMIP6, YYYY-MM-DD for currency and no time filter for building files. Follow next_offset for rows or next_step.items.",
         }
     if selected == "disasters":
         payload["relationship_lookup"] = {

@@ -2119,6 +2119,8 @@ async def execute_query_dataset_payload(req: Request, payload: dict[str, Any]) -
         try:
             result = await run_mcp_blocking("get_data", place_indexes.query,
                                             {**payload, "request_id": request_id}, timeout_seconds=20)
+        except place_indexes.IndexQueryError as exc:
+            return build_api_error_response(request_id, exc.code, str(exc), 400, details=exc.details)
         except place_indexes.ProviderBusy as exc:
             return build_api_error_response(request_id, "remote_provider_busy",
                                             f"Retry in {exc.seconds} seconds.", 503)

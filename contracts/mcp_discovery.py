@@ -808,6 +808,7 @@ def _query_contract(entry: dict[str, Any]) -> dict[str, Any]:
 def _pack_base(payload: dict[str, Any], catalog: str, source_metadata: SourceMetadataLoader = None) -> dict[str, Any]:
     result = compact_pack_detail(payload, catalog=catalog)
     if payload.get("access_mode") == "remote":
+        result["execution_type"] = payload.get("execution_type", "remote_fetch")
         for key in ("access_mode", "access_label", "provider", "grid_resolution", "remote_access"):
             if key in payload:
                 result[key] = deepcopy(payload[key])

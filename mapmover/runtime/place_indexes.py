@@ -12,7 +12,7 @@ import unicodedata
 
 import requests
 
-from .index_catalog import active, OWNERS, ROOT, public_citation
+from .index_catalog import active, OWNERS, ROOT, EXECUTION, public_citation
 from .provider_limits import ProviderBusy, ProviderGate
 from .published_artifacts import read_artifact_bytes
 from mapmover.paths import get_data_plane_mode
@@ -42,6 +42,92 @@ def _key(text):
     )
 
 
+class IndexQueryError(ValueError):
+    def __init__(self, code, message, **details):
+        super().__init__(message)
+        self.code = code
+        self.details = details
+
+
+# https://api.frankfurter.dev/v2/currencies?providers=ECB, reviewed 2026-12-18.
+# Open periods have no known end. Refresh at provider review, never per query.
+_ECB_PERIODS = {
+    code: (start, end)
+    for start, end, codes in (
+        ("2000-01-13", "2020-10-30", "ARS DZD MAD TWD"),
+        (
+            "1999-01-04",
+            None,
+            "AUD CAD CHF CZK DKK EUR GBP HKD HUF IDR ISK JPY KRW MXN MYR NOK NZD PHP PLN RON SEK SGD THB TRY USD ZAR",
+        ),
+        ("2000-07-19", "2025-12-31", "BGN"),
+        ("2000-01-13", None, "BRL CNY ILS INR"),
+        ("1999-01-04", "2007-12-31", "CYP MTL"),
+        ("1999-01-04", "2010-12-31", "EEK"),
+        ("1999-01-04", "2000-12-29", "GRD"),
+        ("2000-01-13", "2022-12-30", "HRK"),
+        ("1999-01-04", "2014-12-31", "LTL"),
+        ("1999-01-04", "2013-12-31", "LVL"),
+        ("1999-01-04", "2022-03-01", "RUB"),
+        ("1999-01-04", "2006-12-29", "SIT"),
+        ("1999-01-04", "2008-12-31", "SKK"),
+    )
+    for code in codes.split()
+}
+
+
+def _check_pair(day, base, quote):
+    if base == quote:
+        return
+    pair = dict(base=base, quote=quote)
+    if base not in _ECB_PERIODS or quote not in _ECB_PERIODS:
+        raise IndexQueryError(
+            "unsupported_currency_pair",
+            "ECB reference rates do not cover this pair.",
+            **pair,
+        )
+    start = max(_ECB_PERIODS[c][0] for c in (base, quote))
+    end = min((e for c in (base, quote) if (e := _ECB_PERIODS[c][1])), default=None)
+    if end and end < start:
+        raise IndexQueryError(
+            "unsupported_currency_pair",
+            "The ECB currency periods do not overlap.",
+            **pair,
+        )
+    if day < start or (end and day > end):
+        raise IndexQueryError(
+            "date_out_of_range",
+            "Date outside ECB coverage for this pair.",
+            start=start,
+            end=end,
+            **pair,
+        )
+
+
+def _boundary(selector, key):
+    ref = dict(
+        scope="GLOBAL",
+        family="administrative",
+        tier="full",
+        loc_id=key,
+        version=selector["geometry_version"],
+        manifest_sha256=selector["global_manifest"],
+        access="requires_authorized_artifact",
+        filter={"loc_id": key},
+        instructions="Use the exact Global Full administrative bank selected by this manifest. Verify its hash, then select loc_id. Do not substitute a country edition or Display geometry.",
+    )
+    if (
+        selector["global_manifest"]
+        == "0691bcd3407106591870c6671603179acb3a8ebdf6bc26d0ff7e214ad9840434"
+    ):
+        ref.update(
+            release_id="global_display_20261215",
+            path="geometry/global/releases/1.3.0/full/families/administrative/shapes.parquet",
+            sha256="2d9be03e1d8afcabf1d0dde60b535d88b5401c50bde47fea74ace3f67b04f68b",
+        )
+    return ref
+
+
 def _code(source, label, allowed=None):
     if not isinstance(label, str) or not label.strip():
         raise ValueError("Choose a currency by name or three-letter code.")
@@ -62,7 +148,11 @@ def _code(source, label, allowed=None):
     if allowed is not None:
         codes = codes.intersection(allowed)
     if len(codes) != 1:
-        raise ValueError("Choose an unambiguous currency code valid for the request.")
+        raise IndexQueryError(
+            "invalid_currency",
+            "Choose an unambiguous currency code valid for the request.",
+            valid_choices=allowed,
+        )
     return next(iter(codes))
 
 
@@ -117,8 +207,9 @@ def query(payload):
         or set(filters) - {"region_ids", "equals", "time"}
         or payload.get("sort")
     ):
-        raise ValueError(
-            "Use one region_ids entry and the filters listed by get_pack. Omit sort."
+        raise IndexQueryError(
+            "unsupported_filter",
+            "Use one region_ids entry and the filters listed by get_pack. Omit sort.",
         )
     ids, eq, period = (
         filters.get("region_ids"),
@@ -126,8 +217,9 @@ def query(payload):
         filters.get("time", {}),
     )
     if not isinstance(ids, list) or len(ids) != 1 or not isinstance(ids[0], str):
-        raise ValueError(
-            "Select exactly one Global Admin 0–2 loc_id or verified alias."
+        raise IndexQueryError(
+            "unsupported_geography",
+            "Select exactly one Global Admin 0–2 loc_id or verified alias.",
         )
     if (
         not isinstance(eq, dict)
@@ -145,6 +237,17 @@ def query(payload):
     ):
         raise ValueError("Select one metric listed by get_pack.")
     metric = metrics[0]
+    supported = {
+        "currency_fx": ("currency_code", "exchange_rate"),
+        "global_building_atlas": ("building_files",),
+        "cmip6": ("tas",),
+    }
+    if metric not in supported[pack]:
+        raise IndexQueryError(
+            "unsupported_metric",
+            "Choose a listed metric.",
+            valid_choices=list(supported[pack]),
+        )
     limit, offset = payload.get("limit", 50), payload.get("offset", 0)
     if type(limit) != int or not 1 <= limit <= 100 or type(offset) != int or offset < 0:
         raise ValueError("Use limit 1–100 and a nonnegative offset.")
@@ -160,8 +263,9 @@ def query(payload):
 
     match = load(hashlib.sha256(loc.encode()).hexdigest()[0]).get(loc)
     if not match:
-        raise ValueError(
-            "No Global polygon for this ID. Select a Global Admin 0–2 ID or verified alias."
+        raise IndexQueryError(
+            "unsupported_geography",
+            "No Global polygon for this ID. Select a Global Admin 0–2 ID or verified alias.",
         )
     key, indices = match
     src = load("source")
@@ -179,6 +283,7 @@ def query(payload):
         request_id=payload.get("request_id"),
         access_mode="remote",
         delivery="remote",
+        execution_type=EXECUTION[pack],
         bridge_type="remote_data",
         geometry=geo,
         metrics=metrics,
@@ -192,21 +297,28 @@ def query(payload):
     stamp = period.get("value")
     plan = {}
     if pack == "currency_fx":
-        if metric not in ("currency_code", "exchange_rate") or set(eq) - {
+        if set(eq) - {
             "base",
             "currency",
         }:
-            raise ValueError(
-                "Select currency_code or exchange_rate. Use equals.base and equals.currency for rates."
+            raise IndexQueryError(
+                "unsupported_filter",
+                "Select currency_code or exchange_rate. Use equals.base and equals.currency for rates.",
             )
         if (
             not isinstance(stamp, str)
             or not re.fullmatch(r"\d{4}-\d\d-\d\d", stamp)
             or period.get("granularity", "daily") != "daily"
         ):
-            raise ValueError("Use one date in YYYY-MM-DD format.")
-        if date.fromisoformat(stamp) > date.today():
-            raise ValueError("Use a date through today.")
+            raise IndexQueryError("invalid_date", "Use one date in YYYY-MM-DD format.")
+        try:
+            day = date.fromisoformat(stamp)
+        except ValueError as exc:
+            raise IndexQueryError(
+                "invalid_date", "Use a valid calendar day in YYYY-MM-DD format."
+            ) from exc
+        if day > date.today():
+            raise IndexQueryError("date_out_of_range", "Use a date through today.")
         codes = sorted(
             {
                 r["code"]
@@ -219,14 +331,18 @@ def query(payload):
         result.update(query_mode="remote_fetch", currencies=codes)
         if metric == "currency_code":
             if eq:
-                raise ValueError("Omit equals for a complete tender list.")
+                raise IndexQueryError(
+                    "unsupported_filter", "Omit equals for a complete tender list."
+                )
             rows = [dict(loc_id=loc, time=stamp, currency_code=c) for c in codes]
         elif not codes:
             rows = []
         else:
             if len(codes) > 1 and "currency" not in eq:
-                raise ValueError(
-                    "Choose filters.equals.currency from " + ", ".join(codes)
+                raise IndexQueryError(
+                    "currency_selection_required",
+                    "Choose filters.equals.currency from " + ", ".join(codes),
+                    valid_choices=codes,
                 )
             base = _code(src, eq.get("base", "USD"))
             quote = _code(src, eq.get("currency", codes[0]), codes)
@@ -238,6 +354,7 @@ def query(payload):
                 if base == quote
                 else "ECB via Frankfurter, exact date only",
             )
+            _check_pair(stamp, base, quote)
             rate = _rate(stamp, base, quote) if not offset else None
             if offset:
                 raise ValueError("A rate returns at most one row. Use offset 0.")
@@ -259,8 +376,10 @@ def query(payload):
                 "no_exact_date" if codes else "no_currency_coverage"
             )
     elif pack == "global_building_atlas":
-        if metric != "building_files" or eq or period:
-            raise ValueError("Select building_files and one region only.")
+        if eq or period:
+            raise IndexQueryError(
+                "unsupported_filter", "Select building_files and one region only."
+            )
         rows = [
             dict(
                 src["tiles"][i],
@@ -275,14 +394,16 @@ def query(payload):
             instructions="Download candidate ODbL files from the provider. Verify CRS (coordinates can be EPSG:3857 despite EPSG:4326 labels), transform the Global boundary, intersect and deduplicate at tile edges. No listed file does not mean zero buildings.",
         )
     else:
+        if set(eq) - {"scenario"}:
+            raise IndexQueryError(
+                "unsupported_filter", "Only scenario is supported in equals."
+            )
         scenario = eq.get("scenario")
-        if (
-            metric != "tas"
-            or set(eq) != {"scenario"}
-            or scenario not in ("ssp245", "ssp585")
-        ):
-            raise ValueError(
-                "Select tas with filters.equals.scenario ssp245 or ssp585."
+        if scenario not in ("ssp245", "ssp585"):
+            raise IndexQueryError(
+                "unsupported_scenario",
+                "Select tas with filters.equals.scenario ssp245 or ssp585.",
+                valid_choices=["ssp245", "ssp585"],
             )
         if (
             not isinstance(stamp, str)
@@ -290,7 +411,9 @@ def query(payload):
             or not "2015-01" <= stamp <= "2100-12"
             or period.get("granularity", "monthly") != "monthly"
         ):
-            raise ValueError("Use one month from 2015-01 through 2100-12.")
+            raise IndexQueryError(
+                "date_out_of_range", "Use one month from 2015-01 through 2100-12."
+            )
         run = src["runs"][scenario]
         t = (int(stamp[:4]) - 2015) * 12 + int(stamp[5:]) - 1
         ct, cy, cx = run["chunks"]
@@ -320,6 +443,15 @@ def query(payload):
         limit=limit, offset=offset, truncated=more, next_offset=end if more else None
     )
     if plan:
+        geo["boundary"] = _boundary(selector, key)
+        if pack == "global_building_atlas":
+            # Retain transfer_bytes as the total for clients of the original release.
+            plan.update(
+                total_transfer_bytes=plan["transfer_bytes"],
+                page_transfer_bytes=sum(row["bytes"] for row in selected),
+            )
+            if not rows:
+                result["availability_status"] = "no_indexed_files"
         plan.update(
             action="remote_handoff",
             items=selected,
@@ -328,11 +460,21 @@ def query(payload):
         )
         result.update(
             query_mode="remote_handoff",
+            result_kind="files" if pack == "global_building_atlas" else "cells",
+            item_count=len(selected),
+            total_items=len(rows),
             rows=[],
             row_count=0,
             total_rows=0,
             next_step=plan,
         )
     else:
-        result.update(rows=selected, row_count=len(selected), total_rows=len(rows))
+        result.update(
+            result_kind="rows",
+            item_count=len(selected),
+            total_items=len(rows),
+            rows=selected,
+            row_count=len(selected),
+            total_rows=len(rows),
+        )
     return result

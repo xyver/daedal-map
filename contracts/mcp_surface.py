@@ -86,7 +86,7 @@ def _data_filters_schema() -> dict:
                     {"required": ["end"]},
                 ],
                 "additionalProperties": False,
-                "description": "Inclusive ISO-8601 date/datetime or integer-year selection. Use YYYY-MM-DD, not partial YYYY-MM strings.",
+                "description": "Inclusive ISO-8601 date/datetime or integer-year selection. Use YYYY-MM-DD for dates. CMIP6 requires a month in YYYY-MM format.",
             },
             "equals": {
                 "type": "object",
@@ -132,7 +132,7 @@ def build_mcp_instructions(*, safety_notice: str | None = None) -> str:
     flow = " -> ".join(step["tool"] for step in data_access_workflow()["steps"])
     base = (
         "DaedalMap Geography & Data. Use get_catalog for Geography and Data Packs. "
-        "Use list_bridges for Identity Bridges and Remote Data Bridges. "
+        "Use list_bridges for Identity Bridges and Index Bridges. "
         "Resolve places with resolve_point or convert_reference. Use query_bridge for identity relationships. "
         f"For stored or remote observations follow {flow}. "
         "get_catalog is the current authority for "
@@ -196,8 +196,8 @@ def build_tool_definitions(*, include_paused: bool = False) -> list[dict]:
             "annotations": {"readOnlyHint": True},
         },
         {
-            "name": "list_bridges", "title": "List Identity and Remote Data Bridges",
-            "description": "Discover Identity Bridges for query_bridge and Remote Data Bridges for get_pack and get_data. Omit type to list both. Admission does not guarantee a live upstream response.",
+            "name": "list_bridges", "title": "List Identity and Index Bridges",
+            "description": "Discover Identity Bridges for query_bridge and Index Bridges for get_pack and get_data. Use type remote_data for indexes. Check execution_type for remote_fetch, file_index or cell_index. Omit type to list both.",
             "inputSchema": {"type": "object", "properties": {
                 "type": {"type": "string", "enum": ["identity", "remote_data"]},
             }, "additionalProperties": False},

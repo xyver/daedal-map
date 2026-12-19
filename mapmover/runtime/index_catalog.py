@@ -12,6 +12,7 @@ from mapmover.runtime.published_artifacts import read_artifact_json
 
 
 OWNERS = {"currency_fx": "currency", "global_building_atlas": "global_building_atlas", "cmip6": "cmip6"}
+EXECUTION = {"currency_fx": "remote_fetch", "cmip6": "cell_index", "global_building_atlas": "file_index"}
 ROOT = "geometry/bridges/remote_packs"
 COMMON = "Select one Global Admin 0–2 loc_id or a verified administrative alias and one metric."
 
@@ -69,7 +70,7 @@ def _profile(key):
                                       description="One pair on the requested day. No substitution for missing dates.")},
             time={"granularity": "daily"}, filters={"region_ids": ["CAN"], "time": {"value": "2024-01-05"}},
             fields=["base", "currency"], rules=[
-                "Use filters.time.value in YYYY-MM-DD format. Currency availability does not guarantee an ECB quote.",
+                "Use filters.time.value in YYYY-MM-DD format. Omit equals for currency_code. Currency availability does not guarantee an ECB quote.",
                 "For exchange_rate set filters.equals.currency to a listed code. filters.equals.base defaults to USD."],
             results={"remote_fetch": "Dated currency choices or one exact-date exchange rate."})
     if key == "global_building_atlas":
@@ -84,7 +85,7 @@ def _profile(key):
             metrics={"building_files": dict(name="Candidate building files", value_type="string", unit="file",
                                           description="Provider URLs and transfer estimates for candidate tiles.")},
             time={"granularity": "snapshot"}, filters={"region_ids": ["USA-CO"]}, fields=[],
-            rules=["Omit time. Read file links from next_step.items. Check the provider's terms, coordinate system and tile edges before counting buildings."],
+            rules=["Omit time. Read file links from next_step.items. Check geometry.boundary for the authorized Full file and exact ID. Verify the coordinate system and tile edges before counting buildings."],
             results={"remote_handoff": "Candidate files and filtering instructions. Missing coverage is not a zero count."})
     return dict(
         name="CMIP6 climate projections", provider="NCAR CESM2 via Pangeo",
@@ -116,6 +117,13 @@ def public_citation(key, selector):
 def _records(key, selector):
     profile = _profile(key)
     metrics = profile["metrics"]
+    execution = EXECUTION[key]
+    for code, metric in metrics.items():
+        metric["execution_type"] = execution
+        metric["retrieval_mode"] = ("index_only" if execution != "remote_fetch"
+                                    else "local_lookup" if code == "currency_code" else "remote_fetch")
+        metric["filterable_fields"] = ["loc_id", *([] if code == "currency_code" else profile["fields"])]
+        metric["equals_fields"] = metric["filterable_fields"][1:]
     sample = dict(pack_id=key, source_id=key, metrics=[next(iter(metrics))], filters=profile["filters"], limit=50)
     examples = [sample]
     if key == "currency_fx":
@@ -135,7 +143,7 @@ def _records(key, selector):
         limits.update(max_days=1, max_requests=1)
     elif key == "cmip6":
         limits.update(max_months=1)
-    remote = dict(summary=profile["summary"], limits=limits, source_release=release,
+    remote = dict(execution_type=execution, summary=profile["summary"], limits=limits, source_release=release,
                   loc_id_coverage=spines, geographic_methods=["direct", "verified_alias"], descendants=False,
                   geographic_binding=COMMON, results=profile["results"], metrics=metrics,
                   provider_guides=[reference, profile["terms"], *profile["guides"]])
@@ -143,7 +151,7 @@ def _records(key, selector):
                 source_ids=[key], source_count=1, metric_ids=list(metrics), metric_count=len(metrics),
                 description=profile["summary"], provider=profile["provider"], category=profile["category"],
                 topic_tags=profile["tags"], keywords=profile["tags"], catalog_surfaces=["api", "mcp"],
-                access_mode="remote", access_label="Remote Data Bridge", bridge_type="remote_data", delivery="remote",
+                access_mode="remote", execution_type=execution, access_label="Index Bridge", bridge_type="remote_data", delivery="remote",
                 runtime_status="configured", source_release=release, recommended_tool="get_data",
                 downloadable_available=False, download_available=False, source_url=reference,
                 citation=citation, license=license_name, attribution_text=citation.get("text") or profile["provider"],
@@ -155,7 +163,7 @@ def _records(key, selector):
                 temporal_coverage=profile["time"], remote_access=remote, example_queries=examples,
                 quick_start=dict(first_query_template=sample, important_rules=[COMMON, *profile["rules"]]))
     source = dict(pack, source_id=key, source_name=pack["pack_name"], metrics=metrics,
-                  filterable_fields=["loc_id", *profile["fields"]], time_granularity=profile["time"]["granularity"])
+                  filterable_fields=["loc_id"] if key == "currency_fx" else ["loc_id", *profile["fields"]], time_granularity=profile["time"]["granularity"])
     return pack, source
 
 

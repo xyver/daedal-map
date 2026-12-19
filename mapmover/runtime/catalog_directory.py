@@ -48,6 +48,7 @@ def remote_bridges(rows, *, has_data_tools, facade=None):
             "geographic_coverage": pack.get("geographic_coverage") or pack["coverage"],
             "geographic_levels": pack["geographic_levels"], "temporal_coverage": pack["temporal_coverage"],
             "source_release": row.get("source_release"), "pack_version": row.get("pack_version"),
+            "execution_type": pack["execution_type"],
             "execution_status": row.get("runtime_status") or "admitted",
             "hosted_access": pack["hosted_access"], "execution_tool": "get_data",
             "remote_limits": endpoint_limits(pack["remote_limits"], facade if has_data_tools else "data"),

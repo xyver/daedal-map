@@ -21,6 +21,7 @@ def page(result, rows, offset, limit):
         (row["time"] for row in rows if any(row.get(key) is not None for key in row["valid_area_fraction"])),
         default=None)
     result.update(delivery="remote", bridge_type="remote_data", query_mode="remote_fetch", limit=limit,
+                  execution_type="remote_fetch", result_kind="rows", item_count=len(selected), total_items=len(rows),
                   rows=selected, row_count=len(selected), offset=offset,
                   total_rows=len(rows), truncated=more, next_offset=end if more else None)
     return result
@@ -42,7 +43,7 @@ def describe(row, *, tags, related, release, checked, max_regions, max_months, m
     spines = row["geographic_coverage"]["indexed_spines"]
     levels = sorted({level for s in spines for level in s["admin_levels"]})
     row.update(category="climate", topic_tags=tags, keywords=tags, delivery="remote",
-               bridge_type="remote_data", access_label=BRIDGE_LABEL, geographic_levels=levels,
+               bridge_type="remote_data", execution_type="remote_fetch", access_label=BRIDGE_LABEL, geographic_levels=levels,
                scopes=list(dict.fromkeys(s["scope"] for s in spines)),
                purpose=access["summary"], source_release=release, recommended_tool="get_data",
                runtime_status="configured", provider_status="checked_on_request",
@@ -70,7 +71,7 @@ def handoff_result(result, payload, example):
     if payload.get("offset", 0):
         raise ValueError(f"An upstream plan has no pages. Omit offset and try get_data with {example}.")
     result.update(rows=[], row_count=0, truncated=False, next_offset=None, offset=0,
-                  delivery="remote", bridge_type="remote_data")
+                  delivery="remote", bridge_type="remote_data", execution_type="remote_fetch")
     result["guidance"]["example_query"] = example
     result["guidance"]["example_note"] = "Small executable example for another place or period. This plan contains no observations."
     return result

@@ -56,6 +56,13 @@ def test_handoff_is_not_an_observation(source):
         "1",
         "2",
     ]
+    assert (
+        a["item_count"] == 2 and a["total_items"] == 3 and a["result_kind"] == "files"
+    )
+    assert b["next_step"]["page_transfer_bytes"] == 8
+    assert (
+        b["next_step"]["total_transfer_bytes"] == a["next_step"]["transfer_bytes"] == 24
+    )
     assert b["next_offset"] is None and not b["truncated"]
     with pytest.raises(ValueError):
         p.query(dict(req, filters={"region_ids": ["PAN", "CAN"]}))
@@ -92,3 +99,46 @@ def test_cmip6_requires_month_and_scenario(source):
     req["filters"].update(equals={"scenario": "ssp585"}, time={"value": "2101-01"})
     with pytest.raises(ValueError, match="2100-12"):
         p.query(req)
+
+
+def test_empty_files_and_pinned_boundary(source, monkeypatch):
+    monkeypatch.setattr(
+        p,
+        "_object",
+        lambda root, owner, key: source if key == "source" else {"ATA": ["ATA", []]},
+    )
+    req = dict(
+        pack_id="global_building_atlas",
+        metrics=["building_files"],
+        filters={"region_ids": ["ATA"]},
+    )
+    result = p.query(req)
+    assert result["availability_status"] == "no_indexed_files"
+    assert result["total_items"] == result["next_step"]["page_transfer_bytes"] == 0
+    assert result["geometry"]["boundary"]["loc_id"] == "ATA"
+    assert "path" not in result["geometry"]["boundary"]
+
+
+def test_pair_coverage_and_fx_choices(source):
+    req = dict(
+        pack_id="currency_fx",
+        metrics=["exchange_rate"],
+        filters=dict(region_ids=["PAN"], time={"value": "2024-01-05"}),
+    )
+    with pytest.raises(p.IndexQueryError) as err:
+        p.query(req)
+    assert err.value.code == "currency_selection_required"
+    assert err.value.details["valid_choices"] == ["PAB", "USD"]
+    req["filters"]["equals"] = {"currency": "PAB"}
+    with pytest.raises(p.IndexQueryError) as err:
+        p.query(req)
+    assert err.value.code == "unsupported_currency_pair"
+    for day, base, quote in [
+        ("1998-01-02", "USD", "CAD"),
+        ("2024-01-05", "USD", "HRK"),
+    ]:
+        with pytest.raises(p.IndexQueryError) as err:
+            p._check_pair(day, base, quote)
+        assert err.value.code == "date_out_of_range"
+    p._check_pair("2024-01-06", "USD", "CAD")
+    p._check_pair("1990-01-01", "PAB", "PAB")

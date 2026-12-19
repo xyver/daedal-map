@@ -118,13 +118,14 @@ def test_free_facade_examples_and_alias_coverage(monkeypatch):
 
     def lookup(root, owner, pin):
         if pin == "a" * 64:
-            return {"currency": {"periods": {"CAN": [{"start": "", "end": "", "code": "CAD"}]}},
+            return {"currency": {"periods": {"CAN": [{"start": "", "end": "", "code": "CAD"}],
+                                             "PAN": [{"code": c, "start": "", "end": ""} for c in ("PAB", "USD")]}},
                     "cmip6": {"model": "CESM2", "member": "r1i1p1f1", "calendar": "noleap",
                               "runs": {"ssp245": dict(chunks=[1, 2, 2], itemsize=4, url="example", license="test")}},
                     "global_building_atlas": dict(source="example", revision="test", component="polygons",
                                                   terms="test", tiles=[dict(path=str(i), bytes=12) for i in range(2)])}[owner]
         indices = [[3, 4], [3, 5]] if owner == "cmip6" else [0, 1]
-        return {"CAN": ["CAN", []], "USA-CO": ["USA-G166186276B35012827062242", indices]}
+        return {"CAN": ["CAN", []], "PAN": ["PAN", []], "USA-CO": ["USA-G166186276B35012827062242", indices]}
 
     def selected(key):
         item = selector(key)
@@ -151,11 +152,14 @@ def test_free_facade_examples_and_alias_coverage(monkeypatch):
     app.include_router(mcp.router)
     client = TestClient(app)
 
-    def call(name, **args):
+    def call(name, expected_error=None, **args):
         response = client.post("/mcp/free", headers={"MCP-Protocol-Version": "2025-06-18"},
                                json={"jsonrpc": "2.0", "method": "tools/call", "id": "index",
                                      "params": {"name": name, "arguments": args}})
         payload = response.json()["result"]["structuredContent"]
+        if expected_error:
+            assert payload["error"]["code"] == expected_error, payload
+            return payload["error"]
         assert "error" not in payload, payload
         if name != "list_bridges":
             Draft202012Validator(data_tool_output_schema(name)).validate(payload)
@@ -163,13 +167,23 @@ def test_free_facade_examples_and_alias_coverage(monkeypatch):
 
     assert set(indexes.OWNERS) <= mcp_facade_catalog._free_pack_ids()
     assert {b["system"] for b in call("list_bridges", type="remote_data")["bridges"]} == set(indexes.OWNERS)
+    assert {b["system"]: b["execution_type"] for b in call("list_bridges", type="remote_data")["bridges"]} == indexes.EXECUTION
+    choice = call("get_data", expected_error="currency_selection_required",
+                  pack_id="currency_fx", source_id="currency_fx", metrics=["exchange_rate"],
+                  filters={"region_ids": ["PAN"], "time": {"value": "2024-01-05"}})
+    assert choice["details"]["valid_choices"] == ["PAB", "USD"]
+    call("get_data", expected_error="unsupported_geography", pack_id="cmip6", source_id="cmip6",
+         metrics=["tas"], filters={"region_ids": ["USA-XX"]})
     for key in indexes.OWNERS:
         full = call("get_pack", pack_id=key)
+        assert full["execution_type"] == indexes.EXECUTION[key]
         assert full["remote_limits"]["effective_max_rows"] == 100
         assert full["download_available"] is False
         assert mcp._get_data_input_error(full["next_step"]["arguments"]) is None
         arguments = dict(full["next_step"]["arguments"], limit=1)
         first = call("get_data", **arguments)
+        assert first["execution_type"] == full["execution_type"]
+        assert first["item_count"] == 1
         if key == "currency_fx":
             assert first["rows"][0]["currency_code"] == "CAD"
         else:
@@ -180,7 +194,13 @@ def test_free_facade_examples_and_alias_coverage(monkeypatch):
             assert second["next_offset"] is None and not second["truncated"]
         for example in data.load_api_pack_detail(key)["example_queries"]:
             assert mcp._get_data_input_error(example) is None
-            assert call("get_pack", pack_id=key, metrics=example["metrics"])["next_step"]["tool"] == "get_data"
+            detail = call("get_pack", pack_id=key, metrics=example["metrics"])
+            assert detail["next_step"]["tool"] == "get_data"
+            metric = detail["metrics"][0]["occurrences"][0]
+            if key == "currency_fx":
+                assert metric["equals_fields"] == (["base", "currency"] if example["metrics"] == ["exchange_rate"] else [])
+            else:
+                assert metric["retrieval_mode"] == "index_only"
     location = {"loc_id": "USA-CO", "admin_level": 1, "alias": "USA-G166186276B35012827062242"}
     records = directory(merged["packs"], {"loc_id": "USA-CO"}, hosted_pack_access, location)["packs"]
     assert len(records) == 3

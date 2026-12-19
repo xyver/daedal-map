@@ -222,7 +222,7 @@ def directory(rows, args, access, location=None):
         if item["download_available"] and (row.get("download") or {}).get("selection_url"):
             item["download_selection_url"] = row["download"]["selection_url"]
         if kind == "remote":
-            item.update(bridge_type="remote_data", source_release=row.get("source_release"),
+            item.update(bridge_type="remote_data", execution_type=row.get("execution_type", "remote_fetch"), source_release=row.get("source_release"),
                         runtime_status=row.get("runtime_status") or "admitted")
             item["remote_limits"] = remote.get("limits") or {
                 key: remote[key] for key in ("direct_values", "direct_requests", "max_regions", "max_months",
