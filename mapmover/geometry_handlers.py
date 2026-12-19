@@ -61,6 +61,7 @@ from .runtime.country_geography import (
     get_country_supported_deep_admin_levels,
 )
 from .runtime.admin_spine_query import (
+    point_review,
     layout_available as admin_spine_layout_available,
     load_rows_by_loc_ids as load_admin_spine_query_rows,
     resolve_point as resolve_admin_spine_query_point,
@@ -1212,17 +1213,15 @@ def _merge_point_geometry_reviews(*reviews: dict | None) -> dict | None:
             level = str(conflict.get("admin_level") or "")
             if level:
                 conflicts.setdefault(level, set()).update(conflict.get("candidate_loc_ids") or [])
-    if not conflicts:
-        return None
-    return {
-        "geometry_review_required": True,
-        "geometry_review_notice": "Double-check boundary",
-        "reason": "multiple_admin_matches_same_level",
-        "conflicts": [
-            {"admin_level": level, "candidate_loc_ids": sorted(loc_ids)}
-            for level, loc_ids in sorted(conflicts.items())
-        ],
-    }
+    issues = []
+    for review in reviews:
+        for issue in (review or {}).get("issues") or []:
+            if issue not in issues:
+                issues.append(issue)
+    return point_review([
+        {"admin_level": level, "candidate_loc_ids": sorted(loc_ids)}
+        for level, loc_ids in sorted(conflicts.items())
+    ], issues)
 
 
 def resolve_point_to_location(lon: float, lat: float, include_geometry: bool = True):
