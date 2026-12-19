@@ -2,6 +2,8 @@
 
 ## 0.1.3
 
+- Read Network startup settings from both current and earlier downloads.
+
 - Use the same DuckDB version as Geometry MCP and Research MCP in the
   Launcher environment. Update Mapping first if dependency setup failed.
 

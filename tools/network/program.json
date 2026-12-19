@@ -4,7 +4,7 @@
   "title": "DaedalMap Network",
   "description": "Inspect network layers in Mapping and edit network tables in a standalone spreadsheet.",
   "info_url": "https://www.daedalmap.com/network",
-  "version": "0.1.1",
+  "version": "0.1.2",
   "kind": "map_extension",
   "extends": {"product": "daedalmap-mapping", "interface": 1},
   "start": {

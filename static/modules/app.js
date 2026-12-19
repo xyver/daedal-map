@@ -835,7 +835,10 @@ export const App = {
       // when requested or when the launcher preference asks for it.
       fetch('/api/local/network/status').then(async (response) => {
         if (!response.ok) return;
-        const { auto_start: autoStart } = await response.json();
+        // Earlier Network downloads served JSON. Current extensions use MessagePack.
+        const { auto_start: autoStart } = response.headers.get('content-type')?.startsWith('application/msgpack')
+          ? window.MessagePack.decode(new Uint8Array(await response.arrayBuffer()))
+          : await response.json();
         const mapContainer = document.getElementById('mapContainer');
         if (!mapContainer) return;
         const button = document.createElement('button');
