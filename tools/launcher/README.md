@@ -41,6 +41,22 @@ An API-only model or a local inference server would need a transport that
 handles tool calls and session state. Mapping uses the same MCP contract
 regardless of provider.
 
+## Install data from the catalog
+
+Starting with Launcher 0.1.8, refresh the store to pick up new data releases.
+The data list comes from the [live install catalog](https://app.daedalmap.com/api/v1/catalog/install).
+Only packs with a current downloadable release appear. Program and geometry
+cards still come from the Downloads storefront.
+
+Select **Install** or **Update** to fetch individual Full files. Launcher
+checks each file's size and SHA-256 before switching the shared library to
+the selected build. If a transfer or verification fails, refresh the catalog
+and retry. The previous installation stays available. A saved data list
+can be viewed offline, but downloading new files requires a connection.
+
+**Import Data ZIP** accepts a matching, complete single ZIP. For packs
+offered in several parts, use **Install** to get the complete file set.
+
 ## Local files
 
 In Settings, **Open Data Folder** opens `launcher-data/runtime/data` by default.
