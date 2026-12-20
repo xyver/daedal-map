@@ -251,13 +251,19 @@ def _identity_state(loc_id: str, when: date | None, *, include_successors: bool 
     if historical:
         return historical
     canonical = canonicalize_loc_id(loc_id)
-    from .reference_graph import identity_at, lifecycle_successors
+    from .reference_graph import identity_at, lifecycle_info
 
     graph_identity = identity_at(canonical, when, include_scope=True)
-    successors = lifecycle_successors(canonical) if include_successors else []
+    lifecycle = lifecycle_info(canonical, as_of=when, report_absence=True) if include_successors else {}
+    if lifecycle.get("observed_period_absent"):
+        return {"loc_id": canonical, "as_of": when.isoformat(), "valid_at_requested_time": False,
+                "lifecycle_status": "absent_from_selected_source_edition", "direct_successors": [],
+                "present_day_descendants": []}
     if graph_identity:
         valid_at = _valid_on(graph_identity, when)
         metadata = dict(graph_identity)
+        if (lifecycle.get("identity_history") or {}).get("observed_name"):
+            metadata["name"] = lifecycle["identity_history"]["observed_name"]
         family_level = re.fullmatch(r"admin_(\d+)", str(metadata.get("geography_family") or ""))
         if metadata.get("admin_level") is None and family_level:
             metadata["admin_level"] = int(family_level.group(1))
@@ -269,8 +275,9 @@ def _identity_state(loc_id: str, when: date | None, *, include_successors: bool 
             "valid_at_requested_time": valid_at,
             "lifecycle_status": "reference_graph_versioned",
             "temporal_confidence": "authority_release_window",
-            "direct_successors": successors,
+            "direct_successors": [],
             "present_day_descendants": [],
+            **lifecycle,
         }
     if when is not None:
         from .reference_graph import identity
@@ -284,8 +291,9 @@ def _identity_state(loc_id: str, when: date | None, *, include_successors: bool 
                 "valid_at_requested_time": False,
                 "lifecycle_status": "absent_from_selected_source_edition",
                 "temporal_confidence": "authority_release_window",
-                "direct_successors": successors,
+                "direct_successors": [],
                 "present_day_descendants": [],
+                **lifecycle,
             }
     return {
         "loc_id": canonical,

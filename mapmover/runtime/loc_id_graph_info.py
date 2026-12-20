@@ -14,6 +14,7 @@ from .reference_graph import (
     ReferenceRouteUnavailable,
     identities,
     indexed_public_alias_candidates,
+    lifecycle_info,
     relationship_identifier,
     relationships_for_loc_id,
 )
@@ -644,6 +645,20 @@ def graph_info_items(loc_ids: list[str], *, connection_offset: int = 0,
                                                 valid_to=identity.get("valid_to"), source_coverage=source_year_coverage)
         historical_parent = HISTORICAL_USA_PARENT_KEYS.get(family)
         prioritize_overlays = family in SIDECHAIN_FAMILIES and connection_group == "all"
+        try:
+            lifecycle = lifecycle_info(canonical, as_of=as_of, report_absence=True) if (
+                str(family or "").startswith("admin_") or family == "administrative"
+            ) else {}
+            if lifecycle.get("observed_period_absent"):
+                prepared[canonical] = {"loc_id": canonical, "error": {
+                    "code": "not_found", "message": "No observation for this code in the requested year"}}
+                continue
+        except ReferenceRouteUnavailable as exc:
+            prepared[canonical] = _route_error(canonical, str(exc))
+            continue
+        except Exception as exc:
+            prepared[canonical] = _route_error(canonical, f"lifecycle evidence could not be read: {type(exc).__name__}")
+            continue
         connection_identities = {}
         try:
             # Annual parent edges collapse to one connection. Read a modest
@@ -735,10 +750,11 @@ def graph_info_items(loc_ids: list[str], *, connection_offset: int = 0,
         from .geometry_catalog import electoral_identity_metadata
 
         name, source_name = present_marine_name(
-            identity.get("name"),
+            (lifecycle.get("identity_history") or {}).get("observed_name") or identity.get("name"),
             family if canonical.startswith("MARINE-") or is_marine_loc_id(canonical) else "")
         prepared[canonical] = {
             "loc_id": canonical,
+            **lifecycle,
             **({"source_year_coverage": source_year_coverage} if source_year_coverage else {}),
             "name": name,
             **({"source_name": source_name} if source_name is not None else {}),

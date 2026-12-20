@@ -511,10 +511,20 @@ def geometry_supersession_notice(
 
     lifecycle = str(item.get("lifecycle_status") or item.get("status") or "").strip().lower()
     valid_to = item.get("valid_to") or item.get("valid_to_date")
+    historical_record = valid_to not in (None, "") or lifecycle in {"historical", "retired", "superseded"}
     relationship_evidence: list[str] = []
-    if not raw_targets and (valid_to not in (None, "") or lifecycle in {
-        "historical", "retired", "superseded",
-    }):
+    if not raw_targets and historical_record:
+        try:
+            from .reference_graph import lifecycle_successors
+
+            for edge in lifecycle_successors(requested):
+                raw_targets.append(edge["loc_id"])
+                if edge.get("event_id"):
+                    relationship_evidence.append(edge["event_id"])
+        except Exception:
+            # Optional lifecycle evidence must not prevent serving the requested record.
+            pass
+    if not raw_targets and historical_record:
         try:
             from .reference_graph import relationships_for_loc_id
 

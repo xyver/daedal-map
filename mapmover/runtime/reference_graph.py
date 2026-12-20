@@ -774,7 +774,7 @@ def _relationship_route_records(
     index_path = root / PARTITION_INDEXES["relationships"]
     try:
         counterpart = "target_family" if endpoint_column == "source_family" else "source_family"
-        columns = ["path", "evidence_class", "strict_parent"]
+        columns = ["path", "evidence_class", "strict_parent", "semantic_type"]
         if counterpart_families is not None:
             columns.append(counterpart)
         if index_path.is_file():
@@ -798,6 +798,8 @@ def _relationship_route_records(
     selected = []
     seen: set[str] = set()
     for row in rows:
+        if row.get("semantic_type") == "administrative_lifecycle_evidence":
+            continue
         value = str(row.get("path") or "")
         if value and value not in seen:
             if value not in path_map:
@@ -1336,43 +1338,169 @@ def identity_at(
             connection.close()
 
 
-def lifecycle_successors(loc_id: str, *, limit: int = 20) -> list[dict[str, Any]]:
-    """Read admitted complete-annexation successors from the selected graph."""
+def _lifecycle_artifact(root: Path, manifest: dict, record: dict) -> Path:
+    relative = str(record.get("file") or "")
+    digest = record.get("sha256")
+    if not relative or not digest or (manifest.get("output_hashes") or {}).get(relative) != digest:
+        raise ReferenceRouteUnavailable("lifecycle artifact is not pinned by the selected graph")
+    path = (root / relative).resolve()
+    if not path.is_relative_to(root.resolve()):
+        raise ReferenceRouteUnavailable("lifecycle artifact escapes the selected graph")
+    if is_cloud_mode():
+        path = _published_partition_path(root, _relative_data_path(path), digest)
+    return path
+
+
+def lifecycle_info(loc_id: str, *, limit: int = 100, as_of: date | None = None,
+                   report_absence: bool = False) -> dict[str, Any]:
+    """Read point-routed administrative observations and direct lifecycle evidence."""
+    return _lifecycle_info(loc_id, limit=limit, successors_only=False, as_of=as_of, report_absence=report_absence)
+
+
+def _lifecycle_info(loc_id: str, *, limit: int, successors_only: bool, as_of: date | None = None,
+                    report_absence: bool = False) -> dict[str, Any]:
     canonical = str(loc_id or "").strip().upper()
-    if not canonical or not reference_graph_available():
-        return []
-    result: list[dict[str, Any]] = []
+    if not canonical:
+        return {}
+    result: dict[str, Any] = {}
+    successors: list[dict[str, Any]] = []
+    predecessors: list[dict[str, Any]] = []
+    transitions: list[dict[str, Any]] = []
+    crosswalks: list[dict[str, Any]] = []
     for root in graph_roots_for_loc_id(canonical):
         manifest = _graph_json(root / "manifest.json") or {}
-        pins = manifest.get("output_hashes") or {}
+        history = manifest.get("identity_history")
+        spans = (history or {}).get("observed_periods", {}).get(canonical)
+        period = None
+        if spans:
+            if any(a > b or (i and a <= spans[i-1][1]) for i,(a,b) in enumerate(spans)):
+                raise ReferenceRouteUnavailable("invalid lifecycle periods")
+            period = spans[-1] if as_of is None else next(
+                (span for span in spans if span[0] <= as_of.year <= span[1]), None)
+            if period is None:
+                return {"observed_period_absent": True} if report_absence else {}
+        if history and not successors_only:
+            path = _lifecycle_artifact(root, manifest, history)
+            fields = ("loc_id", "admin_level", "observed_years", "first_observed", "last_observed",
+                      "active_from", "active_to", "geometry_versions", "changed_years", "gaps")
+            if period:
+                fields += ("period_names",)
+            if not set(fields) <= parquet_columns(path):
+                raise ReferenceRouteUnavailable("selected lifecycle observation artifact lacks required columns")
+            filters = {"loc_id": canonical}
+            if period:
+                filters["first_observed"] = period[0]
+            observed = select_rows(path, columns=fields, exact_filters=filters, limit=2)
+            if period and (len(observed) != 1 or observed.iloc[0]["last_observed"] != period[1]):
+                raise ReferenceRouteUnavailable("missing or inconsistent lifecycle period")
+            if len(observed) > 1:
+                raise ReferenceRouteUnavailable("selected graph has duplicate lifecycle observations")
+            for row in observed.to_dict("records"):
+                result["identity_history"] = {
+                    "observation_basis": "selected_source_editions",
+                    "observed_years": [int(year) for year in str(row["observed_years"] or "").split(",") if year],
+                    "first_observed_year": row["first_observed"],
+                    "last_observed_year": row["last_observed"],
+                    "geometry_versions": row["geometry_versions"],
+                    "geometry_changed_years": [int(year) for year in str(row["changed_years"] or "").split(",") if year],
+                    "unobserved_years": [int(year) for year in str(row["gaps"] or "").split(",") if year],
+                    "code_active_from": row["active_from"] or None,
+                    "code_active_to_exclusive": row["active_to"] or None,
+                }
+                if period:
+                    year = as_of.year if as_of else period[1]
+                    labels = json.loads(row["period_names"])
+                    if not labels.get(str(year)):
+                        raise ReferenceRouteUnavailable("missing period identity name")
+                    result["identity_history"]["observed_name"] = labels[str(year)]
         for record in manifest.get("lifecycle") or []:
             if record.get("semantic_type") != "administrative_lifecycle_evidence":
                 continue
-            relative = str(record.get("file") or "")
-            if not relative or pins.get(relative) != record.get("sha256"):
-                raise ReferenceRouteUnavailable("lifecycle artifact is not pinned by the selected graph")
-            path = (root / relative).resolve(strict=not is_cloud_mode())
-            if not path.is_relative_to(root.resolve()):
-                raise ReferenceRouteUnavailable("lifecycle artifact escapes the selected graph")
-            if not {"source_loc_id", "target_loc_id", "relationship_subtype"} <= set(parquet_columns(path)):
+            if successors_only and record.get("succession") is False:
+                continue
+            path = _lifecycle_artifact(root, manifest, record)
+            fields = parquet_columns(path)
+            base_fields = ("source_loc_id", "target_loc_id", "relationship_subtype",
+                           "valid_from", "authority", "source_release")
+            if not set(base_fields[:3]) <= fields:
                 raise ReferenceRouteUnavailable("selected lifecycle artifact is unavailable or lacks required columns")
-            rows = select_rows(path,
-                               columns=["source_loc_id", "target_loc_id", "target_name",
-                                        "relationship_subtype", "valid_from", "authority",
-                                        "source_release"],
-                               exact_filters={"source_loc_id": canonical}, limit=limit + 1)
-            if len(rows) > limit:
-                raise ReferenceRouteUnavailable("lifecycle successor limit exceeded")
-            for row in rows.to_dict("records"):
-                if str(row.get("relationship_subtype") or "") != "complete_annexation":
-                    continue
-                result.append({"loc_id": row["target_loc_id"],
-                               "name": row.get("target_name"),
-                               "relationship_type": "complete_annexation",
-                               "effective_from": row.get("valid_from"),
-                               "authority": row.get("authority"),
-                               "source_release": row.get("source_release")})
+            event_fields = ("relationship_type", "event_id", "succession")
+            legacy = "succession" not in fields
+            if not legacy and not {*base_fields, *event_fields} <= fields:
+                raise ReferenceRouteUnavailable("selected lifecycle event artifact lacks required columns")
+            directions = [("source", "target", successors)]
+            if not successors_only:
+                directions.append(("target", "source", predecessors))
+            for endpoint, related, direct in directions:
+                filters: dict[str, Any] = {f"{endpoint}_loc_id": canonical}
+                if period:
+                    field = f"{endpoint}_period_start"
+                    if field not in fields:
+                        raise ReferenceRouteUnavailable("unscoped lifecycle evidence for returning identity")
+                    filters[field] = str(period[0])
+                scoped = ("source_period_start", "target_period_start") if "source_period_start" in fields else ()
+                if successors_only:
+                    if legacy:
+                        filters["relationship_subtype"] = "complete_annexation"
+                    else:
+                        filters.update(succession=True, relationship_type="superseded_by")
+                rows = select_rows(
+                    path, columns=(*base_fields, "source_name", "target_name", *event_fields,
+                                   "date_kind", "source_sha256", *scoped),
+                    exact_filters=filters,
+                    order_by="event_id" if not legacy else f"{related}_loc_id",
+                    limit=limit + 1,
+                )
+                if len(rows) > limit:
+                    result["lifecycle_evidence_truncated"] = True
+                for row in rows.head(limit).to_dict("records"):
+                    subtype = row["relationship_subtype"]
+                    if legacy and subtype != "complete_annexation":
+                        continue
+                    relation = subtype if legacy else row["relationship_type"]
+                    summary = {
+                        "loc_id": row[f"{related}_loc_id"],
+                        "name": row.get(f"{related}_name"),
+                        "relationship_type": relation,
+                        "effective_from": row.get("valid_from") or None,
+                        "authority": row.get("authority"),
+                        "source_release": row.get("source_release"),
+                    }
+                    if not legacy:
+                        if scoped and row.get(f"{related}_period_start"):
+                            summary["observed_period_start"] = int(row[f"{related}_period_start"])
+                        summary.update(
+                            relationship_subtype=subtype,
+                            event_id=row["event_id"],
+                            date_kind=row.get("date_kind"),
+                            source_sha256=row.get("source_sha256"),
+                        )
+                        if relation == "statistical_crosswalk":
+                            summary["source_date"] = summary.pop("effective_from")
+                        evidence = {
+                            **summary,
+                            "source_loc_id": row["source_loc_id"],
+                            "target_loc_id": row["target_loc_id"],
+                        }
+                        if not successors_only:
+                            (crosswalks if relation == "statistical_crosswalk" else transitions).append(evidence)
+                    if legacy or (relation == "superseded_by" and row["succession"] is True):
+                        direct.append(summary)
+    for key, rows in (
+        ("direct_successors", successors), ("direct_predecessors", predecessors),
+        ("lifecycle_transitions", transitions), ("statistical_crosswalks", crosswalks),
+    ):
+        if rows:
+            result[key] = rows
     return result
+
+
+def lifecycle_successors(loc_id: str, *, limit: int = 20, as_of: date | None = None) -> list[dict[str, Any]]:
+    """Read admitted direct successors from the selected graph."""
+    result = _lifecycle_info(loc_id, limit=limit, successors_only=True, as_of=as_of)
+    if result.get("lifecycle_evidence_truncated"):
+        raise ReferenceRouteUnavailable("lifecycle successor limit exceeded")
+    return result.get("direct_successors", [])
 
 
 def identities(
