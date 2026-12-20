@@ -11,6 +11,20 @@ from mapmover.runtime import reference_exchange
 REFERENCE_ROOT = Path(__file__).resolve().parents[1] / "mapmover" / "reference"
 
 
+def test_country_scope_does_not_collapse_regions_or_ambiguous_names(monkeypatch):
+    monkeypatch.setattr("mapmover.runtime.geometry_catalog.load_geometry_catalog", lambda: {
+        "global_admin_baseline": [{"country_code": code, "label": name, "geometry_status": "available"}
+                                  for code, name in [("GBR", "United Kingdom"), ("KOR", "Korea"), ("PRK", "North Korea")]]
+    })
+    for name in ("England", "Great Britain", "Britain", "Korea"):
+        assert loc_id_resolution.resolve_country_name(name) is None
+        result = reference_exchange.resolve_reference(from_system="admin_boundary", iso3="GLOBAL", value=name)
+        assert result["error"]["code"] == "reference_ambiguous"
+        assert not result.get("resolved_loc_id")
+    for name, expected in [("UK", "GBR"), ("South Korea", "KOR"), ("North Korea", "PRK")]:
+        assert loc_id_resolution.resolve_country_name(name)["loc_id"] == expected
+
+
 def test_country_name_aliases_are_reference_data_and_resolve_to_known_iso_names():
     aliases = json.loads((REFERENCE_ROOT / "country_aliases.json").read_text(encoding="utf-8"))
     iso_names = json.loads((REFERENCE_ROOT / "iso_codes.json").read_text(encoding="utf-8"))["iso3_to_name"]

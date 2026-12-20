@@ -48,7 +48,10 @@ def administrative_level_label(scope: str, level: int, declared: str | None = No
             "DEU": ("Country", "State", "Government region", "District", "Municipal association", "Municipality"),
             "FRA": ("Country", "Region", "Department", "Arrondissement", "Commune"),
             "GBR": ("Country", "Constituent country", "Local authority district", "Ward or equivalent"),
+            "ITA": ("Country", "Region", "Province or metropolitan city", "Municipality"),
             "MEX": ("Country", "Federal entity", "Municipality or territorial demarcation"),
+            "USA": ("Country", "State or equivalent", "County or equivalent", "Census tract",
+                    "Block group", "Census block"),
         }.get(scope, ())
         if 0 <= level < len(names):
             return names[level]

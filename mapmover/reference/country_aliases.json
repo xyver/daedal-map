@@ -2,6 +2,12 @@
   "_description": "Shared country name aliases and scoped alternate country-code systems for Geometry matching",
   "_note": "Code systems are keyed by declared source system; numeric UN M49 values are never interpreted as generic country names.",
   "_schema_version": "1.0.0",
+  "scope_guidance": {
+    "england": "England is a constituent country. Search England with iso3 GBR and admin_level_hint 1.",
+    "great britain": "Great Britain excludes Northern Ireland. Specify a constituent country or use GBR for the entire United Kingdom.",
+    "britain": "Specify Great Britain or the United Kingdom. Use GBR only for the entire United Kingdom.",
+    "korea": "Specify North Korea (PRK) or South Korea (KOR)."
+  },
   "aliases": {
     "cape verde": "cabo verde",
     "central african republic": "central african rep.",
@@ -25,7 +31,6 @@
     "united states": "united states of america",
     "usa": "united states of america",
     "uk": "united kingdom",
-    "britain": "united kingdom",
     "burma": "myanmar",
     "turkiye": "turkey"
   },
@@ -41,9 +46,6 @@
     "united kingdom of great britain and northern ireland": "United Kingdom",
     "uk": "United Kingdom",
     "u.k.": "United Kingdom",
-    "great britain": "United Kingdom",
-    "britain": "United Kingdom",
-    "england": "United Kingdom",
     "uae": "United Arab Emirates",
     "u.a.e.": "United Arab Emirates",
     "emirates": "United Arab Emirates",
@@ -51,7 +53,6 @@
     "republic of korea": "South Korea",
     "korea, south": "South Korea",
     "korea, republic of": "South Korea",
-    "korea": "South Korea",
     "democratic people's republic of korea": "North Korea",
     "korea, north": "North Korea",
     "korea, dem. people's rep.": "North Korea",

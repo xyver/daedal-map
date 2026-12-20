@@ -165,7 +165,9 @@
       "Saxony": "Sachsen", "Saxony-Anhalt": "Sachsen-Anhalt", "Thuringia": "Thüringen",
       "Württemberg": "Baden-Württemberg", "Mecklenburg-Western Pomerania": "Mecklenburg-Vorpommern"
     },
-    "MEX": {"Mexico City": "Ciudad de México", "CDMX": "Ciudad de México"},
+    "BRA": {"Sampa": {"name": "São Paulo", "admin_level": 2}, "BH": {"name": "Belo Horizonte", "admin_level": 2}, "Salvador da Bahia": {"name": "Salvador", "admin_level": 2}, "Rio": "Rio de Janeiro"},
+    "ITA": {"Rome": "Roma", "Milan": "Milano", "Turin": "Torino", "Naples": "Napoli", "Florence": "Firenze", "Venice": "Venezia"},
+    "MEX": {"Mexico City": "Ciudad de México", "CDMX": "Ciudad de México", "Edomex": {"name": "México", "admin_level": 1}},
     "CAN": {"Quebec City": {"name": "Québec", "admin_level": 3}, "Newfoundland": "Newfoundland and Labrador", "PEI": {"name": "Prince Edward Island", "admin_level": 1}},
     "GBR": {"Hull": "Kingston upon Hull"}
   },

@@ -8,6 +8,59 @@ from mapmover.runtime import graph_name_lookup, reference_graph
 from mapmover.queries import reference
 
 
+def test_country_spellings_keep_published_types_and_scope(monkeypatch):
+    from mapmover.runtime import loc_id_resolution as resolver, reference_exchange as exchange
+
+    cases = [
+        ("ITA", "Milan", "Milano", 3, "ITA-03-215-015146"),
+        ("ITA", "Rome", "Roma", 3, "ITA-12-258-058091"),
+        ("ITA", "Turin", "Torino", 3, "ITA-01-201-001272"),
+        ("ITA", "Naples", "Napoli", 3, "ITA-15-263-063049"),
+        ("ITA", "Florence", "Firenze", 3, "ITA-09-248-048017"),
+        ("ITA", "Venice", "Venezia", 3, "ITA-05-227-027042"),
+        ("BRA", "BH", "Belo Horizonte", 2, "BRA-MG-3106200"),
+        ("BRA", "Sampa", "São Paulo", 2, "BRA-SP-3550308"),
+        ("BRA", "Rio", "Rio de Janeiro", 2, "BRA-RJ-3304557"),
+        ("BRA", "Salvador da Bahia", "Salvador", 2, "BRA-BA-2927408"),
+        ("MEX", "Edomex", "México", 1, "MEX-15"),
+    ]
+    rows = [(loc, level, name) for _, _, name, level, loc in cases]
+    rows += [("ITA-12-258", 2, "Roma"), ("BRA-SP", 1, "São Paulo"), ("BRA-RJ", 1, "Rio de Janeiro"),
+             ("GBR-E92000001", 1, "England"), ("FRA-84-69-1", 3, "Lyon"), ("AUS-TAS-601", 2, "Hobart")]
+    tables = {}
+    for country in {loc[:3] for loc, _, _ in rows}:
+        data = [r for r in rows if r[0].startswith(country)]
+        tables[country] = reference._spine_name_table(
+            "SELECT * FROM (VALUES " + ",".join(["(?,?,?)"] * len(data)) + ") AS t(loc_id,admin_level,name)",
+            [v for r in data for v in r])
+    monkeypatch.setattr(graph_name_lookup, "spine_name_table", lambda iso: (tables[iso], 3, set()))
+    monkeypatch.setattr(graph_name_lookup, "translate_geometry_id_to_local_id", lambda key: key)
+    monkeypatch.setattr(graph_name_lookup, "get_parent_loc_id", lambda _: None)
+    monkeypatch.setattr(resolver, "place_candidates", lambda *a, **kw: {"status": "not_found"})
+    monkeypatch.setattr("mapmover.runtime.admin_spine_query.layout_available", lambda _: False)
+
+    def lookup(country, name, hint=None):
+        return exchange.resolve_reference(from_system="admin_boundary", iso3=country, value=name, admin_level_hint=hint)
+
+    for iso, alias, native, level, loc in cases:
+        assert lookup(iso, alias, level)["resolved_loc_id"] == lookup(iso, native, level)["resolved_loc_id"] == loc
+    for iso, alias in [("ITA", "Rome"), ("BRA", "Rio")]:
+        result = lookup(iso, alias)
+        assert len(result["candidates"]) == 2 and not result.get("resolved_loc_id")
+        assert len({row["admin_level_label"] for row in result["candidates"]}) == 2
+    assert lookup("BRA", "Sampa")["resolved_loc_id"] == "BRA-SP-3550308"
+    assert not lookup("BRA", "Sampa", 1).get("resolved_loc_id")
+    assert not lookup("BRA", "Sampa State").get("resolved_loc_id")
+    assert not lookup("MEX", "Rome").get("resolved_loc_id")
+    assert lookup("GBR", "England")["admin_level_label"] == "Constituent country"
+    assert lookup("FRA", "Lyon")["admin_level_label"] == "Arrondissement"
+    assert lookup("AUS", "Hobart")["admin_level_label"] == "Statistical area 4"
+    assert lookup("FRA", "Lyon", 4)["error"]["code"] == "admin_level_unavailable"
+    assert exchange._source_conversion_error(lookup("FRA", "Unknown"))["code"] == "reference_not_found"
+    monkeypatch.setattr(graph_name_lookup, "spine_name_table", lambda iso: (tables[iso], 4, {4}))
+    assert lookup("FRA", "Lyon", 4)["error"]["code"] == "release_names_missing"
+
+
 def test_official_place_alias_can_include_an_admin_suffix(monkeypatch):
     from mapmover.runtime import loc_id_resolution
 

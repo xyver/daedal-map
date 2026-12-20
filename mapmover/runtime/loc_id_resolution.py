@@ -88,11 +88,16 @@ def _normalize_admin_text(value: Any) -> str:
     return text
 
 
+def country_scope_guidance(query: str) -> str | None:
+    rules = load_reference_json("country_aliases.json") or {}
+    return (rules.get("scope_guidance") or {}).get(_normalize_admin_text(query))
+
+
 def resolve_country_name(query: str) -> dict[str, Any] | None:
     from .geometry_catalog import load_geometry_catalog
 
     normalized_query = _normalize_admin_text(query)
-    if not normalized_query:
+    if not normalized_query or country_scope_guidance(query):
         return None
 
     iso_names = (load_reference_json("iso_codes.json") or {}).get("iso3_to_name") or {}
@@ -418,6 +423,7 @@ def resolve_admin_text_to_loc_id(
     aliases = rules.get(country, {})
     normalized = _normalize_admin_text(value)
     literal_name = " ".join(value.casefold().split())
+    explicit_text_level = _explicit_admin_level_from_text(value)
     matched_alias = None
     for alias, target in aliases.items():
         alias_parent = target.get("parent_loc_id") if isinstance(target, dict) else None
@@ -431,11 +437,14 @@ def resolve_admin_text_to_loc_id(
             parent_scope = parent_scope or alias_parent
         elif not normalized or _normalize_admin_text(alias) != normalized:
             continue
+        if isinstance(target, dict) and target.get("admin_level") is not None:
+            if any(hint is not None and hint != target["admin_level"]
+                   for hint in (admin_level_hint, explicit_text_level)):
+                continue
         matched_alias = target
         break
     matched_name = (matched_alias.get("name") if isinstance(matched_alias, dict) else matched_alias) or value
     alias_level = matched_alias.get("admin_level") if isinstance(matched_alias, dict) else None
-    explicit_text_level = _explicit_admin_level_from_text(value)
     effective_level_hint = admin_level_hint if admin_level_hint is not None else (
         explicit_text_level if explicit_text_level is not None else alias_level
     )
@@ -518,6 +527,12 @@ def resolve_admin_text_to_loc_id(
             placed = place_result(exact_only=True)
             if placed and not placed.get("error"):
                 return placed
+        if spine.get("status") == "level_not_served" and effective_level_hint is not None:
+            return {"query": value, "match_type": "direct_admin_name", "matches": {},
+                    "deepest_resolved_loc_id": None, "deepest_resolved_admin_level": None,
+                    "should_persist_deepest_loc_id": False, "error_code": "admin_level_unavailable",
+                    "error": f"The selected {country} name index ends at Admin {spine['max_level']}. "
+                             f"It cannot check Admin {effective_level_hint}."}
         if spine.get("status") == "no_source":
             return {
                 "query": value,
@@ -625,6 +640,10 @@ def resolve_admin_text_to_loc_id(
 
     # Country names (Admin 0) when no country scope is given.
     if not within_country and not ambiguous:
+        guidance = country_scope_guidance(value)
+        if guidance:
+            return {"query": value, "matches": {}, "error": guidance,
+                    "error_code": "reference_ambiguous", "should_persist_deepest_loc_id": False}
         resolved = get_standardizer().get_loc_id_from_name(value, country=country, admin_level=0)
         entry = (
             _build_match_entry(
@@ -728,9 +747,8 @@ def resolve_admin_text_to_loc_id(
         result["candidate_count"] = len(candidates)
         result["candidates_truncated"] = len(candidates) > len(result["candidates"])
         result["error"] = (
-            "ambiguous admin name; add the parent region to the text "
-            "(for example 'Washington County, Oregon') or use a subdivision "
-            "country_hint such as USA-OR"
+            "Multiple places match. Choose the intended geography using admin_level_hint "
+            "or narrow the search with a parent region in the name or country_hint."
         )
     return result
 

@@ -56,7 +56,7 @@ from .external_reference_adapters import (
     lookup_loc_id_edges_batch,
 )
 from .geography_relationships import resolve_historical_country_reference
-from .loc_id_resolution import resolve_admin_text_to_loc_id, resolve_country_name
+from .loc_id_resolution import country_scope_guidance, resolve_admin_text_to_loc_id, resolve_country_name
 from .family_admin_crosswalk import (
     admin_level_name,
     resolve_admin_ids_to_family,
@@ -2630,8 +2630,15 @@ def _direct_loc_id_result(value: str, *, request_system: str,
 
 
 def _admin_text_result(value: str, *, country_hint: str | None, admin_level_hint: int | None, request_system: str) -> dict[str, Any]:
+    from .geometry_catalog import administrative_level_label
+
     raw = resolve_admin_text_to_loc_id(value, country_hint=country_hint, admin_level_hint=admin_level_hint)
     loc_id = raw.get("deepest_resolved_loc_id")
+    level = raw.get("deepest_resolved_admin_level")
+    label = administrative_level_label(loc_id[:3], int(level[6:])) if loc_id and re.fullmatch(r"admin_\d+", level or "") else None
+    for candidate in [*(raw.get("candidates") or []), *(raw.get("same_area") or [])]:
+        if candidate.get("loc_id") and type(candidate.get("admin_level")) is int:
+            candidate["admin_level_label"] = administrative_level_label(candidate["loc_id"][:3], candidate["admin_level"])
     return {
         "ok": bool(loc_id) and not raw.get("error"),
         "from_system": request_system,
@@ -2640,9 +2647,11 @@ def _admin_text_result(value: str, *, country_hint: str | None, admin_level_hint
         "resolved_family": (raw.get("deepest_resolved_family") or raw.get("deepest_resolved_admin_level")
                             or classify_loc_id_family(loc_id)),
         "match_type": raw.get("match_type"),
-        "admin_level": raw.get("deepest_resolved_admin_level"),
+        "admin_level": level,
+        **({"admin_level_label": label} if label else {}),
         "matches": raw.get("matches") or {},
-        "error": raw.get("error"),
+        "error": ({"code": raw["error_code"], "message": raw["error"]}
+                  if raw.get("error_code") and raw.get("error") else raw.get("error")),
         **({"source_year": raw["source_year"]} if raw.get("source_year") is not None else {}),
         **({"source_vintage": raw["source_vintage"]} if raw.get("source_vintage") else {}),
         **({"place": raw["place"]} if raw.get("place") else {}),
@@ -2891,6 +2900,10 @@ def resolve_reference(
         # geometry exists; otherwise preserve the general admin-text path.
         country = str(country_hint or iso3 or "").strip().upper()
         if country == "GLOBAL":
+            guidance = country_scope_guidance(text)
+            if guidance:
+                return {"ok": False, "from_system": system, "input": value,
+                        "error": {"code": "reference_ambiguous", "message": guidance}}
             match = resolve_country_name(text) if admin_level_hint in {None, 0} else None
             if match:
                 return _clean_json({"ok": True, "from_system": system, "input": value,
