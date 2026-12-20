@@ -101,3 +101,20 @@ def test_sparse_historical_editions_and_margin_of_error():
     assert occurrence["confidence_level"] == 0.90
     assert occurrence["available_years"] == [2010, 2020]
     assert mcp_pack_metric_search(pack, query="2015 tract population")["match_count"] == 0
+
+
+def test_summary_distinguishes_years_and_census_2000_alias():
+    acs = census_source("acs1_county_summary", "Population, housing and income | ACS 1-year 2005\u20132025",
+                        2, [2005, 2006, 2021, 2025],
+                        {"population": {"name": "Population", "years": [2006, 2025]},
+                         "median_household_income": {"name": "Income", "years": [2021, 2025]}})
+    sf = census_source("2000_sf1_county", "Population and housing", 2, [2000],
+                       {"value": {"name": "Total population", "years": [2000, 2000]}})
+    pack = {"pack_id": "usa_census", "sources": [acs, sf]}
+    detail = mcp_pack_source_detail(pack, source_id=acs["source_id"])["source"]
+    assert "2005" not in detail["source_name"] and "vary" in detail["source_name"]
+    assert detail["first_year_by_metric"] == {"population": 2006, "median_household_income": 2021}
+    assert "standard 2020 ACS 1-year" in detail["coverage_note"]
+    detail = mcp_pack_source_detail(pack, source_id=sf["source_id"])
+    assert detail["source"]["metric_aliases"] == {"population": "value"}
+    assert detail["metrics"][0]["measure_type"] == "count"

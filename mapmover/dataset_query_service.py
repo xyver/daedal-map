@@ -131,6 +131,18 @@ def _get_request_ip(request: Request) -> str | None:
     return get_client_ip(request)
 
 
+def _query_metadata(source_id):
+    metadata = load_source_metadata(source_id)
+    if not metadata or not source_id.startswith("usa_census_2000_"):
+        return metadata
+    from contracts.census_discovery import SF2000
+
+    metrics = metadata.get("metrics") or {}
+    if source_id in SF2000 and "value" in metrics and "population" not in metrics:
+        return {**metadata, "metrics": {**metrics, "population": metrics["value"]}}
+    return metadata
+
+
 def _coerce_temporal_bound_value(value: Any) -> datetime | None:
     if isinstance(value, datetime):
         parsed = value
@@ -658,7 +670,7 @@ class _DatasetQueryRun:
             spec.source_id,
             metrics,
             normalized_time=None,
-            load_source_metadata_func=load_source_metadata,
+            load_source_metadata_func=_query_metadata,
         )
         self.metric_error_details = {
             "metric_availability": metric_error_contract["metric_availability"],
@@ -1664,7 +1676,7 @@ class _DatasetQueryRun:
             return True
         contract = collect_metric_response_contract(
             self.spec.source_id, self.metrics, normalized_time=self.normalized_time,
-            load_source_metadata_func=load_source_metadata, requested_basins=self._requested_basins(),
+            load_source_metadata_func=_query_metadata, requested_basins=self._requested_basins(),
         )
         outside_coverage = {
             metric["metric"] for warning in contract["warnings"] if warning["code"] == "metric_not_covered"
@@ -1757,7 +1769,7 @@ class _DatasetQueryRun:
             return [{"event_count": int(row["event_count"])} for row in rows], 0
         spec = self.spec
         selected_dimensions = self.selected_dimensions
-        source_metadata = load_source_metadata(spec.metadata_source_id or spec.source_id) or {}
+        source_metadata = _query_metadata(spec.metadata_source_id or spec.source_id) or {}
         declared_row_dimensions = source_metadata.get("dimensions") or {}
         row_annotations = source_metadata.get("row_annotations") or {}
         if is_dfo_v090(source_metadata):
@@ -1874,7 +1886,7 @@ class _DatasetQueryRun:
                 "message": "Some requested region ids were not recognized and were omitted; check the catalog for valid loc_ids.",
                 "region_ids": self.unrecognized_region_ids,
             })
-        source_metadata = load_source_metadata(spec.metadata_source_id or spec.source_id) or {}
+        source_metadata = _query_metadata(spec.metadata_source_id or spec.source_id) or {}
         event_total = getattr(self, "event_total", False)
         if not response_rows or (event_total and response_rows[0]["event_count"] == 0):
             warnings.append({"code": "no_rows_matched",
@@ -1932,7 +1944,7 @@ class _DatasetQueryRun:
             spec.source_id,
             self.metrics,
             normalized_time=self.normalized_time,
-            load_source_metadata_func=load_source_metadata,
+            load_source_metadata_func=_query_metadata,
             requested_basins=self._requested_basins() if spec.source_id == "hurricanes" else None,
         )
         warnings.extend(metric_response_contract["warnings"])
@@ -2183,6 +2195,12 @@ class _DatasetQueryRun:
 
             await asyncio.to_thread(annotate_place_rows, response_rows)
         payload_out, warnings = self.build_response_payload(response_rows, null_only_rows_omitted)
+        if self.spec.pack_id == "usa_census":
+            from .runtime.census_comparisons import comparison_warnings
+
+            warnings.extend(await asyncio.to_thread(
+                comparison_warnings, self.spec.source_id, response_rows, self.normalized_time or {},
+            ))
         if self.archive_plan:
             from .runtime.nws_archive import annotate
             annotate(payload_out, self.archive_plan, self.filters)

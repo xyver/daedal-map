@@ -1351,6 +1351,24 @@ def _lifecycle_artifact(root: Path, manifest: dict, record: dict) -> Path:
     return path
 
 
+def administrative_transfers(country: str) -> list[dict]:
+    """Read the selected country's small event tables once per batch of query rows."""
+    root = graph_root_for_loc_id(country)
+    if not root:
+        return []
+    manifest = _graph_json(root / "manifest.json") or {}
+    result = []
+    for record in manifest.get("lifecycle") or []:
+        if record.get("semantic_type") != "administrative_lifecycle_evidence" or record.get("succession") is not False:
+            continue
+        path = _lifecycle_artifact(root, manifest, record)
+        rows = select_rows(path, columns=("source_loc_id", "target_loc_id", "source_name", "target_name",
+                           "event_id", "valid_from", "date_kind", "relationship_subtype", "source_release"),
+                           exact_filters={"relationship_type": "contributed_to"})
+        result.extend(rows.to_dict("records"))
+    return result
+
+
 def lifecycle_info(loc_id: str, *, limit: int = 100, as_of: date | None = None,
                    report_absence: bool = False) -> dict[str, Any]:
     """Read point-routed administrative observations and direct lifecycle evidence."""

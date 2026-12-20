@@ -198,3 +198,36 @@ def test_numeric_layer_selection():
         load_source_metadata_func=lambda _: {"metrics": metrics}, metadata_metric_year_range_func=lambda *_: (None, None),
     )
     assert [item["metric"] for item in items] == ["area"]
+
+
+def test_census_population_and_transfer(tmp_path, monkeypatch):
+    from mapmover.runtime import reference_graph, census_comparisons
+    monkeypatch.setattr(reference_graph, "identities", lambda ids: [])
+    monkeypatch.setattr(census_comparisons, "administrative_transfers", lambda country: [
+        dict(source_loc_id="USA-CO-013", target_loc_id="USA-CO-014", source_name="Boulder County",
+             target_name="Broomfield County", date_kind="legal", valid_from="2001-11-15",
+             event_id="formation", source_release="https://www.census.gov/")])
+    path = tmp_path / "county.parquet"
+    with duckdb.connect() as db:
+        db.execute("""COPY (SELECT 'USA-CO-013' AS loc_id, 2000 AS year, 2000 AS geometry_source_year,
+                    291288 AS value) TO ? (FORMAT PARQUET)""", [str(path)])
+    metadata = dict(pack_id="usa_census", data_type="metrics",
+                    temporal_coverage=dict(field="year", granularity="yearly"),
+                    dimensions={"geometry_source_year": {"return_in_rows": True}},
+                    metrics={"value": {"value_type": "number", "unit": "people", "years": [2000, 2000]}})
+    execute = installed_query(monkeypatch, "usa_census_2000_sf1_county", metadata, path)
+    for metric in ("population", "value"):
+        result = execute({"time": {"value": 2000}}, metrics=[metric])
+        assert isinstance(result, dict), result.body
+        assert result["rows"][0][metric] == 291288
+        assert result["metric_units"][metric] == "people"
+        assert result["metric_availability"][metric]["years"] == [2000, 2000]
+        assert any(w.get("to_loc_id") == "USA-CO-014" for w in result["warnings"])
+    rows = [{"loc_id": "USA-CO-013", "row_dimensions": {"geometry_source_year": y}} for y in (2000, 2006)]
+    check = census_comparisons.comparison_warnings
+    source = "usa_census_acs1_county_summary"
+    assert check(source, rows, {})[0]["code"] == "boundary_change"
+    assert not check(source, rows[1:], {"start": 2006, "end": 2019})
+    assert check(source, rows[1:], {"start": 2000, "end": 2006})[0]["code"] == "boundary_comparison_context"
+    assert check(source, [], {"start": 2019, "end": 2021})[0]["code"] == "acs1_standard_release_missing"
+    assert not check(source.replace("acs1", "acs5"), [], {"value": 2020})

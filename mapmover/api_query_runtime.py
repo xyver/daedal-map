@@ -1117,6 +1117,10 @@ def _build_dynamic_source_spec(
             candidates.append(release_area)
         affected_area_path = next((path for path in candidates if path.exists() or parquet_available(path)), None)
 
+    if pack_id == "usa_census":
+        from contracts.census_discovery import SF2000
+        if source_id in SF2000 and "value" in metrics and "population" not in metrics:
+            metrics = {**metrics, "population": replace(metrics["value"], metric_id="population")}
     row_key = _normalize_string_tuple(metadata.get("row_key"))
     # The first ACS summary releases validated this grain but omitted row_key
     # from the runtime metadata. A page can split tables for the same year.

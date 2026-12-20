@@ -18,8 +18,11 @@ CBP_SECTORS = {
     "71": "Arts, entertainment and recreation", "72": "Accommodation and food services",
     "81": "Other services except public administration", "99": "Industries not classified",
 }
+ACS_GAP = "The Census Bureau did not release standard 2020 ACS 1-year estimates. Experimental estimates are excluded."
+SF2000 = {f"usa_census_2000_{table}_{level}" for table in ("sf1", "sfia") for level in ("county", "tract")}
 PRODUCTS = {
-    "acs1": "ACS 1-year estimates for eligible counties and county equivalents.",
+    "2000": "Census 2000 population and housing counts. Use population or its original field value.",
+    "acs1": "ACS 1-year estimates for eligible counties and county equivalents. " + ACS_GAP,
     "acs5": "ACS 5-year estimates for counties, county equivalents and census tracts in this pack. Adjacent periods overlap.",
     "decennial": "Decennial PL 94-171 population counts for the listed geography and census year.",
     "cre": "Community Resilience Estimates. The assessed population varies with source coverage.",
@@ -70,6 +73,16 @@ def source_context(entry):
         vintage = str(upstream[0].get("vintage") or "") if upstream else ""
         if re.fullmatch(r"\d{4}(,\s*\d{4})*", vintage):
             years = [int(year) for year in vintage.split(",")]
+    if product == "acs1":
+        result["coverage_note"] = ACS_GAP
+    if entry["source_id"] in SF2000 and "value" in entry["metrics"] and "population" not in entry["metrics"]:
+        result["metric_aliases"] = {"population": "value"}
+    if entry["source_id"].endswith("_summary") and product in {"acs1", "acs5"}:
+        title = str(source.get("source_name") or "")
+        if title:
+            result["source_name"] = re.sub(r"\s+\d{4}[-\u2013\u2014]\d{4}$", "", title) + " (years vary by measure)"
+        result["first_year_by_metric"] = {k: v["years"][0] for k, v in entry["metrics"].items()
+                                          if isinstance(v, dict) and v.get("years") and not k.endswith("_moe")}
     if years:
         result["available_years"] = years
     fields = metadata.get("filterable_fields") or source.get("filterable_fields") or []
@@ -89,10 +102,12 @@ def metric_context(metric_id, record, entry, *, include_source=False):
         return {}
     product = context["product"]
     name = str(record.get("name") or "")
-    kind = "count" if product == "decennial" else "estimate"
+    kind = "count" if product in {"decennial", "2000"} else "estimate"
     if "margin of error" in name.lower() or metric_id.endswith("_moe"):
         kind = "margin_of_error"
     result = {"measure_type": kind}
+    if metric_id == "value" and context.get("metric_aliases"):
+        result["query_aliases"] = ["population"]
     if kind == "margin_of_error" and product in {"acs1", "acs5"}:
         result["confidence_level"] = 0.90
     if record.get("description"):
@@ -105,6 +120,7 @@ def metric_context(metric_id, record, entry, *, include_source=False):
         source_years = context.pop("available_years", None)
         if source_years:
             result["source_available_years"] = source_years
+        context.pop("first_year_by_metric", None)
         result.update(context)
     code = str(record.get("source_code") or "")
     if code and entry["source_id"].endswith("_summary") and re.fullmatch(r"B\d{5}_\d{3}[EM]", code):
