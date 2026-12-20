@@ -38,7 +38,29 @@
     ],
     "place_labels": {
       "AUS-SAL-": "suburb or locality",
-      "AUS-LGA-": "local government area"
+      "AUS-LGA-": "local government area",
+      "AUS-CGA-": "gazetteer point"
+    },
+    "council_family": "local_government_area",
+    "related_place_sources": {
+      "asgs_edition_3_2021_sal": {
+        "bank_id": "aus_26e10f8ddf52a3637b",
+        "geometry_sha256": "e094becaa29ec2f5263aa0c1b657128a61d564deb1c7f0197c804875108edfb6",
+        "source_release": "asgs_edition_3_2021_sal",
+        "role": "earlier_area"
+      },
+      "2026": {
+        "bank_id": "aus_1d897b800bfb04d2ad",
+        "geometry_sha256": "431cc7a70b6f759034d38fe1baf1b16266abb8032e46d7d5bf3df559d0132acf",
+        "source_release": "aus_sal_2026",
+        "role": "current_area"
+      },
+      "cga_snapshot_20261220": {
+        "bank_id": "aus_ga_gazetteer_cga_snapshot_20261220",
+        "geometry_sha256": "f02cfa4ed71bc160669f060a5a7ba890bba8821bbbf04026e9a32703764abb19",
+        "source_release": "ga_cga_20261220",
+        "role": "point"
+      }
     }
   },
   "BRA": {
@@ -112,6 +134,16 @@
     "place_labels": {
       "FRA-HAB-": "settlement boundary",
       "FRA-PLACE-": "municipal seat"
+    },
+    "family_labels": {
+      "neighborhood_area": {
+        "label": "Municipal arrondissements of Paris, Lyon and Marseille",
+        "coverage_note": "Only the 45 municipal arrondissements are included. Informal neighbourhoods such as Montmartre have no separate boundary here."
+      }
     }
+  },
+  "ITA": {
+    "release_id": "ita_places_20261220_r2",
+    "release_manifest_sha256": "f8bddd445d6596bf569d7fd7df79c15653e683a70de76523c7af2694917edfe9"
   }
 }

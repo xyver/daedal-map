@@ -1669,6 +1669,19 @@ def geometry_catalog_discovery(
     })
 
 
+def _single_source_year_note(profile: dict, levels: dict) -> str:
+    from ..foundation_helpers import load_reference_json
+
+    years = {year for values in levels.values() for year in values}
+    # Public profiles retain the manifest digest but omit internal release IDs.
+    config = (load_reference_json("selected_discovery.json") or {}).get(profile.get("country_code"))
+    if len(years) != 1 or not config or profile.get("release_manifest_sha256") != config["release_manifest_sha256"]:
+        return ""
+    year = next(iter(years))
+    return (f"Only {year} administrative boundaries are held. Date selection starts at the source "
+            "effective date. Earlier boundaries are unavailable.")
+
+
 def administrative_temporal_coverage(profile: dict[str, Any]) -> dict[str, Any]:
     """Publish source years and the selected tools that can use them."""
     raw = profile.get("source_years_by_admin_level") or {}
@@ -1677,14 +1690,16 @@ def administrative_temporal_coverage(profile: dict[str, Any]) -> dict[str, Any]:
     levels = {level: years for level, years in levels.items() if years and level.isdigit()}
     if not levels:
         return {}
+    note = _single_source_year_note(profile, levels)
     return {
+        **({"historical_editions_available": False, "coverage_note": note} if note else {}),
         "source_years_by_admin_level": levels,
         "dated_resolve_point_levels": sorted(int(level) for level in levels if int(level) <= 3)
         if profile.get("temporal_point_index") else [],
         "dated_resolve_deep_point_levels": sorted(int(level) for level in levels if int(level) >= 4)
         if profile.get("temporal_deep_index") else [],
         "selection_basis": "latest_available_source_edition_at_or_before_requested_date",
-        "selection_note": "Use each source edition’s selection_start and selection_end_exclusive. An edition may start after January 1 of its source year.",
+        "selection_note": note or "Use each source edition’s selection_start and selection_end_exclusive. An edition may start after January 1 of its source year.",
     }
 
 
@@ -1829,6 +1844,8 @@ def geography_detail(*, family_id: str | None = None, scope_id: str | None = Non
                      year: int | None = None) -> dict[str, Any]:
     """Bounded metadata projection from the selected public catalog only."""
     import re
+
+    from .selected_discovery import selected_discovery
 
     catalog = load_geometry_catalog()
     if not isinstance(catalog, dict) or not catalog.get("schema_version"):
@@ -2180,6 +2197,14 @@ def geography_detail(*, family_id: str | None = None, scope_id: str | None = Non
                         "editions": [],
                         "selection_note": "Each Admin level selects its own latest available source edition at or before the requested year; edition_years is their union.",
                     }
+            labels = selected_discovery(catalog, unit).get("family_labels", {}).get(fid, {})
+            if labels:
+                row.update(labels)
+            if fid == "administrative" and row.get("source_years_by_admin_level"):
+                note = _single_source_year_note(profile, row["source_years_by_admin_level"])
+                if note:
+                    row["coverage_note"] = note
+                    row["historical_editions_available"] = False
             pairs.append(row)
     result = {"ok": True, "catalog": "geometry", "family_id": family or None,
               "scope_id": scope or None, "requested_year": selection_year,

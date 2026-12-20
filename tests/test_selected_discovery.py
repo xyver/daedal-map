@@ -81,3 +81,44 @@ def test_deep_names_use_only_selected_level(tmp_path, monkeypatch):
     assert lookup.spine_candidates("BRA", "Copacabana", levels=[3])["status"] == "not_found"
     catalog["country_profiles"][0]["release_id"] = "replaced"
     assert lookup.spine_candidates("BRA", "Copacabana", levels=[4])["status"] == "level_not_served"
+
+
+def test_single_year_date_filter_does_not_imply_history():
+    from mapmover.runtime.reference_exchange import administrative_temporal_coverage
+
+    spec = load_reference_json("selected_discovery.json")["ITA"]
+    profile = dict(country_code="ITA", release_manifest_sha256=spec["release_manifest_sha256"],
+                   source_years_by_admin_level={"3": [2026]}, temporal_point_index=True)
+    info = administrative_temporal_coverage(profile)
+    assert info["dated_resolve_point_levels"] == [3]
+    assert info["historical_editions_available"] is False
+    assert "Only 2026" in info["coverage_note"]
+    profile["source_years_by_admin_level"]["3"].append(2015)
+    assert "coverage_note" not in administrative_temporal_coverage(profile)
+
+
+def test_same_name_is_insufficient_to_group_geographies(monkeypatch):
+    from shapely.geometry import Point
+    from mapmover.runtime import related_place_records as records
+
+    sources = {str(i): dict(bank_id=str(i), geometry_sha256=str(i), source_release=str(i), role=role)
+               for i, role in enumerate(("current_area", "earlier_area", "point"))}
+    rows = [dict(loc_id=k, family="place_or_municipality", name="Same", name_match_strength="exact",
+                 source_vintage=k) for k in sources]
+    catalog = {"geometry_banks": [dict(scope="TST", family_id="place_or_municipality", bank_id=k,
+                                       geometry_sha256=k, geometry_path=k) for k in sources]}
+    shapes = {"0": box(0, 0, 1, 1), "1": box(0, 0, 0.999, 1), "2": Point(.2, .3)}
+    monkeypatch.setattr(records, "_selected_shape_path", lambda *args: args[-1]["bank_id"])
+    monkeypatch.setattr(records, "_exact_shapes", lambda path, *args: {(path, path): shapes[path]})
+
+    def grouped():
+        return records.group_place_records(catalog, "TST", rows, sources)
+
+    current, = grouped()
+    assert current["loc_id"] == "0"
+    assert {r["loc_id"] for r in current["related_records"]} == {"1", "2"}
+    shapes.update({"1": box(0, 0, .8, 1), "2": Point(3, 3)})
+    assert grouped() == rows
+    shapes["1"] = shapes["0"]
+    catalog["geometry_banks"][1]["geometry_sha256"] = "changed"
+    assert grouped() == rows

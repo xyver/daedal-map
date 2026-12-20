@@ -355,20 +355,22 @@ def _place_anchor(loc_id: str) -> str | None:
     return None
 
 
-def polygon_candidates(country: str, query: str, parent: str | None, *, alternative: bool = False):
+def polygon_candidates(country: str, query: str, parent: str | None, *, alternative: bool = False, council: bool = False):
     """Match qualified family names only within an admitted current polygon edition."""
     from .selected_family_query import selected_family_point_route
 
     config = selected_discovery(graph.load_geometry_catalog(), country)
-    if not config:
+    if not config.get("polygon_routes"):
         return None
     family = config.get("alternative_family") if alternative else None
-    if alternative and not family:
+    if council:
+        family = config.get("council_family")
+    if (alternative or council) and not family:
         return None
     keys = name_keys(query)["exact"]
     if not keys:
         return None
-    if not alternative:
+    if not alternative and not council:
         for target, pattern, replacement in config.get("name_forms", []):
             match = re.fullmatch(pattern, keys[0])
             if match:
@@ -443,13 +445,21 @@ def place_candidates(country: str, query: str, *, parent_loc_id: str | None = No
     best = [c for c in candidates if (c["name_match_strength"], c["family"]) ==
             (first["name_match_strength"], first["family"])]
     spine = spine_name_table(country)
-    labels = selected_discovery(graph.load_geometry_catalog(), country).get("place_labels", {})
+    catalog = graph.load_geometry_catalog()
+    config = selected_discovery(catalog, country)
+    labels = config.get("place_labels", {})
     for candidate in best:
         _label_candidate(candidate, country, spine[0] if spine else None)
         for prefix, label in labels.items():
             if candidate["loc_id"].startswith(prefix):
                 candidate["area_type"] = label
                 break
+    if config.get("related_place_sources"):
+        from .related_place_records import group_place_records
+
+        best = group_place_records(catalog, country, best, config["related_place_sources"])
+    if config.get("council_family") and first["name_match_strength"] == "exact":
+        best.extend(polygon_candidates(country, query, parent, council=True) or [])
     if len(best) == 1:
         return {"status": "matched", "match": best[0]}
     return {"status": "ambiguous", "candidates": best}

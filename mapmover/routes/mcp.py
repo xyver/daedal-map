@@ -3424,7 +3424,7 @@ def _annotate_geography_point_routes(payload: dict[str, Any]) -> dict[str, Any]:
 def _summarize_geography_coverage(payload: dict[str, Any]) -> dict[str, Any]:
     fields = {"family_id", "scope_id", "label", "coverage_status", "available_levels", "known_vintage_years",
               "edition_years", "edition_index_status", "has_shapes", "selected_shape_count", "selected_shape_count_basis", "selected_shape_count_status",
-              "coverage_note", "point_route_available", "point_as_of_available", "dated_point_coverage_status",
+              "coverage_note", "historical_editions_available", "point_route_available", "point_as_of_available", "dated_point_coverage_status",
               "source_years_by_admin_level", "release_version", "country_associations"}
     rows = []
     for entry in payload["coverage"]:
