@@ -2458,6 +2458,10 @@ def _shape_resolve_point_payload(raw: Any, request_id: str) -> dict[str, Any]:
                 row.setdefault("source_name", row["name"])
             row["name"] = country_name
         stack.append(row)
+    if not global_route and profile:
+        from mapmover.runtime.selected_discovery import present_admin_stack, selected_discovery
+
+        stack = present_admin_stack(stack, selected_discovery(catalog, iso3))
     selected_years = {str(row["admin_level"]): row["source_year"] for row in stack
                       if row.get("admin_level") is not None and row.get("source_year") is not None}
     mixed_years = len(set(selected_years.values())) > 1
@@ -2466,6 +2470,7 @@ def _shape_resolve_point_payload(raw: Any, request_id: str) -> dict[str, Any]:
         matched.update({key: stack[-1][key] for key in (
             "name", "source_name", "level_label", "source_year", "source_edition", "source_product", "source_evidence_url",
             "parent_id", "source_parent_loc_id", "parent_link_status", "geometry_hash",
+            "municipality_code", "municipality_code_system",
         ) if key in stack[-1]})
     if country_name:
         matched["country_name"] = country_name
@@ -3440,7 +3445,7 @@ def _summarize_geography_coverage(payload: dict[str, Any]) -> dict[str, Any]:
         if entry.get("free_shape_access"):
             row["free_shape_access"] = {key: entry["free_shape_access"][key] for key in
                                         ("metadata", "polygon", "policy_status") if key in entry["free_shape_access"]}
-        authorities = sorted({str(item["authority"]) for item in entry.get("source_editions") or []
+        authorities = sorted(set(entry.get("source_authorities") or []) | {str(item["authority"]) for item in entry.get("source_editions") or []
                               if item.get("authority")})
         if authorities:
             row["source_authorities"] = authorities

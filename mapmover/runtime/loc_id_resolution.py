@@ -533,6 +533,37 @@ def resolve_admin_text_to_loc_id(
         try:
             spine = spine_candidates(country, matched_name, levels=spine_levels, parent_loc_id=parent_scope,
                                      include_all_levels=effective_level_hint is None)
+            if isinstance(matched_alias, dict) and matched_alias.get("also_admin"):
+                choices = {}
+                for name, level, *scope in matched_alias["also_admin"]:
+                    if effective_level_hint is not None and level != effective_level_hint:
+                        continue
+                    if scope and parent_scope and not parent_scope.startswith(scope[0] + "-") and parent_scope != scope[0]:
+                        continue
+                    result = spine_candidates(country, name, levels=[level],
+                                              parent_loc_id=parent_scope or (scope[0] if scope else None))
+                    if result.get("status") in {"no_source", "level_not_served", "names_missing"}:
+                        raise LookupError("Cannot verify alternate administrative names")
+                    for item in result.get("candidates", []) or [result.get("match")]:
+                        if item:
+                            choices[item["loc_id"]] = item
+                if choices:
+                    for item in spine.get("candidates", []) or [spine.get("match")]:
+                        if item:
+                            choices[item["loc_id"]] = item
+                    if len(choices) == 1:
+                        choice = next(iter(choices.values()))
+                        if effective_level_hint is None:
+                            places = place_candidates(country, value, parent_loc_id=parent_scope)
+                            if places.get("status") == "matched":
+                                choices[places["match"]["loc_id"]] = places["match"]
+                            elif places.get("status") == "ambiguous":
+                                choices.update({r["loc_id"]: r for r in places["candidates"]})
+                        spine = ({"status": "matched", "match": choice, "strength": "exact"} if len(choices) == 1
+                                 else {"status": "ambiguous", "candidates": list(choices.values()),
+                                       "places_included": True})
+                    else:
+                        spine = {"status": "ambiguous", "candidates": list(choices.values())}
             if isinstance(matched_alias, dict) and matched_alias.get("include_literal"):
                 # Some official names are also short names for a different unit.
                 literal = spine_candidates(country, value, levels=spine_levels, parent_loc_id=parent_scope,
@@ -649,6 +680,7 @@ def resolve_admin_text_to_loc_id(
                 method="graph_name_lookup",
                 source_loc_id=str(row["loc_id"]),
             )
+            entry.update({k: row[k] for k in ("source_name", "municipality_code", "municipality_code_system") if k in row})
             key = _level_key(entry["admin_level"])
             source_year = years.get(str(entry["admin_level"]))
             return {
@@ -664,7 +696,7 @@ def resolve_admin_text_to_loc_id(
             }
         if spine.get("status") == "ambiguous":
             ambiguous.extend(spine["candidates"])
-            if effective_level_hint is None:
+            if effective_level_hint is None and not spine.get("places_included"):
                 placed = place_result()
                 if placed and not placed.get("error"):
                     ambiguous.append({"loc_id": placed["deepest_resolved_loc_id"], **placed["place"]})

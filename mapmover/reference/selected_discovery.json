@@ -145,5 +145,145 @@
   "ITA": {
     "release_id": "ita_places_20261220_r2",
     "release_manifest_sha256": "f8bddd445d6596bf569d7fd7df79c15653e683a70de76523c7af2694917edfe9"
+  },
+  "DEU": {
+    "release_id": "deu_detail_20261216",
+    "release_manifest_sha256": "769b3d7172f13a8b074d90db31b00936fdd7bb5569c11ce2863dbd66d42291b2",
+    "named_admin_level": 5,
+    "deep_start": 4,
+    "exclude_virtual": true,
+    "virtual_levels": [
+      2,
+      4
+    ],
+    "family_labels": {
+      "place_or_municipality": {
+        "coverage_note": "GN250 settlement points have no area boundaries. Berlin boroughs and neighbourhoods are outside the administrative spine."
+      }
+    },
+    "municipality_code": {
+      "level": 5,
+      "system": "AGS",
+      "pattern": "DEU-([0-9]{2})-(?:NULL2|([0-9]))-([0-9]{2,3})-(?:NULL4|[0-9]{4})-(?:[0-9]{4})?([0-9]{3})"
+    }
+  },
+  "CAN": {
+    "release_id": "can_display_20261214",
+    "release_manifest_sha256": "0936302bcae725455298fd2515707b2618d831b16fb40e569032fa73a7206fe6",
+    "family_labels": {
+      "place_or_municipality": {
+        "label": "Statistics Canada designated places (2021)",
+        "source_authorities": [
+          "Statistics Canada"
+        ],
+        "edition_years": [
+          2021
+        ],
+        "known_vintage_years": [
+          2021
+        ],
+        "coverage_note": "The 2021 Designated Place Cartographic Boundary File covers designated places only. For municipalities such as Vancouver use administrative level 3 (census subdivisions).",
+        "edition_index_status": "selected_source_snapshot",
+        "known_vintage_years_basis": "publisher_source_editions",
+        "source_editions": [
+          {
+            "bank_id": "can_can_statcan_designated_place_can_statcan_designated_place_reference_v0_1_rekey_20261016_1",
+            "source_product": "2021 Designated Place Cartographic Boundary File",
+            "source_reference_url": "https://www12.statcan.gc.ca/census-recensement/2021/geo/sip-pis/boundary-limites/index2021-eng.cfm?year=21",
+            "source_release_id": "statcan_designated_place_2021",
+            "authority": "Statistics Canada",
+            "edition_year": 2021,
+            "edition_basis": "source_snapshot",
+            "effective_coverage_status": "unknown"
+          }
+        ]
+      }
+    }
+  },
+  "GBR": {
+    "release_id": "gbr_repaired_20261216",
+    "release_manifest_sha256": "6eb858f374e29013765e14c75fc99971330ffe4f8d90aac6c8a4489f5b818574",
+    "family_labels": {
+      "administrative": {
+        "source_authorities": [
+          "Office for National Statistics"
+        ]
+      },
+      "electoral_district": {
+        "label": "Northern Ireland district electoral areas",
+        "coverage_note": "District electoral areas only. Westminster constituencies are not included."
+      },
+      "statistical_area": {
+        "label": "Middle layer super output areas and Scottish intermediate zones",
+        "coverage_note": "England and Wales MSOAs and Scottish intermediate zones only."
+      },
+      "place_or_municipality": {
+        "coverage_note": "Gazetteer points have no area boundaries. The London place point does not represent Greater London."
+      }
+    },
+    "polygon_routes": {
+      "statistical_area": {
+        "bank_id": "gbr_1eb9b96de2327dfaee",
+        "geometry_sha256": "0a9bee25ce19a71780197f51513a0925e46c9e46cbef30cd94227f305ff42b00",
+        "source_release_id": "office_for_national_statistics_ons_msoa_2021_bfe_v8",
+        "source_release": "gbr_ons_msoa21_bfe_v8",
+        "name_column": "source_name",
+        "additional_banks": [
+          {
+            "bank_id": "gbr_7903aaac9d71e56fab",
+            "geometry_sha256": "da38a848873cf194a369d4eeb3d242f41c121a15bc03ae6a7f3f954e2684405d",
+            "source_release_id": "scottish_government_intermediate_zone_boundaries_2022",
+            "source_release": "gbr_scotland_iz22_mhw",
+            "name_column": "source_name"
+          }
+        ]
+      },
+      "electoral_district": {
+        "bank_id": "gbr_9729d40cb7220e4a02",
+        "geometry_sha256": "8e1bdd10d79756d2816bc44035b168e93d9dca07387cab4d10f691ca85fb778a",
+        "source_release_id": "ordnance_survey_of_northern_ireland_district_electoral_areas_2012",
+        "source_release": "gbr_osni_dea12",
+        "name_column": "source_name"
+      }
+    }
+  },
+  "MEX": {
+    "release_id": "mex_annual_20261216",
+    "release_manifest_sha256": "4d6d84736fb4c561bedb2a810f194d53f84342795a3c25c9b2b645108782e7f8",
+    "state_code_pattern": "^MEX-PLACE-([0-9]{2})[0-9]{7}(?:@[0-9]{4})?$",
+    "family_labels": {
+      "place_or_municipality": {
+        "coverage_note": "Current point lookup uses INEGI 2026 locality polygons and exact locality points. It does not search for nearby localities."
+      }
+    },
+    "polygon_routes": {
+      "place_or_municipality": {
+        "bank_id": "mex_place_or_municipality_annual_2025_2026",
+        "geometry_sha256": "8597e4ccefde714bc92071e0e0c473c6609ebed0d8f65f46c8a65a49d9883d82",
+        "source_release_id": "inegi_mgn_2026",
+        "source_release": "inegi_mgn_2026",
+        "name_column": "name"
+      }
+    }
+  },
+  "USA": {
+    "release_id": "usa_census_20261217",
+    "release_manifest_sha256": "b7a0ff8c8f78bc8a4f558342073f3f1c224a6df42abeb83b0cf409bd8d2cdca2"
+  },
+  "SGP": {
+    "release_id": "sgp_110_families_03",
+    "release_manifest_sha256": "525f33842094de99d3a9c6c0f7ab636e78d7d3cf796d928c25f5ed0cfa3e60d9",
+    "title_case": true,
+    "family_labels": {
+      "administrative": {
+        "source_authorities": [
+          "Urban Redevelopment Authority"
+        ],
+        "coverage_note": "URA planning regions, planning areas and subzones. These are planning boundaries."
+      }
+    },
+    "keep_uppercase": [
+      "PLAB"
+    ]
   }
 }

@@ -31,7 +31,7 @@ from ..queries import reference as queries
 from ..foundation_helpers import load_reference_json
 from . import reference_graph as graph
 from .admin_spine_query import layout_available, layout_root
-from .selected_discovery import selected_discovery
+from .selected_discovery import present_admin_row, selected_discovery
 from .admin_hierarchy import get_parent_loc_id
 from .geography_reference import translate_geometry_id_to_local_id
 
@@ -171,7 +171,8 @@ def spine_name_table(country: str) -> tuple[pa.Table, int, frozenset[int]] | Non
                  if r["family"] == f"admin_{level}" and r["kind"] == "admin_spine_query_layout"}
         if not paths:
             raise LookupError(f"Missing selected Admin {level} names for {country}")
-        deep = queries.projected_spine_names(sorted(paths), level)
+        deep = queries.projected_spine_names(sorted(paths), level, start=config.get("deep_start"),
+                                             exclude_virtual=config.get("exclude_virtual", False))
         table = pa.concat_tables([table, deep.cast(table.schema)])
         max_level = level
     if country in _admin_vocabulary().get("_admin_utf8_as_latin1", {}):
@@ -203,6 +204,8 @@ def _in_scope(loc_id: Any, parent: str | None, anchor: Any = None) -> bool:
 def _label_candidate(candidate: dict[str, Any], country: str, table: pa.Table | None) -> dict[str, Any]:
     vocabulary = load_reference_json("admin_levels.json") or {}
     level = candidate.get("admin_level")
+    if level is not None:
+        present_admin_row(candidate, selected_discovery(graph.load_geometry_catalog(), country))
     labels = (vocabulary.get(country, {}).get(str(level))
               or vocabulary.get("_default", {}).get(str(level)) or [])
     types = (vocabulary.get("_geography_area_types") or {}).get(country) or {}
@@ -454,6 +457,14 @@ def place_candidates(country: str, query: str, *, parent_loc_id: str | None = No
             if candidate["loc_id"].startswith(prefix):
                 candidate["area_type"] = label
                 break
+    if config.get("state_code_pattern") and spine:
+        states = {r["loc_id"]: r["name"] for r in spine[0].filter(pc.equal(spine[0]["admin_level"], 1))
+                  .select(["loc_id", "name"]).to_pylist()}
+        for candidate in best:
+            code = re.fullmatch(config["state_code_pattern"], candidate["loc_id"])
+            state = f"{country}-{code[1]}" if code else None
+            if state in states:
+                candidate.update(state_loc_id=state, state_name=states[state])
     if config.get("related_place_sources"):
         from .related_place_records import group_place_records
 

@@ -50,6 +50,7 @@ def administrative_level_label(scope: str, level: int, declared: str | None = No
             "GBR": ("Country", "Constituent country", "Local authority district", "Ward or equivalent"),
             "ITA": ("Country", "Region", "Province or metropolitan city", "Municipality"),
             "MEX": ("Country", "Federal entity", "Municipality or territorial demarcation"),
+            "SGP": ("Country", "Planning region", "Planning area", "Subzone"),
             "USA": ("Country", "State or equivalent", "County or equivalent", "Census tract",
                     "Block group", "Census block"),
         }.get(scope, ())

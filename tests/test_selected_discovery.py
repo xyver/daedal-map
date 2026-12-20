@@ -122,3 +122,45 @@ def test_same_name_is_insufficient_to_group_geographies(monkeypatch):
     shapes["1"] = shapes["0"]
     catalog["geometry_banks"][1]["geometry_sha256"] = "changed"
     assert grouped() == rows
+
+
+def test_municipal_code_preserves_id_and_omits_only_virtual_parent():
+    from mapmover.runtime.selected_discovery import present_admin_stack
+
+    config = load_reference_json("selected_discovery.json")["DEU"]
+    city = "DEU-09-1-62-NULL4-0000000"
+    rows = [dict(loc_id="DEU-09-1-62", name="Munich", admin_level=3),
+            dict(loc_id=city.rsplit("-", 1)[0], parent_id="DEU-09-1-62",
+                 name="Unspecified Admin4 hierarchy", admin_level=4, identity_only=True),
+            dict(loc_id=city, parent_id=city.rsplit("-", 1)[0], name="Munich", admin_level=5)]
+    district, municipality = present_admin_stack(rows, config)
+    assert municipality["municipality_code"] == "09162000"
+    assert municipality["loc_id"] == city
+    assert municipality["parent_id"] == district["loc_id"]
+    assert municipality["source_parent_loc_id"] == rows[1]["loc_id"]
+
+
+def test_short_name_cannot_silently_pick_a_settlement(monkeypatch):
+    cities = {"Frankfurt am Main": "DEU-06-4-12-NULL4-0000000", "Frankfurt (Oder)": "DEU-12-NULL2-053-NULL4-0000000"}
+
+    def lookup_name(country, name, **kwargs):
+        if name not in cities:
+            return {"status": "not_found"}
+        return {"status": "matched", "match": dict(loc_id=cities[name], admin_level=5, name=name)}
+
+    monkeypatch.setattr(resolver, "spine_candidates", lookup_name)
+    monkeypatch.setattr(resolver, "place_candidates", lambda *args, **kwargs: {
+        "status": "matched", "match": dict(loc_id="DEU-09-GN-TEST", family="place_or_municipality",
+                                           name="Frankfurt", name_match_strength="exact")})
+    result = resolver.resolve_admin_text_to_loc_id("Frankfurt", country_hint="DEU")
+    assert not result.get("deepest_resolved_loc_id")
+    assert {r["loc_id"] for r in result["candidates"]} == {*cities.values(), "DEU-09-GN-TEST"}
+
+
+def test_planning_names_preserve_source_case():
+    from mapmover.runtime.selected_discovery import present_admin_row
+
+    config = load_reference_json("selected_discovery.json")["SGP"]
+    row = dict(name="JURONG EAST", admin_level=2)
+    present_admin_row(row, config)
+    assert (row["name"], row["source_name"]) == ("Jurong East", "JURONG EAST")

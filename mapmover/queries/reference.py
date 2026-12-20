@@ -609,7 +609,7 @@ def _spine_name_table(inner_sql: str, params: list[Any]) -> pa.Table:
         ).to_arrow_table()
 
 
-def projected_spine_names(paths: list[Path], level: int) -> pa.Table:
+def projected_spine_names(paths: list[Path], level: int, *, start=None, exclude_virtual=False) -> pa.Table:
     """Project only identity columns from the selected deep partitions."""
     if is_cloud_mode():
         from ..paths import DATA_ROOT
@@ -619,8 +619,9 @@ def projected_spine_names(paths: list[Path], level: int) -> pa.Table:
     else:
         uris = [path_to_uri(p) for p in paths]
     return _spine_name_table(
-        "SELECT loc_id, admin_level, name FROM read_parquet(?) WHERE admin_level = ?",
-        [uris, level],
+        "SELECT loc_id, admin_level, name FROM read_parquet(?) WHERE admin_level BETWEEN ? AND ?"
+        + (" AND source_system <> 'spine_virtual'" if exclude_virtual else ""),
+        [uris, start or level, level],
     )
 
 

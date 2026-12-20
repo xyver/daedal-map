@@ -2200,6 +2200,14 @@ def geography_detail(*, family_id: str | None = None, scope_id: str | None = Non
             labels = selected_discovery(catalog, unit).get("family_labels", {}).get(fid, {})
             if labels:
                 row.update(labels)
+                if labels.get("edition_index_status") == "selected_source_snapshot":
+                    snapshot = labels["source_editions"][0]
+                    row["year_selection"] = {"status": "snapshot_only", "requested_year": selection_year,
+                                             "year_defaulted": year is None,
+                                             "selected_edition_year": snapshot["edition_year"] if year is None
+                                             or selection_year == snapshot["edition_year"] else None,
+                                             "double_check": selection_year != snapshot["edition_year"],
+                                             "editions": [snapshot]}
             if fid == "administrative" and row.get("source_years_by_admin_level"):
                 note = _single_source_year_note(profile, row["source_years_by_admin_level"])
                 if note:

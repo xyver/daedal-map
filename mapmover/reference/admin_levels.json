@@ -31,6 +31,7 @@
   "_admin_utf8_as_latin1": {"CHL": [1]},
 
   "_admin_name_forms": {
+    "SGP": {"2": ["planning area"], "3": ["subzone"]},
     "AFG": {"1": ["province"], "2": ["district"]},
     "AGO": {"1": ["province"]},
     "ALB": {"1": ["county"]},
@@ -138,6 +139,8 @@
     "ARG": {"CABA": {"name": "Ciudad Autónoma de Buenos Aires", "admin_level": 1}, "Buenos Aires": {"name": "Ciudad Autónoma de Buenos Aires", "admin_level": 1, "include_literal": true}, "Buenos Aires Province": {"name": "Buenos Aires", "admin_level": 1}},
     "NPL": {"Katmandu": "Kathmandu"},
     "USA": {
+      "Brooklyn": {"also_admin": [["Kings County", 2, "USA-NY"]]},
+      "St. Louis": {"also_admin": [["St. Louis city", 2, "USA-MO"]]},
       "NYC": {"name": "New York City", "parent_loc_id": "USA-NY"},
       "N.Y.C.": {"name": "New York City", "parent_loc_id": "USA-NY"},
       "Big Apple": {"name": "New York City", "parent_loc_id": "USA-NY"},
@@ -165,7 +168,7 @@
       "Jax": {"name": "Jacksonville city", "parent_loc_id": "USA-FL"}
     },
     "DEU": {
-      "Munich": "München", "Cologne": "Köln", "Nuremberg": "Nürnberg",
+      "Frankfurt": {"also_admin": [["Frankfurt am Main", 5], ["Frankfurt (Oder)", 5]]}, "Munich": "München", "Cologne": "Köln", "Nuremberg": "Nürnberg",
       "Bavaria": "Bayern", "Hesse": "Hessen", "Lower Saxony": "Niedersachsen",
       "North Rhine-Westphalia": "Nordrhein-Westfalen", "Rhineland-Palatinate": "Rheinland-Pfalz",
       "Saxony": "Sachsen", "Saxony-Anhalt": "Sachsen-Anhalt", "Thuringia": "Thüringen",
@@ -175,7 +178,7 @@
     "ITA": {"Rome": {"name": "Roma", "admin_only": true}, "Bozen": {"name": "Bolzano/Bozen", "admin_level": 3, "admin_only": true}, "Aoste": {"name": "Aosta", "admin_level": 3, "admin_only": true}, "Milan": "Milano", "Turin": "Torino", "Naples": "Napoli", "Florence": "Firenze", "Venice": "Venezia", "Leghorn": "Livorno", "Genoa": "Genova", "Padua": "Padova", "Mantua": "Mantova", "Syracuse": "Siracusa", "Tuscany": {"name": "Toscana", "admin_level": 1}, "Lombardy": {"name": "Lombardia", "admin_level": 1}, "Sicily": {"name": "Sicilia", "admin_level": 1}, "Sardinia": {"name": "Sardegna", "admin_level": 1}, "Piedmont": {"name": "Piemonte", "admin_level": 1}, "Apulia": {"name": "Puglia", "admin_level": 1}},
     "MEX": {"Mexico City": "Ciudad de México", "CDMX": "Ciudad de México", "Edomex": {"name": "México", "admin_level": 1}},
     "CAN": {"Quebec City": {"name": "Québec", "admin_level": 3}, "Newfoundland": "Newfoundland and Labrador", "PEI": {"name": "Prince Edward Island", "admin_level": 1}, "Metro Vancouver": {"name": "Greater Vancouver", "admin_level": 2}},
-    "GBR": {"Hull": "Kingston upon Hull"}
+    "GBR": {"Derry": {"name": "Londonderry", "parent_loc_id": "GBR-N92000002"}, "London": {"also_admin": [["City of London", 2]]}, "Hull": "Kingston upon Hull"}
   },
 
   "_geography_area_types": {
@@ -225,6 +228,7 @@
     "3": ["local electoral areas", "LEAs", "electoral divisions"],
     "4": ["townlands", "baile fearainn"]
   },
+  "SGP": {"1": ["planning region"], "2": ["planning area"], "3": ["subzone"]},
   "DEU": {
     "1": ["states", "Lander", "Bundeslander", "federal states", "Land"],
     "2": ["government regions", "Regierungsbezirke", "administrative regions", "Regierungsbezirk"],

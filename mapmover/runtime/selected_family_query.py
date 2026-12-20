@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from functools import lru_cache
 from pathlib import Path
 import re
@@ -36,6 +36,7 @@ class SelectedFamilyPointRoute:
     embedded_current_source: str | None = None
     name_column: str = "name"
     stored_release: str | None = None
+    additional_routes: tuple[SelectedFamilyPointRoute, ...] = ()
 
 
 def _selected_family_layout(catalog: dict, country: str, family: str) -> dict | None:
@@ -117,7 +118,17 @@ def _inventory_point_route(catalog: dict, country: str, family: str) -> Selected
 def _selected_polygon_route(catalog: dict, country: str, family: str) -> SelectedFamilyPointRoute | None:
     """Use only a reviewed current polygon bank, excluding point and edition-index siblings."""
     spec = selected_discovery(catalog, country).get("polygon_routes", {}).get(family)
-    if not spec or spec.get("name_column") not in {"name", "source_name"} or not spec.get("source_release"):
+    if not spec:
+        return None
+    routes = [_polygon_bank_route(catalog, country, family, item)
+              for item in (spec, *spec.get("additional_banks", []))]
+    if any(r is None for r in routes):
+        return None
+    return replace(routes[0], additional_routes=tuple(routes[1:]))
+
+
+def _polygon_bank_route(catalog, country, family, spec):
+    if spec.get("name_column") not in {"name", "source_name"} or not spec.get("source_release"):
         return None
     profile = next(p for p in catalog["country_profiles"] if p.get("country_code") == country)
     key, source = spec["bank_id"], spec["source_release_id"]
@@ -128,12 +139,15 @@ def _selected_polygon_route(catalog: dict, country: str, family: str) -> Selecte
     bank = banks[0]
     rows = [e for e in catalog.get("family_edition_index", [])
             if e.get("scope_id") == country and e.get("family_id") == family and e.get("bank_id") == key]
+    selected = [e for e in rows if e.get("source_release_id") == source]
     if (bank.get("bank_role") != "selected_source_editions_detail"
             or bank.get("geometry_sha256") != spec["geometry_sha256"]
-            or bank.get("source_release_ids") != [source] or len(rows) != 1
-            or rows[0].get("source_release_id") != source or not rows[0].get("authority")
-            or type(rows[0].get("edition_year")) is not int
-            or rows[0].get("publication_status") not in {"published", "approved_for_publication"}):
+            or len(selected) != 1 or len({e.get("authority") for e in rows}) != 1
+            or set(bank.get("source_release_ids") or []) != {e.get("source_release_id") for e in rows}
+            or any(not e.get("authority") or type(e.get("edition_year")) is not int
+                   or e.get("publication_status") not in {"published", "approved_for_publication"} for e in rows)
+            or len({e["edition_year"] for e in rows}) != len(rows)
+            or selected[0]["edition_year"] != max(e["edition_year"] for e in rows)):
         return None
     path = _selected_shape_path(catalog, country, family, {
         "bank_id": key, "shape_path": bank["geometry_path"], "shape_sha256": bank["geometry_sha256"],
@@ -141,7 +155,7 @@ def _selected_polygon_route(catalog: dict, country: str, family: str) -> Selecte
     if not path:
         return None
     return SelectedFamilyPointRoute(path, {key: (path, "source_release")}, False, bank["geometry_sha256"],
-                                    {key: bank}, {(key, source): rows[0]}, source,
+                                    {key: bank}, {(key, source): selected[0]}, source,
                                     spec["name_column"], spec["source_release"])
 
 
@@ -354,6 +368,9 @@ def resolve_routed_family_points(
                 matches[position].append({"family": family, **{key: row[key] for key in _ROUTED_ATTRIBUTES
                                                                  if row[key] is not None},
                                           **_edition_evidence(route, bank, row["source_edition"])})
+    for sibling in route.additional_routes:
+        for found, result in zip(matches, resolve_routed_family_points(sibling, family, points, as_of=as_of)):
+            found.extend(result["matches"])
     return [{"family": family, "status": "matched" if found else "no_point_overlap",
              **({"as_of": as_of, "selection_basis": "source_edition_effective_interval"} if as_of
                 else {"selection_basis": "selected_current_source_edition"}),
