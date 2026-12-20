@@ -6416,22 +6416,50 @@ async def _mcp_endpoint_impl(request: Request, pack_id: str | None = None):
             if (location and location.get("admin_level") is None
                     and any(tool["name"] == "get_loc_id_info" for tool in _facade_tools(normalized_pack_id))):
                 link_args = {"loc_id": location["loc_id"], "connection_group": "overlaps"}
-                if arguments.get("geographic_level") is not None:
-                    link_args["connection_family"] = f"admin_{arguments['geographic_level']}"
-                elif payload.get("admin_level_candidates"):
+                level = arguments.get("geographic_level")
+                if level is None and payload.get("admin_level_candidates"):
                     # Start with the broadest published subnational grain to avoid
                     # flooding a first visit with small-area and unrelated overlays.
                     level = payload["admin_level_candidates"][0]["geographic_level"]
+                if level is not None:
                     link_args["connection_family"] = f"admin_{level}"
                 payload["next_step"] = {"action": "inspect_overlaps", "tool": "get_loc_id_info",
                                         "arguments": link_args}
+                if payload.get("admin_level_candidates"):
+                    from mapmover.runtime.catalog_directory import related_area_overview
+                    try:
+                        related = await run_mcp_blocking(
+                            "get_loc_id_info", related_area_overview, source.get("packs") or [], arguments,
+                            lambda row: hosted_pack_access(row, facade=normalized_pack_id), level)
+                    except (MCPExecutionCapacityError, MCPExecutionTimeoutError) as exc:
+                        delay = 5 if isinstance(exc, MCPExecutionTimeoutError) else 2
+                        related = {"status": "busy", "geographic_level": level,
+                                   "retry_after": delay, "message": wait_message(delay)}
+                    payload["related_coverage"] = related
+                    if related.get("areas"):
+                        payload["coverage_note"] = (
+                            "No direct administrative join was verified for this place. Related datasets "
+                            "are candidates for the named areas. Dates are pack-wide."
+                        )
+                        payload["area_guidance"] = (
+                            "Shares describe polygon area. Do not use them to allocate population or values. "
+                            "Check boundary editions, source years and actual observations before reporting figures."
+                        )
+                        if related["status"] == "matched":
+                            payload["overlap_details"] = payload.pop("next_step")
+                        else:
+                            payload["area_guidance"] += " Partial results. Inspect the overlap list for details."
             from mapmover.runtime.catalog_directory import endpoint_limits
             for item in payload["packs"]:
                 if "remote_limits" in item:
                     item["remote_limits"] = endpoint_limits(item["remote_limits"], normalized_pack_id)
         payload["resolved_query"] = _resolved_query(tool_name, arguments)
+        related = payload.get("related_coverage")
         return _finish_data_helper(request, tool_name=tool_name, started_at=helper_started_at,
-                                   payload=payload, rpc_request_id=request_id, row_count=_payload_row_count(payload))
+                                   payload=payload, rpc_request_id=request_id, row_count=_payload_row_count(payload),
+                                   analytics_metadata=({"related_coverage_status": related["status"],
+                                                        "related_area_count": len(related.get("areas", []))}
+                                                       if related else None))
 
     if tool_name == "get_geography":
         keys = set(arguments)

@@ -134,6 +134,8 @@ def test_overview_large_catalog_preserves_terms_and_samples_subjects():
 
 
 def test_place_overview_suggests_filtered_levels_without_claiming_a_join(client, monkeypatch):
+    monkeypatch.setattr("mapmover.runtime.loc_id_graph_info.graph_info_items",
+                        lambda *a, **kw: [{"connections": []}])
     monkeypatch.setattr("mapmover.runtime.reference_graph.identity",
                         lambda _: {"family": "place_or_municipality", "name": "Example"})
     rows = [pack(f"level{i}", coverage_windows=[window("USA", i, 2020)]) for i in (0, 4, 1)]
@@ -149,6 +151,75 @@ def test_place_overview_suggests_filtered_levels_without_claiming_a_join(client,
     empty = call(client, "get_catalog", {**args, "start": 2025})
     assert "admin_level_candidates" not in empty
     assert "connection_family" not in empty["next_step"]["arguments"]
+
+
+@pytest.mark.parametrize("count", [1, 3, 5, 8])
+def test_overview_checks_related_areas_in_one_bounded_graph_read(client, monkeypatch, count):
+    monkeypatch.setattr("mapmover.runtime.reference_graph.identity",
+                        lambda _: {"family": "place_or_municipality", "name": "Example City"})
+    loc = "USA-CO-PLACE-20000"
+    edges = [{"loc_id": f"USA-CO-{i:03}", "name": f"County {i}", "admin_level": 2,
+              "relationship_kind": "overlaps", "share_of_queried_place": 1 / count,
+              "direction": "outgoing", "overlap_evidence": {"target_area_share": 0.25},
+              "relationship_id": f"edge{i}", "relationship_vintage": "2025@2026"}
+             for i in range(count)]
+    args = {"catalog": "data", "loc_id": loc, "view": "overview", "geographic_level": 2,
+            "topic": "population", "start": 1995, "end": 1995}
+    with patch("mapmover.runtime.loc_id_graph_info.graph_info_items",
+               return_value=[{"connections": edges}]) as graph:
+        out = call(client, "get_catalog", args)
+        assert "related_coverage" not in call(client, "get_catalog", args, "/mcp/free/data")
+        assert "related_coverage" not in call(client, "get_catalog", {**args, "view": "full"})
+        graph.assert_called_once_with([loc], connection_group="overlaps", connection_family="admin_2")
+    assert out["location"]["loc_id"] == loc and out["packs"] == []
+    related = out["related_coverage"]
+    assert related["status"] == ("partial" if count > 6 else "matched")
+    assert ("next_step" in out) == (count > 6)
+    assert len(related["areas"]) == min(count, 6)
+    assert [p["pack_id"] for p in related["pack_examples"]] == ["population"]
+    for area in related["areas"]:
+        assert area["share_of_related_area"] == 0.25
+        assert area["example_joins"] == [{"pack_id": "population", "method": "direct", "loc_id": area["loc_id"]}]
+
+
+@pytest.mark.parametrize("page,status", [
+    ({"connections": []}, "no_recorded_overlap"),
+    ({"connections": [], "has_more": True}, "partial"),
+    ({"connections": [{"loc_id": "USA-CO-001", "relationship_kind": "within"}]}, "partial"),
+    ({"error": {"code": "reference_route_unavailable"}}, "unavailable"),
+])
+def test_unverified_overlaps_never_create_local_examples(client, monkeypatch, page, status):
+    monkeypatch.setattr("mapmover.runtime.reference_graph.identity", lambda _: {"family": "postal_area"})
+    monkeypatch.setattr("mapmover.runtime.loc_id_graph_info.graph_info_items", lambda *a, **kw: [page])
+    args = {"catalog": "data", "loc_id": "USA-ZCTA-80202", "view": "overview"}
+    out = call(client, "get_catalog", args)
+    assert out["related_coverage"]["status"] == status
+    assert out["related_coverage"]["areas"] == [] and out["packs"] == []
+    assert out["next_step"]["tool"] == "get_loc_id_info"
+
+
+def test_overview_keeps_verified_join_id_separate_from_overlap_id(client, monkeypatch):
+    monkeypatch.setattr("mapmover.runtime.reference_graph.identity", lambda _: {"family": "postal_area"})
+    edge = {"loc_id": "USA-CO", "name": "Colorado", "admin_level": 1,
+            "relationship_kind": "overlaps", "share_of_queried_place": 1.0,
+            "direction": "incoming", "overlap_evidence": {"source_area_share": 0.01}}
+    monkeypatch.setattr("mapmover.runtime.loc_id_graph_info.graph_info_items",
+                        lambda *a, **kw: [{"connections": [edge]}])
+    args = {"catalog": "data", "loc_id": "USA-ZCTA-80202", "view": "overview", "delivery": "remote"}
+    out = call(client, "get_catalog", args)
+    area = out["related_coverage"]["areas"][0]
+    assert area["loc_id"] == "USA-CO" and area["share_of_related_area"] == 0.01
+    assert area["example_joins"] == [{"pack_id": "weather", "method": "verified_alias", "loc_id": "USA-G123"}]
+
+
+@pytest.mark.parametrize("error,delay", [(mcp.MCPExecutionCapacityError, 2), (mcp.MCPExecutionTimeoutError, 5)])
+def test_busy_overlap_lookup_preserves_place_and_retry_guidance(client, monkeypatch, error, delay):
+    monkeypatch.setattr("mapmover.runtime.reference_graph.identity", lambda _: {"family": "postal_area"})
+    with patch("mapmover.runtime.loc_id_graph_info.graph_info_items", side_effect=error("busy")):
+        out = call(client, "get_catalog", {"catalog": "data", "loc_id": "USA-ZCTA-80202", "view": "overview"})
+    assert out["location"]["loc_id"] == "USA-ZCTA-80202"
+    assert out["related_coverage"]["status"] == "busy"
+    assert out["related_coverage"]["retry_after"] == delay
 
 
 def test_joins_never_assume_aliases_or_remote_descendants():
@@ -257,6 +328,8 @@ def test_archive_alias_requires_a_reviewed_identity(monkeypatch):
     ("FRA-PLACE-75056", "place_or_municipality"),
 ])
 def test_non_admin_discovery_only_suggests_available_tools(client, monkeypatch, loc_id, family):
+    monkeypatch.setattr("mapmover.runtime.loc_id_graph_info.graph_info_items",
+                        lambda *a, **kw: [{"connections": []}])
     monkeypatch.setattr("mapmover.runtime.reference_graph.identity",
                         lambda _: {"family": family, "name": "Example", "admin_level": None})
     for path in ("/mcp/free", "/mcp/free/data"):

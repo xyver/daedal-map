@@ -134,6 +134,9 @@ def build_mcp_instructions(*, safety_notice: str | None = None) -> str:
         "DaedalMap Geography & Data. Use get_catalog for Geography and Data Packs. "
         "Use list_bridges for Identity Bridges and Index Bridges. "
         "Resolve places with resolve_point or convert_reference. Use query_bridge for identity relationships. "
+        "For broad place questions, clarify ambiguous matches, then call get_catalog with catalog='data', "
+        "the resolved loc_id and view='overview'. Summarize the place and its subjects in one answer. "
+        "Label related_coverage by area and distinguish dataset candidates from verified observations. "
         f"For stored or remote observations follow {flow}. "
         "get_catalog is the current authority for "
         "available packs and each pack's free or paid access lane. The calling "
@@ -230,7 +233,7 @@ def build_tool_definitions(*, include_paused: bool = False) -> list[dict]:
         {
             "name": "get_catalog",
             "title": "List Published Packs or Geographies",
-            "description": "Choose data or geometry. For a place overview use data with loc_id and view='overview' for subjects and up to six examples. Data supports topic, date and geographic_level filters. Joins indicate possible coverage, not confirmed observations. Geometry returns family IDs and scope IDs (countries, GLOBAL, MARINE) without data filters. Use get_pack for a data pack or get_geography for one family or scope. The complete catalog URL is included in the response.",
+            "description": "Choose data or geometry. For a place overview use data with loc_id and view='overview' for subjects and up to six examples. Combined connectors can also show related_coverage for up to six measured administrative overlaps at one level. Data supports topic, date and geographic_level filters. Joins indicate possible coverage, not confirmed observations. Geometry returns family IDs and scope IDs (countries, GLOBAL, MARINE) without data filters. Use get_pack for a data pack or get_geography for one family or scope. The complete catalog URL is included in the response.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
