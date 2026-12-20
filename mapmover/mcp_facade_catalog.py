@@ -347,6 +347,8 @@ def get_server_description(pack_id: str | None = None) -> str:
             "for coordinates. Clarify ambiguous matches. Start broad place questions with "
             "get_catalog(catalog='data', loc_id=..., view='overview'). Use get_pack for source and measure details. "
             "Confirm actual observations before reporting values. "
+            "For level_required, present the geographic level choices. Ask which area the user wants "
+            "unless they already specified it. Do not try other levels after an empty result. "
             "Present the place and related_coverage together, naming each overlapping area separately. "
             "When direct_coverage is not_assessed, lead with what can be researched in the named areas. "
             "Leave publication for the original place open. Only report an exclusion when a named source "

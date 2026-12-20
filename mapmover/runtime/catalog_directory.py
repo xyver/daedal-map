@@ -81,6 +81,9 @@ def catalog_location(loc_id):
         return None
     level = record.get("admin_level")
     location = {"loc_id": loc_id, "admin_level": int(level) if level is not None else None}
+    if level is not None:
+        from .geometry_catalog import administrative_level_label
+        location["admin_level_label"] = administrative_level_label(loc_id[:3], int(level))
     for key in ("name", "family"):
         if record.get(key):
             location[key] = record[key]

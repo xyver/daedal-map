@@ -21,7 +21,7 @@ FILTERS = {
               "description": "Search pack names, tags, source keywords and metric IDs, e.g. population."},
     "country": {"type": "string", "pattern": "^[A-Za-z]{3}$", "description": "ISO3 country, e.g. USA."},
     "geographic_level": {"type": "integer", "minimum": 0, "maximum": 6,
-                         "description": "Administrative level. USA county is 2 and tract is 3."},
+                         "description": "Administrative level. USA county is 2 and tract is 3. For places outside the administrative hierarchy, omit to list choices or specify one level to check overlaps."},
     "delivery": {"enum": ["stored", "remote"], "type": "string"},
     "loc_id": {"type": "string", "minLength": 3, "maxLength": 160,
                "description": "Known loc_id, e.g. USA-CO. Reports candidate join paths, not row availability."},

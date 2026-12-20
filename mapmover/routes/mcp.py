@@ -6417,15 +6417,26 @@ async def _mcp_endpoint_impl(request: Request, pack_id: str | None = None):
                     and any(tool["name"] == "get_loc_id_info" for tool in _facade_tools(normalized_pack_id))):
                 link_args = {"loc_id": location["loc_id"], "connection_group": "overlaps"}
                 level = arguments.get("geographic_level")
-                if level is None and payload.get("admin_level_candidates"):
-                    # Start with the broadest published subnational grain to avoid
-                    # flooding a first visit with small-area and unrelated overlays.
-                    level = payload["admin_level_candidates"][0]["geographic_level"]
                 if level is not None:
                     link_args["connection_family"] = f"admin_{level}"
                 payload["next_step"] = {"action": "inspect_overlaps", "tool": "get_loc_id_info",
                                         "arguments": link_args}
-                if payload.get("admin_level_candidates"):
+                candidates = payload.get("admin_level_candidates")
+                if candidates and level is None:
+                    from mapmover.runtime.geometry_catalog import administrative_level_label
+                    payload["related_coverage"] = {
+                        "status": "level_required", "areas": [],
+                        "message": "No overlap lookup performed. Choose a geographic_level for the intended area.",
+                    }
+                    payload["next_step"] = {
+                        "action": "choose_geographic_level", "tool": "get_catalog",
+                        "options": [
+                            {"label": administrative_level_label(location["loc_id"][:3], row["geographic_level"]),
+                             "arguments": {**arguments, "geographic_level": row["geographic_level"]}}
+                            for row in candidates
+                        ],
+                    }
+                elif candidates:
                     from mapmover.runtime.catalog_directory import related_area_overview
                     try:
                         related = await run_mcp_blocking(
@@ -6436,6 +6447,16 @@ async def _mcp_endpoint_impl(request: Request, pack_id: str | None = None):
                         related = {"status": "busy", "geographic_level": level,
                                    "retry_after": delay, "message": wait_message(delay)}
                     payload["related_coverage"] = related
+                    if related["status"] == "no_recorded_overlap":
+                        related["message"] = (
+                            f"No measured overlap recorded at Admin {level}. Other levels and direct coverage "
+                            "were not checked. Omit geographic_level to list the available choices."
+                        )
+                        payload["next_step"] = {"action": "list_geographic_levels", "tool": "get_catalog",
+                                                "arguments": {k: v for k, v in arguments.items() if k != "geographic_level"}}
+                    elif related["status"] in {"unavailable", "busy"}:
+                        related.setdefault("message", "The overlap index is unavailable. Retry this level later.")
+                        payload["next_step"] = {"action": "wait_then_retry", "tool": "get_catalog", "arguments": arguments}
                     if related.get("areas"):
                         payload["coverage_note"] = (
                             "This search checked overlapping administrative areas only. "

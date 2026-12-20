@@ -184,10 +184,13 @@ def test_place_overview_suggests_filtered_levels_without_claiming_a_join(client,
     assert overview["admin_level_candidates"] == [
         {"geographic_level": 1, "pack_count": 2}, {"geographic_level": 4, "pack_count": 2}]
     assert overview["candidate_count"] == 4 and overview["subnational_candidate_count"] == 3
-    assert overview["next_step"]["arguments"]["connection_family"] == "admin_1"
+    assert overview["related_coverage"]["status"] == "level_required"
+    assert [opt["arguments"] for opt in overview["next_step"]["options"]] == [
+        {**args, "geographic_level": i} for i in (1, 4)]
     assert overview["packs"] == [] and overview["joinable_candidate_count"] == 0
     narrow = call(client, "get_catalog", {**args, "geographic_level": 4})
-    assert narrow["next_step"]["arguments"]["connection_family"] == "admin_4"
+    assert narrow["related_coverage"]["geographic_level"] == 4
+    assert narrow["next_step"]["arguments"] == args
     assert narrow["subnational_candidate_count"] == 2
     empty = call(client, "get_catalog", {**args, "start": 2025})
     assert "admin_level_candidates" not in empty
@@ -237,11 +240,11 @@ def test_overview_checks_related_areas_in_one_bounded_graph_read(client, monkeyp
 def test_unverified_overlaps_never_create_local_examples(client, monkeypatch, page, status):
     monkeypatch.setattr("mapmover.runtime.reference_graph.identity", lambda _: {"family": "postal_area"})
     monkeypatch.setattr("mapmover.runtime.loc_id_graph_info.graph_info_items", lambda *a, **kw: [page])
-    args = {"catalog": "data", "loc_id": "USA-ZCTA-80202", "view": "overview"}
+    args = {"catalog": "data", "loc_id": "USA-ZCTA-80202", "view": "overview", "geographic_level": 1}
     out = call(client, "get_catalog", args)
     assert out["related_coverage"]["status"] == status
     assert out["related_coverage"]["areas"] == [] and out["packs"] == []
-    assert out["next_step"]["tool"] == "get_loc_id_info"
+    assert out["next_step"]["tool"] == ("get_loc_id_info" if status == "partial" else "get_catalog")
 
 
 def test_overview_keeps_verified_join_id_separate_from_overlap_id(client, monkeypatch):
@@ -251,7 +254,7 @@ def test_overview_keeps_verified_join_id_separate_from_overlap_id(client, monkey
             "direction": "incoming", "overlap_evidence": {"source_area_share": 0.01}}
     monkeypatch.setattr("mapmover.runtime.loc_id_graph_info.graph_info_items",
                         lambda *a, **kw: [{"connections": [edge]}])
-    args = {"catalog": "data", "loc_id": "USA-ZCTA-80202", "view": "overview", "delivery": "remote"}
+    args = {"catalog": "data", "loc_id": "USA-ZCTA-80202", "view": "overview", "geographic_level": 1, "delivery": "remote"}
     out = call(client, "get_catalog", args)
     area = out["related_coverage"]["areas"][0]
     assert area["loc_id"] == "USA-CO" and area["share_of_related_area"] == 0.01
@@ -262,10 +265,31 @@ def test_overview_keeps_verified_join_id_separate_from_overlap_id(client, monkey
 def test_busy_overlap_lookup_preserves_place_and_retry_guidance(client, monkeypatch, error, delay):
     monkeypatch.setattr("mapmover.runtime.reference_graph.identity", lambda _: {"family": "postal_area"})
     with patch("mapmover.runtime.loc_id_graph_info.graph_info_items", side_effect=error("busy")):
-        out = call(client, "get_catalog", {"catalog": "data", "loc_id": "USA-ZCTA-80202", "view": "overview"})
+        out = call(client, "get_catalog", {"catalog": "data", "loc_id": "USA-ZCTA-80202", "view": "overview", "geographic_level": 1})
     assert out["location"]["loc_id"] == "USA-ZCTA-80202"
     assert out["related_coverage"]["status"] == "busy"
     assert out["related_coverage"]["retry_after"] == delay
+
+
+@pytest.mark.parametrize("levels", [(1, 2), (1, 3, 4), (2, 5)])
+def test_overview_waits_for_a_target_and_never_retries_an_empty_page(client, monkeypatch, levels):
+    monkeypatch.setattr("mapmover.runtime.reference_graph.identity", lambda _: {"family": "place_or_municipality"})
+    rows = [pack(str(i), coverage_windows=[window("USA", i, 2020)]) for i in levels]
+    monkeypatch.setattr(mcp, "load_api_catalog", lambda: {"packs": rows})
+    args = {"catalog": "data", "loc_id": "USA-CO-PLACE-20000", "view": "overview",
+            "topic": "population", "start": 2020, "end": 2020}
+    with patch("mapmover.runtime.loc_id_graph_info.graph_info_items", return_value=[{"connections": []}]) as graph:
+        out = call(client, "get_catalog", args)
+        graph.assert_not_called()
+        options = out["next_step"]["options"]
+        assert [o["arguments"] for o in options] == [{**args, "geographic_level": i} for i in levels]
+        assert all(o["label"] for o in options)
+        miss = call(client, "get_catalog", options[0]["arguments"])
+        graph.assert_called_once_with([args["loc_id"]], connection_group="overlaps",
+                                      connection_family=f"admin_{levels[0]}")
+        assert miss["related_coverage"]["status"] == "no_recorded_overlap"
+        assert miss["next_step"]["arguments"] == args
+        assert not miss["packs"]
 
 
 def test_joins_never_assume_aliases_or_remote_descendants():
@@ -388,10 +412,13 @@ def test_non_admin_discovery_only_suggests_available_tools(client, monkeypatch, 
         overview = call(client, "get_catalog", {"catalog": "data", "loc_id": loc_id,
                                                 "view": "overview", "geographic_level": 2}, path)
         assert overview["packs"] == [] and overview["candidate_count"] == result["pack_count"]
-        assert overview.get("next_step") == result.get("next_step")
         if path == "/mcp/free":
+            assert overview["related_coverage"]["status"] == "no_recorded_overlap"
+            assert overview["next_step"] == {
+                "action": "list_geographic_levels", "tool": "get_catalog",
+                "arguments": {"catalog": "data", "loc_id": loc_id, "view": "overview"}}
             assert result["next_step"]["tool"] == "get_loc_id_info"
             assert result["next_step"]["arguments"] == {
                 "loc_id": loc_id, "connection_group": "overlaps", "connection_family": "admin_2"}
         else:
-            assert "next_step" not in result
+            assert "next_step" not in result and "next_step" not in overview
