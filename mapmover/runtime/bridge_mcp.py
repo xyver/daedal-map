@@ -187,11 +187,16 @@ def _summary(adapter: Any) -> dict[str, Any]:
             if is_cloud_mode() else "Local status reflects verification of the selected artifact bytes."
         ),
         "has_shapes": False,
-        "supported_external_id_kind": "division_id",
-        "division_area_id_status": "not_published_in_selected_release",
-        "geometry_confidence_meaning": "Minimum of source and target polygon area shares, rounded to four decimals. Zero may mean negligible rounded overlap or boundary contact; it does not prove positive-area overlap.",
-        "area_share_meaning": {"loc_area_share": "Intersection area divided by the DaedalMap loc polygon area.", "external_area_share": "Intersection area divided by the Overture division polygon area."},
-        "zero_overlap_note": "When both published shares are zero, boundary contact and sub-precision positive area remain indistinguishable. A positive published share establishes positive area at this precision.",
+        **({
+            "supported_external_id_kind": "wikidata_qid",
+            "coverage_note": "Each QID needs a recorded relationship to the selected geometry. Country coverage does not imply coverage of every city or municipality.",
+        } if adapter.system == "wikidata" else {
+            "supported_external_id_kind": "division_id",
+            "division_area_id_status": "not_published_in_selected_release",
+            "geometry_confidence_meaning": "Minimum of source and target polygon area shares, rounded to four decimals. Zero may mean negligible rounded overlap or boundary contact; it does not prove positive-area overlap.",
+            "area_share_meaning": {"loc_area_share": "Intersection area divided by the DaedalMap loc polygon area.", "external_area_share": "Intersection area divided by the Overture division polygon area."},
+            "zero_overlap_note": "When both published shares are zero, boundary contact and sub-precision positive area remain indistinguishable. A positive published share establishes positive area at this precision.",
+        }),
         "edge_provenance_status": ("verified_partition_join" if
             _partition_proof(record, bridge) else "not_in_compact_artifact"),
         "edge_provenance_note": "Check each query for verified partition and generation IDs. DaedalMap derives row identifiers for verified compact releases.",
@@ -287,10 +292,16 @@ def query_bridge(*, system: str, country_scope: str, external_id: str | None = N
         result["lookup_guidance"] = "Edges were found, but none establish identity. Overlaps and containment are relationship evidence only; do not treat them as identity matches."
     else:
         result["lookup_interpretation"] = "no_edge_match"
+        if coverage and source_release is None and internal_release is None:
+            result["country_coverage"] = coverage
         result["lookup_guidance"] = (
             "No edge matched this identifier in the selected query scope. "
             + ("The country has an admitted partition, which does not guarantee coverage for this identifier. "
                if coverage else "No country partition is verified for this bridge. ")
+            + ("The selected bridge links Wikidata items to specific geometry editions. "
+               "A city or municipality may lack an equivalent boundary. An empty result does not "
+               "establish that the item or place is absent. "
+               if adapter.system == "wikidata" else "")
             + ("Retry without the supplied release filters to check other admitted partitions, or inspect get_bridge for releases and countries."
                if source_release is not None or internal_release is not None
                else "Check the identifier spelling and country_scope, then inspect get_bridge for admitted releases and countries.")

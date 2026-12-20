@@ -5,6 +5,7 @@ import re
 from calendar import monthrange
 from datetime import date
 
+from contracts.material_policy import pack_license_fields
 from contracts.mcp_discovery import selectable_field_counts
 
 from contracts.catalog_coverage import (
@@ -205,6 +206,7 @@ def directory(rows, args, access, location=None):
                                   "granularity": time.get("granularity") or row.get("source_granularities") or None},
             "metric_count": len(metrics) or row.get("metric_count"), "source_count": row.get("source_count"),
             "delivery": kind, "hosted_access": access(row), "license": row.get("license"),
+            **pack_license_fields(row),
             "download_available": row.get("downloadable_available", (row.get("download") or {}).get("available")),
             "updated": row.get("build_published_at") or row.get("latest_source_update") or remote.get("metric_coverage_checked"),
             "recommended_use": next(iter(questions), None) or row.get("default_question") or remote.get("summary"),

@@ -111,6 +111,29 @@ def _text_lines(value: Any) -> list[str]:
     return [line.strip() for line in values if isinstance(line, str) and line.strip()]
 
 
+def _reuse_fields(material: dict[str, Any]) -> dict[str, Any]:
+    """Copy explicit reviewed restrictions. A billing lane grants no reuse rights."""
+    result = {key: material[key] for key in ("commercial_use", "reuse_obligations") if material.get(key)}
+    status = _record(material.get("redistribution")).get("status")
+    if status:
+        result["redistribution_status"] = status
+    return result
+
+
+def pack_license_fields(pack: dict[str, Any]) -> dict[str, Any]:
+    """Display reviewed pack terms without assigning every license to every row."""
+    material = _record(pack.get("material_policy"))
+    labels = list(dict.fromkeys(_text_lines(material.get("licenses"))))
+    result = {}
+    if labels:
+        result["licenses"] = labels
+        result["license_scope"] = "pack"
+        if not str(pack.get("license") or "").strip():
+            result["license"] = " / ".join(labels)
+    result.update(_reuse_fields(material))
+    return result
+
+
 def public_source_license(value: Any) -> dict[str, str]:
     """Project source credits and licence facts from an internal review record."""
     source = _record(value)
@@ -204,9 +227,11 @@ def query_result_citation(
         entries.append(item)
     if not entries and _text(citation.get("text")):
         entries.append({"text": _text(citation.get("text"))})
-    if not attribution and not entries and not license_names:
+    reuse = _reuse_fields(_record(source.get("material_policy")))
+    if not attribution and not entries and not license_names and not reuse:
         return None
     result: dict[str, Any] = {"guidance": CITATION_GUIDANCE, "attribution": attribution, "sources": entries}
+    result.update(reuse)
     if license_names:
         result["licenses"] = sorted(license_names)
     pack_id = _text(pack.get("pack_id") or source.get("pack_id"))

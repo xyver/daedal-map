@@ -362,13 +362,13 @@ def parse_time_filter(
     # date strings (2000-01-01) when an agent reuses one query shape across packs;
     # coerce both to a year rather than raw int() (which raised an uncaught
     # ValueError -> 500 on date strings for mixed year/timestamp sources).
-    def year_of(raw: Any) -> int | None:
+    def filter_year(raw: Any) -> int | None:
         if is_plain_year_token(raw):
             return int(str(raw).strip())
         return year_of(raw)
 
     if exact_value is not None:
-        coerced_value = year_of(exact_value)
+        coerced_value = filter_year(exact_value)
         if coerced_value is None:
             raise ValueError("invalid_time_value")
         exact_filters[spec.time_field] = coerced_value
@@ -378,13 +378,13 @@ def parse_time_filter(
     coerced_start = None
     coerced_end = None
     if start_value is not None:
-        coerced_start = year_of(start_value)
+        coerced_start = filter_year(start_value)
         if coerced_start is None:
             raise ValueError("invalid_time_value")
         normalized_time["start"] = coerced_start
         compare_filters.append((spec.time_field, ">=", coerced_start))
     if end_value is not None:
-        coerced_end = year_of(end_value)
+        coerced_end = filter_year(end_value)
         if coerced_end is None:
             raise ValueError("invalid_time_value")
         normalized_time["end"] = coerced_end

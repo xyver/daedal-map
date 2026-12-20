@@ -4,13 +4,15 @@ from __future__ import annotations
 
 import json
 import re
+from datetime import datetime, timezone
 from pathlib import Path
 
 import duckdb
 import pandas as pd
 
 from mapmover.api_query_shared import json_safe
-from mapmover.data_loading import load_catalog, load_source_metadata
+from contracts.material_policy import query_result_citation
+from mapmover.data_loading import load_catalog, load_source_metadata, source_material_record, pack_material_record
 from mapmover.duckdb_helpers import parquet_available
 from mapmover.execution.event_execution import _build_single_event_message
 from mapmover.logging_analytics import logger
@@ -26,6 +28,7 @@ from mapmover.queries.disaster_observations import (
     load_wildfire_progression_matches,
 )
 from mapmover.queries.tables import select_rows
+from mapmover.runtime.disaster_presentation import annotate_disaster_rows, annotate_hurricane_matches
 from mapmover.runtime.event_catalog_search import (
     _classify_exact_event_identifier, _get_exact_event_candidates,
     _resolve_exact_event_parquet_for_candidate, _search_named_event_candidates,
@@ -479,6 +482,7 @@ def _event_affected_places(candidate: dict, event_id: str, *, limit: int, offset
             for key, value in row.to_dict().items()
             if key != "event_id" and json_safe(value) is not None
         })
+    annotate_disaster_rows(places, affected=True)
     return {"places": places, "count": len(places), "truncated": truncated, "available": True,
             "offset": offset, "next_offset": offset + len(places) if truncated else None}
 
@@ -726,6 +730,16 @@ def get_event_payload(
         },
         "included": sorted(requested),
     }
+    citation = query_result_citation(
+        source_material_record(candidate.get("metadata_source_id") or candidate["source_id"]),
+        pack_material_record(resolved_pack_id),
+        accessed=datetime.now(timezone.utc).date().isoformat(),
+    )
+    if citation:
+        payload["citation"] = citation
+    annotate_disaster_rows([row])
+    if resolved_pack_id == "hurricanes":
+        annotate_hurricane_matches(payload)
     if "relationships" in requested:
         mark_mcp_stage("event_relationships")
         payload["relationships"] = _event_relationship_rows(

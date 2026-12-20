@@ -63,14 +63,16 @@ def monthly_timestamp_bounds(parquet_path: Path) -> tuple[Any, Any]:
     )[0]
     if complete:
         return low, high
-    return source_time_bounds(parquet_path, "timestamp")
+    return source_time_bounds(parquet_path, "timestamp", missing_stats=True)
 
 
-def source_time_bounds(parquet_path: Path, time_column: str) -> tuple[Any, Any]:
+def source_time_bounds(parquet_path: Path, time_column: str, *, missing_stats: bool = False) -> tuple[Any, Any]:
     """Return native bounds without pandas timestamp coercion."""
     time_col = quote_ident(time_column)
+    # Bypass DuckDB's metadata-only MIN/MAX optimization only on known incomplete files.
+    guard = f" FILTER (WHERE {time_col} IS NOT NULL)" if missing_stats else ""
     return run_rows(
-        f"SELECT MIN({time_col}), MAX({time_col}) FROM read_parquet(?)",
+        f"SELECT MIN({time_col}){guard}, MAX({time_col}){guard} FROM read_parquet(?)",
         [path_to_uri(parquet_path)],
     )[0]
 

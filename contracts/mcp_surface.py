@@ -142,8 +142,8 @@ def build_mcp_instructions(*, safety_notice: str | None = None) -> str:
         "get_pack before querying a new pack. Use get_tool_help for additional examples or limits. When the only place input is coordinates, call "
         "resolve_point with one explicit scope_id. Family defaults to administrative outside MARINE. Use GLOBAL "
         "administrative to identify the country, then call the chosen ISO3 "
-        "administrative scope for a shallow loc_id. Use MARINE with one "
-        "selected Marine family for Marine-only containment. Never infer a "
+        "administrative scope for a shallow loc_id. Use scope_id='MARINE' with family='water_body' for named waters "
+        "or family='maritime_zone' for maritime jurisdictions. Never infer a "
         "Marine fallback from a Global miss. Only resolve_point "
         "and resolve_deep_point accept coordinates; use the latter only with "
         "a returned shallow_loc_id and the original point. Use "
@@ -213,7 +213,7 @@ def build_tool_definitions(*, include_paused: bool = False) -> list[dict]:
         },
         {
             "name": "query_bridge", "title": "Query Identity Bridge Relationships",
-            "description": "Look up one external identifier or loc_id in one ISO3 country through an admitted identity bridge. Returns typed edges; only equivalent_identity is an identity binding. Where a published country crosswalk explicitly maps a country loc_id to the bridge's stored global geometry ID, the query uses or reports that alias while retaining the stored ID. Query failure is distinct from an unmatched identifier.",
+            "description": "Look up one external identifier or loc_id in one ISO3 country through an admitted identity bridge. Returns typed edges; only equivalent_identity is an identity binding. Where a published country crosswalk explicitly maps a country loc_id to the bridge's stored global geometry ID, the query uses or reports that alias while retaining the stored ID. For an empty lookup, check coverage_status and lookup_guidance. Country coverage does not imply every Wikidata item or municipality has a binding.",
             "inputSchema": {"type": "object", "properties": {
                 "system": {"type": "string", "minLength": 1, "description": "External system ID from list_bridges."},
                 "country_scope": {"type": "string", "pattern": "^[A-Za-z]{3}$", "description": "One ISO3 country scope. Split multi-country work into separate calls."},
@@ -329,12 +329,12 @@ def build_tool_definitions(*, include_paused: bool = False) -> list[dict]:
         {
             "name": "resolve_point",
             "title": "Resolve Point(s) in One Scope",
-            "description": "Resolve WGS84 coordinates with scope_id and either lat/lon or points. Example: scope_id='GLOBAL', lat=49.28, lon=-123.12. Family defaults to administrative except MARINE, which requires a family. For as_of ranges see get_tool_help or get_catalog(catalog='geometry'). Dated Admin results cover levels 0–3 and can include a handoff for deeper levels. For overlay dates inspect get_geography with scope_id and family_id. GLOBAL administrative can return a country-scope handoff. Family matches appear in family_result.matches.",
+            "description": "Resolve WGS84 coordinates with scope_id and either lat/lon or points. Example: scope_id='GLOBAL', lat=49.28, lon=-123.12. Family defaults to administrative except for scope_id='MARINE'. Use family='water_body' for named waters or family='maritime_zone' for maritime jurisdictions. For as_of ranges see get_tool_help or get_catalog(catalog='geometry'). Dated Admin results cover levels 0–3 and can include a handoff for deeper levels. For overlay dates inspect get_geography with scope_id and family_id. GLOBAL administrative can return a country-scope handoff. Family matches appear in family_result.matches.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
                     "scope_id": {"type": "string", "minLength": 3, "description": "GLOBAL, MARINE, or one published ISO3 country. No automatic fallback into another scope."},
-                    "family": {"type": "string", "pattern": "^[a-z][a-z0-9_]*$", "description": "Defaults to administrative for GLOBAL and country scopes. Required for MARINE."},
+                    "family": {"type": "string", "pattern": "^[a-z][a-z0-9_]*$", "description": "Defaults to administrative for GLOBAL and country scopes. For MARINE select one published family such as water_body or maritime_zone. See get_geography for available families."},
                     "water_kind": {"type": "string", "enum": ["named", "zone"], "description": "Use only when get_tool_help reports a Marine split water-body layout that requires it."},
                     "lat": {"type": "number", "minimum": -90, "maximum": 90, "description": "Latitude in WGS84 decimal degrees."},
                     "lon": {"type": "number", "minimum": -180, "maximum": 180, "description": "Longitude in WGS84 decimal degrees."},
@@ -443,7 +443,7 @@ def build_tool_definitions(*, include_paused: bool = False) -> list[dict]:
                     "shallow_loc_id": {"type": "string", "minLength": 5, "description": "The Admin 1 deep_scope_loc_id returned by resolve_point, such as USA-MN."},
                     "as_of": {"type": "string", "format": "date", "description": "Optional YYYY-MM-DD date selecting a country administrative temporal point edition; omit for the latest layout."},
                     "target_admin_level": {"anyOf": [{"type": "string"}, {"type": "integer"}], "description": "Optional exact Admin 4-6 level. Omit for the deepest available match."},
-                    "family": {"type": "string", "pattern": "^[a-z0-9_]+$", "default": "administrative", "description": "One family selector. Defaults to administrative; use marine for the direct Marine resolver, or a canonical country family such as postal_area, watershed, or land_management_region."},
+                    "family": {"type": "string", "pattern": "^[a-z0-9_]+$", "default": "administrative", "description": "Defaults to administrative. Choose a country family such as postal_area or watershed. For ocean points use resolve_point with scope_id='MARINE' and family='water_body' or 'maritime_zone'."},
                     "batch_id": {"type": "string", "description": "Optional caller-supplied batch id echoed for point arrays."},
                     "request_id": {"type": "string", "description": "Optional caller-supplied request id for tracing."},
                 },
@@ -965,7 +965,7 @@ def build_tool_definitions(*, include_paused: bool = False) -> list[dict]:
                     "request_id": {"type": "string", "description": "Optional caller-supplied request id for tracing and idempotency."},
                     "pack_id": {"type": "string", "minLength": 1, "description": _pack_id_description()},
                     "source_id": {"type": "string", "minLength": 1, "description": "Optional exact source_id returned by get_pack for this pack. Use it to select event versus aggregate rows when they share a metric."},
-                    "metrics": {"type": "array", "minItems": 1, "uniqueItems": True, "items": {"type": "string", "minLength": 1}, "description": "Choose numeric or text field IDs from one source per call. Check get_pack for supported operations. Split other sources into separate get_data calls. Request event_count alone and use source metrics separately for event rankings."},
+                    "metrics": {"type": "array", "minItems": 1, "uniqueItems": True, "items": {"type": "string", "minLength": 1}, "description": "Choose numeric or text field IDs from one source per call. Check get_pack for supported operations. Split other sources into separate get_data calls. On event sources request event_count alone for a filtered total before pagination. For an event list request a source measurement. row_count counts returned rows."},
                     "filters": _data_filters_schema(),
                     "sort": _data_sort_schema(),
                     "limit": {"type": "integer", "minimum": 1, "maximum": 500, "description": "Maximum number of rows to return for the requested source or pack."},

@@ -33,3 +33,19 @@ Before publishing a runtime update, check Lite, Display, and Detail ZIPs for
 every published country against the same sidecar and Parquet layout contract.
 Country-specific bank counts and depth may differ. Rerun installed-package
 checks for country, Marine, and Bridge releases whenever that layout changes.
+
+## Marine points and external IDs
+
+For named waters, call `resolve_point` with `scope_id="MARINE"`,
+`family="water_body"` and the coordinates. For maritime jurisdictions use
+`family="maritime_zone"`. Check `get_geography(scope_id="MARINE")` for the
+selected release's families. The scope name is not a family selector.
+
+On a runtime with the Wikidata bridge, a lookup such as
+`query_bridge(system="wikidata", country_scope="FRA", external_id="Q90")`
+can return no edges even when France has an admitted partition. A bridge
+records selected relationships to specific boundary editions. An empty result
+does not establish that Paris is absent from Wikidata or the geometry catalog.
+Check the release filters and country coverage. To find a place by name,
+try `convert_reference(iso3="FRA", from_system="admin_boundary", value="Paris", country_hint="FRA")`.
+A name match alone cannot establish a Wikidata binding.

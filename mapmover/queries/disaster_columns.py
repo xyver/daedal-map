@@ -271,7 +271,7 @@ EVENT_SUMMARY_COLUMNS = [
     "event_id", "source_event_id", "upstream_event_id", "storm_id", "eruption_id",
     "event_type", "name", "place", "location", "volcano_name", "fire_name",
     "loc_id", "parent_loc_id", "containing_loc_id", "iso3", "country", "region",
-    "binding_level", "origin_county_basis", "location_basis", "source_state",
+    "binding_level", "origin_county_basis", "location_basis", "source_state", "event_anchor_method",
     "timestamp", "start_date", "end_date", "end_timestamp", "year", "last_updated",
     "latitude", "longitude", "end_latitude", "end_longitude",
     "magnitude", "depth_km", "severity", "VEI", "is_ongoing", "status",

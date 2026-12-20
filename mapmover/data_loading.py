@@ -130,6 +130,44 @@ def _effective_pack_pricing_sets() -> tuple[list[str], list[str]]:
     return free, paid
 
 
+def source_material_record(source_id: str) -> dict:
+    """Read the generated catalog contract or fail closed.
+
+    Source ``metadata.json`` owns query shape. The generated catalog owns the
+    resolved material policy, so hosted access must not independently rebuild a
+    legal decision from the source file during each request.
+    """
+    from mapmover.catalog_surface import catalog_surface_scope
+
+    with catalog_surface_scope("api"):
+        for source in (load_catalog() or {}).get("sources", []):
+            if isinstance(source, dict) and str(source.get("source_id") or "").strip() == source_id:
+                return source
+    return {}
+
+
+def pack_material_record(pack_id: str) -> dict:
+    """Read the generated pack record used by query-result citations."""
+    from mapmover.catalog_surface import catalog_surface_scope
+
+    if not pack_id:
+        return {}
+    with catalog_surface_scope("api"):
+        for pack in (load_catalog() or {}).get("packs", []):
+            if isinstance(pack, dict) and str(pack.get("pack_id") or "").strip() == pack_id:
+                return pack
+    return {}
+
+
+def _merge_published_facts(generated: dict | None, published: dict) -> dict:
+    """Discovery prose may survive a refresh. Legal facts belong to the selected release."""
+    row = dict(generated) if isinstance(generated, dict) else {}
+    for key in ("material_policy", "license", "licenses", "commercial_use", "reuse_obligations",
+                "redistribution", "license_scope", "license_url"):
+        row.pop(key, None)
+    return {**row, **deepcopy(published)}
+
+
 def _merge_api_catalog_with_published(payload: dict | None) -> dict:
     """Keep Agent Catalog prose, but let catalog.json own pack admission/facts."""
     generated = deepcopy(payload) if isinstance(payload, dict) else {}
@@ -167,7 +205,7 @@ def _merge_api_catalog_with_published(payload: dict | None) -> dict:
         # Current catalog fields win. Generated discovery may contribute richer
         # examples/schema but cannot retain a retired pack or stale release fact.
         generated_pack = deepcopy(generated_by_id.get(pack_id) or {})
-        merged = {**generated_pack, **deepcopy(live_pack)}
+        merged = _merge_published_facts(generated_pack, live_pack)
         # Product policy and prompt behavior must come from the current published
         # row. Generated Agent Catalog data can supply only a version-matched
         # legacy paid_data_calls bit for rows that predate product_policy.
@@ -604,7 +642,7 @@ def load_api_pack_detail(
     if live_pack is None:
         _api_pack_missing_time[pack_id] = now
         return None
-    payload = {**(payload if isinstance(payload, dict) else {}), **deepcopy(live_pack)}
+    payload = _merge_published_facts(payload, live_pack)
     source_ids = set(live_pack.get("source_ids") or [])
     generated_sources = {
         str(source.get("source_id") or "").strip(): source
@@ -615,10 +653,7 @@ def load_api_pack_detail(
     # Generated per-source detail can enrich only a source that is still a
     # member of the published pack.
     payload["sources"] = [
-        {
-            **deepcopy(generated_sources.get(str(source.get("source_id") or "").strip()) or {}),
-            **deepcopy(source),
-        }
+        _merge_published_facts(generated_sources.get(str(source.get("source_id") or "").strip()), source)
         for source in (live_catalog.get("sources") or [])
         if isinstance(source, dict) and str(source.get("source_id") or "") in source_ids
     ]

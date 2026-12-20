@@ -6,9 +6,9 @@ from copy import deepcopy
 from functools import lru_cache
 from typing import Any
 
-from contracts.access_policy import FREE_MCP_FACADES, FREE_MCP_SCOPES, free_facade_data_row_limit, policy_fingerprint, resolve_effective_access
+from contracts.access_policy import FREE_MCP_FACADES, FREE_MCP_SCOPES, free_facade_data_row_limit, policy_fingerprint
 from contracts.mcp_surface import build_mcp_instructions, build_tool_definitions
-from contracts.catalog_products import is_paid, supports_mcp, server_profile as product_server_profile, tool_names as product_tool_names
+from contracts.catalog_products import supports_mcp, server_profile as product_server_profile, tool_names as product_tool_names
 from contracts.tool_families import tool_family_alias_ids, tool_family_ids, pack_mcp_server_profile
 from contracts.tool_access import tool_effective_item_limit, tool_profile
 from mapmover.catalog_cache_policy import control_catalog_cache_epoch
@@ -123,20 +123,13 @@ def hosted_pack_access(row: dict | None, *, facade: str | None = None) -> dict:
 
 
 def hosted_pack_is_paid(row: dict) -> bool:
-    """Use current billing for hosted discovery, retaining catalog defaults offline."""
-    material = row.get("material_policy") or {}
-    permission = material.get("permission") or (material.get("hosted_access") or {}).get("maximum_lane")
-    decision = resolve_effective_access(
-        resource_kind="pack", resource_id=row["pack_id"],
-        authored_pricing="paid" if is_paid(row) else "free",
-        license_permissions={permission or "paid"}, caller_authenticated=True, caller_entitled=True,
-    )
-    return decision["settlement_required"] or not decision["allow"]
+    """Blocked or unverified products belong to neither pricing roster."""
+    return hosted_pack_access(row)["get_data"] == "metered"
 
 
 def _free_pack_ids() -> frozenset[str]:
     return frozenset(str(row.get("pack_id")) for row in _api_catalog_packs()
-                     if row.get("pack_id") and not row.get("product_policy_unverified") and not hosted_pack_is_paid(row))
+                     if row.get("pack_id") and hosted_pack_access(row)["get_data"] == "free")
 
 
 def _paid_pack_ids() -> frozenset[str]:

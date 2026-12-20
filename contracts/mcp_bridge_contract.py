@@ -42,6 +42,10 @@ def bridge_tool_output_schema(name: str) -> dict[str, Any]:
             "identity_bindings": {"type": "array", "items": {"type": "string"}},
             "identity_binding_count": {"type": "integer", "minimum": 0},
             "identity_status": {"enum": ["none", "unique", "ambiguous"]},
+            "coverage_status": {"enum": ["admitted_country_partition_present", "no_admitted_country_partition", "coverage_unverified"]},
+            "country_coverage": {"type": "object", "description": "Admitted partition metadata for an unfiltered miss. It describes the country, not this identifier."},
+            "lookup_interpretation": {"enum": ["identity_match", "relationship_only", "no_edge_match"]},
+            "lookup_guidance": {"type": "string"},
         }
         required = ["ok", "system", "country_scope", "direction", "value", "edges",
                     "edge_count", "has_more", "identity_bindings", "identity_status"]

@@ -669,6 +669,21 @@ def administrative_loc_id_aliases(loc_ids: list[str]) -> dict[str, str]:
     return _preferred_bridge_ids(bridge, sorted(requested))
 
 
+def display_country_ids(loc_ids: list[str]) -> dict[str, str]:
+    """Only annotate global administrative IDs with reviewed one-to-one country IDs."""
+    from .reference_graph import _is_global_admin_loc_id
+
+    requested = list(dict.fromkeys(value for value in loc_ids
+                                   if isinstance(value, str) and _is_global_admin_loc_id(value)))
+    if not requested:
+        return {}
+    try:
+        pairs = administrative_loc_id_aliases(requested)
+    except ExternalReferenceUnavailable:
+        return {}
+    return {key: value for key, value in pairs.items() if not _is_global_admin_loc_id(value)}
+
+
 def country_loc_id_aliases(country: str, bridge_ids: list[str]) -> dict[str, str]:
     """Return the selected preferred ID for Global bridge identities."""
     adapter = get_external_adapter(GERS_SYSTEM)

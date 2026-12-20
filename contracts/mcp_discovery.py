@@ -11,6 +11,7 @@ from copy import deepcopy
 from typing import Any
 
 from contracts import census_discovery
+from contracts.material_policy import pack_license_fields
 from contracts.catalog_coverage import (
     normalize_scope,
     normalize_time_range,
@@ -451,8 +452,7 @@ def compact_pack_detail(payload: Any, *, catalog: str = "data") -> Any:
         result.pop("pricing", None)
     material = payload.get("material_policy") or {}
     if isinstance(material, dict):
-        if material.get("commercial_use"):
-            result["commercial_use"] = material["commercial_use"]
+        result.update(pack_license_fields(payload))
         citation = material.get("citation") or {}
         attribution = material.get("attribution") or {}
         if isinstance(citation, dict) and citation.get("text"):
@@ -1027,6 +1027,18 @@ def mcp_pack_source_detail(payload: Any, *, source_id: str, source_metadata: Sou
     return result
 
 
+def metric_suggestions(pack: dict, metric: str, *, source_id: str = "") -> list[dict]:
+    """Use the existing pack search ranking. Never silently select an observation date."""
+    if not isinstance(metric, str) or not 2 <= len(metric.strip()) <= 100:
+        return []
+    if source_id:
+        pack = {**pack, "sources": [row for row in pack.get("sources") or []
+                                    if isinstance(row, dict) and row.get("source_id") == source_id]}
+    search = mcp_pack_metric_search(pack, query=metric)
+    return [_copy_present(item, ("metric_id", "name", "source_id", "unit"))
+            for item in search.get("metrics", [])[:3]]
+
+
 def mcp_pack_metric_detail(payload: Any, *, metric_ids: list[str], source_metadata: SourceMetadataLoader = None) -> Any:
     """get_pack(metrics): full stored detail for a few exact metric ids."""
     if not isinstance(payload, dict):
@@ -1058,9 +1070,12 @@ def mcp_pack_metric_detail(payload: Any, *, metric_ids: list[str], source_metada
         else:
             unknown.append(metric_id)
     if not details:
+        suggestions = metric_suggestions(payload, unknown[0]) if unknown else []
         return _pack_error(
             pack_id, "metric_not_in_pack", f"None of the requested metrics are in pack '{pack_id}'.",
-            unknown_metrics=unknown, retry_hint="Call get_pack with pack_id to find exact metric_ids.",
+            unknown_metrics=unknown, **({"suggestions": suggestions} if suggestions else {}),
+            retry_hint="Choose the intended metric ID from suggestions." if suggestions else
+                       "Call get_pack with pack_id and search to find exact metric IDs.",
         )
     result["detail"] = "metric_detail"
     result["metrics"] = details

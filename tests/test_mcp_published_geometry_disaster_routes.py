@@ -52,7 +52,7 @@ class PublishedDisasterGeometryRoutes(unittest.TestCase):
             "active_release": {
                 "release_version": "1.2.0",
                 "publication_status": "published",
-                "runtime_artifacts": {"family_shape_banks": {"water_body": {}},
+                "runtime_artifacts": {"family_shape_banks": {"water_body": {}, "maritime_zone": {}},
                                       "bbox_index": {"path": "bbox"},
                                       "reference_graph": {"path": "graph"}},
             },
@@ -63,13 +63,58 @@ class PublishedDisasterGeometryRoutes(unittest.TestCase):
             patch.object(mcp, "_execute_point_lookup_tool",
                          new=AsyncMock(return_value=dispatched)) as lookup,
         ):
-            result = asyncio.run(mcp._execute_resolve_point_tool.__wrapped__(
-                None, {"scope_id": "MARINE", "family": "water_body",
-                       "points": [{"lon": 23.3, "lat": 39.7}]}, "gate4",
-            ))
-        self.assertIs(result, dispatched)
-        self.assertNotIn("water_kind", lookup.call_args.args[1])
-        self.assertEqual(lookup.call_args.args[1]["point_scope_id"], "MARINE")
+            for family in ("water_body", "maritime_zone"):
+                for coords in ({"lon": 23.3, "lat": 39.7}, {"points": [{"lon": 23.3, "lat": 39.7}]}):
+                    with self.subTest(family=family, coords=coords):
+                        result = asyncio.run(mcp._execute_resolve_point_tool.__wrapped__(
+                            None, {"scope_id": "MARINE", "family": family, **coords}, "gate4",
+                        ))
+                        self.assertIs(result, dispatched)
+                        payload = lookup.call_args.args[1]
+                        self.assertNotIn("water_kind", payload)
+                        self.assertEqual(payload["point_scope_id"], "MARINE")
+                        self.assertEqual(payload["family"], family)
+            self.assertEqual(lookup.await_count, 4)
+
+    def test_marine_missing_or_invalid_selector_returns_actionable_error(self) -> None:
+        from mapmover.routes import mcp
+
+        with (
+            patch.object(mcp, "_marine_point_routes", return_value=({"water_body", "maritime_zone"}, True)),
+            patch.object(marine_geometry, "global_point_banks", return_value={}),
+            patch.object(mcp, "_execute_point_lookup_tool", new=AsyncMock()) as lookup,
+        ):
+            for scope, family, code in (
+                ("MARINE", None, "point_family_required"),
+                ("MARINE", "", "point_family_required"),
+                ("MARINE", "marine", "invalid_point_family"),
+                ("MARINE", "administrative", "invalid_point_family"),
+                ("GLOBAL", "marine", "invalid_point_family"),
+            ):
+                with self.subTest(scope=scope, family=family):
+                    args = {"scope_id": scope, "lat": 10, "lon": -40}
+                    if family is not None:
+                        args["family"] = family
+                    response = asyncio.run(mcp._execute_resolve_point_tool.__wrapped__(None, args, "marine"))
+                    result = json.loads(response.body)["result"]
+                    self.assertTrue(result["isError"])
+                    error = result["structuredContent"]["error"]
+                    self.assertEqual(error["code"], code)
+                    for selector in ("MARINE", "water_body", "maritime_zone"):
+                        self.assertIn(selector, error["message"])
+            lookup.assert_not_awaited()
+
+    def test_marine_point_guidance_uses_scope_and_published_families(self) -> None:
+        from contracts.mcp_surface import build_mcp_instructions, build_tool_definitions
+
+        definitions = {tool["name"]: tool for tool in build_tool_definitions()}
+        for text in (build_mcp_instructions(), definitions["resolve_point"]["description"],
+                     *(definitions[name]["inputSchema"]["properties"]["family"]["description"]
+                       for name in ("resolve_point", "resolve_deep_point"))):
+            self.assertIn("MARINE", text)
+            self.assertIn("water_body", text)
+            self.assertIn("maritime_zone", text)
+            self.assertNotIn("use marine for", text.lower())
 
     def test_future_marine_release_uses_declared_family_banks(self) -> None:
         profile = {"domain_profiles": [{

@@ -80,12 +80,16 @@ from mapmover.runtime.geography_reference import classify_loc_id_family
 from mapmover.runtime.source_response_semantics import (
     collect_metric_response_contract,
 )
-from mapmover.data_loading import load_catalog, load_source_metadata
+from mapmover.data_loading import (
+    load_source_metadata, source_material_record as _source_material_record,
+    pack_material_record as _pack_material_record,
+)
 from mapmover.security import get_client_ip, is_local_loopback_request, rate_limiter
 
 
 EXACT_ID_ALIAS_FIELDS = {"event_id", "storm_id", "fire_id", "id"}
 EVENT_LABEL_FIELDS = {
+    "hurricanes": ("name", "event_anchor_method"),
     "tsunamis_events": ("source_country",),
     "volcanoes_events": ("volcano_name",),
     "tornadoes": ("origin_county_basis",),
@@ -118,35 +122,6 @@ def _source_access_facts(metadata: dict[str, Any]) -> tuple[set[str], bool]:
     facts = material_access_facts(metadata)
     permission = str(facts.get("permission") or "").strip().lower()
     return ({permission} if permission else set()), bool(facts.get("publication_cleared"))
-
-
-def _source_material_record(source_id: str) -> dict[str, Any]:
-    """Read the generated catalog contract or fail closed.
-
-    Source ``metadata.json`` owns query shape. The generated catalog owns the
-    resolved material policy, so hosted access must not independently rebuild a
-    legal decision from the source file during each request.
-    """
-    from mapmover.catalog_surface import catalog_surface_scope
-
-    with catalog_surface_scope("api"):
-        for source in (load_catalog() or {}).get("sources", []):
-            if isinstance(source, dict) and str(source.get("source_id") or "").strip() == source_id:
-                return source
-    return {}
-
-
-def _pack_material_record(pack_id: str) -> dict[str, Any]:
-    """Read the generated pack record used by query-result citations."""
-    from mapmover.catalog_surface import catalog_surface_scope
-
-    if not pack_id:
-        return {}
-    with catalog_surface_scope("api"):
-        for pack in (load_catalog() or {}).get("packs", []):
-            if isinstance(pack, dict) and str(pack.get("pack_id") or "").strip() == pack_id:
-                return pack
-    return {}
 
 
 def _get_request_ip(request: Request) -> str | None:
@@ -204,6 +179,7 @@ class _DatasetQueryRun:
     """
 
     archive_plan: dict[str, Any] | None = None
+    event_total = False
 
     def __init__(self, req: Request, payload: dict[str, Any]) -> None:
         self.req = req
@@ -1113,6 +1089,14 @@ class _DatasetQueryRun:
         self.dimension_ids = dimension_ids
         self.selected_dimensions = selected_dimensions
         self.label_columns = label_columns
+        # MCP totals count matching events before pagination. Preserve the raw
+        # HTTP row contract and exact event lookups with their match evidence.
+        self.event_total = (
+            hasattr(self.req.state, "mcp_facade_pack_id")
+            and not self.archive_plan and not selected_dimensions and not self.exact_filters.get("event_id")
+            and spec.query_mode == "single_source_events" and self.metrics == ["event_count"]
+            and self.metric_columns == ["event_count"] and "event_count" not in self.available_columns
+        )
         return None
 
     def parse_limit(self) -> JSONResponse | None:
@@ -1147,6 +1131,8 @@ class _DatasetQueryRun:
                 "invalid_offset", "offset must be an integer from 0 to 10000.", 400,
                 retry_hint="Use next_offset from the previous response.",
             )
+        if requested_offset and getattr(self, "event_total", False):
+            return self.spec_error("invalid_offset", "An event count returns one total and cannot be paged.", 400)
         self.offset = requested_offset
         if self.selected_dimensions:
             max_groups = min(dimension.max_groups for dimension in self.selected_dimensions)
@@ -1163,6 +1149,8 @@ class _DatasetQueryRun:
             return None
         spec = self.spec
         raw_sort = self.payload.get("sort") or []
+        if self.event_total and not raw_sort:
+            return None
         if raw_sort and isinstance(raw_sort, dict):
             sort = [raw_sort]
         else:
@@ -1178,6 +1166,7 @@ class _DatasetQueryRun:
         self.requested_sort_count = len(sort) if isinstance(sort, list) else 0
         metric_columns = self.metric_columns
         default_sort_field = (
+            "event_count" if self.selected_dimensions else
             spec.time_field if spec.query_mode == "single_source_events" else
             spec.location_field if spec.location_field in spec.sortable_fields else
             spec.time_field if spec.time_field in spec.sortable_fields else
@@ -1213,6 +1202,10 @@ class _DatasetQueryRun:
                     retry_hint="Use sort.direction of 'asc' or 'desc'.",
                 )
             actual_sort_field = metric_columns[0] if sort_field == "value" and len(metric_columns) == 1 else sort_field
+            if (self.event_total or self.selected_dimensions) and actual_sort_field not in {
+                "event_count", *(dimension.column for dimension in self.selected_dimensions)
+            }:
+                return self.spec_error("invalid_sort_field", "Sort counts by event_count or a grouped field.", 400)
             default_spine_sort = self.sort_defaulted and actual_sort_field in {spec.time_field, spec.location_field}
             if actual_sort_field not in spec.sortable_fields and not default_spine_sort:
                 return self.spec_error(
@@ -1230,7 +1223,7 @@ class _DatasetQueryRun:
         ):
             self.sort_items.append(("event_id", "asc"))
             self.normalized_sort.append({"field": "event_id", "direction": "asc"})
-        if not self.selected_dimensions and getattr(spec, "row_key", ()):
+        if not self.selected_dimensions and not self.event_total and getattr(spec, "row_key", ()):
             ordered = stable_row_sort(spec, self.sort_items)
             for column, direction in ordered[len(self.sort_items):]:
                 if column not in self.available_columns:
@@ -1565,6 +1558,9 @@ class _DatasetQueryRun:
 
     def plan_select_columns(self) -> None:
         spec = self.spec
+        if self.event_total:
+            self.select_columns = ["event_count"]
+            return
         selected_dimensions = self.selected_dimensions
         select_columns = [] if selected_dimensions else [spec.location_field]
         select_columns += self.metric_columns
@@ -1688,8 +1684,8 @@ class _DatasetQueryRun:
                     require_any_non_null_columns=(
                         self.metric_columns if not selected_dimensions and not self._retain_null_event_rows() else None
                     ),
-                    include_match_reason=not selected_dimensions,
-                    include_matched_region_ids=not selected_dimensions and spec.pack_id in DISASTER_PACKS,
+                    include_match_reason=not selected_dimensions and not self.event_total,
+                    include_matched_region_ids=not selected_dimensions and not self.event_total and spec.pack_id in DISASTER_PACKS,
                 )
         except QueryConcurrencyLimitError as exc:
             return self.spec_error(
@@ -1719,6 +1715,8 @@ class _DatasetQueryRun:
     # ------------------------------------------------------------------
 
     def shape_rows(self, rows: list[dict[str, Any]]) -> tuple[list[dict[str, Any]], int]:
+        if self.event_total:
+            return [{"event_count": int(row["event_count"])} for row in rows], 0
         spec = self.spec
         selected_dimensions = self.selected_dimensions
         source_metadata = load_source_metadata(spec.metadata_source_id or spec.source_id) or {}
@@ -1839,7 +1837,8 @@ class _DatasetQueryRun:
                 "region_ids": self.unrecognized_region_ids,
             })
         source_metadata = load_source_metadata(spec.metadata_source_id or spec.source_id) or {}
-        if not response_rows:
+        event_total = getattr(self, "event_total", False)
+        if not response_rows or (event_total and response_rows[0]["event_count"] == 0):
             warnings.append({"code": "no_rows_matched",
                              "message": "No rows matched these metrics and filters; this does not mean the measured value is zero. Inspect get_pack coverage and the requested geography level.",
                              **({"region_ids": self.normalized_region_ids} if self.normalized_region_ids else {})})
@@ -1871,7 +1870,7 @@ class _DatasetQueryRun:
                                          if self.next_offset is not None else
                                          "More rows match beyond the paging ceiling; narrow the filters to continue."),
                              "next_offset": self.next_offset})
-        if (self.normalized_region_ids and not self.selected_dimensions
+        if (self.normalized_region_ids and not self.selected_dimensions and not event_total
                 and len(response_rows) < self.limit and not self.truncated and not self.offset
                 and source_metadata.get("geographic_level") in {"country", "admin_0", 0}):
             returned = {str(row.get("loc_id")) for row in response_rows}
@@ -1910,7 +1909,7 @@ class _DatasetQueryRun:
             "sort": self.normalized_sort,
             "aggregation": (
                 {"dimensions": self.dimension_ids, "include_labels": self.label_columns}
-                if self.selected_dimensions
+                if self.selected_dimensions or event_total
                 else None
             ),
             "row_count": len(response_rows),
@@ -1927,6 +1926,24 @@ class _DatasetQueryRun:
             "metric_availability": metric_response_contract["metric_availability"],
             "response_obligations": metric_response_contract["response_obligations"],
         }
+        if self.truncated:
+            payload_out["page_notice"] = "Partial page. row_count is the number of rows on this page, not a total."
+        if event_total:
+            if any(isinstance(w, dict) and w.get("code") in {
+                "region_correspondence_unavailable", "unrecognized_region_ids"
+            } for w in warnings):
+                payload_out["aggregation"]["coverage_warning"] = (
+                    "Geography matching is incomplete. Do not interpret this count as a confirmed regional total."
+                )
+            payload_out["aggregation"]["count_basis"] = "matching_event_rows"
+            if self.normalized_region_ids and spec.affected_area_path is not None:
+                payload_out["aggregation"]["region_match"] = (
+                    "Includes events matched through affected areas. Each matching event row counts once."
+                )
+        if spec.source_id == "hurricanes" and self.event_identity_columns:
+            from .runtime.disaster_presentation import annotate_hurricane_matches
+
+            annotate_hurricane_matches(payload_out)
         from contracts.material_policy import query_result_citation, source_citation_inputs
 
         source_material = _source_material_record(spec.metadata_source_id or spec.source_id)
@@ -2101,6 +2118,10 @@ class _DatasetQueryRun:
             self.offset + len(response_rows)
             if self.truncated and (not current_policy().hosted or self.offset + len(response_rows) <= 10000) else None
         )
+        if self.spec.pack_id in DISASTER_PACKS and self.event_identity_columns:
+            from .runtime.disaster_presentation import annotate_disaster_rows
+
+            await asyncio.to_thread(annotate_disaster_rows, response_rows)
         payload_out, warnings = self.build_response_payload(response_rows, null_only_rows_omitted)
         if self.archive_plan:
             from .runtime.nws_archive import annotate
