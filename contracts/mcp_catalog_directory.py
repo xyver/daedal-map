@@ -162,8 +162,11 @@ def _join(location, levels, scopes, remote):
         if scope not in scopes:
             alias = location.get("alias")
             can_translate = not remote or "verified_alias" in remote.get("geographic_methods", [])
-            if alias and can_translate and ("GLOBAL" if scope != "GLOBAL" else loc[:3]) in scopes:
-                return {"method": "verified_alias", "loc_id": alias}
+            if can_translate and ("GLOBAL" if scope != "GLOBAL" else loc[:3]) in scopes:
+                if alias:
+                    return {"method": "verified_alias", "loc_id": alias}
+                if location.get("alias_status") == "unavailable":
+                    return {"method": "unverified", "reason": "alias_index_unavailable"}
             return {"method": "crosswalk_required"}
     return {"method": "direct", "loc_id": loc}
 
@@ -189,8 +192,11 @@ def _place_overview(result, args):
         status = "geography_mismatch"
     else:
         status = "no_catalog_match"
+    evidence = {"observations_checked": False, "direct_coverage": "candidate" if eligible else "unknown"}
     related = {}
     if result["location"].get("admin_level") is None:
+        evidence["reason"] = "outside_admin_index"
+        evidence["direct_coverage"] = "not_assessed"
         # Source windows were already filtered by country, topic and period.
         # A supported grain is a reason to check the graph, never a join.
         levels = Counter(level for pack in result["packs"] for level in pack["geographic_levels"]
@@ -206,7 +212,8 @@ def _place_overview(result, args):
             )
     return {
         "view": "overview", "location": result["location"], "coverage_status": status,
-        "candidate_scope": "Catalog filters only. candidate_count is not a count of datasets for this place or its overlaps.",
+        "coverage_evidence": evidence,
+        "candidate_scope": "Country and request filters. Pack counts describe catalog matches, not confirmed local observations.",
         **related,
         "join_summary": result["join_summary"], "coverage_note": result["coverage_note"],
         "candidate_count": result["pack_count"], "uncertain_count": len(result["uncertain_pack_ids"]),
@@ -307,14 +314,16 @@ def directory(rows, args, access, location=None):
             "These counts describe possible joins, not confirmed observations. "
             "Dates are pack-wide. Check source years, boundary editions and actual rows before joining."
         )
-        if location.get("admin_level") is None:
-            note = (
-                "This identifier has no administrative level. The catalog cannot verify direct coverage "
-                "for this type of place. It may have data. Check recorded overlaps for related areas."
-            )
-        elif not packs:
+        if not packs:
             note = ("Coverage metadata is incomplete for this selection." if uncertain else
                     "No catalog entry matched these filters. Try a broader period, topic or geographic level.")
+            if location.get("admin_level") is None:
+                note += " This identifier has no administrative level. Direct coverage was not assessed."
+        elif location.get("admin_level") is None:
+            note = (
+                "This identifier has no administrative level. This search checks administrative joins only. "
+                "Whether any datasets publish directly for this place remains an open question."
+            )
         elif not counts["direct"] and not counts["verified_alias"]:
             note += " The geographic level or identifier could not be matched directly. Data may exist at another level."
         result.pop("coverage_note", None)

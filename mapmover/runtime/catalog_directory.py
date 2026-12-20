@@ -13,7 +13,8 @@ def related_area_overview(rows, args, access, level):
 
     loc_id = args["loc_id"].upper()
     family = f"admin_{level}"
-    result = {"geographic_level": level, "areas": [], "pack_examples": []}
+    result = {"geographic_level": level, "areas": [], "pack_examples": [],
+              "status_scope": "Measured geographic overlaps only. Pack examples are possible joins."}
     try:
         page = graph_info_items([loc_id], connection_group="overlaps", connection_family=family)[0]
     except ReferenceRouteUnavailable:
@@ -56,7 +57,10 @@ def related_area_overview(rows, args, access, level):
     for area in areas:
         other = area["loc_id"]
         location = {"loc_id": other, "admin_level": level, "alias": aliases.get(other)}
+        if result.get("alias_status"):
+            location["alias_status"] = result["alias_status"]
         overview = directory(rows, {**args, "loc_id": other, "geographic_level": level}, access, location)
+        area["coverage_status"] = overview["coverage_status"]
         area["joinable_candidate_count"] = overview["joinable_candidate_count"]
         area["example_joins"] = []
         for pack in overview["packs"][:3]:

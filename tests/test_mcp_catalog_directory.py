@@ -125,6 +125,7 @@ def test_overview_large_catalog_preserves_terms_and_samples_subjects():
     result = directory(rows, args, hosted_pack_access, location)
     assert result["joinable_candidate_count"] == result["candidate_count"] == 200
     assert result["coverage_status"] == "candidate_joins"
+    assert result["coverage_evidence"] == {"observations_checked": False, "direct_coverage": "candidate"}
     assert result["subject_counts"] == {"Population": 199, "Weather": 1}
     assert result["pack_count"] == len(result["packs"]) == 6
     assert {p["category"] for p in result["packs"]} == {"Population", "Weather"}
@@ -133,6 +134,20 @@ def test_overview_large_catalog_preserves_terms_and_samples_subjects():
     empty = directory(rows, {**args, "topic": "nonexistent"}, hosted_pack_access, location)
     assert empty["candidate_count"] == 0 and empty["packs"] == []
     assert empty["coverage_status"] == "no_catalog_match"
+    assert empty["coverage_evidence"]["direct_coverage"] == "unknown"
+    assert "No catalog entry matched" in empty["coverage_note"]
+
+
+def test_bridge_outage_only_affects_joins_that_need_the_bridge():
+    location = {"loc_id": "USA-CO", "admin_level": 1, "alias_status": "unavailable"}
+    args = {"loc_id": "USA-CO", "view": "overview"}
+    remote_only = directory([remote()], args, hosted_pack_access, location)
+    assert remote_only["coverage_status"] == "coverage_unverified"
+    assert remote_only["join_summary"] == {"unverified": 1}
+    state = pack("state", coverage_windows=[window("USA", 1, 2020)])
+    mixed = directory([remote(), state], args, hosted_pack_access, location)
+    assert mixed["join_summary"] == {"direct": 1, "unverified": 1}
+    assert [p["pack_id"] for p in mixed["packs"]] == ["state"]
 
 
 def test_wrong_level_and_unverified_coverage_are_distinct():
@@ -196,12 +211,15 @@ def test_overview_checks_related_areas_in_one_bounded_graph_read(client, monkeyp
         graph.assert_called_once_with([loc], connection_group="overlaps", connection_family="admin_2")
     assert out["location"]["loc_id"] == loc and out["packs"] == []
     assert out["coverage_status"] == "coverage_unverified"
+    assert out["coverage_evidence"] == {"direct_coverage": "not_assessed",
+                                        "reason": "outside_admin_index", "observations_checked": False}
     related = out["related_coverage"]
     assert related["status"] == ("partial" if count > 6 else "matched")
     assert ("next_step" in out) == (count > 6)
     assert len(related["areas"]) == min(count, 6)
     assert [p["pack_id"] for p in related["pack_examples"]] == ["population"]
     for area in related["areas"]:
+        assert area["coverage_status"] == "candidate_joins"
         assert area["share_of_related_area"] == 0.25
         assert area["example_joins"] == [{"pack_id": "population", "method": "direct", "loc_id": area["loc_id"]}]
 

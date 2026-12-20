@@ -6438,9 +6438,9 @@ async def _mcp_endpoint_impl(request: Request, pack_id: str | None = None):
                     payload["related_coverage"] = related
                     if related.get("areas"):
                         payload["coverage_note"] = (
-                            f"Direct coverage for {location.get('name') or location['loc_id']} is unknown. "
-                            "The catalog checks administrative levels and cannot establish whether data exists "
-                            "for this separate place ID. The examples below are for related areas only."
+                            "This search checked overlapping administrative areas only. "
+                            "It did not test publication under the original place ID. "
+                            "The examples describe research options for the named areas."
                         )
                         payload["area_guidance"] = (
                             "Even 100% overlap in both directions does not transfer statistics between IDs. "
