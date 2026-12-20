@@ -2279,6 +2279,7 @@ async def execute_query_dataset_payload(req: Request, payload: dict[str, Any]) -
                     "clarification": {"required": False, "reason": availability, "questions": []},
                 }, status_code=503)
             except UnindexedPowerRegions as exc:
+                facade = getattr(getattr(req, "state", None), "mcp_facade_pack_id", None)
                 admin2 = next((loc_id for loc_id in exc.loc_ids if infer_admin_level_from_loc_id(loc_id) == 2), None)
                 arguments = {"loc_id": admin2 or exc.loc_ids[0]}
                 if admin2:
@@ -2288,7 +2289,7 @@ async def execute_query_dataset_payload(req: Request, payload: dict[str, Any]) -
                     "error": {"code": "invalid_remote_query", "message": str(exc),
                               "details": {"reason": "no_indexed_region_binding", "loc_ids": exc.loc_ids}},
                     "next_step": {"action": "inspect_boundary_relationships", "tool": "get_loc_id_info",
-                                  "endpoint": ("/mcp/free/geography" if getattr(req.state, "mcp_facade_pack_id", None) == "free/data"
+                                  "endpoint": ("/mcp/free/geography" if facade == "free/data"
                                                else "/mcp/geography"), "arguments": arguments},
                     "guidance": {"action": "inspect_boundary_relationships",
                                  "message": "Follow next_step to inspect the requested geography. Confirm any alternative boundary before querying it."},
