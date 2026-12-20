@@ -415,9 +415,24 @@ def resolve_admin_text_to_loc_id(
     country = str(country_hint or "").strip().upper() or None
 
     rules = (load_reference_json("admin_levels.json") or {}).get("_geography_name_aliases") or {}
+    aliases = rules.get(country, {})
     normalized = _normalize_admin_text(value)
-    matched_alias = next((target for alias, target in rules.get(country, {}).items()
-                          if normalized and _normalize_admin_text(alias) == normalized), None)
+    literal_name = " ".join(value.casefold().split())
+    matched_alias = None
+    for alias, target in aliases.items():
+        alias_parent = target.get("parent_loc_id") if isinstance(target, dict) else None
+        if alias_parent:
+            # Scoped place nicknames are literal. Keep punctuation (L.A. vs LA)
+            # and never reinterpret an explicit administrative level or other state.
+            if admin_level_hint is not None or literal_name != alias.casefold():
+                continue
+            if parent_scope and parent_scope != alias_parent and not parent_scope.startswith(alias_parent + "-"):
+                continue
+            parent_scope = parent_scope or alias_parent
+        elif not normalized or _normalize_admin_text(alias) != normalized:
+            continue
+        matched_alias = target
+        break
     matched_name = (matched_alias.get("name") if isinstance(matched_alias, dict) else matched_alias) or value
     alias_level = matched_alias.get("admin_level") if isinstance(matched_alias, dict) else None
     explicit_text_level = _explicit_admin_level_from_text(value)
@@ -633,7 +648,7 @@ def resolve_admin_text_to_loc_id(
 
     # "Name, Parent[, Grandparent...]": resolve top-down, biggest region first
     # (the last part), then each part inside the one before it.
-    if "," in value and not parent_scope:
+    if "," in value:
         parts = [part.strip() for part in value.split(",") if part.strip()]
         scope: str | None = None
         for index, part in enumerate(reversed(parts[1:])):
@@ -649,6 +664,19 @@ def resolve_admin_text_to_loc_id(
                 scope = None
                 break
             scope = str(step["deepest_resolved_loc_id"])
+        if scope and parent_scope:
+            # A client may send both "City, State" and a subdivision hint.
+            # Reconcile resolved hierarchy IDs, never strip an unchecked suffix.
+            if parent_scope.startswith(scope + "-"):
+                scope = parent_scope
+            elif scope != parent_scope and not in_parent(scope):
+                return {
+                    "query": value, "match_type": "direct_admin_name", "matches": {},
+                    "deepest_resolved_loc_id": None, "deepest_resolved_admin_level": None,
+                    "should_persist_deepest_loc_id": False,
+                    "error": f"The named parent {scope} conflicts with the supplied scope {parent_scope}.",
+                    "error_code": "conflicting_parent_scope",
+                }
         if scope and len(parts) > 1:
             scoped = resolve_admin_text_to_loc_id(
                 parts[0],

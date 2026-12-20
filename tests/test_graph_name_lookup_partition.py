@@ -184,3 +184,73 @@ def test_prefix_and_reversible_encoding_are_scoped(monkeypatch):
     result = graph_name_lookup.spine_candidates("CHL",name,levels=[1])
     assert result["match"]["name"] == broken
     assert result["match"]["loc_id"] == "CHL-G1"
+
+def test_reconcile_written_parent_with_scope(monkeypatch):
+    from mapmover.runtime import loc_id_resolution as resolver
+
+    parents = {"north": "TST-N", "n": "TST-N", "northeast": "TST-NE"}
+    def spine(country, name, **kwargs):
+        parent = parents.get(name.lower())
+        if parent and kwargs.get("levels") == [1]:
+            return {"status": "matched", "strength": "exact",
+                    "match": {"loc_id": parent, "admin_level": 1, "name": name}}
+        return {"status": "not_found"}
+
+    def places(country, name, *, parent_loc_id):
+        if name == "Riverside" and parent_loc_id:
+            return {"status": "matched", "match": {
+                "loc_id": parent_loc_id + "-PLACE-7", "name": name, "family": "place_or_municipality",
+            }}
+        return {"status": "not_found"}
+
+    monkeypatch.setattr(resolver, "spine_candidates", spine)
+    monkeypatch.setattr(resolver, "place_candidates", places)
+    monkeypatch.setattr("mapmover.runtime.admin_spine_query.layout_available", lambda _: False)
+    monkeypatch.setattr(resolver, "resolve_country_name", lambda _: None)
+    for name, hint, expected in [
+        ("Riverside, North", "TST-N", "TST-N"),
+        ("Riverside, N", "TST-N", "TST-N"),
+        ("Riverside, North", "TST-N-001", "TST-N-001"),
+        ("Riverside, North", "TST", "TST-N"),
+    ]:
+        result = resolver.resolve_admin_text_to_loc_id(name, country_hint=hint)
+        assert result["query"] == name
+        assert result["deepest_resolved_loc_id"] == expected + "-PLACE-7"
+        assert result["parent_loc_id"] == expected
+    conflict = resolver.resolve_admin_text_to_loc_id("Riverside, Northeast", country_hint="TST-N")
+    assert conflict["error_code"] == "conflicting_parent_scope"
+    assert not conflict["should_persist_deepest_loc_id"]
+    unknown = resolver.resolve_admin_text_to_loc_id("Riverside, Unknown", country_hint="TST-N")
+    assert not unknown.get("deepest_resolved_loc_id")
+
+
+def test_scoped_place_aliases_resolve_through_selected_graph(monkeypatch):
+    from mapmover.runtime import loc_id_resolution as resolver
+
+    calls = []
+    def places(country, name, *, parent_loc_id):
+        calls.append((country, name, parent_loc_id))
+        return {"status": "not_found"}
+
+    monkeypatch.setattr(resolver, "spine_candidates", lambda *a, **kw: {"status": "not_found"})
+    monkeypatch.setattr(resolver, "place_candidates", places)
+    for query, hint, name, parent in [
+        ("nyc", "USA", "New York City", "USA-NY"),
+        ("N.Y.C.", "USA-NY", "New York City", "USA-NY"),
+        ("The  Big Apple", "USA", "New York City", "USA-NY"),
+        ("Philly", "USA", "Philadelphia city", "USA-PA"),
+        ("L.A.", "USA", "Los Angeles city", "USA-CA"),
+        ("LA", "USA", "LA", None),
+        ("NYC", "USA-TX", "NYC", "USA-TX"),
+        ("NYC", "CAN", "NYC", None),
+        ("NOLA", "USA-LA-071", "New Orleans city", "USA-LA-071"),
+    ]:
+        calls.clear()
+        result = resolver.resolve_admin_text_to_loc_id(query, country_hint=hint)
+        assert calls == [(hint[:3], name, parent)]
+        assert not result.get("deepest_resolved_loc_id")
+    for query, level in [("NYC County", None), ("NYC", 2)]:
+        calls.clear()
+        result = resolver.resolve_admin_text_to_loc_id(query, country_hint="USA", admin_level_hint=level)
+        assert not result.get("deepest_resolved_loc_id")
+        assert all(name != "New York City" for _, name, _ in calls)

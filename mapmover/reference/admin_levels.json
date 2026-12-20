@@ -131,6 +131,33 @@
   },
 
   "_geography_name_aliases": {
+    "USA": {
+      "NYC": {"name": "New York City", "parent_loc_id": "USA-NY"},
+      "N.Y.C.": {"name": "New York City", "parent_loc_id": "USA-NY"},
+      "Big Apple": {"name": "New York City", "parent_loc_id": "USA-NY"},
+      "The Big Apple": {"name": "New York City", "parent_loc_id": "USA-NY"},
+      "Philly": {"name": "Philadelphia city", "parent_loc_id": "USA-PA"},
+      "San Fran": {"name": "San Francisco city", "parent_loc_id": "USA-CA"},
+      "SF": {"name": "San Francisco city", "parent_loc_id": "USA-CA"},
+      "S.F.": {"name": "San Francisco city", "parent_loc_id": "USA-CA"},
+      "L.A.": {"name": "Los Angeles city", "parent_loc_id": "USA-CA"},
+      "NOLA": {"name": "New Orleans city", "parent_loc_id": "USA-LA"},
+      "The Big Easy": {"name": "New Orleans city", "parent_loc_id": "USA-LA"},
+      "Vegas": {"name": "Las Vegas city", "parent_loc_id": "USA-NV"},
+      "SLC": {"name": "Salt Lake City", "parent_loc_id": "USA-UT"},
+      "OKC": {"name": "Oklahoma City", "parent_loc_id": "USA-OK"},
+      "ABQ": {"name": "Albuquerque city", "parent_loc_id": "USA-NM"},
+      "Indy": {"name": "Indianapolis city", "parent_loc_id": "USA-IN"},
+      "Chi-Town": {"name": "Chicago city", "parent_loc_id": "USA-IL"},
+      "Windy City": {"name": "Chicago city", "parent_loc_id": "USA-IL"},
+      "The Windy City": {"name": "Chicago city", "parent_loc_id": "USA-IL"},
+      "Motor City": {"name": "Detroit city", "parent_loc_id": "USA-MI"},
+      "The Motor City": {"name": "Detroit city", "parent_loc_id": "USA-MI"},
+      "Washington DC": {"name": "Washington city", "parent_loc_id": "USA-DC"},
+      "Washington D.C.": {"name": "Washington city", "parent_loc_id": "USA-DC"},
+      "Cincy": {"name": "Cincinnati city", "parent_loc_id": "USA-OH"},
+      "Jax": {"name": "Jacksonville city", "parent_loc_id": "USA-FL"}
+    },
     "DEU": {
       "Munich": "München", "Cologne": "Köln", "Nuremberg": "Nürnberg",
       "Bavaria": "Bayern", "Hesse": "Hessen", "Lower Saxony": "Niedersachsen",
