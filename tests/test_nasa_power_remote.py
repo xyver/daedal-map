@@ -92,10 +92,21 @@ def test_hosted_catalog_admits_only_manifest_bound_crosswalks(monkeypatch):
         power._published_crosswalks.cache_clear()
 
 
+def test_temperature_discovery_only_when_meteorology_is_available(monkeypatch):
+    key = "nasa_power_meteorology"
+    monkeypatch.setattr(power, "configured_pack", lambda name:
+                        (power.PACKS[key], "fixture.parquet", None) if name == key else None)
+    monkeypatch.setattr(power, "_selected_grids", lambda name: None)
+    pack, = power.add_remote_catalog({})["packs"]
+    assert "nasa_power_meteorology_monthly and T2M" in pack["description"]
+    assert "yearly" in pack["description"]
+
+
 def test_discovery_and_remote_weighted_result(payload, monkeypatch):
     catalog = power.add_remote_catalog({"packs": [], "sources": []})
     assert [row["pack_id"] for row in catalog["packs"]] == [power.PACK]
     pack = catalog["packs"][0]
+    assert "T2M" not in pack["description"]
     assert pack["remote_access"]["metrics"][METRIC]["units"] == "mm/day"
     detail = compact_pack_detail(pack)
     assert detail["source_coverage"] == {"type": "global", "geometry_type": "grid",
@@ -174,6 +185,17 @@ def test_multipart_fetch_merges_cells_and_reports_missing_months(payload, monkey
     assert body["warnings"][0]["coverage"] == [
         {"loc_id": "USA-CA-075", "metric": METRIC, "requested_periods": 2, "periods_with_values": 1}
     ]
+
+
+def test_single_cell_warning_preserves_partial_coverage(payload, monkeypatch):
+    payload["filters"]["time"] = {"value": 2024}
+    monkeypatch.setattr(power, "_read_weights", lambda *args, **kwargs: (
+        {"USA-CA-075": {(1277, 575): 1}}, {"USA-CA-075": "USA-CA-075"}))
+    monkeypatch.setattr(power, "_fetch", lambda plan, pack, cells: (
+        {cell: {METRIC: {"202402": 3.0}} for cell in cells}, -999, [], {}))
+    status, body = execute(payload)
+    assert status == 200 and body["provenance"]["cells_by_place"] == {"USA-CA-075": 1}
+    assert {w["code"] for w in body["warnings"]} == {"partial_temporal_coverage", "single_grid_cell"}
 
 
 def test_crosswalk_paginates_area_weights(payload):

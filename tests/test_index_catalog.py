@@ -186,6 +186,14 @@ def test_free_facade_examples_and_alias_coverage(monkeypatch):
             assert call("get_data", **default_args)["limit"] == 5
         arguments = dict(full["next_step"]["arguments"], limit=1)
         first = call("get_data", **arguments)
+        if key == "cmip6":
+            assert first["guidance"]["action"] == "read_zarr"
+            assert "Transfer size is unknown" in first["guidance"]["message"]
+            assert "273.15" in first["next_step"]["instructions"]
+        if key == "global_building_atlas":
+            assert first["geometry"]["boundary"]["access"] == "requires_authorized_artifact"
+            assert "independent clip" in first["next_step"]["instructions"]
+            assert "Assign EPSG:3857" in first["next_step"]["instructions"]
         assert first["execution_type"] == full["execution_type"]
         assert first["item_count"] == 1
         if key == "currency_fx":

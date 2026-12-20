@@ -78,8 +78,8 @@ def _profile(key):
         return dict(
             name="GlobalBuildingAtlas building files", provider="GlobalBuildingAtlas",
             category="built environment", tags=["buildings", "building footprints", "infrastructure"],
-            summary="Get Hugging Face download links for 5° × 5° GeoJSON tiles in the ODbL footprint subset. "
-                    "Tiles can be several GB. Filter them locally. DaedalMap returns no building features, heights or counts.",
+            summary="Download links only. Hugging Face hosts 5° × 5° GeoJSON tiles in the ODbL footprint subset. "
+                    "Allow several GB and a local GIS boundary for clipping. No building features, heights or counts are returned.",
             reference="https://huggingface.co/datasets/zhu-xlab/GBA.ODbLPolygon",
             terms="https://github.com/zhu-xlab/GlobalBuildingAtlas#license-notice",
             license="ODbL 1.0 polygon subset only", guides=[],
@@ -87,13 +87,14 @@ def _profile(key):
                                           description="Provider URLs and transfer estimates for candidate tiles.")},
             time={"granularity": "snapshot"}, filters={"region_ids": ["USA-CO"]}, fields=[],
             rules=["Omit time. Check next_step.total_transfer_bytes before downloading. Page through next_step.items "
-                   "using next_offset as offset. Use geometry.boundary for the exact authorized Full boundary."],
+                   "using next_offset as offset. Exact reproduction requires separate Global Full access. "
+                   "For your own clip, verify that the tiles cover your boundary."],
             results={"remote_handoff": "Candidate files and filtering instructions. Missing coverage is not a zero count."})
     return dict(
         name="CMIP6 climate projections", provider="NCAR CESM2 via Pangeo",
         category="climate", tags=["climate models", "projections", "CMIP6", "temperature", "ScenarioMIP"],
-        summary="Select intersecting native CESM2 cells for one month and scenario. Run the resulting plan "
-                "against the upstream model archive. No regional temperature is calculated.",
+        summary="Projection plan only. Read tas (near-surface temperature in K) from the external CESM2 Zarr "
+                "store for one YYYY-MM and scenario (ssp245 or ssp585). No temperature values or regional weights are returned.",
         reference="https://pangeo-data.github.io/pangeo-cmip6-cloud/",
         terms="https://pcmdi.llnl.gov/CMIP6/TermsOfUse", license="CMIP6 model-specific terms and citation requirements",
         guides=[], metrics={"tas": dict(name="Projected near-surface air temperature", unit="K", value_type="number",

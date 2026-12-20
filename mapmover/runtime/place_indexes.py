@@ -114,7 +114,9 @@ def _boundary(selector, key):
         manifest_sha256=selector["global_manifest"],
         access="requires_authorized_artifact",
         filter={"loc_id": key},
-        instructions="Use the exact Global Full administrative bank selected by this manifest. Verify its hash, then select loc_id. Do not substitute a country edition or Display geometry.",
+        instructions="This identifies the boundary used to select candidates. Access is separate from this query. "
+                     "To reproduce the selection, verify the authorized Global Full artifact hash and select loc_id. "
+                     "A country or Display shape can differ at the edges.",
     )
     if (
         selector["global_manifest"]
@@ -392,9 +394,10 @@ def query(payload):
             component=src["component"],
             terms=src["terms"],
             transfer_bytes=sum(r["bytes"] for r in rows),
-            instructions="Download GeoJSON tiles from Hugging Face using each item's url. Treat polygon coordinates "
-                         "as EPSG:3857 even if labeled EPSG:4326. Transform the boundary in geometry.boundary "
-                         "to EPSG:3857, intersect locally and deduplicate at tile edges.",
+            instructions="Before downloading, check geometry.boundary for exact reproduction. For an independent "
+                         "clip with your own boundary, check tile bounds in longitude/latitude and report the boundary used. "
+                         "Download each url from Hugging Face. Assign EPSG:3857 to the building coordinates even if "
+                         "labeled EPSG:4326. Reproject your boundary to EPSG:3857, clip and deduplicate at tile edges.",
         )
     else:
         if set(eq) - {"scenario"}:
@@ -437,7 +440,9 @@ def query(payload):
             * math.prod(run["chunks"])
             * run["itemsize"],
             license=run["license"],
-            instructions="Open the consolidated Zarr store. Select tas at time_index and paired lat[y], lon[x] indices across all pages. Cells intersect the boundary. Values are modeled, with no regional weighting applied.",
+            instructions="Open url with a Zarr client. Select tas at time_index using paired lat[y], lon[x] "
+                         "indices across all pages. Subtract 273.15 for °C. For a regional mean, weight each cell "
+                         "by its area inside the boundary. Repeat for each month and scenario.",
         )
     selected = rows[offset : offset + limit]
     end = offset + len(selected)
@@ -466,6 +471,13 @@ def query(payload):
                 action="download_files" if selected else "review_selection",
                 message=f"External download only. Showing {len(selected)} of {len(rows)} candidate ODbL "
                         f"tile links ({display_size} total). No buildings were downloaded.",
+            )
+        else:
+            result["guidance"] = dict(
+                action="read_zarr",
+                message=f"Projection plan only. No temperature values or area weights were retrieved. "
+                        f"Read {stamp} ({scenario}) from the CESM2 Zarr store on Google Cloud Storage. "
+                        "decoded_chunk_bytes estimates uncompressed data across all pages. Transfer size is unknown.",
             )
         plan.update(
             action="remote_handoff",

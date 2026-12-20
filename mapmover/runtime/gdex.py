@@ -50,6 +50,12 @@ def handoff(payload, cadence, **fields):
         guide["message"] = ("Check the provider's available variables and aggregation for " +
                             ", ".join(field.name for field in fields_by_id.values()) + ".")
         guide["metrics"] = list(fields_by_id)
+    if "direct_years" in fields:
+        start, end = fields["direct_years"]
+        reason = f"Direct ERA5 retrieval covers {start} through {end}."
+    else:
+        reason = "Direct ERA5 retrieval supplies monthly data only."
+    guide["message"] = f"{reason} For this selection use the Copernicus Climate Data Store. {guide['message']}"
     result = dict(request_id=payload.get("request_id"), pack_id=PACK, source_id=source, access_mode="remote",
                 query_mode="remote_handoff", rows=[], row_count=0, truncated=False,
                 requested_cadence=cadence, next_step=dict(action="subset_at_source", **guide),
@@ -130,7 +136,8 @@ def add_remote_catalog(catalog):
                   provider="NSF NCAR GDEX",
                   product_policy={"pricing": "free", "query_profile": "standard_data"},
                   description=f"Monthly temperature, precipitation, wind, atmosphere, radiation, land and water, "
-                              f"{years[0]} to {years[-1]}. Select one source per request.",
+                              f"{years[0]} to {years[-1]}. For 2 m temperature use {SOURCE} and {METRIC} (°C). "
+                              "A year returns monthly rows.",
                   downloadable_available=False, source_url=REFERENCE, citation=citation, attribution_text=CREDIT,
                   license="CC BY 4.0", material_policy=dict(citation=citation, attribution=dict(text=CREDIT),
                       license=dict(name="CC BY 4.0", url="https://creativecommons.org/licenses/by/4.0/"),
@@ -140,7 +147,8 @@ def add_remote_catalog(catalog):
                   catalog_surfaces=["api", "mcp"], grid_resolution="0.25 degree",
                   quick_start={"first_query_template": sample, "important_rules": [
                       "Select up to 100 places in one scope and edition. A year returns monthly rows, ordered by month then place.",
-                      "For USA places set filters.boundary_year to 2010, 2020 or 2026 independently of observation time.",
+                      "For USA places filters.boundary_year defaults to 2026. Choose 2010 or 2020 for older "
+                      "boundaries. The observation year is separate. Omit boundary_year outside the USA.",
                       "Up to 8 requests, 20,000 values each and 50,000 total. Larger queries get a source link."]},
                   temporal_coverage=dict(start=f"{years[0]}-01", end=f"{years[-1]}-12", granularity="monthly"),
                   remote_access=dict(cadences=["monthly"], direct_values=BUDGET.total, direct_requests=BUDGET.requests,
@@ -443,4 +451,8 @@ def query(payload, *, plan_only=False):
     if any(v < 1 for row in result["rows"] for v in row["valid_area_fraction"].values()):
         result["warnings"] = [dict(code="partial_coverage", message="Only valid cells contribute to each mean.")]
     result["provenance"]["verified_on"] = datetime.now().date().isoformat()
+    if cadence == "yearly":
+        result.setdefault("warnings", []).append(dict(
+            code="monthly_rows", message="ERA5 returns monthly rows even when yearly is requested. "
+            "Check the metric units before combining months."))
     return page(result, result["rows"], offset, limit)

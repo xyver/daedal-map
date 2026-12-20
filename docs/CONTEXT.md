@@ -43,6 +43,16 @@ Use `query_mode` to tell what happened on this call. With `remote_fetch`,
 read `rows`, units and coverage. With `remote_handoff`, no observations
 were retrieved. Follow `guidance` and `next_step` to finish at the provider.
 
+| Temperature question | Source and metric | Time and result |
+| --- | --- | --- |
+| Historical monthly or annual | NASA POWER `nasa_power_meteorology_monthly`, `T2M` (°C) | Use YYYY-MM or YYYY. Set `filters.time.granularity` to `yearly` for an annual value. |
+| Monthly reanalysis | ERA5 `gdex_era5_monthly_2t`, `air_temperature_2m_c` (°C) | A year returns monthly rows. The US boundary defaults to 2026 independently of observation time. |
+| Future projection | CMIP6 `cmip6`, `tas` (K) | One YYYY-MM and scenario per call. Read the paired cells from the external Zarr store and subtract 273.15 for °C. |
+
+For direct climate results check `provenance.cells_by_place`. A
+`single_grid_cell` warning means the provider cannot distinguish locations
+within that cell. Full valid area coverage does not imply local detail.
+
 - NASA POWER supplies request URLs in `next_step.plan.requests`. For ERA5
   use the GDEX files in `next_step.files` or the linked source for unsupported
   periods. Apply the supplied crosswalk weights for place-level means.
@@ -53,6 +63,9 @@ were retrieved. Follow `guidance` and `next_step` to finish at the provider.
   lists up to five candidate GeoJSON files in `next_step.items`. Use each
   file's `url` and follow `next_step.instructions` to filter locally.
   The index covers the ODbL subset. An empty selection leaves coverage unknown.
+  Reproducing the exact selection requires separate Global Full access.
+  For your own analysis, check the tile bounds against your chosen boundary
+  and record which boundary you used.
 
 ## Desktop programs and downloads
 

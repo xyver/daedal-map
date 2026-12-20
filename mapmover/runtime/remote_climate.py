@@ -32,6 +32,14 @@ def page(result, rows, offset, limit):
         result["guidance"] = dict(action="use_rows", message=message)
     elif rows:
         result["guidance"] = dict(action="review_selection", message="Offset is past the last row. Omit offset to start again.")
+    counts = result["provenance"]["cells_by_place"]
+    single = list(dict.fromkeys(row["loc_id"] for row in selected if counts[row["loc_id"]] == 1))
+    if single:
+        result.setdefault("warnings", []).append(dict(
+            code="single_grid_cell", region_ids=single,
+            message="Each listed place overlaps only one provider grid cell. Its value represents that cell. "
+                    "Even 100% valid area coverage cannot resolve variation within the cell.",
+        ))
     return result
 
 

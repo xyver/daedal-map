@@ -62,6 +62,19 @@ def test_month(mock_source):
     assert response.status_code == 200
 
 
+def test_single_cell_warning_is_specific_to_returned_places(mock_source, monkeypatch):
+    mock_source["filters"]["region_ids"].append("USA-CO-014")
+    monkeypatch.setattr(g, "weights_many", lambda pin, places: {
+        "USA-CO-013": {(360, 0): .75, (360, 1): .25}, "USA-CO-014": {(360, 0): 1}})
+    monkeypatch.setattr(g, "fetch", lambda url: sample())
+    first = g.query(dict(mock_source, limit=1))
+    assert not any(w["code"] == "single_grid_cell" for w in first.get("warnings", []))
+    second = g.query(dict(mock_source, limit=1, offset=1))
+    warning, = [w for w in second["warnings"] if w["code"] == "single_grid_cell"]
+    assert warning["region_ids"] == ["USA-CO-014"]
+    assert second["rows"][0]["valid_area_fraction"][g.METRIC] == 1
+
+
 def test_archive_remains_addressable_when_grouped(mock_source):
     from mapmover.data_loading import discovery_catalog
     from mapmover.routes.mcp import _filter_catalog_payload_for_facade
@@ -95,6 +108,7 @@ def test_provider_guide_without_fetch(mock_source, monkeypatch, grain):
     result = g.query(mock_source)
     assert result["query_mode"] == "remote_handoff" and result["rows"] == []
     assert result["next_step"]["url"] == g.PROVIDER_GUIDES[grain]["url"]
+    assert ("2020 through 2020" if grain == "monthly" else "monthly data only") in result["guidance"]["message"]
 
 
 def test_weekly_is_not_an_era5_product(mock_source):
@@ -151,6 +165,8 @@ def test_era5_sources_and_source_specific_guidance(mock_source):
     from contracts.mcp_discovery import mcp_full_pack_detail, mcp_pack_metric_detail
     catalog = g.add_remote_catalog({"packs": [], "sources": []})
     pack, = catalog["packs"]
+    assert g.METRIC in pack["description"] and g.SOURCE in pack["description"]
+    assert "defaults to 2026" in " ".join(pack["quick_start"]["important_rules"])
     detail = dict(pack, sources=catalog["sources"])
     info = mcp_full_pack_detail(detail, catalog="data")
     assert (info["source_count"], info["metric_count"]) == (7, 17)
@@ -217,6 +233,9 @@ def test_colorado_monthly_paging(mock_source, monkeypatch):
         assert result["offset"] == offset and result["total_rows"] == 12
         assert result["next_offset"] == (offset+2 if offset < 10 else None)
         assert result["truncated"] == (offset < 10)
+    mock_source["filters"]["time"]["granularity"] = "yearly"
+    annual_request = g.query(mock_source)
+    assert annual_request["total_rows"] == 12 and annual_request["warnings"][0]["code"] == "monthly_rows"
     for invalid in (-1, True, 1.5, "2", 10001):
         with pytest.raises(ValueError, match="offset"):
             g.query(dict(mock_source, offset=invalid))

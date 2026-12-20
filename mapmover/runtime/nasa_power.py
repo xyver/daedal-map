@@ -161,6 +161,9 @@ def _group(records):
         source = access["sources"][row["source_id"]]
         source.update(metric_ids=row["metric_ids"], limits=row["remote_access"]["limits"])
     summary["metric_ids"] = list(access["metrics"])
+    if "T2M" in summary["metric_ids"]:
+        summary["description"] += (" For 2 m temperature use nasa_power_meteorology_monthly and T2M (°C). "
+                                   "Set filters.time.granularity to yearly for annual values.")
     summary["temporal_coverage"]["end"] = max(r["temporal_coverage"]["end"] for r in records)
     summary["geographic_coverage"]["levels"] = sorted({l for s in spines for l in s["admin_levels"]})
     access["summary"] = "Monthly and annual climate and solar observations for indexed places. Select one source."
@@ -190,7 +193,8 @@ DESCRIPTIONS = {
 }
 
 QUERY_RULES = [
-    "Use exact metric IDs, an indexed loc_id, and a bounded historical month or calendar year.",
+    "Use an indexed loc_id and time.value YYYY-MM or YYYY. A year returns monthly rows by default. "
+    "Set filters.time.granularity to yearly for an annual value.",
     "A published one-to-one Global or country loc_id counterpart can be used when the supplied ID has no direct crosswalk. Results report the indexed ID used.",
     "DaedalMap fetches at most six NASA requests totaling 10,000 upstream values. Queries above either limit return a NASA request list and crosswalk links.",
     "Rows are area-weighted means of overlapping grid cells. For a place inside one cell, the result represents that cell; valid_area_fraction reports the share with data.",
@@ -816,12 +820,13 @@ def query_remote(pack_id: str, config, payload: dict, *, plan_only=False) -> dic
             if observed < expected_count:
                 missing_periods.append({"loc_id": region, "metric": metric,
                                         "requested_periods": expected_count, "periods_with_values": observed})
+    result["provenance"]["cells_by_place"] = {loc: len(group) for loc, group in weights.items()}
+    if missing_periods and output:
+        result["warnings"] = [{"code": "partial_temporal_coverage", "message": "Some requested periods had no usable values.",
+                               "coverage": missing_periods}]
     page(result, output, offset, limit)
     if not output:
         result["warnings"] = [{"code": "no_valid_observations", "message": "NASA POWER returned no valid observations for the selected grid cells and period."}]
         result["guidance"] = {"action": "check_metric_coverage",
                               "message": "NASA POWER supplied no usable values for this selection. Inspect the metric's coverage in get_pack or try another place or period."}
-    elif missing_periods:
-        result["warnings"] = [{"code": "partial_temporal_coverage", "message": "Some requested periods had no usable values.",
-                               "coverage": missing_periods}]
     return result
