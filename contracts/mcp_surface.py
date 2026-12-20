@@ -230,7 +230,7 @@ def build_tool_definitions(*, include_paused: bool = False) -> list[dict]:
         {
             "name": "get_catalog",
             "title": "List Published Packs or Geographies",
-            "description": "Choose data or geometry. Data returns pack IDs and brief labels; geometry returns family IDs and scope IDs (countries, GLOBAL, MARINE). Use get_pack for a data pack or get_geography for one family or scope. The complete catalog URL is included in the response.",
+            "description": "Choose data or geometry. For a place overview use data with loc_id and view='overview' for subjects and up to six examples. Data supports topic, date and geographic_level filters. Joins indicate possible coverage, not confirmed observations. Geometry returns family IDs and scope IDs (countries, GLOBAL, MARINE) without data filters. Use get_pack for a data pack or get_geography for one family or scope. The complete catalog URL is included in the response.",
             "inputSchema": {
                 "type": "object",
                 "properties": {

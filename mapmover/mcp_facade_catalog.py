@@ -343,8 +343,12 @@ def get_server_description(pack_id: str | None = None) -> str:
         return (
             f"{PRODUCT_FACADE_PROFILES['free']['description']} Safety: {AGENT_SAFETY_NOTICE} "
             "Use get_catalog for Geography and Data Packs. Use list_bridges for Identity Bridges and Remote Data Bridges. "
-            "Use identify_reference_system and convert_reference for a bounded external-reference to loc_id workflow, "
-            "then get_loc_id_info or convert_reference again for a destination system. "
+            "For questions about a place, start with convert_reference (admin_boundary for names) or resolve_point "
+            "for coordinates. Clarify ambiguous matches. Start broad place questions with "
+            "get_catalog(catalog='data', loc_id=..., view='overview'). Use get_pack for source and measure details. "
+            "Confirm actual observations before reporting values. "
+            "Check get_loc_id_info for overlaps before offering data for a different area. "
+            "Use identify_reference_system for unknown codes and convert_reference for a destination system. "
             f"Use get_data for packs eligible for free access under the current policy, up to {free_facade_data_row_limit()} rows per call. "
             "This endpoint rejects material that requires payment and oversized batches even when an account key is supplied."
         )

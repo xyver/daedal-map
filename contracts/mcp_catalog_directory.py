@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import re
 from calendar import monthrange
+from collections import Counter
 from datetime import date
 
 from contracts.material_policy import pack_license_fields
@@ -14,6 +15,8 @@ from contracts.catalog_coverage import (
 )
 
 FILTERS = {
+    "view": {"type": "string", "enum": ["overview", "full"],
+             "description": "With loc_id, overview shows up to six direct or verified-alias pack examples. Default full lists all candidates."},
     "topic": {"type": "string", "minLength": 1, "maxLength": 100,
               "description": "Search pack names, tags, source keywords and metric IDs, e.g. population."},
     "country": {"type": "string", "pattern": "^[A-Za-z]{3}$", "description": "ISO3 country, e.g. USA."},
@@ -33,6 +36,9 @@ def validate_filters(args):
         raise ValueError("Choose catalog='data' or catalog='geometry' and supported filters.")
     if args["catalog"] == "geometry" and len(args) > 1:
         raise ValueError("Catalog filters apply to data only. Use get_geography for a scope or family.")
+    if args.get("view", "full") not in ("overview", "full") or (
+            args.get("view") == "overview" and "loc_id" not in args):
+        raise ValueError("Choose full, or overview with a loc_id.")
     for key in ("country", "loc_id", "topic", "delivery"):
         if key in args and (not isinstance(args[key], str) or not args[key].strip()):
             raise ValueError(f"{key} must be a nonempty string")
@@ -162,6 +168,29 @@ def _join(location, levels, scopes, remote):
     return {"method": "direct", "loc_id": loc}
 
 
+def _place_overview(result, args):
+    """Sample distinct subjects first. Never advertise an overlap as local data."""
+    eligible = [p for p in result["packs"] if p["join"]["method"] in ("direct", "verified_alias")]
+    eligible.sort(key=lambda p: (p["join"]["method"] != "direct", p["pack_id"]))
+    subjects = {}
+    for pack in eligible:
+        subject = pack["category"] or next(iter(pack["topic_tags"]), None) or "Other"
+        subjects.setdefault(str(subject), []).append(pack)
+    examples = [group[0] for group in subjects.values()]
+    examples.extend(p for group in subjects.values() for p in group[1:])
+    examples = examples[:6]
+    subject_counts = Counter({k: len(v) for k, v in subjects.items()})
+    return {
+        "view": "overview", "location": result["location"],
+        "join_summary": result["join_summary"], "coverage_note": result["coverage_note"],
+        "candidate_count": result["pack_count"], "uncertain_count": len(result["uncertain_pack_ids"]),
+        "subject_count": len(subjects), "subject_counts": dict(subject_counts.most_common(12)),
+        "joinable_candidate_count": len(eligible),
+        "pack_count": len(examples), "packs": examples,
+        "full_catalog_arguments": {**args, "catalog": "data", "view": "full"},
+    }
+
+
 def directory(rows, args, access, location=None):
     """Use coupled source windows so different sources cannot lend each other years or levels."""
     country = (args.get("country") or args.get("loc_id", "")[:3]).upper()
@@ -194,6 +223,7 @@ def directory(rows, args, access, location=None):
         questions = row.get("sample_questions") or row.get("example_questions") or []
         if isinstance(questions, str):
             questions = [questions]
+        terms = pack_license_fields(row)
         item = {
             "pack_id": row["pack_id"], "name": row.get("pack_name") or row["pack_id"],
             "description": row.get("description") or row.get("short_description") or "",
@@ -206,7 +236,7 @@ def directory(rows, args, access, location=None):
                                   "granularity": time.get("granularity") or row.get("source_granularities") or None},
             "metric_count": len(metrics) or row.get("metric_count"), "source_count": row.get("source_count"),
             "delivery": kind, "hosted_access": access(row), "license": row.get("license"),
-            **pack_license_fields(row),
+            **terms,
             "download_available": row.get("downloadable_available", (row.get("download") or {}).get("available")),
             "updated": row.get("build_published_at") or row.get("latest_source_update") or remote.get("metric_coverage_checked"),
             "recommended_use": next(iter(questions), None) or row.get("default_question") or remote.get("summary"),
@@ -234,12 +264,30 @@ def directory(rows, args, access, location=None):
                          "geographic_coverage", "source_coverage") if row.get(key) is not None})
         if location:
             item["join"] = _join(location, levels, scopes, remote)
+            if args.get("view") == "overview":
+                item = {**{key: item[key] for key in (
+                    "pack_id", "name", "category", "topic_tags", "temporal_coverage",
+                    "delivery", "hosted_access", "license", "join")}, **terms}
         packs.append(item)
     result = {"packs": packs, "pack_count": len(packs), "uncertain_pack_ids": uncertain}
     if requested or country or args.get("geographic_level") is not None:
         result["coverage_note"] = ("At least one source window matches the filters. Dates are pack-wide. "
                                    "Check a source and metric for exact years. Uncertain IDs lack enough metadata.")
     if location:
-        result["location"] = location
-        result["coverage_note"] += " Join methods describe catalog candidates. Check source years, boundary editions and actual rows before joining."
+        counts = Counter(pack["join"]["method"] for pack in packs)
+        note = (
+            f"{len(packs)} catalog candidates. {counts['direct']} support a direct join at this level "
+            f"and {counts['verified_alias']} use a verified alias. "
+            "These counts describe possible joins, not confirmed observations. "
+            "Dates are pack-wide. Check source years, boundary editions and actual rows before joining."
+        )
+        if location.get("admin_level") is None:
+            note += (
+                " This identifier has no administrative level. Check recorded overlaps before using "
+                "data from another area. An overlapping area can cover a different population."
+            )
+        result.pop("coverage_note", None)
+        result = {"location": location, "join_summary": dict(counts), "coverage_note": note, **result}
+        if args.get("view") == "overview":
+            return _place_overview(result, args)
     return result

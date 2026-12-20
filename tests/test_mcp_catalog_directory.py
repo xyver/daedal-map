@@ -52,6 +52,8 @@ def test_intersect_filters_without_combining_unrelated_sources():
 
 
 @pytest.mark.parametrize("invalid", [
+    {"view": "overview"}, {"view": "bad", "loc_id": "USA-CO"},
+    {"catalog": "geometry", "view": "full"},
     {"country": "US"}, {"country": "CAN", "loc_id": "USA-CO"}, {"topic": []},
     {"geographic_level": True}, {"delivery": "live"}, {"start": "2024-02-31"},
     {"start": 2015, "end": 1995}, {"catalog": "geometry", "topic": "income"},
@@ -89,6 +91,7 @@ def test_location_projections_match_across_http_and_mcp(client):
     listing = call(client, "get_catalog", {"catalog": "data", **args})
     http = client.get("/api/v1/catalog", params=args).json()
     for result in (listing, http):
+        assert result["join_summary"] == {"descendants": 1, "verified_alias": 1}
         stored, climate = result["packs"]
         assert stored["join"]["method"] == "descendants"
         assert climate["join"] == {"method": "verified_alias", "loc_id": "USA-G123"}
@@ -96,6 +99,38 @@ def test_location_projections_match_across_http_and_mcp(client):
         assert climate["hosted_access"]["get_data"] == "free"
     assert client.get("/api/v1/catalog?geographic_level=bad").status_code == 400
     assert client.get("/api/v1/catalog?delivery=remote").json()["pack_count"] == 1
+
+
+def test_overview_keeps_verified_alias_and_separates_descendants(client):
+    args = {"view": "overview", "loc_id": "USA-CO", "start": "1995", "end": "1995"}
+    listing = call(client, "get_catalog", {"catalog": "data", **args})
+    http = client.get("/api/v1/catalog", params=args).json()
+    for result in (listing, http):
+        assert result["candidate_count"] == 2
+        assert result["pack_count"] == result["joinable_candidate_count"] == 1
+        assert result["packs"][0]["join"] == {"method": "verified_alias", "loc_id": "USA-G123"}
+        assert result["packs"][0]["hosted_access"]["get_data"] == "free"
+        assert "coverage_windows" not in result["packs"][0]
+        assert result["full_catalog_arguments"] == {**args, "catalog": "data", "view": "full"}
+    full = call(client, "get_catalog", listing["full_catalog_arguments"])
+    assert full["pack_count"] == 2
+    assert client.get("/api/v1/catalog?view=overview").status_code == 400
+
+
+def test_overview_large_catalog_preserves_terms_and_samples_subjects():
+    rows = [pack(f"pack{i:03}", category="Population" if i < 199 else "Weather",
+                 material_policy={"licenses": ["Example licence"]}) for i in range(200)]
+    args = {"loc_id": "USA-CO-031", "view": "overview"}
+    location = {"loc_id": args["loc_id"], "admin_level": 2}
+    result = directory(rows, args, hosted_pack_access, location)
+    assert result["joinable_candidate_count"] == result["candidate_count"] == 200
+    assert result["subject_counts"] == {"Population": 199, "Weather": 1}
+    assert result["pack_count"] == len(result["packs"]) == 6
+    assert {p["category"] for p in result["packs"]} == {"Population", "Weather"}
+    assert all(p["licenses"] == ["Example licence"] for p in result["packs"])
+    assert result == directory(reversed(rows), args, hosted_pack_access, location)
+    empty = directory(rows, {**args, "topic": "nonexistent"}, hosted_pack_access, location)
+    assert empty["candidate_count"] == 0 and empty["packs"] == []
 
 
 def test_joins_never_assume_aliases_or_remote_descendants():
@@ -198,3 +233,28 @@ def test_archive_alias_requires_a_reviewed_identity(monkeypatch):
     assert run.climate_aliases == {"USA-CO": "USA-G123"}
     assert run.exact_filters["loc_id"] == "USA-G123"
     assert run.in_filters["loc_id"] == ["USA-XX", "USA-G123"]
+
+@pytest.mark.parametrize("loc_id,family", [
+    ("USA-CO-PLACE-20000", "place_or_municipality"), ("USA-ZCTA-80202", "postal_area"),
+    ("FRA-PLACE-75056", "place_or_municipality"),
+])
+def test_non_admin_discovery_only_suggests_available_tools(client, monkeypatch, loc_id, family):
+    monkeypatch.setattr("mapmover.runtime.reference_graph.identity",
+                        lambda _: {"family": family, "name": "Example", "admin_level": None})
+    for path in ("/mcp/free", "/mcp/free/data"):
+        result = call(client, "get_catalog", {"catalog": "data", "loc_id": loc_id,
+                                             "geographic_level": 2}, path)
+        assert result["location"]["name"] == "Example"
+        assert result["location"]["family"] == family
+        assert "no administrative level" in result["coverage_note"]
+        assert result["join_summary"].get("unverified", 0) == result["pack_count"]
+        overview = call(client, "get_catalog", {"catalog": "data", "loc_id": loc_id,
+                                                "view": "overview", "geographic_level": 2}, path)
+        assert overview["packs"] == [] and overview["candidate_count"] == result["pack_count"]
+        assert overview.get("next_step") == result.get("next_step")
+        if path == "/mcp/free":
+            assert result["next_step"]["tool"] == "get_loc_id_info"
+            assert result["next_step"]["arguments"] == {
+                "loc_id": loc_id, "connection_group": "overlaps", "connection_family": "admin_2"}
+        else:
+            assert "next_step" not in result

@@ -6413,6 +6413,13 @@ async def _mcp_endpoint_impl(request: Request, pack_id: str | None = None):
                             lambda row: hosted_pack_access(row, facade=normalized_pack_id), location),
                 "download_url": CATALOG_DOWNLOADS["data"]["download_url"],
             }
+            if (location and location.get("admin_level") is None
+                    and any(tool["name"] == "get_loc_id_info" for tool in _facade_tools(normalized_pack_id))):
+                link_args = {"loc_id": location["loc_id"], "connection_group": "overlaps"}
+                if arguments.get("geographic_level") is not None:
+                    link_args["connection_family"] = f"admin_{arguments['geographic_level']}"
+                payload["next_step"] = {"action": "inspect_overlaps", "tool": "get_loc_id_info",
+                                        "arguments": link_args}
             from mapmover.runtime.catalog_directory import endpoint_limits
             for item in payload["packs"]:
                 if "remote_limits" in item:

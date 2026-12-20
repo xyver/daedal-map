@@ -13,6 +13,9 @@ def catalog_location(loc_id):
         return None
     level = record.get("admin_level")
     location = {"loc_id": loc_id, "admin_level": int(level) if level is not None else None}
+    for key in ("name", "family"):
+        if record.get(key):
+            location[key] = record[key]
     if location["admin_level"] in (1, 2):
         try:
             alias = administrative_loc_id_aliases([loc_id]).get(loc_id)

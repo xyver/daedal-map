@@ -1914,6 +1914,8 @@ async def get_v1_agent_catalog(request: Request = None):
                 return JSONResponse({"error": "Unknown loc_id. Check the identifier or use country."}, status_code=400)
         rows = {row["pack_id"]: row for row in payload.get("packs") or [] if isinstance(row, dict) and row.get("pack_id")}
         selection = directory(rows.values(), args, hosted_pack_access, location)
+        if args.get("view") == "overview":
+            return JSONResponse(selection)
         # Preserve the full HTTP row and add the same access and coverage facts as MCP.
         payload.update(selection)
         payload["packs"] = [{**item, **rows[item["pack_id"]], "hosted_access": item["hosted_access"],
