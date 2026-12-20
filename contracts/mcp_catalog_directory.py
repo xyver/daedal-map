@@ -194,6 +194,7 @@ def _place_overview(result, args):
         status = "no_catalog_match"
     evidence = {"observations_checked": False, "direct_coverage": "candidate" if eligible else "unknown"}
     related = {}
+    candidate_scope = "Country and request filters. Pack counts describe catalog matches, not confirmed local observations."
     if result["location"].get("admin_level") is None:
         evidence["reason"] = "outside_admin_index"
         evidence["direct_coverage"] = "not_assessed"
@@ -201,6 +202,13 @@ def _place_overview(result, args):
         # A supported grain is a reason to check the graph, never a join.
         levels = Counter(level for pack in result["packs"] for level in pack["geographic_levels"]
                          if level > 0)
+        subnational = sum(any(level > 0 for level in pack["geographic_levels"]) for pack in result["packs"])
+        related["subnational_candidate_count"] = subnational
+        candidate_scope = (
+            f"Of {result['pack_count']} country-filter matches, {subnational} distinct packs list at least "
+            "one subnational administrative level. A pack may appear at multiple levels. "
+            "Local observations have not been checked."
+        )
         if levels:
             related["admin_level_candidates"] = [
                 {"geographic_level": level, "pack_count": levels[level]} for level in sorted(levels)
@@ -213,7 +221,7 @@ def _place_overview(result, args):
     return {
         "view": "overview", "location": result["location"], "coverage_status": status,
         "coverage_evidence": evidence,
-        "candidate_scope": "Country and request filters. Pack counts describe catalog matches, not confirmed local observations.",
+        "candidate_scope": candidate_scope,
         **related,
         "join_summary": result["join_summary"], "coverage_note": result["coverage_note"],
         "candidate_count": result["pack_count"], "uncertain_count": len(result["uncertain_pack_ids"]),

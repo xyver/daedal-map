@@ -177,17 +177,21 @@ def test_place_overview_suggests_filtered_levels_without_claiming_a_join(client,
     monkeypatch.setattr("mapmover.runtime.reference_graph.identity",
                         lambda _: {"family": "place_or_municipality", "name": "Example"})
     rows = [pack(f"level{i}", coverage_windows=[window("USA", i, 2020)]) for i in (0, 4, 1)]
+    rows.append(pack("multiple", coverage_windows=[window("USA", i, 2020) for i in (1, 4)]))
     monkeypatch.setattr(mcp, "load_api_catalog", lambda: {"packs": rows})
     args = {"catalog": "data", "loc_id": "USA-CO-PLACE-20000", "view": "overview"}
     overview = call(client, "get_catalog", args)
     assert overview["admin_level_candidates"] == [
-        {"geographic_level": 1, "pack_count": 1}, {"geographic_level": 4, "pack_count": 1}]
+        {"geographic_level": 1, "pack_count": 2}, {"geographic_level": 4, "pack_count": 2}]
+    assert overview["candidate_count"] == 4 and overview["subnational_candidate_count"] == 3
     assert overview["next_step"]["arguments"]["connection_family"] == "admin_1"
     assert overview["packs"] == [] and overview["joinable_candidate_count"] == 0
     narrow = call(client, "get_catalog", {**args, "geographic_level": 4})
     assert narrow["next_step"]["arguments"]["connection_family"] == "admin_4"
+    assert narrow["subnational_candidate_count"] == 2
     empty = call(client, "get_catalog", {**args, "start": 2025})
     assert "admin_level_candidates" not in empty
+    assert empty["subnational_candidate_count"] == 0
     assert "connection_family" not in empty["next_step"]["arguments"]
 
 
