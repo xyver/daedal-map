@@ -428,7 +428,8 @@ def _read_weights(path: str, supplement: str | None, regions: list[str], used=No
             message += (" No indexed exact counterpart was found. Inspect published boundary relationships where "
                         "available, or use resolve_point with coordinates inside the place, "
                         "scope_id=GLOBAL and family=administrative to find the Global boundary at that point. "
-                        "Check that boundary before using its loc_id, or explicitly query a larger indexed area.")
+                        "A containing region can cover a much larger area. Its climate describes that region, "
+                        "not the requested place. Only query it if that geographic scope is intended.")
         raise UnindexedPowerRegions(missing, message + " See get_pack for indexed spines.")
     return {loc_id: weights[indexed] for loc_id, indexed in bindings.items()}, bindings
 
@@ -524,7 +525,17 @@ def _axis(indices, origin, step, extent):
     high = origin + max(indices) * step + step / 2
     span = max(ceil(2 / step) * step, high - low)
     low = max(-extent, min(low, extent - span))
-    return round(low, 6), round(low + span, 6)
+    low, high = round(low, 6), round(low + span, 6)
+    # POWER subtracts parsed bounds. For example -1.3 - (-3.3) rounds
+    # below its 2 degree minimum. Nudge an edge without crossing a cell centre.
+    if high - low < 2:
+        if high < extent:
+            high = round(high + 0.000001, 6)
+        else:
+            low = round(low - 0.000001, 6)
+    elif 10 < high - low < 10.000001:
+        high = round(high - 0.000001, 6)
+    return low, high
 
 
 def _request(pack, cells, metrics, start, end):
@@ -687,6 +698,11 @@ def query_remote(pack_id: str, config, payload: dict, *, plan_only=False) -> dic
               "provenance": {"provider": "NASA POWER", "citation": ATTRIBUTION, "citation_url": REFERENCE,
                              "license": "CC BY 4.0", "grid_resolution": pack.grid, "time_standard": "UTC",
                              "aggregation": "area_weighted_mean", "units": {m: definitions[m][2] for m in metrics}}}
+    if any(definitions[m][2] == "mm/day" for m in metrics):
+        result["provenance"]["precipitation_note"] = (
+            "Rainfall in mm/day is a mean daily rate. For a complete year, sum each monthly rate "
+            "times its calendar days. Check all 12 months and valid_area_fraction before reporting a total."
+        )
     translated = {loc_id: indexed for loc_id, indexed in bindings.items() if loc_id != indexed}
     if translated:
         result["region_id_bindings"] = translated

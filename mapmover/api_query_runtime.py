@@ -1903,6 +1903,10 @@ def _volcano_name_key(column: str) -> str:
     return f"NULLIF(regexp_replace({without_suffix}, '^el chichon$', 'chichon'), '')"
 
 
+def _name_field(column: str) -> bool:
+    return column == "name" or column.endswith("_name")
+
+
 def execute_dataset_query(
     spec: ApiSourceSpec,
     *,
@@ -1964,7 +1968,10 @@ def execute_dataset_query(
                 where_parts.append(f"upper({quote_ident(col)}) IN ({placeholders})")
                 params.extend(normalized_upper_values)
                 continue
-            if col == spec.time_field and is_temporal_time_field(spec):
+            if _name_field(col) and isinstance(value, str):
+                where_parts.append(f"lower({quote_ident(col)}) = lower(?)")
+                params.append(value)
+            elif col == spec.time_field and is_temporal_time_field(spec):
                 where_parts.append(f"CAST({quote_ident(col)} AS TIMESTAMP) = CAST(? AS TIMESTAMP)")
                 params.append(_normalize_ts_for_duckdb(str(value)))
             else:
@@ -1985,7 +1992,15 @@ def execute_dataset_query(
             )
             params.append(normalized_values)
             continue
-        if normalized_values:
+        if col == "id" or col.endswith("_id") or col == spec.location_field:
+            placeholders = ", ".join("?" for _ in normalized_values)
+            where_parts.append(f"{quote_ident(col)} IN ({placeholders})")
+            params.extend(normalized_values)
+        elif _name_field(col) and all(isinstance(v, str) for v in normalized_values):
+            placeholders = ", ".join("lower(?)" for _ in normalized_values)
+            where_parts.append(f"lower({quote_ident(col)}) IN ({placeholders})")
+            params.extend(normalized_values)
+        elif normalized_values:
             normalized_upper_values = [str(value).upper() for value in normalized_values]
             placeholders = ", ".join("?" for _ in normalized_upper_values)
             where_parts.append(f"upper({quote_ident(col)}) IN ({placeholders})")
@@ -2033,6 +2048,9 @@ def execute_dataset_query(
         elif col == spec.time_field and col in available_cols and is_temporal_time_field(spec):
             where_parts.append(f"CAST({quote_ident(col)} AS TIMESTAMP) {op} CAST(? AS TIMESTAMP)")
             params.append(_normalize_ts_for_duckdb(str(value)))
+        elif col in available_cols and _name_field(col) and op in {"=", "!="} and isinstance(value, str):
+            where_parts.append(f"lower({quote_ident(col)}) {op} lower(?)")
+            params.append(value)
         elif col in available_cols:
             where_parts.append(f"{quote_ident(col)} {op} ?")
             params.append(value)

@@ -188,7 +188,8 @@ TOOL_GUIDANCE: dict[str, dict[str, Any]] = {
         ["bank_id", "geometry_vintage", "source", "license", "release_id"]
     ),
     "get_event": _g(
-        ["You have the pack_id used for get_data, its result's source_id, and one exact event_id from its row."],
+        ["You have the pack_id used for get_data, its result's source_id, and one exact event_id from its row.",
+         "Include affected_places for a whole-event country_summary. Select affected_country by ISO3 to page through one country. Counts describe recorded places and impact rows, not severity."],
         ["Searching broadly for events", "Unbounded graph traversal", "Loading geometry implicitly"],
         {"event_id": "USA-HRCN-2022301N07140", "pack_id": "hurricanes", "source_id": "hurricanes", "include": ["relationships", "observations"]},
         ["event", "available", "relationships", "affected_places", "observations", "geometry"],

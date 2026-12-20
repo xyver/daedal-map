@@ -107,6 +107,7 @@ class MCPAdmissionMiddlewareTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(dict(rejected[0]["headers"])[b"retry-after"], str(expected).encode())
             self.assertEqual(payload["error_code"], code)
             self.assertEqual(payload["retry_after"], expected)
+            self.assertEqual(payload["limit_scope"], "shared_admission")
             self.assertIn(f"Wait {expected} seconds", payload["error"])
             clock.value += expected
             self.assertTrue(controller.try_enter().allowed)

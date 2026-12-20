@@ -74,6 +74,27 @@ def execute(payload):
     return response.status_code, json.loads(response.body)
 
 
+@pytest.mark.parametrize("extent,origin", [(90, -89.95), (180, -179.95)])
+def test_imerg_bounds_keep_cell_centres_and_provider_span(extent, origin):
+    for width in (1, 12, 20, 21, 100):
+        for first in range(0, extent * 20 - width + 1):
+            last = first + width - 1
+            lo, hi = power._axis({first, last}, origin, .1, extent)
+            assert -extent <= lo < hi <= extent
+            assert 2 <= hi - lo <= 10
+            assert lo < origin + first * .1 <= origin + last * .1 < hi
+            assert round((hi-lo)/.1) == max(20, width)
+
+
+def test_power_rejected_request_does_not_invite_blind_retry(payload, monkeypatch):
+    monkeypatch.setattr(power.requests, "get", lambda *a, **kw: SimpleNamespace(status_code=422))
+    status, body = execute(payload)
+    assert status == 502 and body["error"]["details"]["upstream_status"] == 422
+    result = normalize_data_tool_error("get_data", body, status_code=status)
+    assert result["next_step"]["action"] == "inspect_provider_query"
+    assert result["next_step"]["url"].startswith(power.BASE)
+
+
 def test_hosted_catalog_admits_only_manifest_bound_crosswalks(monkeypatch):
     monkeypatch.delenv("NASA_POWER_CROSSWALK_ROOT", raising=False)
     monkeypatch.setattr(power, "get_data_plane_mode", lambda: "cloud")

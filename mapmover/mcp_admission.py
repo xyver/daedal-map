@@ -387,6 +387,7 @@ class MCPAdmissionMiddleware:
             payload["retry_after"] = decision.retry_after
             wait = wait_message(decision.retry_after)
             if decision.status_code == 429:
+                payload["limit_scope"] = "shared_admission"
                 payload["window_seconds"] = (self.controller.burst_window_seconds
                                              if decision.error_code == "mcp_global_burst_limit" else 60)
             elif decision.error_code == "mcp_capacity_exceeded":

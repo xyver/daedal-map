@@ -73,6 +73,10 @@ def test_exact_storm_and_affected_page_label_separate_places(tmp_path, monkeypat
     assert "first track position" in result["location_basis"]
     assert "origin match" not in result["location_basis"]
     assert result["affected_places"]["next_offset"] == 1
+    assert result["affected_places"]["country_summary"][0]["places"] == 2
+    filtered = detail.get_event_payload(event_id, **candidate, include=["affected_places"], affected_country="CUB")
+    assert filtered["affected_places"]["places"] == []
+    assert filtered["affected_places"]["country_summary"] == result["affected_places"]["country_summary"]
     assert result["affected_places"]["places"] == [
         {"affected_loc_id": "USA-FL", "affected_name": "Florida", "impact_type": "wind"},
     ]

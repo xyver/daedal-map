@@ -24,6 +24,8 @@ def test_tool_rate_advice_tracks_policy(monkeypatch, limit, window, interval):
     assert response.status_code == 429 and body["id"] == 42
     error = body["error"]
     assert error["data"]["suggested_interval_seconds"] == interval
+    assert error["data"]["limit_scope"] == req.state.analytics_metadata["limit_scope"] == "caller_tool"
+    assert "one request at a time" in error["message"]
     assert error["data"]["retry_after"] == int(response.headers["Retry-After"]) == 7
     assert "Wait 7 seconds" in error["message"]
     assert error["data"]["limit"] == limit and error["data"]["window_seconds"] == window
@@ -46,6 +48,7 @@ def test_surface_limit_uses_effective_policy(surface, path):
     assert response.status_code == 429 and response.headers["Retry-After"] == "1"
     assert "Wait 1 second before retrying" in body["error"]
     assert body["suggested_interval_seconds"] == 2
+    assert body["limit_scope"] == "request_window"
 
 
 @pytest.mark.parametrize("code,details,reason", [
@@ -60,5 +63,10 @@ def test_tool_errors_do_not_ask_for_argument_corrections(code, details, reason):
     data = mcp._tool_result(result, is_error=True)["structuredContent"]
     assert data["guidance"]["action"] == "wait_then_retry"
     assert data["clarification"]["reason"] == reason
+    if reason == "server_busy":
+        assert data["limit_scope"].endswith("_concurrency")
+        assert data["next_step"]["action"] == "wait_for_capacity"
+        assert "retry_after_seconds" not in data["next_step"]
     if "retry_after" in details:
+        assert "Wait 9 seconds" in data["guidance"]["message"]
         assert data["next_step"]["retry_after_seconds"] == 9

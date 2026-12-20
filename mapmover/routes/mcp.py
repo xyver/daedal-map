@@ -1119,7 +1119,7 @@ def _live_tool_rate_limit_response(request: Request, tool_name: str, request_id:
     message = fields.pop("message")
     request.state.analytics_error_code = "mcp_tool_rate_limit"
     _stamp_mcp_tool_analytics(request, tool_name=tool_name, retry_after_seconds=retry_after,
-                              rate_limit=limit, rate_window_seconds=window_seconds)
+                              rate_limit=limit, rate_window_seconds=window_seconds, limit_scope=fields["limit_scope"])
     data = {"tool": tool_name, "tier": tier, "error_code": "mcp_tool_rate_limit", **fields}
     if tier == "free":
         data["upgrade"] = (
@@ -5428,6 +5428,11 @@ async def _execute_get_event_tool(
         return _jsonrpc_error(rpc_request_id, -32602, "get_event geometry_mode must be current or timeline")
     if "limit" in arguments and (type(arguments["limit"]) is not int or not 1 <= arguments["limit"] <= 500):
         return _jsonrpc_error(rpc_request_id, -32602, "get_event limit must be an integer from 1 to 500")
+    if "affected_country" in arguments and (
+            not isinstance(arguments["affected_country"], str)
+            or not re.fullmatch("[A-Za-z]{3}", arguments["affected_country"])
+            or "affected_places" not in arguments.get("include", [])):
+        return _jsonrpc_error(rpc_request_id, -32602, "affected_country requires a three-letter ISO3 code and include=['affected_places']")
     if "affected_places_offset" in arguments and (type(arguments["affected_places_offset"]) is not int
                                                   or arguments["affected_places_offset"] < 0):
         return _jsonrpc_error(rpc_request_id, -32602, "get_event affected_places_offset must be a nonnegative integer")
@@ -5534,6 +5539,7 @@ async def _execute_get_event_tool(
             geometry_mode=str(payload.get("geometry_mode") or "current"),
             limit=requested_limit,
             affected_places_offset=int(payload.get("affected_places_offset") or 0),
+            affected_country=payload.get("affected_country"),
             diagnostic_id=str(payload.get("request_id") or ""),
         )
     except (MCPExecutionCapacityError, MCPExecutionTimeoutError):

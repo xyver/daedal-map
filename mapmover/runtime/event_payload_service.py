@@ -13,7 +13,7 @@ import pandas as pd
 from mapmover.api_query_shared import json_safe
 from contracts.material_policy import query_result_citation
 from mapmover.data_loading import load_catalog, load_source_metadata, source_material_record, pack_material_record
-from mapmover.duckdb_helpers import parquet_available
+from mapmover.duckdb_helpers import parquet_available, path_to_uri, run_df
 from mapmover.execution.event_execution import _build_single_event_message
 from mapmover.logging_analytics import logger
 from mapmover.paths import GLOBAL_DIR
@@ -423,7 +423,12 @@ def _event_relationship_rows(event_id: str, *, depth: int, limit: int) -> dict:
     }
 
 
-def _event_affected_places(candidate: dict, event_id: str, *, limit: int, offset: int = 0) -> dict:
+def _event_affected_places(candidate: dict, event_id: str, *, limit: int, offset: int = 0,
+                           country: str | None = None) -> dict:
+    if country is not None:
+        if not isinstance(country, str) or not re.fullmatch("[A-Za-z]{3}", country):
+            raise ValueError("affected_country requires an ISO3 code")
+        country = country.upper()
     pack_id = str(candidate.get("pack_id") or "").strip().lower()
     source_id = str(candidate.get("source_id") or "").strip().lower()
     event_area_name = pack_id
@@ -448,6 +453,7 @@ def _event_affected_places(candidate: dict, event_id: str, *, limit: int, offset
     rows = pd.DataFrame()
     available = False
     columns = ("affected_loc_id", "impact_type", "area_km2", "pct_affected", "distance_km")
+    summary = []
     for path in candidate_paths:
         if not parquet_available(path):
             continue
@@ -456,6 +462,7 @@ def _event_affected_places(candidate: dict, event_id: str, *, limit: int, offset
                 path,
                 columns=columns,
                 exact_filters={"event_id": event_id},
+                starts_with_filters={"affected_loc_id": country} if country else None,
                 order_by=columns,
                 limit=effective_limit + 1,
                 offset=offset,
@@ -467,9 +474,23 @@ def _event_affected_places(candidate: dict, event_id: str, *, limit: int, offset
                 continue
             raise
         available = True
-        if not rows.empty or (offset and not select_rows(
-            path, columns=["event_id"], exact_filters={"event_id": event_id}, limit=1,
-        ).empty):
+        if rows.empty and not (offset or country):
+            continue
+        # Count the selected companion before paging. Never replace a selected
+        # event with legacy rows just because its country page is empty.
+        counts = run_df("""
+            SELECT left(affected_loc_id, 3) AS iso3, count(*) AS records,
+                   count(DISTINCT affected_loc_id) AS places
+            FROM read_parquet(?) WHERE event_id = ?
+            GROUP BY 1 ORDER BY 1
+        """, [path_to_uri(path), event_id])
+        if not counts.empty:
+            from .geography_reference import load_iso_codes
+            names = load_iso_codes().get("iso3_to_name") or {}
+            summary = counts.to_dict("records")
+            for item in summary:
+                if item["iso3"] in names:
+                    item["country_name"] = names[item["iso3"]]
             break
     if not available:
         return {"places": [], "count": 0, "truncated": False, "available": False,
@@ -484,6 +505,8 @@ def _event_affected_places(candidate: dict, event_id: str, *, limit: int, offset
         })
     annotate_disaster_rows(places, affected=True)
     return {"places": places, "count": len(places), "truncated": truncated, "available": True,
+            "country_summary": summary, "affected_country": country,
+            "page_scope": "Rows ordered by affected ID, not severity. Whole-event country counts distinguish records from distinct places.",
             "offset": offset, "next_offset": offset + len(places) if truncated else None}
 
 
@@ -692,6 +715,7 @@ def get_event_payload(
     geometry_mode: str = "current",
     limit: int = 100,
     affected_places_offset: int = 0,
+    affected_country: str | None = None,
 ) -> dict | None:
     """Return one event plus explicitly requested companion layers."""
     from mapmover.mcp_execution import mark_mcp_stage
@@ -748,7 +772,7 @@ def get_event_payload(
     if "affected_places" in requested:
         mark_mcp_stage("event_affected_places")
         payload["affected_places"] = _event_affected_places(
-            candidate, canonical_event_id, limit=limit, offset=affected_places_offset,
+            candidate, canonical_event_id, limit=limit, offset=affected_places_offset, country=affected_country,
         )
     if "observations" in requested:
         mark_mcp_stage("event_observations")

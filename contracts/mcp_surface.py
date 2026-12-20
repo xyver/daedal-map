@@ -91,7 +91,7 @@ def _data_filters_schema() -> dict:
             "equals": {
                 "type": "object",
                 "additionalProperties": scalar_or_list,
-                "description": "Match a field against one value or any value in a list. Use only filterable_fields from get_pack(pack_id, source_id). A metric can be readable without supporting equality filters.",
+                "description": "Match one value or any value in a list. Name fields (name, storm_name and other *_name fields) ignore case. IDs are exact. Field names vary by source. Use its published filterable_fields.",
             },
             "compare": {
                 "type": "array",
@@ -322,6 +322,7 @@ def build_tool_definitions(*, include_paused: bool = False) -> list[dict]:
                     "geometry_mode": {"type": "string", "enum": ["current", "timeline"], "default": "current", "description": "current returns the representative/current shape; timeline returns bounded progression frames where supported."},
                     "limit": {"type": "integer", "minimum": 1, "maximum": 500, "default": 100, "description": "Per-section ceiling for relationships, affected places, observations, or geometry frames."},
                     "affected_places_offset": {"type": "integer", "minimum": 0, "default": 0, "description": "Start of the affected-place page. Pass next_offset from the previous affected_places result until it is null."},
+                    "affected_country": {"type": "string", "pattern": "^[A-Za-z]{3}$", "description": "ISO3 filter for the affected_places layer only. Start at offset 0 when changing country. Country counts cover the whole event."},
                     "request_id": {"type": "string", "description": "Optional caller-supplied request id for tracing."},
                 },
                 "required": ["pack_id", "source_id", "event_id"],

@@ -16,7 +16,8 @@ def rate_limit_fields(limit: int, window_seconds: int, retry_after: int, *, tool
     pace = "second" if interval == 1 else f"{interval} seconds"
     return {
         "message": (f"{subject} The limit is {limit} {unit} per {window}. "
-                    f"{wait_message(retry_after)} Then try one call every {pace}."),
+                    f"{wait_message(retry_after)} Send one request at a time, about one call every {pace}."),
+        "limit_scope": "caller_tool" if tool else "request_window",
         "limit": limit,
         "window_seconds": window_seconds,
         "retry_after": retry_after,

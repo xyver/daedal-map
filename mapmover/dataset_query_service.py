@@ -2245,18 +2245,21 @@ async def execute_query_dataset_payload(req: Request, payload: dict[str, Any]) -
                     "provider_busy": "DaedalMap's NASA POWER request slot is busy or cooling down.",
                     "query_deadline": "The NASA POWER query reached its time limit.",
                     "api_rate_limited": "NASA POWER is limiting requests. Try again later.",
-                    "api_rejected_query": "NASA POWER rejected the generated query.",
+                    "api_rejected_query": "NASA POWER rejected the generated query. No observations were returned.",
                     "invalid_api_response": "NASA POWER returned an unexpected response.",
                 }[exc.status]
+                action = "inspect_provider_query" if exc.status == "api_rejected_query" else "retry_source_query"
                 return JSONResponse({
                     "request_id": request_id, "pack_id": pack_id, "provider": "NASA POWER", "api_status": exc.status,
                     "access_mode": "remote", "access_label": ACCESS_LABEL,
                     "error": {"code": "remote_" + exc.status, "message": message,
                               "details": {"upstream_status": exc.upstream_status}},
-                    "next_step": {"action": "retry_source_query", "url": exc.url,
+                    "next_step": {"action": action, "url": exc.url,
                                   **({"retry_after_seconds": exc.retry_after} if exc.retry_after else {})},
-                    "guidance": {"action": "retry_source_query",
-                                 "message": (f"You can retry in {exc.retry_after} seconds." if exc.retry_after
+                    "guidance": {"action": action,
+                                 "message": ("Check the NASA request URL and upstream status before resubmitting."
+                                             if action == "inspect_provider_query" else
+                                             f"You can retry in {exc.retry_after} seconds." if exc.retry_after
                                              else "You can retry later. The NASA URL is in next_step.")},
                     "clarification": {"required": False, "reason": "provider_failure", "questions": []},
                 }, status_code=503 if exc.status in {"api_down", "api_rate_limited", "provider_busy", "query_deadline"} else 502,

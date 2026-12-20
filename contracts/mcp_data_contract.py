@@ -380,13 +380,17 @@ def normalize_data_tool_error(
     elif status == 429:
         info = details if isinstance(details, dict) else {}
         busy = code == "query_capacity_busy" or info.get("scope") in {"caller", "global"}
-        delay = normalized.get("retry_after") or info.get("retry_after")
-        next_step = {"action": "retry_after_delay"}
+        normalized["limit_scope"] = (f"{info.get('scope', 'worker')}_concurrency" if busy
+                                     else normalized.get("limit_scope", "request_window"))
+        delay = normalized.get("retry_after") or info.get("retry_after") or info.get("retry_after_seconds")
+        next_step = {"action": "wait_for_capacity" if busy else "retry_after_delay"}
         if isinstance(delay, int) and delay > 0:
             normalized["retry_after"] = delay
             next_step["retry_after_seconds"] = delay
-        hint = error.get("retry_hint") or ("Wait for active queries to finish before retrying." if busy
-                                           else "Slow down and retry after the indicated delay.")
+            hint = f"Wait {delay} second{'s' if delay != 1 else ''} before retrying. Send one request at a time."
+        else:
+            hint = ("Wait for active queries to finish, then retry one request at a time." if busy else
+                    error.get("retry_hint") or "Pause before retrying. Send one request at a time.")
         normalized.setdefault("guidance", {"action": "wait_then_retry", "message": hint})
         normalized.setdefault("clarification", {"required": False, "questions": [],
                                                "reason": "server_busy" if busy else "rate_limited"})

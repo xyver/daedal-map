@@ -13,6 +13,24 @@ from contracts.mcp_surface import build_tool_definitions
 from contracts.mcp_tool_help import tool_help_payload
 
 
+def test_pack_views_share_only_identical_country_rosters():
+    codes = [f"C{i:02}" for i in range(216)]
+    pack = profile_pack()
+    pack["location"] = {"scopes": codes, "coverage_contract": {"countries": codes, "start": 1998},
+                        "geographic_coverage": {"countries": codes, "end": 2025}}
+    for result in (mcp_full_pack_detail(pack, catalog="data"),
+                   mcp_pack_source_detail(pack, source_id="world_factbook_static"),
+                   mcp_pack_metric_search(pack, query="latitude"),
+                   mcp_pack_metric_detail(pack, metric_ids=["latitude"])):
+        location = result["location"]
+        assert location["scopes"] == codes
+        assert location["coverage_contract"] == {"countries_ref": "location.scopes", "start": 1998}
+        assert location["geographic_coverage"] == {"countries_ref": "location.scopes", "end": 2025}
+    assert pack["location"]["coverage_contract"]["countries"] == codes
+    pack["location"]["geographic_coverage"]["countries"] = codes[1:]
+    assert mcp_full_pack_detail(pack, catalog="data")["location"]["geographic_coverage"]["countries"] == codes[1:]
+
+
 def profile_pack():
     return {"pack_id": "world_factbook", "sources": [
         {"source_id": "world_factbook_static", "metrics": {

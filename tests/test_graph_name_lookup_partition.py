@@ -18,6 +18,8 @@ def test_country_spellings_keep_published_types_and_scope(monkeypatch):
         ("ITA", "Naples", "Napoli", 3, "ITA-15-263-063049"),
         ("ITA", "Florence", "Firenze", 3, "ITA-09-248-048017"),
         ("ITA", "Venice", "Venezia", 3, "ITA-05-227-027042"),
+        ("ITA", "Leghorn", "Livorno", 3, "ITA-09-049-049009"),
+        ("BRA", "Manaos", "Manaus", 2, "BRA-AM-1302603"),
         ("BRA", "BH", "Belo Horizonte", 2, "BRA-MG-3106200"),
         ("BRA", "Sampa", "São Paulo", 2, "BRA-SP-3550308"),
         ("BRA", "Rio", "Rio de Janeiro", 2, "BRA-RJ-3304557"),

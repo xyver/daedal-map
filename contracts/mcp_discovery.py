@@ -807,6 +807,22 @@ def _query_contract(entry: dict[str, Any]) -> dict[str, Any]:
 
 def _pack_base(payload: dict[str, Any], catalog: str, source_metadata: SourceMetadataLoader = None) -> dict[str, Any]:
     result = compact_pack_detail(payload, catalog=catalog)
+    # One full roster per identical sequence. Preserve different coverage
+    # windows and point each removed duplicate at the exact field it shares.
+    location = result.get("location")
+    if isinstance(location, dict):
+        location = result["location"] = deepcopy(location)
+        rosters = {}
+        for section, key in (("", "scopes"), ("coverage_contract", "countries"),
+                             ("geographic_coverage", "countries")):
+            owner = location.get(section) if section else location
+            codes = owner.get(key) if isinstance(owner, dict) else None
+            if not isinstance(codes, list) or len(codes) < 20 or not all(isinstance(c, str) for c in codes):
+                continue
+            prior = rosters.setdefault(tuple(codes), ".".join(filter(None, ("location", section, key))))
+            if section and prior != f"location.{section}.{key}":
+                owner.pop(key)
+                owner["countries_ref"] = prior
     if payload.get("access_mode") == "remote":
         result["execution_type"] = payload.get("execution_type", "remote_fetch")
         for key in ("access_mode", "access_label", "provider", "grid_resolution", "remote_access"):

@@ -305,6 +305,44 @@ def test_compare_can_use_a_published_metric_omitted_from_the_response():
     assert run.compare_filters == [("reported_deaths", ">=", 1000)]
 
 
+@pytest.mark.parametrize("field", ["name", "storm_name", "station_name"])
+def test_name_filters_are_literal_case_insensitive_and_ids_stay_exact(tmp_path, monkeypatch, field):
+    path = tmp_path / "sample.parquet"
+    pd.DataFrame([("a", "Mélissa"), ("A", "MÉLISSA"), ("c", "Melissa"), ("d", "A_%")],
+                 columns=["event_id", field]).to_parquet(path)
+    monkeypatch.setattr(api, "get_source_parquet_path", lambda _: path)
+    spec = api.ApiSourceSpec("sample", "sample", path.name, "single_source_events",
+                             "loc_id", "year", "yearly", {}, {field, "event_id"}, set())
+    def ids(**kw):
+        return sorted(r["event_id"] for r in api.execute_dataset_query(spec, select_columns=["event_id"], **kw))
+    assert ids(exact_filters={field: "méLISSA"}) == ["A", "a"]
+    assert ids(in_filters={field: ["méLISSA", "a_%"]}) == ["A", "a", "d"]
+    assert ids(compare_filters=[(field, "=", "MÉLISSA")]) == ["A", "a"]
+    assert ids(exact_filters={"event_id": "a"}) == ids(in_filters={"event_id": ["a"]}) == ["a"]
+
+
+def test_affected_summary_precedes_country_pagination(tmp_path, monkeypatch):
+    from mapmover.runtime import event_payload_service as service
+    rows = [("storm", "ABW", "wind"), ("storm", "JAM-A", "wind"), ("storm", "JAM-A", "rain"),
+            ("storm", "JAM-B", "wind"), ("other", "CAN", "wind")]
+    pd.DataFrame(rows, columns=["event_id", "affected_loc_id", "impact_type"]).to_parquet(tmp_path / "event_areas.parquet")
+    monkeypatch.setattr(service, "_resolve_exact_event_parquet_for_candidate", lambda _: (tmp_path / "events.parquet", {}))
+    monkeypatch.setattr(service, "annotate_disaster_rows", lambda *a, **kw: None)
+    def page(**kw):
+        return service._event_affected_places({"pack_id": "hurricanes"}, "storm", limit=1, **kw)
+    first = page()
+    assert first["places"][0]["affected_loc_id"] == "ABW"
+    assert first["country_summary"] == [{"iso3": "ABW", "country_name": "Aruba", "places": 1, "records": 1},
+                                        {"iso3": "JAM", "country_name": "Jamaica", "places": 2, "records": 3}]
+    jamaica = page(country="jam")
+    assert jamaica["country_summary"] == first["country_summary"]
+    assert jamaica["places"][0]["affected_loc_id"] == "JAM-A"
+    assert page(country="JAM", offset=2)["places"][0]["affected_loc_id"] == "JAM-B"
+    assert page(country="CAN")["places"] == []
+    with pytest.raises(ValueError):
+        page(country="J%")
+
+
 def test_affected_places_have_stable_pages_and_keep_selected_source(tmp_path, monkeypatch):
     from mapmover.runtime import event_payload_service as service
 
