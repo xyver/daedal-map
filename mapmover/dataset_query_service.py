@@ -17,6 +17,7 @@ from typing import Any
 from fastapi import Request
 from fastapi.responses import JSONResponse, Response
 
+from contracts.metric_scope import DAMAGE_SCOPES, add_metric_scopes
 from contracts.hurricane_impacts import IMPACT_SCOPE_CODEBOOKS, STORM_LABEL_COLUMNS
 from contracts.metric_availability import DFO_EVENT_IMPACT_SCOPE, is_dfo_v090
 from mapmover.caller_identity import resolve_caller_identity
@@ -101,6 +102,7 @@ EVENT_LABEL_FIELDS = {
 DISASTER_ADMIN_AGGREGATES = {"earthquake_aggregates", "hurricane_aggregates", "noaa_flood_aggregates", "volcano_aggregates"}
 DISASTER_PACKS = {"earthquakes", "floods", "hurricanes", "tornadoes", "tsunamis", "volcanoes", "wildfires"}
 EVENT_METRIC_VALUE_SCOPES = {
+    **{source: {name: entry[0] for name, entry in fields.items()} for source, fields in DAMAGE_SCOPES.items()},
     "hurricanes": {"nhc_reported_us_damage_usd": "us_storm_total"},
     "tornadoes": {"reported_property_damage_usd": "source_segment", "reported_crop_damage_usd": "source_segment"},
 }
@@ -1983,6 +1985,7 @@ class _DatasetQueryRun:
                     "The filter checks event locations and recorded affected areas. Each matching event row "
                     "counts once. A total does not show which match types occurred."
                 )
+        add_metric_scopes(payload_out, spec.source_id, self.metrics)
         if spec.source_id == "earthquakes_events" and self.normalized_region_ids:
             payload_out["location_basis"] = (
                 "Regional matches are recorded geographic links, not a complete history of shaking or damage. "

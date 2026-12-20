@@ -11,6 +11,7 @@ from copy import deepcopy
 from typing import Any
 
 from contracts import census_discovery
+from contracts.metric_scope import metric_scope
 from contracts.material_policy import pack_license_fields
 from contracts.catalog_coverage import (
     normalize_scope,
@@ -649,6 +650,8 @@ def _compact_metric_line(metric_id: str, record: dict[str, Any], source_id: str,
                          also_in: list[str]) -> dict[str, Any]:
     line: dict[str, Any] = {"metric_id": metric_id, "source_id": source_id}
     line.update(_copy_present(record, _COMPACT_METRIC_FIELDS))
+    if note := metric_scope(source_id, metric_id, record.get("unit")):
+        line["scope_note"] = note
     years = _years_range(record.get("years"))
     if years:
         line["years"] = years
@@ -1097,6 +1100,8 @@ def mcp_pack_metric_detail(payload: Any, *, metric_ids: list[str], source_metada
             occurrence = {"source_id": entry["source_id"]}
             occurrence.update(_copy_present(entry["source"], ("source_name", "time_granularity", "geographic_level")))
             occurrence.update(deepcopy(record))
+            if note := metric_scope(entry["source_id"], metric_id, record.get("unit")):
+                occurrence["scope_note"] = note
             for field in _METRIC_SOURCE_CODE_FIELDS:
                 occurrence.pop(field, None)
             occurrence.update(_source_code(record))

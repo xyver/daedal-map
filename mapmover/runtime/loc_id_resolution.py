@@ -426,6 +426,10 @@ def resolve_admin_text_to_loc_id(
     explicit_text_level = _explicit_admin_level_from_text(value)
     matched_alias = None
     for alias, target in aliases.items():
+        if isinstance(target, dict) and target.get("include_literal") and literal_name != alias.casefold():
+            continue
+        if _explicit_admin_level_from_text(alias) is not None and literal_name != alias.casefold():
+            continue
         alias_parent = target.get("parent_loc_id") if isinstance(target, dict) else None
         if alias_parent:
             # Scoped place nicknames are literal. Keep punctuation (L.A. vs LA)
@@ -509,6 +513,20 @@ def resolve_admin_text_to_loc_id(
         try:
             spine = spine_candidates(country, matched_name, levels=spine_levels, parent_loc_id=parent_scope,
                                      include_all_levels=effective_level_hint is None)
+            if isinstance(matched_alias, dict) and matched_alias.get("include_literal"):
+                # Some official names are also short names for a different unit.
+                literal = spine_candidates(country, value, levels=spine_levels, parent_loc_id=parent_scope,
+                                           include_all_levels=effective_level_hint is None)
+                choices = {}
+                for result in (literal, spine):
+                    if result.get("status") not in {"matched", "ambiguous"}:
+                        return {"query": value, "matches": {}, "should_persist_deepest_loc_id": False,
+                                "error_code": "name_source_unavailable",
+                                "error": "Cannot verify all known interpretations. Use a qualified name or ID."}
+                    for row in ([result["match"]] if result["status"] == "matched" else result["candidates"]):
+                        choices[row["loc_id"]] = row
+                if len(choices) > 1:
+                    spine = {"status": "ambiguous", "candidates": list(choices.values())}
         except Exception as exc:
             return {
                 "query": value,
@@ -750,6 +768,8 @@ def resolve_admin_text_to_loc_id(
             "Multiple places match. Choose the intended geography using admin_level_hint "
             "or narrow the search with a parent region in the name or country_hint."
         )
+        if isinstance(matched_alias, dict) and matched_alias.get("include_literal"):
+            result["error"] = "Several places share this name and level. Choose a candidate loc_id explicitly."
     return result
 
 

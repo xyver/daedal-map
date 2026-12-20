@@ -112,7 +112,7 @@ async def get_tsunamis_geojson(
         )
     except Exception as e:
         logger.error(f"Error fetching tsunamis GeoJSON: {e}")
-        return msgpack_error(str(e), 500)
+        return msgpack_error("Tsunami data could not be read. Retry later.", 500)
 
 
 @router.get("/api/tsunamis/{event_id}/runups")
@@ -190,7 +190,7 @@ async def get_tsunami_runups(event_id: str):
         )
     except Exception as e:
         logger.error(f"Error fetching tsunami runups: {e}")
-        return msgpack_error(str(e), 500)
+        return msgpack_error("Tsunami data could not be read. Retry later.", 500)
 
 
 @router.get("/api/tsunamis/{event_id}/animation")
@@ -265,7 +265,7 @@ async def get_tsunami_animation_data(event_id: str):
         )
     except Exception as e:
         logger.error(f"Error fetching tsunami animation data: {e}")
-        return msgpack_error(str(e), 500)
+        return msgpack_error("Tsunami data could not be read. Retry later.", 500)
 
 
 @router.get("/api/tsunamis/{event_id}/related-earthquakes")
@@ -342,4 +342,4 @@ async def get_related_earthquakes_for_tsunami(event_id: str):
         )
     except Exception as e:
         logger.error(f"Error fetching related earthquakes for tsunami {event_id}: {e}")
-        return msgpack_error(str(e), 500)
+        return msgpack_error("Tsunami data could not be read. Retry later.", 500)

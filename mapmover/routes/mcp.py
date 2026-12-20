@@ -57,7 +57,7 @@ from mapmover.caller_identity import (
     TIER_PAID,
     request_caller_identity,
 )
-from mapmover.runtime.event_payload_service import get_event_payload
+from mapmover.runtime.event_payload_service import EventRequestError, get_event_payload
 from mapmover.security import get_allowed_origins, get_client_ip, is_local_loopback_request, rate_limiter
 from mapmover.logging_analytics import hash_ip_for_analytics, log_api_query_event, logger
 from contracts.tool_access import (
@@ -5545,7 +5545,7 @@ async def _execute_get_event_tool(
     except (MCPExecutionCapacityError, MCPExecutionTimeoutError):
         await _release_failed_material_access(commercial_context, request_id=commercial_request_id)
         raise
-    except (ValueError, TypeError) as exc:
+    except EventRequestError as exc:
         await _release_failed_material_access(commercial_context, request_id=commercial_request_id)
         return _jsonrpc_response(
             _tool_result(
@@ -5557,14 +5557,14 @@ async def _execute_get_event_tool(
             ),
             rpc_request_id,
         )
-    except Exception as exc:
+    except Exception:
         await _release_failed_material_access(commercial_context, request_id=commercial_request_id)
         logger.exception("get_event failed for %s", event_id)
         return _jsonrpc_response(
             _tool_result(
                 normalize_data_tool_error("get_event", {
                     "request_id": payload.get("request_id"),
-                    "error": {"code": "event_lookup_failed", "message": str(exc)},
+                    "error": {"code": "event_lookup_failed", "message": "Could not read the event record. Retry later with the same event ID."},
                 }, status_code=500),
                 is_error=True,
             ),

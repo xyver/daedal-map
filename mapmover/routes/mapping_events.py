@@ -3,7 +3,7 @@
 from fastapi import APIRouter, Query
 
 from mapmover.msgpack_transport import msgpack_error, msgpack_response
-from mapmover.runtime.event_payload_service import get_event_payload
+from mapmover.runtime.event_payload_service import EventRequestError, get_event_payload
 
 router = APIRouter()
 _COMPANIONS = {"relationships", "affected_places", "observations", "geometry"}
@@ -27,7 +27,7 @@ async def mapping_get_event(
             source_id=source_id,
             include=requested,
         )
-    except ValueError as exc:
+    except EventRequestError as exc:
         return msgpack_error(str(exc), 400)
     except Exception:
         return msgpack_error("Event details are temporarily unavailable", 503)

@@ -2,7 +2,11 @@
 
 from __future__ import annotations
 
+import json
+
 import pandas as pd
+
+from mapmover.data_loading import get_source_path
 
 from mapmover.disaster_filters import get_affected_event_ids
 from mapmover.duckdb_helpers import is_cloud_mode, parquet_available, parquet_columns
@@ -121,20 +125,41 @@ def load_earthquake_aftershock_rows(event_id: str, min_magnitude: float = None, 
 
 
 # tsunamis
-def _tsunami_file(name: str):
-    return source_file_or_fallback("tsunamis_events", name, GLOBAL_DIR / "disasters/tsunamis" / name)
+def _tsunami_file(name: str, *, event_path=None):
+    folder = event_path.parent if event_path is not None else get_source_path("tsunamis_events")
+    if folder is None:
+        return GLOBAL_DIR / "disasters/tsunamis" / name
+    if name == "runups.parquet" and folder.parts[-3:] == ("data", "sources", "tsunamis_events"):
+        # The public event view and NOAA observations share a release root.
+        return folder.parent.parent / "packs/tsunamis/data/sources/noaa_ncei_hazel" / name
+    return folder / name
 
 
-def tsunami_runups_available() -> bool:
-    return parquet_available(_tsunami_file("runups.parquet"))
+def tsunami_runups_available(*, event_path=None) -> bool:
+    return parquet_available(_tsunami_file("runups.parquet", event_path=event_path))
 
 
-def load_tsunami_runup_rows(event_id: str, *, limit: int | None = None):
-    """Read ordered runups for map displays and MCP observations."""
-    return select_rows_by_exact_value(
-        _tsunami_file("runups.parquet"), "event_id", event_id,
-        columns=TSUNAMI_RUNUP_COLUMNS, order_by="timestamp", limit=limit,
+def load_tsunami_runup_rows(event_id: str, *, limit: int | None = None, event_path=None):
+    """Project the released NOAA observations or a legacy flat table."""
+    frame = select_rows(
+        _tsunami_file("runups.parquet", event_path=event_path),
+        exact_filters={"event_id": event_id},
+        columns=(*TSUNAMI_RUNUP_COLUMNS, "source_country", "source_location_name",
+                 "source_lat", "source_lon", "source_record_json"),
+        order_by=("timestamp", "runup_id"), limit=limit,
     )
+    for source, label in (("source_country", "country"), ("source_location_name", "location"),
+                          ("source_lat", "latitude"), ("source_lon", "longitude")):
+        if source in frame:
+            values = frame.pop(source)
+            frame[label] = frame[label].fillna(values) if label in frame else values
+    if "source_record_json" in frame:
+        records = frame.pop("source_record_json").map(json.loads)
+        for key, label in (("runupHt", "water_height_m"), ("distFromSource", "dist_from_source_km"),
+                           ("typeMeasurementId", "measurement_type_id"), ("deaths", "deaths")):
+            if label not in frame:
+                frame[label] = records.map(lambda record: record.get(key))
+    return frame
 
 
 # tornadoes

@@ -15,6 +15,7 @@ from contracts.material_policy import query_result_citation
 from mapmover.data_loading import load_catalog, load_source_metadata, source_material_record, pack_material_record
 from mapmover.duckdb_helpers import parquet_available, path_to_uri, run_df
 from mapmover.execution.event_execution import _build_single_event_message
+from contracts.metric_scope import DAMAGE_SCOPES, add_metric_scopes
 from mapmover.logging_analytics import logger
 from mapmover.paths import GLOBAL_DIR
 from mapmover.queries.disaster_columns import (
@@ -229,6 +230,7 @@ def _query_exact_event_projected(
     parquet_path, _metadata = _resolve_exact_event_parquet_for_candidate(candidate)
     record_mcp_file(parquet_path)
     columns = list(EVENT_SUMMARY_COLUMNS)
+    columns.extend(DAMAGE_SCOPES.get(candidate.get("source_id"), {}))
     if identifier_field not in columns:
         columns.append(identifier_field)
     if include_geometry:
@@ -237,6 +239,10 @@ def _query_exact_event_projected(
         parquet_path, identifier_field, identifier_value,
         columns=columns, exact_only=exact_only,
     )
+
+
+class EventRequestError(ValueError):
+    """A public validation message safe to return to clients."""
 
 
 def _resolve_event_record(
@@ -259,10 +265,10 @@ def _resolve_event_record(
     if source_id is not None:
         normalized_source_id = str(source_id).strip()
         if not pack_id or not normalized_source_id:
-            raise ValueError("Exact event lookup requires both pack_id and source_id.")
+            raise EventRequestError("Exact event lookup requires both pack_id and source_id.")
         candidates = [candidate for candidate in candidates if candidate["source_id"] == normalized_source_id]
         if len(candidates) != 1:
-            raise ValueError(f"Event source '{normalized_source_id}' is not published in pack '{pack_id}'.")
+            raise EventRequestError(f"Event source '{normalized_source_id}' is not published in pack '{pack_id}'.")
         candidate = candidates[0]
         df = _query_exact_event_projected(
             candidate, "event_id", normalized_identifier,
@@ -429,10 +435,10 @@ def _event_affected_places(candidate: dict, event_id: str, *, limit: int, offset
     names = load_iso_codes().get("iso3_to_name") or {}
     if country is not None:
         if not isinstance(country, str) or not re.fullmatch("[A-Za-z]{3}", country):
-            raise ValueError("affected_country requires an ISO3 code")
+            raise EventRequestError("affected_country requires an ISO3 code")
         country = country.upper()
         if country not in names:
-            raise ValueError("Unknown affected_country. Choose an ISO3 code from country_summary.")
+            raise EventRequestError("Unknown affected_country. Choose an ISO3 code from country_summary.")
     pack_id = str(candidate.get("pack_id") or "").strip().lower()
     source_id = str(candidate.get("source_id") or "").strip().lower()
     event_area_name = pack_id
@@ -531,7 +537,16 @@ def _event_observations(candidate: dict, row: dict, *, limit: int) -> dict:
         return {"kind": "track_positions", "rows": rows, "count": len(rows),
                 "truncated": truncated, "available": True}
     elif pack_id == "tsunamis":
-        frame = load_tsunami_runup_rows(event_id, limit=effective_limit + 1)
+        try:
+            event_path, _ = _resolve_exact_event_parquet_for_candidate(candidate)
+            if not tsunami_runups_available(event_path=event_path):
+                raise FileNotFoundError("Missing observation table")
+            frame = load_tsunami_runup_rows(event_id, limit=effective_limit + 1, event_path=event_path)
+        except Exception:
+            logger.exception("Could not read tsunami observations")
+            return {"kind": "runups", "available": False, "rows": [], "count": None,
+                    "error": {"code": "observations_unavailable",
+                              "message": "Observation data could not be read. Retry later. The event record is still available."}}
         truncated = len(frame) > effective_limit
         rows = [
             {str(key): json_safe(value) for key, value in item.items()
@@ -539,7 +554,9 @@ def _event_observations(candidate: dict, row: dict, *, limit: int) -> dict:
             for item in frame.head(effective_limit).to_dict(orient="records")
         ]
         return {"kind": "runups", "rows": rows, "count": len(rows),
-                "truncated": truncated, "available": tsunami_runups_available()}
+                "truncated": truncated, "available": True,
+                "measurement_note": "NOAA water observations include different measurement methods. "
+                                    "Heights need not represent onshore run-up. Timestamp refers to the source event."}
     elif pack_id == "earthquakes":
         loaded = load_earthquake_aftershock_rows(event_id, limit=effective_limit + 1)
         if loaded is None:
@@ -770,6 +787,7 @@ def get_event_payload(
     )
     if citation:
         payload["citation"] = citation
+    add_metric_scopes(payload, candidate.get("source_id"), row)
     annotate_disaster_rows([row])
     if resolved_pack_id == "hurricanes":
         annotate_hurricane_matches(payload)
@@ -786,6 +804,8 @@ def get_event_payload(
     if "observations" in requested:
         mark_mcp_stage("event_observations")
         payload["observations"] = _event_observations(candidate, row, limit=limit)
+        if "available" in payload["observations"]:
+            payload["available"]["observations"] = payload["observations"]["available"]
     if "geometry" in requested:
         mark_mcp_stage("event_geometry")
         payload["geometry"] = _event_geometry(

@@ -633,6 +633,31 @@ def _fetch_cells(url, pack, wanted_cells, epoch):
     return values, fill, sources, header.get("api") or {}
 
 
+def _rainfall_shift_warnings(rows):
+    """Screen complete consecutive years, separately for each area and product."""
+    from statistics import median
+
+    series = defaultdict(dict)
+    for row in rows:
+        for metric, value in row.get("precipitation_total_mm", {}).items():
+            if value is not None:
+                series[row["loc_id"], metric][int(row["time"])] = value
+    for (region, metric), values in series.items():
+        for end in sorted(values, reverse=True):
+            if not all(year in values for year in range(end - 9, end + 1)):
+                continue
+            before = median(values[y] for y in range(end - 9, end - 4))
+            after = median(values[y] for y in range(end - 4, end + 1))
+            if abs(after - before) >= max(250, before * 0.5):
+                yield {"code": "precipitation_series_shift", "loc_id": region, "metric": metric,
+                       "periods": [[end - 9, end - 5], [end - 4, end]],
+                       "median_annual_mm": [round(before, 2), round(after, 2)],
+                       "message": "Adjacent five-year rainfall medians differ by at least 50% of the first "
+                                  "median and 250 mm. Check another source before combining periods. "
+                                  "This screen cannot distinguish climate variability from a source change."}
+                break
+
+
 def query_remote(pack_id: str, config, payload: dict, *, plan_only=False) -> dict:
     pack, path, supplement = config
     source_id = pack_id + "_monthly"
@@ -866,6 +891,9 @@ def query_remote(pack_id: str, config, payload: dict, *, plan_only=False) -> dic
     if missing_periods and output:
         result["warnings"] = [{"code": "partial_temporal_coverage", "message": "Some requested periods had no usable values.",
                                "coverage": missing_periods}]
+    if grain == "yearly":
+        for warning in _rainfall_shift_warnings(output):
+            result.setdefault("warnings", []).append(warning)
     page(result, output, offset, limit)
     if not output:
         result["warnings"] = [{"code": "no_valid_observations", "message": "NASA POWER returned no valid observations for the selected grid cells and period."}]

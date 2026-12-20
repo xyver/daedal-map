@@ -268,6 +268,12 @@ def query_scope_rejection(
     else:
         return None
 
+    retry = "Narrow the request by time, geography, or aggregation before retrying."
+    if scope.get("user_sort_count") and not is_event_count and scope.get("limit"):
+        reason += " The row limit applies after sorting and does not limit the search."
+        if span and not no_region and span > max_region_years:
+            retry = (f"Use non-overlapping periods of at most {max_region_years} years. Keep the same "
+                     "filters, sort and limit for each, then rank the combined results. Check ties at the cutoff.")
     display_warning = _build_query_scope_warning(scope, reason)
     cap_info = _build_query_scope_cap_info()
     return {
@@ -280,7 +286,7 @@ def query_scope_rejection(
             "display_warning": display_warning,
             "cap_info": cap_info,
         },
-        "retry_hint": "Narrow the request by time, geography, or aggregation before retrying.",
+        "retry_hint": retry,
     }
 
 
