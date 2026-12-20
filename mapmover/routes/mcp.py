@@ -6418,6 +6418,11 @@ async def _mcp_endpoint_impl(request: Request, pack_id: str | None = None):
                 link_args = {"loc_id": location["loc_id"], "connection_group": "overlaps"}
                 if arguments.get("geographic_level") is not None:
                     link_args["connection_family"] = f"admin_{arguments['geographic_level']}"
+                elif payload.get("admin_level_candidates"):
+                    # Start with the broadest published subnational grain to avoid
+                    # flooding a first visit with small-area and unrelated overlays.
+                    level = payload["admin_level_candidates"][0]["geographic_level"]
+                    link_args["connection_family"] = f"admin_{level}"
                 payload["next_step"] = {"action": "inspect_overlaps", "tool": "get_loc_id_info",
                                         "arguments": link_args}
             from mapmover.runtime.catalog_directory import endpoint_limits

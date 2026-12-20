@@ -112,7 +112,12 @@ def _attach_overlap_banks(connections: list[dict[str, Any]], identity_cache: dic
     for connection, loc_id, edition in related:
         row = by_id.get(loc_id, {})
         reference = row.get("geometry_bank")
-        if not reference or row.get("source_vintage") != edition:
+        if row.get("source_vintage") != edition:
+            continue
+        if row.get("name") and row.get("admin_level") is not None:
+            connection["name"] = row["name"]
+            connection["admin_level"] = row["admin_level"]
+        if not reference:
             continue
         if reference not in banks:
             banks[reference] = geometry_bank_lineage(reference).get("bank_id")

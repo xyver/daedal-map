@@ -107,12 +107,15 @@ def test_overlap_bank_binding_checks_the_connected_source_edition():
                   "relationship_id": "edge", "overlap_evidence": {"intersection_area": 1}}
     current = {**connection, "source_edition": "region_2024"}
     older = {**connection, "source_edition": "region_2022"}
-    rows = [{"loc_id": "TST-REGION", "source_vintage": "region_2024", "geometry_bank": "selected/regions.parquet"}]
+    rows = [{"loc_id": "TST-REGION", "source_vintage": "region_2024", "geometry_bank": "selected/regions.parquet",
+             "name": "Selected Region", "admin_level": 1}]
     with (patch("mapmover.runtime.loc_id_graph_info.identities", return_value=rows) as lookup,
           patch("mapmover.runtime.geometry_catalog.geometry_bank_lineage", return_value={"bank_id": "region-2024"})):
         _attach_overlap_banks([current, older])
     lookup.assert_called_once_with(["TST-REGION"], require_route=True)
     assert current["bank_id"] == "region-2024"
+    assert current["name"] == "Selected Region" and current["admin_level"] == 1
+    assert "name" not in older and "admin_level" not in older
     assert "bank_id" not in older
 
 

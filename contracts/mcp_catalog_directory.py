@@ -180,8 +180,24 @@ def _place_overview(result, args):
     examples.extend(p for group in subjects.values() for p in group[1:])
     examples = examples[:6]
     subject_counts = Counter({k: len(v) for k, v in subjects.items()})
+    related = {}
+    if result["location"].get("admin_level") is None:
+        # Source windows were already filtered by country, topic and period.
+        # A supported grain is a reason to check the graph, never a join.
+        levels = Counter(level for pack in result["packs"] for level in pack["geographic_levels"]
+                         if level > 0)
+        if levels:
+            related["admin_level_candidates"] = [
+                {"geographic_level": level, "pack_count": levels[level]} for level in sorted(levels)
+            ]
+            related["area_guidance"] = (
+                "These levels have catalog candidates in the country. Check measured overlaps at the "
+                "relevant level, then request a separate overview for each related ID. Keep the area "
+                "names and shares distinct. Area shares do not allocate population or observations."
+            )
     return {
         "view": "overview", "location": result["location"],
+        **related,
         "join_summary": result["join_summary"], "coverage_note": result["coverage_note"],
         "candidate_count": result["pack_count"], "uncertain_count": len(result["uncertain_pack_ids"]),
         "subject_count": len(subjects), "subject_counts": dict(subject_counts.most_common(12)),
@@ -266,7 +282,7 @@ def directory(rows, args, access, location=None):
             item["join"] = _join(location, levels, scopes, remote)
             if args.get("view") == "overview":
                 item = {**{key: item[key] for key in (
-                    "pack_id", "name", "category", "topic_tags", "temporal_coverage",
+                    "pack_id", "name", "category", "topic_tags", "temporal_coverage", "geographic_levels",
                     "delivery", "hosted_access", "license", "join")}, **terms}
         packs.append(item)
     result = {"packs": packs, "pack_count": len(packs), "uncertain_pack_ids": uncertain}
