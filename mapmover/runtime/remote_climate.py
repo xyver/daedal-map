@@ -24,6 +24,14 @@ def page(result, rows, offset, limit):
                   execution_type="remote_fetch", result_kind="rows", item_count=len(selected), total_items=len(rows),
                   rows=selected, row_count=len(selected), offset=offset,
                   total_rows=len(rows), truncated=more, next_offset=end if more else None)
+    if selected:
+        message = ("DaedalMap retrieved and area-weighted the data. Use rows by loc_id and period. "
+                   "Check provenance.units and valid_area_fraction for each metric.")
+        if more:
+            message += f" Repeat get_data with offset={end} for the next page."
+        result["guidance"] = dict(action="use_rows", message=message)
+    elif rows:
+        result["guidance"] = dict(action="review_selection", message="Offset is past the last row. Omit offset to start again.")
     return result
 
 
@@ -62,8 +70,9 @@ def describe(row, *, tags, related, release, checked, max_regions, max_months, m
                               **({"max_values_per_request": per_request} if per_request else {}),
                               handoff=narrow, pagination="Repeat the same selection with next_offset as offset. "
                               "Row limits do not reduce upstream work."))
-    row["description"] += (" DaedalMap maintains the geographic indexes, crosswalks and retrieval service. "
-                           "The upstream provider maintains the observations. Larger queries return a request plan.")
+    row["description"] += (" DaedalMap retrieves and area-weights queries within the provider limits. "
+                           "For larger queries, follow next_step at the provider or narrow the selection. "
+                           "Reducing the row limit does not reduce provider work.")
     return row
 
 
@@ -72,6 +81,7 @@ def handoff_result(result, payload, example):
         raise ValueError(f"An upstream plan has no pages. Omit offset and try get_data with {example}.")
     result.update(rows=[], row_count=0, truncated=False, next_offset=None, offset=0,
                   delivery="remote", bridge_type="remote_data", execution_type="remote_fetch")
+    result["guidance"]["message"] = "No observations retrieved. " + result["guidance"]["message"]
     result["guidance"]["example_query"] = example
-    result["guidance"]["example_note"] = "Small executable example for another place or period. This plan contains no observations."
+    result["guidance"]["example_note"] = "Small example only. Check the place, period and metric before using it."
     return result

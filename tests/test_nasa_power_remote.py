@@ -238,6 +238,8 @@ def test_oversized_query_hands_off_without_provider_access(payload, monkeypatch)
     assert status == 200 and body["query_mode"] == "remote_handoff"
     assert body["rows"] == []
     assert body["guidance"]["action"] == "run_source_queries_or_narrow_request"
+    assert "No observations retrieved" in body["guidance"]["message"]
+    assert "next_step.plan.requests" in body["guidance"]["message"]
     assert body["next_step"]["plan"]["result_grain"] == "grid_cell"
     assert body["next_step"]["plan"]["requests"][0]["estimated_values"] == 26_000
     assert body["next_step"]["plan"]["reason"] == "value_limit"

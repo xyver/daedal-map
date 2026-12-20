@@ -12,7 +12,7 @@ import unicodedata
 
 import requests
 
-from .index_catalog import active, OWNERS, ROOT, EXECUTION, public_citation
+from .index_catalog import active, OWNERS, ROOT, EXECUTION, public_citation, BUILDING_PAGE_SIZE
 from .provider_limits import ProviderBusy, ProviderGate
 from .published_artifacts import read_artifact_bytes
 from mapmover.paths import get_data_plane_mode
@@ -248,7 +248,8 @@ def query(payload):
             "Choose a listed metric.",
             valid_choices=list(supported[pack]),
         )
-    limit, offset = payload.get("limit", 50), payload.get("offset", 0)
+    default_limit = BUILDING_PAGE_SIZE if pack == "global_building_atlas" else 50
+    limit, offset = payload.get("limit", default_limit), payload.get("offset", 0)
     if type(limit) != int or not 1 <= limit <= 100 or type(offset) != int or offset < 0:
         raise ValueError("Use limit 1–100 and a nonnegative offset.")
     loc = ids[0].strip().upper()
@@ -383,7 +384,7 @@ def query(payload):
         rows = [
             dict(
                 src["tiles"][i],
-                url=f"{src['source']}/resolve/{src['revision']}/{src['tiles'][i]['path']}",
+                url=f"{src['source']}/resolve/{src['revision']}/{src['tiles'][i]['path']}?download=true",
             )
             for i in indices
         ]
@@ -391,7 +392,9 @@ def query(payload):
             component=src["component"],
             terms=src["terms"],
             transfer_bytes=sum(r["bytes"] for r in rows),
-            instructions="Download candidate ODbL files from the provider. Verify CRS (coordinates can be EPSG:3857 despite EPSG:4326 labels), transform the Global boundary, intersect and deduplicate at tile edges. No listed file does not mean zero buildings.",
+            instructions="Download GeoJSON tiles from Hugging Face using each item's url. Treat polygon coordinates "
+                         "as EPSG:3857 even if labeled EPSG:4326. Transform the boundary in geometry.boundary "
+                         "to EPSG:3857, intersect locally and deduplicate at tile edges.",
         )
     else:
         if set(eq) - {"scenario"}:
@@ -452,6 +455,18 @@ def query(payload):
             )
             if not rows:
                 result["availability_status"] = "no_indexed_files"
+                plan["instructions"] = "No indexed ODbL tiles overlap this boundary. Building coverage is unknown."
+            elif not selected:
+                plan["instructions"] = "Offset is past the last file. Omit offset to start again."
+            elif more:
+                plan["instructions"] += f" Repeat get_data with offset={end} for more links."
+            size = plan["transfer_bytes"]
+            display_size = f"{size / 1e9:,.2f} GB" if size >= 1e9 else f"{size:,} bytes"
+            result["guidance"] = dict(
+                action="download_files" if selected else "review_selection",
+                message=f"External download only. Showing {len(selected)} of {len(rows)} candidate ODbL "
+                        f"tile links ({display_size} total). No buildings were downloaded.",
+            )
         plan.update(
             action="remote_handoff",
             items=selected,

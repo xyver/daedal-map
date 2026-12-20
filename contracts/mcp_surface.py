@@ -971,7 +971,7 @@ def build_tool_definitions(*, include_paused: bool = False) -> list[dict]:
                     "metrics": {"type": "array", "minItems": 1, "uniqueItems": True, "items": {"type": "string", "minLength": 1}, "description": "Choose numeric or text field IDs from one source per call. Check get_pack for supported operations. Split other sources into separate get_data calls. On event sources request event_count alone for a filtered total before pagination. For an event list request a source measurement. row_count counts returned rows."},
                     "filters": _data_filters_schema(),
                     "sort": _data_sort_schema(),
-                    "limit": {"type": "integer", "minimum": 1, "maximum": 500, "description": "Maximum number of rows to return for the requested source or pack."},
+                    "limit": {"type": "integer", "minimum": 1, "maximum": 500, "description": "Maximum rows or file/cell references per page. This does not reduce upstream climate work or the size of provider files."},
                     "offset": {"type": "integer", "minimum": 0, "maximum": 10000, "description": "Start of the next page. Pass next_offset from the previous result with the same filters and sort."},
                     "output": {
                         "type": "object",

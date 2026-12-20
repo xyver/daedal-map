@@ -12,6 +12,7 @@ from mapmover.runtime.published_artifacts import read_artifact_json
 
 
 OWNERS = {"currency_fx": "currency", "global_building_atlas": "global_building_atlas", "cmip6": "cmip6"}
+BUILDING_PAGE_SIZE = 5
 EXECUTION = {"currency_fx": "remote_fetch", "cmip6": "cell_index", "global_building_atlas": "file_index"}
 ROOT = "geometry/bridges/remote_packs"
 COMMON = "Select one Global Admin 0–2 loc_id or a verified administrative alias and one metric."
@@ -77,15 +78,16 @@ def _profile(key):
         return dict(
             name="GlobalBuildingAtlas building files", provider="GlobalBuildingAtlas",
             category="built environment", tags=["buildings", "building footprints", "infrastructure"],
-            summary="Find candidate ODbL polygon files intersecting a Global boundary. Download and filter the "
-                    "files at the provider. Results contain no building features, heights or counts.",
+            summary="Get Hugging Face download links for 5° × 5° GeoJSON tiles in the ODbL footprint subset. "
+                    "Tiles can be several GB. Filter them locally. DaedalMap returns no building features, heights or counts.",
             reference="https://huggingface.co/datasets/zhu-xlab/GBA.ODbLPolygon",
             terms="https://github.com/zhu-xlab/GlobalBuildingAtlas#license-notice",
             license="ODbL 1.0 polygon subset only", guides=[],
             metrics={"building_files": dict(name="Candidate building files", value_type="string", unit="file",
                                           description="Provider URLs and transfer estimates for candidate tiles.")},
             time={"granularity": "snapshot"}, filters={"region_ids": ["USA-CO"]}, fields=[],
-            rules=["Omit time. Read file links from next_step.items. Check geometry.boundary for the authorized Full file and exact ID. Verify the coordinate system and tile edges before counting buildings."],
+            rules=["Omit time. Check next_step.total_transfer_bytes before downloading. Page through next_step.items "
+                   "using next_offset as offset. Use geometry.boundary for the exact authorized Full boundary."],
             results={"remote_handoff": "Candidate files and filtering instructions. Missing coverage is not a zero count."})
     return dict(
         name="CMIP6 climate projections", provider="NCAR CESM2 via Pangeo",
@@ -124,7 +126,8 @@ def _records(key, selector):
                                     else "local_lookup" if code == "currency_code" else "remote_fetch")
         metric["filterable_fields"] = ["loc_id", *([] if code == "currency_code" else profile["fields"])]
         metric["equals_fields"] = metric["filterable_fields"][1:]
-    sample = dict(pack_id=key, source_id=key, metrics=[next(iter(metrics))], filters=profile["filters"], limit=50)
+    page_size = BUILDING_PAGE_SIZE if key == "global_building_atlas" else 50
+    sample = dict(pack_id=key, source_id=key, metrics=[next(iter(metrics))], filters=profile["filters"], limit=page_size)
     examples = [sample]
     if key == "currency_fx":
         examples.append(dict(sample, metrics=["exchange_rate"],
@@ -137,7 +140,7 @@ def _records(key, selector):
     citation = public_citation(key, selector)
     if not isinstance(citation, dict):
         citation = {"text": citation, "url": reference}
-    limits = dict(max_regions=1, max_metrics=1, max_rows=100, runtime_max_rows=100, default_rows=50,
+    limits = dict(max_regions=1, max_metrics=1, max_rows=100, runtime_max_rows=100, default_rows=page_size,
                   pagination="Repeat the selection with next_offset as offset when truncated.")
     if key == "currency_fx":
         limits.update(max_days=1, max_requests=1)

@@ -181,6 +181,7 @@ def test_era5_multi_variable_units_masks_and_limits(mock_source, monkeypatch):
     request = dict(mock_source, metrics=["precipitation_mm_day", "snowfall_mm_day"])
     result = g.query(request)
     assert len(urls) == 2 and all("fc.sfc.meanflux" in url for url in urls)
+    assert result["guidance"]["action"] == "use_rows"
     assert result["provenance"]["upstream_values"] == 4
     row, = result["rows"]
     assert row["precipitation_mm_day"] == pytest.approx(8.64)
@@ -189,6 +190,8 @@ def test_era5_multi_variable_units_masks_and_limits(mock_source, monkeypatch):
     monkeypatch.setattr(g, "BUDGET", g.Budget(20_000,1,20_000))
     result = g.query(request)
     assert result["query_mode"] == "remote_handoff" and len(result["next_step"]["files"]) == 2
+    assert "No observations retrieved" in result["guidance"]["message"]
+    assert "next_step.files" in result["guidance"]["message"]
     assert len(urls) == 2
 
 

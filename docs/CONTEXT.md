@@ -39,8 +39,20 @@ For identity results, preserve the requested ID and distinguish a verified
 alias from a partial overlap. For data, inspect the source, measurement,
 time grain, units and provenance. Keep text values as text. When a result
 is truncated, use the returned `next_offset` with the same selection.
-A remote handoff supplies provider instructions or file and cell selections.
-It does not contain retrieved observations.
+Use `query_mode` to tell what happened on this call. With `remote_fetch`,
+read `rows`, units and coverage. With `remote_handoff`, no observations
+were retrieved. Follow `guidance` and `next_step` to finish at the provider.
+
+- NASA POWER supplies request URLs in `next_step.plan.requests`. For ERA5
+  use the GDEX files in `next_step.files` or the linked source for unsupported
+  periods. Apply the supplied crosswalk weights for place-level means.
+  To try direct retrieval, narrow the place, period or metrics. A smaller
+  page size leaves the upstream work unchanged.
+- GlobalBuildingAtlas always hands off to Hugging Face. Check
+  `next_step.total_transfer_bytes` before downloading. The default page
+  lists up to five candidate GeoJSON files in `next_step.items`. Use each
+  file's `url` and follow `next_step.instructions` to filter locally.
+  The index covers the ODbL subset. An empty selection leaves coverage unknown.
 
 ## Desktop programs and downloads
 

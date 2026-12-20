@@ -1,3 +1,5 @@
+import json
+
 import pytest
 from mapmover.runtime import place_indexes as p
 
@@ -49,6 +51,9 @@ def test_handoff_is_not_an_observation(source):
         limit=2,
     )
     a = p.query(req)
+    assert a["guidance"]["action"] == "download_files"
+    assert "offset=2" in a["next_step"]["instructions"]
+    assert a["next_step"]["items"][0]["url"] == "https://example.org/resolve/revision/0?download=true"
     b = p.query(dict(req, offset=a["next_offset"]))
     assert a["rows"] == [] and a["row_count"] == 0 and a["truncated"]
     assert [x["path"] for x in a["next_step"]["items"] + b["next_step"]["items"]] == [
@@ -66,6 +71,30 @@ def test_handoff_is_not_an_observation(source):
     assert b["next_offset"] is None and not b["truncated"]
     with pytest.raises(ValueError):
         p.query(dict(req, filters={"region_ids": ["PAN", "CAN"]}))
+
+
+def test_large_building_selection_pages_links_only(source, monkeypatch):
+    source.update(source="https://huggingface.co/datasets/zhu-xlab/GBA.ODbLPolygon",
+                  revision="a" * 40, tiles=[
+                      dict(path=f"northamerica/w{i:03}_n40_w{i-5:03}_n35.geojson",
+                           bounds=[5-i, 35, 10-i, 40], bytes=1_000_000_000,
+                           sha256="b" * 64, git_oid="c" * 40) for i in range(5, 97)
+                  ])
+    monkeypatch.setattr(p, "_object", lambda root, owner, key:
+                        source if key == "source" else {"USA": ["USA", list(range(92))]})
+    req = dict(pack_id="global_building_atlas", metrics=["building_files"], filters={"region_ids": ["USA"]})
+    first = p.query(req)
+    assert first["limit"] == first["item_count"] == first["next_offset"] == 5
+    assert first["next_step"]["total_transfer_bytes"] == 92_000_000_000
+    assert first["next_step"]["page_transfer_bytes"] == 5_000_000_000
+    assert len(json.dumps(first).encode()) < 6000
+    paths = []
+    for offset in range(0, 92, 5):
+        page = p.query(dict(req, offset=offset))
+        paths.extend(item["path"] for item in page["next_step"]["items"])
+        assert page["next_offset"] == (offset + 5 if offset < 90 else None)
+    assert paths == [tile["path"] for tile in source["tiles"]]
+    assert p.query(dict(req, limit=100))["item_count"] == 92
 
 
 def test_explicit_tender_and_rate(source, monkeypatch):
@@ -114,6 +143,8 @@ def test_empty_files_and_pinned_boundary(source, monkeypatch):
     )
     result = p.query(req)
     assert result["availability_status"] == "no_indexed_files"
+    assert "unknown" in result["next_step"]["instructions"]
+    assert result["guidance"]["action"] != "download_files"
     assert result["total_items"] == result["next_step"]["page_transfer_bytes"] == 0
     assert result["geometry"]["boundary"]["loc_id"] == "ATA"
     assert "path" not in result["geometry"]["boundary"]

@@ -401,9 +401,14 @@ def query(payload, *, plan_only=False):
         result = dict(result, query_mode="remote_handoff", upstream_values=plan.values*count,
                     next_step=dict(action="subset_at_source", **first, files=files, selection=filters,
                                    value_limit=BUDGET.total, request_limit=BUDGET.requests, crosswalks=links,
+                                   per_request_value_limit=BUDGET.per_request,
                                    **({"crosswalk_url": links[loc]} if len(places) == 1 else {})),
                     guidance=dict(action="subset_at_source", url=first["url"],
-                                  message="Try fewer metrics, one month or a smaller place, or subset at GDEX."))
+                                  message=f"The GDEX plan exceeds direct limits ({BUDGET.requests} requests, "
+                                          f"{BUDGET.per_request:,} values per request, {BUDGET.total:,} total). "
+                                          "Open next_step.files at GDEX, subset each variable by month and grid cells, "
+                                          "then apply next_step.crosswalks for area-weighted means. "
+                                          "For direct retrieval try one metric, one month and a smaller place."))
         return handoff_result(result, payload, example(stamp[:4]+"-01", source, next(iter(fields))))
     if plan_only:
         return dict(result, query_mode="remote_fetch", plan_only=True)

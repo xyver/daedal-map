@@ -630,7 +630,10 @@ def _free_facade_gate(request: Request, tool_name: str, arguments: dict[str, Any
             return "free_facade_limit_exceeded", f"get_data accepts at most {row_limit} rows on /mcp/{facade}"
         # Bulletin lookup derives its row count from the exact product IDs.
         # An injected search limit would override its smaller per-call ceiling.
-        if pack_id != "nws_alerts" or arguments.get("metrics") != ["bulletin_text"]:
+        if pack_id == "global_building_atlas":
+            from mapmover.runtime.index_catalog import BUILDING_PAGE_SIZE
+            arguments.setdefault("limit", min(BUILDING_PAGE_SIZE, row_limit))
+        elif pack_id != "nws_alerts" or arguments.get("metrics") != ["bulletin_text"]:
             arguments.setdefault("limit", row_limit)
     return None
 

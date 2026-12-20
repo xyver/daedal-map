@@ -180,6 +180,10 @@ def test_free_facade_examples_and_alias_coverage(monkeypatch):
         assert full["remote_limits"]["effective_max_rows"] == 100
         assert full["download_available"] is False
         assert mcp._get_data_input_error(full["next_step"]["arguments"]) is None
+        if key == "global_building_atlas":
+            default_args = full["next_step"]["arguments"].copy()
+            assert default_args.pop("limit") == full["remote_limits"]["default_rows"] == 5
+            assert call("get_data", **default_args)["limit"] == 5
         arguments = dict(full["next_step"]["arguments"], limit=1)
         first = call("get_data", **arguments)
         assert first["execution_type"] == full["execution_type"]

@@ -743,7 +743,8 @@ def query_remote(pack_id: str, config, payload: dict, *, plan_only=False) -> dic
                 advice = f"Try {' or '.join(reductions)}."
         result.update(query_mode="remote_handoff", guidance={
             "action": "run_source_queries_or_narrow_request",
-            "message": f"{limit_note} {advice} For the full selection, use the NASA request list below.",
+            "message": f"{limit_note} Run the URLs in next_step.plan.requests directly at NASA and apply "
+                       f"the crosswalk weights to the grid cells. {advice}",
         }, next_step={
             "action": "open_source_query" if len(plans) == 1 else "run_source_queries",
             "url": plans[0]["url"] if len(plans) == 1 else BASE,
@@ -820,10 +821,7 @@ def query_remote(pack_id: str, config, payload: dict, *, plan_only=False) -> dic
         result["warnings"] = [{"code": "no_valid_observations", "message": "NASA POWER returned no valid observations for the selected grid cells and period."}]
         result["guidance"] = {"action": "check_metric_coverage",
                               "message": "NASA POWER supplied no usable values for this selection. Inspect the metric's coverage in get_pack or try another place or period."}
-    else:
-        result["guidance"] = {"action": "use_rows",
-                              "message": "Use these area-weighted values by loc_id and period. Units are in provenance.units. valid_area_fraction is the share of each place with usable values for that metric."}
-        if missing_periods:
-            result["warnings"] = [{"code": "partial_temporal_coverage", "message": "Some requested periods had no usable values.",
-                                   "coverage": missing_periods}]
+    elif missing_periods:
+        result["warnings"] = [{"code": "partial_temporal_coverage", "message": "Some requested periods had no usable values.",
+                               "coverage": missing_periods}]
     return result
