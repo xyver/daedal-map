@@ -1,9 +1,11 @@
 """Census comparison context from documented transfers, independent of shape revisions."""
 
 import logging
+import re
+from collections import defaultdict
 
 from contracts.census_discovery import ACS_GAP, SF2000
-from .reference_graph import administrative_transfers
+from .reference_graph import administrative_events
 
 
 def _year(value):
@@ -11,30 +13,104 @@ def _year(value):
     return int(text) if text.isdigit() else None
 
 
-def comparison_warnings(source_id, rows, time):
+def _row_notes(source_id, rows, warnings):
+    capped = 0
+    tables = set()
+    for row in rows:
+        dims = row.get("row_dimensions") or {}
+        if "_tract" in source_id:
+            match = re.fullmatch(r"USA-[A-Z]{2}-\d{3}-(\d{4})(\d{2})", row.get("loc_id") or "")
+            if match:
+                number, suffix = match.groups()
+                label = str(int(number)) + ("" if suffix == "00" else "." + suffix)
+                row.setdefault("loc_name", "Census Tract " + label)
+        table = dims.get("table_id")
+        if table:
+            tables.add(table)
+        # Only the admitted ACS B19013 median, never arbitrary dollar values or counts.
+        if (source_id.startswith("usa_census_acs") and table == "B19013"
+                and row.get("median_household_income") == 250001):
+            row.setdefault("row_annotations", {})["median_household_income"] = {
+                "code": "top_coded", "lower_bound_inclusive": 250000, "display": "$250,000 or more",
+                "unit": "USD", "exact": False,
+            }
+            capped += 1
+    if capped:
+        warnings.append({"code": "top_coded", "metric": "median_household_income", "rows_on_page": capped,
+                         "message": "B19013 uses 250001 for $250,000 or more. The exact median is unknown. "
+                                    "Do not average or rank these as exact values. A null margin of error is not zero."})
+    if source_id.endswith("_summary") and tables:
+        warnings.append({"code": "one_row_per_table",
+                         "message": "Each ACS table has its own row. Nulls for other tables are expected. "
+                                    "Join by loc_id, period and boundary edition before comparing measures."})
+
+
+def _ended_areas(events, ids, end):
+    groups = defaultdict(list)
+    for event in events:
+        loc = event["source_loc_id"]
+        last = event.get("last_observed")
+        if loc in ids and last and end and end > last:
+            groups[loc].append(event)
+    for loc, group in groups.items():
+        first = group[0]
+        last = first["last_observed"]
+        statistical = first["relationship_type"] == "statistical_crosswalk"
+        targets = [{"loc_id": e["target_loc_id"], "name": e["target_name"]} for e in group]
+        yield {
+            "code": "geography_discontinued", "loc_id": loc, "last_boundary_year": last,
+            "relationship": first["relationship_subtype"], "source_url": first["source_release"],
+            "date_kind": first["date_kind"], "event_date": first["valid_from"],
+            "statistical_crosswalk" if statistical else "successors": targets,
+            "message": f"{first['source_name']} last appears in the {last} boundary edition. "
+                       "Metric availability covers the source and may extend beyond this area. "
+                       + ("Planning regions overlap the former county. Do not splice their totals into this series."
+                          if statistical else "Review the successor areas before continuing this series."),
+        }
+
+
+def comparison_warnings(source_id, rows, time, requested_ids=()):
     warnings = []
     start = _year(time.get("start", time.get("value")))
     end = _year(time.get("end", time.get("value")))
     if source_id.startswith("usa_census_acs1_") and start and end and start <= 2020 <= end:
         warnings.append({"code": "acs1_standard_release_missing", "year": 2020, "message": ACS_GAP})
-    if "_county" not in source_id or not rows:
-        return warnings
+    _row_notes(source_id, rows, warnings)
     editions = {}
     for row in rows:
         year = _year((row.get("row_dimensions") or {}).get("geometry_source_year"))
         if year and row.get("loc_id"):
             editions.setdefault(row["loc_id"], set()).add(year)
-    if source_id not in SF2000 and start and start == end:
+    if "_tract" in source_id:
+        for vintage in (2010, 2020):
+            if (start and end and start < vintage <= end) or any(
+                    min(years) < vintage <= max(years) for years in editions.values()):
+                warnings.append({"code": "tract_redelineation_review", "vintage": vintage,
+                                 "boundary_materially_changed": None,
+                                 "message": f"The {vintage} Census redrew tract boundaries. Check the Census "
+                                            "tract relationship files before assuming this tract stayed comparable."})
         return warnings
-    if not editions:
+    if "_county" not in source_id:
+        return warnings
+    exact = {loc for loc in requested_ids if isinstance(loc, str) and re.fullmatch(r"USA-[A-Z]{2}-\d{3}", loc)}
+    if not editions and not exact:
+        return warnings
+    if source_id not in SF2000 and start and start == end and not (exact - editions.keys()):
         return warnings
     try:
-        transfers = administrative_transfers("USA")
-    except Exception:
+        events = administrative_events("USA")
+    except Exception as exc:
+        from ..mcp_execution import MCPExecutionCapacityError, MCPExecutionTimeoutError
+        if isinstance(exc, (MCPExecutionCapacityError, MCPExecutionTimeoutError)):
+            raise
         logging.getLogger(__name__).warning("Census transfer lookup failed", exc_info=True)
         return warnings + [{"code": "boundary_history_unavailable",
                             "message": "Could not verify county transfers for this comparison."}]
-    for event in transfers:
+    warnings.extend(_ended_areas([e for e in events if e.get("relationship_type") in
+                                  {"statistical_crosswalk", "superseded_by"}], exact | editions.keys(), end))
+    for event in events:
+        if event.get("relationship_type") != "contributed_to":
+            continue
         year = _year(event["valid_from"])
         if not year:
             continue
@@ -52,7 +128,7 @@ def comparison_warnings(source_id, rows, time):
             date_label = "Effective" if event["date_kind"] == "legal" else "Recorded"
             warnings.append({
                 "code": "boundary_change" if crosses else "boundary_comparison_context",
-                "loc_id": loc, "event_id": event["event_id"], "effective_date": event["valid_from"],
+                "boundary_materially_changed": True, "loc_id": loc, "event_id": event["event_id"], "effective_date": event["valid_from"],
                 "date_kind": event["date_kind"], "source_url": event["source_release"],
                 "from_loc_id": event["source_loc_id"], "to_loc_id": event["target_loc_id"],
                 "boundary_years_on_page": sorted(years),

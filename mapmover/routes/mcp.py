@@ -2520,6 +2520,11 @@ def _shape_resolve_point_payload(raw: Any, request_id: str) -> dict[str, Any]:
                               "lat": point["lat"], "lon": point["lon"],
                               **({"as_of": raw["as_of"]} if raw.get("as_of") else {})},
             }
+    warnings = []
+    if iso3 == "USA" and family == "administrative":
+        from mapmover.runtime.usa_point_warnings import usa_point_warnings
+
+        warnings = usa_point_warnings(point, stack, matched)
     deeper_country_scope = (
         {"scope_id": iso3, "max_admin_level": max(country_levels),
          "next_call": join_guidance["next_call"]}
@@ -2542,6 +2547,7 @@ def _shape_resolve_point_payload(raw: Any, request_id: str) -> dict[str, Any]:
         **({"deep_scope_loc_id": deep_scope_loc_id} if deep_scope_loc_id else {}),
         "overlap_families": raw.get("overlap_families") or [],
         **({"geometry_review": raw["geometry_review"]} if raw.get("geometry_review") else {}),
+        **({"warnings": warnings} if warnings else {}),
         "join_keys": raw.get("join_keys") or {},
         "join_grain": raw.get("join_grain") or raw.get("deepest_resolved_admin_level"),
         "resolution_mode": raw.get("resolution_mode") or "latest_available_per_depth",

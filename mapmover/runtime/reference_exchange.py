@@ -72,7 +72,7 @@ FAMILY_DEFAULT_SYSTEMS = {
     "marine_jurisdiction": "marine_eez",
 }
 US_ZCTA_GEOID_SYSTEM = "usa.census.2020.zcta5.geoid"
-PUBLIC_ZIP_ALIASES = frozenset({"zcta", "zip", "zip_code", "zipcode", "postal_code"})
+PUBLIC_ZIP_ALIASES = frozenset({US_ZCTA_GEOID_SYSTEM, "zcta", "zip", "zip_code", "zipcode", "postal_code"})
 
 SYSTEM_ALIASES = {
     "loc_id": LOC_ID_SYSTEM,
@@ -2776,6 +2776,51 @@ def _global_admin0_identity_result(
     }
 
 
+def _resolve_us_zcta(value: str, *, limit: int | None, as_of: str | None = None) -> dict[str, Any]:
+    """Resolve a US ZIP input against the selected Census ZCTA alias system."""
+    from .reference_graph import exact_alias_system_route_available, identify_aliases, resolve_alias
+
+    text = str(value or "").strip()
+    payload = {"from_system": US_ZCTA_GEOID_SYSTEM, "input": value}
+    if re.fullmatch(r"[0-9]{1,5}", text):
+        normalized = text.zfill(5)
+    elif re.fullmatch(r"[0-9]{5}-[0-9]{4}", text):
+        normalized = text[:5]
+    else:
+        return {"ok": False, **payload, "error": {
+            "code": "invalid_us_zip", "message": "Enter a five-digit US ZIP or a ZIP+4 such as 02134-1234.",
+        }}
+    payload["normalized_input"] = normalized
+    match_limit = max(1, limit or 10)
+    try:
+        matches = resolve_alias(US_ZCTA_GEOID_SYSTEM, normalized, limit=max(2, match_limit),
+                                iso3="USA", as_of=as_of)
+        if not matches:
+            if not exact_alias_system_route_available(US_ZCTA_GEOID_SYSTEM, "USA"):
+                raise LookupError("The selected Census ZCTA index is unavailable.")
+            matches = identify_aliases([normalized], reference_system=US_ZCTA_GEOID_SYSTEM,
+                                       iso3="USA", limit=max(2, match_limit), as_of=as_of)
+    except Exception:
+        return {"ok": False, **payload, "error": {
+            "code": "reference_route_unavailable", "message": "The selected Census ZCTA index is unavailable.",
+        }}
+    loc_ids = {row["loc_id"] for row in matches if row.get("loc_id")}
+    if len(loc_ids) != 1:
+        return {"ok": False, **payload, "error": {
+            "code": "reference_ambiguous" if loc_ids else "zcta_not_found",
+            "message": (
+                f"ZIP {normalized} matches more than one Census ZCTA."
+                if loc_ids else
+                f"ZIP {normalized} has no match in the selected Census ZCTA edition. "
+                "Some USPS ZIP Codes, including PO Box-only and organization-specific ZIP Codes, "
+                "have no corresponding Census ZCTA."
+            ),
+        }}
+    return _clean_json({"ok": True, **payload, "resolved_loc_id": next(iter(loc_ids)),
+                        "resolved_family": "overlay_zcta", "match_type": "reference_graph_alias",
+                        "matches": matches, "match_count": len(matches)})
+
+
 def resolve_reference(
     *,
     from_system: str,
@@ -4028,12 +4073,7 @@ def convert_reference(
                 "compatibility_target_systems": compatibility}})
     postal_resolved = None
     if requested_source in PUBLIC_ZIP_ALIASES and str(iso3 or "").upper() == "USA" and not crosswalk_id:
-        postal_resolved = resolve_reference(
-            from_system=US_ZCTA_GEOID_SYSTEM,
-            value=value,
-            iso3=iso3,
-            limit=limit,
-        )
+        postal_resolved = _resolve_us_zcta(value, limit=limit, as_of=as_of)
     target_adapter = get_external_adapter(target)
     if source in {LOC_ID_SYSTEM, "admin_local", "admin_geometry"} and target_adapter:
         # A typed identity bridge is already a loc_id <-> external-id index.

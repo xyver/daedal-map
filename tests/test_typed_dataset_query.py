@@ -203,8 +203,8 @@ def test_numeric_layer_selection():
 def test_census_population_and_transfer(tmp_path, monkeypatch):
     from mapmover.runtime import reference_graph, census_comparisons
     monkeypatch.setattr(reference_graph, "identities", lambda ids: [])
-    monkeypatch.setattr(census_comparisons, "administrative_transfers", lambda country: [
-        dict(source_loc_id="USA-CO-013", target_loc_id="USA-CO-014", source_name="Boulder County",
+    monkeypatch.setattr(census_comparisons, "administrative_events", lambda country: [
+        dict(relationship_type="contributed_to", source_loc_id="USA-CO-013", target_loc_id="USA-CO-014", source_name="Boulder County",
              target_name="Broomfield County", date_kind="legal", valid_from="2001-11-15",
              event_id="formation", source_release="https://www.census.gov/")])
     path = tmp_path / "county.parquet"

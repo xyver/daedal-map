@@ -522,7 +522,7 @@ def _dataset_interpretations(
         value.isdigit() and len(value) == 5 for value in identifiers
     )
     census_county_shape = bool(identifiers) and all(
-        census_geoid_level(value) == "admin_2" for value in identifiers
+        census_geoid_level(value.zfill(5)) == "admin_2" for value in identifiers
     )
     has_state_component = bool(normalized_columns & {
         "statefp", "state_fips", "statefips", "stusps", "state_abbr",
@@ -548,12 +548,15 @@ def _dataset_interpretations(
         return match_rate, evidence
 
     interpretations: list[dict[str, Any]] = []
-    if all_five_digits:
+    if all_five_digits or census_county_shape:
         match_rate, evidence = verified_evidence(US_CENSUS_GEOID_SYSTEM)
         score = 0.0
         if census_county_shape:
             score += 0.25
-            evidence.append("values have the five-digit state-plus-county GEOID shape")
+            evidence.append(
+                "values have the five-digit state-plus-county GEOID shape" if all_five_digits
+                else "values fit the county GEOID format after restoring leading zeros"
+            )
         if header_says_county:
             score += 0.25
             evidence.append("the selected column name explicitly says county")
@@ -582,7 +585,10 @@ def _dataset_interpretations(
 
         match_rate, evidence = verified_evidence("overlay_zcta")
         score = 0.20
-        evidence.append("five-digit values can also resemble ZIP/ZCTA identifiers")
+        evidence.append(
+            "five-digit values can also resemble ZIP/ZCTA identifiers" if all_five_digits
+            else "ZIP codes can also lose leading zeros"
+        )
         if header_says_zip:
             score += 0.35
             evidence.append("the selected column name says ZIP, postal, or ZCTA")
@@ -730,10 +736,25 @@ def identify_reference_system(
 
     census_matches: dict[str, list[str]] = {}
     census_levels: dict[str, str] = {}
+    county_normalizations: dict[str, str] = {}
     if (not country or country == "USA") and (not expected_system or expected_system == US_CENSUS_GEOID_SYSTEM):
+        county_codes = {
+            value: value.zfill(5) for value in values
+            if expected_level in {None, "admin_2"}
+            and re.fullmatch(r"[0-9]{4,5}", value)
+            and census_geoid_level(value.zfill(5)) == "admin_2"
+        }
+        county_loc_ids = {value: census_geoid_to_loc_id(code) for value, code in county_codes.items()}
+        county_identities = _admin_route_metadata_for_loc_ids(list(county_loc_ids.values()))
         for value in values:
             level = census_geoid_level(value)
             loc_id = census_geoid_to_loc_id(value)
+            if value in county_codes:
+                if county_loc_ids[value] not in county_identities:
+                    continue
+                if county_codes[value] != value:
+                    county_normalizations[value] = county_codes[value]
+                    continue
             if loc_id and (not expected_level or level == expected_level):
                 census_matches[value] = [loc_id]
                 census_levels[value] = str(level)
@@ -1305,6 +1326,50 @@ def identify_reference_system(
             }],
         }
 
+    if (status == "ambiguous" and census_matches and len(census_matches) == len(values)
+            and all(census_levels.get(v) == "admin_2" for v in values)):
+        guidance = {
+            "action": "ask_user_then_retry",
+            "message": "All supplied codes match US counties, but other systems also match. "
+                       "If the column contains county FIPS, use the county interpretation below. "
+                       "Confirm the column type before converting.",
+            "retry": {"tool": "identify_reference_system", "arguments": {
+                "identifiers": values, "country_scope": "USA", "validation_scope": validation_scope,
+                "expected": {"system": US_CENSUS_GEOID_SYSTEM, "geo_level": "admin_2",
+                             **({"vintage": expected_vintage} if expected_vintage else {})},
+            }},
+        }
+
+    if county_normalizations:
+        examples = ", ".join(f"{original} -> {normalized}"
+                             for original, normalized in list(county_normalizations.items())[:5])
+        warnings.append({
+            "code": "possible_county_fips_leading_zero_loss",
+            "message": (
+                f"These values match maintained US county GEOIDs after restoring a leading zero ({examples}). "
+                "Confirm that the source uses county FIPS before applying the correction."
+            ),
+            "suggested_identifiers": county_normalizations,
+        })
+        if status in {"unmatched", "partial_match"}:
+            guidance = {
+                "action": "ask_user_then_retry",
+                "message": "If the source confirms US county FIPS, retry with the suggested five-digit identifiers.",
+                "retry": {
+                    "tool": "identify_reference_system",
+                    "arguments": {
+                        "identifiers": [county_normalizations.get(value, value) for value in values],
+                        "country_scope": "USA",
+                        "expected": {
+                            "system": US_CENSUS_GEOID_SYSTEM,
+                            "geo_level": "admin_2",
+                            **({"vintage": expected_vintage} if expected_vintage else {}),
+                        },
+                        "validation_scope": validation_scope,
+                    },
+                },
+            }
+
     if canada_census_groups:
         choices = [{"value": row["system"], "label": row["label"],
                     "geography_type": row["geography_type"], "geo_levels": row["geo_levels"],
@@ -1350,7 +1415,7 @@ def identify_reference_system(
                 "arguments": {
                     "iso3": recommended_binding["country_scope"],
                     "from_system": recommended_binding["system"],
-                    "value": values[0],
+                    "value": (selected.get("sample_matches") or [{"identifier": values[0]}])[0]["identifier"],
                 },
             }
 

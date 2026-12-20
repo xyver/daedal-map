@@ -314,6 +314,7 @@ def reference_graph_roots() -> dict[str, Path]:
 
 def clear_reference_graph_cache() -> None:
     _load_graph_json.cache_clear()
+    _selected_administrative_events.cache_clear()
     _missing_graph_files.cache_clear()
     _discover_roots.cache_clear()
     _country_discovery_index_current.cache_clear()
@@ -1351,21 +1352,40 @@ def _lifecycle_artifact(root: Path, manifest: dict, record: dict) -> Path:
     return path
 
 
-def administrative_transfers(country: str) -> list[dict]:
+def administrative_events(country: str) -> list[dict]:
     """Read the selected country's small event tables once per batch of query rows."""
     root = graph_root_for_loc_id(country)
     if not root:
         return []
-    manifest = _graph_json(root / "manifest.json") or {}
+    return _selected_administrative_events(root, is_cloud_mode())
+
+
+@lru_cache(maxsize=8)
+def _selected_administrative_events(root: Path, cloud_mode: bool) -> list[dict]:
+    # The immutable release root and storage mode scope this small lookup.
+    manifest = _graph_json(root / "manifest.json")
+    if not manifest:
+        raise ReferenceRouteUnavailable("selected lifecycle manifest unavailable")
     result = []
     for record in manifest.get("lifecycle") or []:
-        if record.get("semantic_type") != "administrative_lifecycle_evidence" or record.get("succession") is not False:
+        if record.get("semantic_type") != "administrative_lifecycle_evidence" or "succession" not in record:
             continue
         path = _lifecycle_artifact(root, manifest, record)
         rows = select_rows(path, columns=("source_loc_id", "target_loc_id", "source_name", "target_name",
-                           "event_id", "valid_from", "date_kind", "relationship_subtype", "source_release"),
-                           exact_filters={"relationship_type": "contributed_to"})
+                           "event_id", "valid_from", "date_kind", "relationship_subtype", "source_release",
+                           "relationship_type"))
         result.extend(rows.to_dict("records"))
+    history = manifest.get("identity_history")
+    ended = {r["source_loc_id"] for r in result
+             if r["relationship_type"] in {"superseded_by", "statistical_crosswalk"}}
+    if history and ended:
+        rows = select_rows(_lifecycle_artifact(root, manifest, history),
+                           columns=("loc_id", "last_observed"), in_filters={"loc_id": sorted(ended)})
+        # Reused codes can have more than one period. Never join those by code alone.
+        last = {r["loc_id"]: int(r["last_observed"]) for r in rows.drop_duplicates(
+            subset=["loc_id"], keep=False).to_dict("records")}
+        for event in result:
+            event["last_observed"] = last.get(event["source_loc_id"])
     return result
 
 

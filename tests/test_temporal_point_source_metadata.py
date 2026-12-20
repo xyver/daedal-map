@@ -68,3 +68,54 @@ def test_snapshot_handoff_preserves_coordinates_and_source_name():
         assert result["matched"]["source_edition"]["source_vintage"] == "2026-01-01"
         raw["available_deeper_admin_levels"] = ["admin_3"]
         assert "deep_point_call" not in _shape_resolve_point_payload(raw, "test")
+
+def test_usa_point_warns_about_current_and_historical_census_tracts():
+    examples = [
+        ("995201", None, "water_only_census_tract"),
+        ("995200", "2012-01-01", "water_only_census_tract"),
+        ("990100", None, "possible_water_only_census_tract"),
+        ("980101", "2020-01-01", "possible_special_use_census_tract"),
+        ("940800", None, None),
+    ]
+    with patch("mapmover.runtime.geometry_catalog.load_geometry_catalog", return_value={}):
+        for tract, as_of, expected_code in examples:
+            row = {"loc_id": f"USA-MI-001-{tract}", "admin_level": 3,
+                   "source_year": int(as_of[:4]) if as_of else 2025}
+            result = _shape_resolve_point_payload(
+                {"country": "USA", "matched": row, "stack": [row], "as_of": as_of,
+                 "point": {"lat": 45.0, "lon": -83.0}},
+                "test",
+            )
+            assert result["matched"]["loc_id"] == row["loc_id"]
+            if expected_code:
+                warning, = result["warnings"]
+                assert warning["code"] == expected_code
+                assert warning["loc_id"] == row["loc_id"]
+                assert "govinfo.gov" in warning["source_url"]
+            else:
+                assert "warnings" not in result
+
+
+def test_four_corners_note_requires_proximity_to_the_surveyed_monument():
+    row = {"loc_id": "USA-CO", "admin_level": 1}
+    review = {"geometry_review_required": True}
+    raw = {"country": "USA", "matched": row, "stack": [row], "geometry_review": review}
+    with patch("mapmover.runtime.geometry_catalog.load_geometry_catalog", return_value={}):
+        for lon, lat, near in [
+            (-109.0452, 36.999, True),
+            (-109.0456, 36.9995, True),
+            (-109.0468, 36.9990, False),
+            (-109.05, 37.0, False),
+            (-109.0, 37.0, False),
+        ]:
+            result = _shape_resolve_point_payload({**raw, "point": {"lon": lon, "lat": lat}}, "test")
+            assert result["geometry_review"] == review
+            assert result["matched"]["loc_id"] == row["loc_id"]
+            assert bool(result.get("warnings")) is near
+            if near:
+                assert result["warnings"][0]["code"] == "near_four_corners_monument"
+
+        result = _shape_resolve_point_payload(
+            {**raw, "country": "CAN", "point": {"lon": -109.0452, "lat": 36.999}}, "test"
+        )
+        assert "warnings" not in result

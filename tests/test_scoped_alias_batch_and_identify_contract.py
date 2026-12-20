@@ -52,3 +52,76 @@ def test_unambiguous_identification_matches_the_published_output_schema():
     assert "guidance" not in result and "clarification" not in result
     jsonschema.validate({"request_id": "r", "limit": 100, **result},
                         geometry_tool_output_schema("identify_reference_system"))
+
+
+def test_us_zip_conversion_normalizes_and_distinguishes_zcta_absence(monkeypatch):
+    from mapmover.runtime import reference_graph as graph
+
+    calls = []
+
+    def aliases(system, value, *, iso3, **kwargs):
+        calls.append((system, value, iso3))
+        return [{"loc_id": "USA-ZCTA-ALIAS"}] if value == "02134" else []
+
+    monkeypatch.setattr(graph, "resolve_alias", aliases)
+    monkeypatch.setattr(graph, "exact_alias_system_route_available", lambda *args: True)
+    monkeypatch.setattr(graph, "identify_aliases", lambda *args, **kwargs: [])
+    for value in ("2134", "02134-1234", "02134"):
+        result = reference_exchange.convert_reference(from_system="zip", value=value)
+        assert result["ok"]
+        assert result["from"]["input"] == value
+        assert result["from"]["normalized_input"] == "02134"
+        assert result["results"][0]["value"] == "USA-ZCTA-ALIAS"
+    for value in ("00501", "20500"):
+        result = reference_exchange.convert_reference(from_system="postal code", value=value)
+        assert result["error"]["code"] == "zcta_not_found"
+        assert f"ZIP {value} has no match" in result["error"]["message"]
+    assert calls == [(reference_exchange.US_ZCTA_GEOID_SYSTEM, value, "USA")
+                     for value in ("02134", "02134", "02134", "00501", "20500")]
+    assert reference_exchange.convert_reference(
+        from_system="zip", value="02134-123"
+    )["error"]["code"] == "invalid_us_zip"
+
+    monkeypatch.setattr(graph, "exact_alias_system_route_available", lambda *args: False)
+    result = reference_exchange.convert_reference(from_system="zip", value="00501")
+    assert result["error"]["code"] == "reference_route_unavailable"
+
+
+def test_county_fips_suggests_verified_padding_without_choosing_a_system(monkeypatch):
+    from mapmover.runtime import reference_identification as identification
+
+    county = "USA-CA-037"
+    monkeypatch.setattr(reference_exchange, "list_reference_systems", lambda **kwargs: {"ok": True})
+    monkeypatch.setattr(identification, "_reference_graph_candidates", lambda *args, **kwargs: [])
+    monkeypatch.setattr(identification, "_admin_route_metadata_for_loc_ids",
+                        lambda ids: {county: {"loc_id": county, "admin_level": 2}} if county in ids else {})
+
+    result = identify_reference_system(["6037", "99999"], country_scope="USA")
+    assert result["status"] == "unmatched"
+    assert result["recommended_binding"] is None
+    suggestion = next(warning for warning in result["warnings"]
+                      if warning["code"] == "possible_county_fips_leading_zero_loss")
+    assert suggestion["suggested_identifiers"] == {"6037": "06037"}
+    retry = result["guidance"]["retry"]
+    assert retry["arguments"]["identifiers"] == ["06037", "99999"]
+    assert retry["arguments"]["expected"]["geo_level"] == "admin_2"
+    jsonschema.validate({"request_id": "r", "limit": 100, **result},
+                        geometry_tool_output_schema("identify_reference_system"))
+
+    result = identify_reference_system(["06037"], country_scope="USA")
+    assert result["status"] == "matched"
+    assert result["recommended_binding"]["system"] == "us_census_geoid"
+    assert result["next_call"]["arguments"]["value"] == "06037"
+
+    result = identify_reference_system(["06999"], country_scope="USA")
+    assert result["status"] == "unmatched"
+
+    overlap = identification._candidate(
+        system="overlay_zcta", identifiers=["06037"], matches={"06037": ["USA-ZCTA-TEST"]},
+        levels={"06037": "zcta"}, method="reference_graph_exact_alias",
+    )
+    monkeypatch.setattr(identification, "_reference_graph_candidates", lambda *args, **kwargs: [overlap])
+    result = identify_reference_system(["06037"], country_scope="USA")
+    assert result["status"] == "ambiguous"
+    assert result["recommended_binding"] is None
+    assert result["guidance"]["retry"]["arguments"]["expected"]["geo_level"] == "admin_2"

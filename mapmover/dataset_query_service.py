@@ -2198,8 +2198,11 @@ class _DatasetQueryRun:
         if self.spec.pack_id == "usa_census":
             from .runtime.census_comparisons import comparison_warnings
 
+            exact = self.equals_filters.get("loc_id") or []
+            ids = [*self.normalized_region_ids, *(exact if isinstance(exact, list) else [exact])]
+            payload_out["metric_availability_scope"] = "source, varies by geography"
             warnings.extend(await asyncio.to_thread(
-                comparison_warnings, self.spec.source_id, response_rows, self.normalized_time or {},
+                comparison_warnings, self.spec.source_id, response_rows, self.normalized_time or {}, ids,
             ))
         if self.archive_plan:
             from .runtime.nws_archive import annotate
