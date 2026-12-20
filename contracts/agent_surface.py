@@ -346,6 +346,8 @@ def agent_ai_plugin_description_for_model(*, app_origin: str, docs_origin: str, 
 
 HOSTED_MCP_CONNECTIONS = (
     ("/mcp/free", "Free assistant tools", "Official ChatGPT and Claude connections and custom clients using the same bounded tools."),
+    ("/mcp/free/geography", "Free Geography & Boundaries", "Resolve places and coordinates, convert codes and inspect eligible boundaries."),
+    ("/mcp/free/data", "Free Data Explorer", "Discover free data packs and retrieve bounded observations or event details."),
     ("/mcp/geography", "Geography", "Resolve coordinates and reference codes, inspect identities, and retrieve shapes."),
     ("/mcp/data", "Data Packs", "Discover packs and query rows or exact disaster events."),
     ("/mcp/bridges", "Identity Bridges and Remote Data Bridges", "Query external identities and discover provider indexes. Retrieve observations on /mcp/data."),

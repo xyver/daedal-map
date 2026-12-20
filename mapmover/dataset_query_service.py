@@ -605,7 +605,8 @@ class _DatasetQueryRun:
                 details={"reason_codes": effective_access.get("reason_codes") or []},
                 retry_hint="Use a published source or contact the operator about source clearance.",
             )
-        if getattr(req.state, "mcp_facade_pack_id", None) == "free" and (
+        from contracts.access_policy import FREE_MCP_FACADES
+        if getattr(req.state, "mcp_facade_pack_id", None) in FREE_MCP_FACADES and (
             not effective_access.get("publication_cleared") or effective_access.get("settlement_required")
         ):
             return self.spec_error(
@@ -2261,7 +2262,8 @@ async def execute_query_dataset_payload(req: Request, payload: dict[str, Any]) -
                     "error": {"code": "invalid_remote_query", "message": str(exc),
                               "details": {"reason": "no_indexed_region_binding", "loc_ids": exc.loc_ids}},
                     "next_step": {"action": "inspect_boundary_relationships", "tool": "get_loc_id_info",
-                                  "endpoint": "/mcp/geography", "arguments": arguments},
+                                  "endpoint": ("/mcp/free/geography" if getattr(req.state, "mcp_facade_pack_id", None) == "free/data"
+                                               else "/mcp/geography"), "arguments": arguments},
                     "guidance": {"action": "inspect_boundary_relationships",
                                  "message": "Follow next_step to inspect the requested geography. Confirm any alternative boundary before querying it."},
                     "clarification": {"required": False, "reason": "no_indexed_region_binding", "questions": []},

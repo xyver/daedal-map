@@ -47,6 +47,48 @@ def test_point_facades_list_the_exact_dated_handoff_tool():
             assert "resolve_deep_point" in tools, facade or "umbrella"
 
 
+def test_connector_pricing_and_routes_are_reviewed_together():
+    """Review discovery, direct-call guards, help URLs and directory scans together."""
+    from contracts.tool_access import TOOL_ACCESS_REGISTRY
+    from mapmover.mcp_facade_catalog import _facade_tools, _facade_tool_names
+
+    shared = {"get_tool_help", "get_catalog", "get_pack"}
+    bridges = {"list_bridges", "get_bridge", "query_bridge"}
+    geography = {
+        "get_geography", "resolve_deep_point", "resolve_bbox", "resolve_deep_bbox",
+        "get_loc_id_info", "identify_dataset_geography", "identify_reference_system",
+        "compare_geographies",
+    }
+    bulk = {"resolve_point", "convert_reference"}
+    material = {"get_shape"}
+    packs = {"get_data", "get_event"}
+    # An authored price alone never authorizes publication.
+    unpublished = {
+        "resolve_loc_id_scope", "estimate_geometry_package", "estimate_conversion_job",
+        "get_job_status", "get_live_earthquake_events", "get_live_volcano_events",
+    }
+    expected = {
+        "free": shared | bridges | geography | unpublished,
+        "paid_bulk_x402_base_usdc": bulk | {"create_geometry_export", "create_conversion_job"},
+        "by_material": material,
+        "by_pack": packs,
+    }
+    assert {name: spec["pricing"] for name, spec in TOOL_ACCESS_REGISTRY.items()} == {
+        name: price for price, names in expected.items() for name in names
+    }, "Pricing changed. Review route membership and free execution guards before release."
+    routes = {
+        "geography": shared | bridges | geography | bulk | material,
+        "data": shared | packs,
+        "bridges": {"get_tool_help"} | bridges,
+    }
+    routes["free"] = routes["geography"] | routes["data"]
+    routes["free/data"] = routes["data"]
+    routes["free/geography"] = routes["geography"] - {"get_pack"}
+    for route, names in routes.items():
+        assert _facade_tool_names(route) == names, route
+        assert {tool["name"] for tool in _facade_tools(route)} == names, route
+
+
 def _modern_meta(version: str = MODERN, *, capabilities: bool = True) -> dict:
     meta = {
         "io.modelcontextprotocol/protocolVersion": version,
@@ -68,7 +110,7 @@ def test_public_tool_examples_validate_on_each_facade():
     from jsonschema import Draft202012Validator
     from mapmover.mcp_facade_catalog import _facade_tools
 
-    for facade in (None, "data", "free", "geography", "bridges"):
+    for facade in (None, "data", "free", "geography", "bridges", "free/data", "free/geography"):
         for tool in _facade_tools(facade):
             schema = tool["inputSchema"]
             assert schema["examples"], tool["name"]
@@ -125,6 +167,98 @@ class ModernProtocolTests(unittest.TestCase):
         if rpc_id is not None:
             body["id"] = rpc_id
         return self.client.post(path, headers=headers or _modern_headers(method, name), json=body)
+
+    def test_free_data_discovery_keeps_event_calls_on_the_free_route(self):
+        from mapmover.mcp_facade_catalog import hosted_pack_access
+        row = {"pack_id": "events", "product_policy": {"pricing": "free", "query_profile": "event_data"},
+               "material_policy": {"permission": "free", "hosted_access": {"publication_ready": True}}}
+        self.assertEqual(hosted_pack_access(row, facade="free/data")["get_event_endpoint"], "/mcp/free/data")
+        self.assertEqual(hosted_pack_access(row)["get_event_endpoint"], "/mcp/data")
+        with mock.patch("mapmover.routes.mcp._api_catalog_pack", return_value=None):
+            result = self._modern("tools/call", {"name": "get_event", "arguments": {"pack_id": "unknown"}},
+                                  path="/mcp/free/data", name="get_event").json()["result"]
+            self.assertEqual(result["structuredContent"]["error"]["code"], "free_pack_required")
+
+    def test_split_free_discovery_and_attribution(self):
+        from mapmover.routes.system import router as system_router
+        app = FastAPI()
+        app.include_router(system_router)
+        app.include_router(mcp_router)
+        client = TestClient(app)
+        for scope, catalog, count in (("data", "data", 5), ("geography", "geometry", 16)):
+            path = f"/mcp/free/{scope}"
+            info = client.get(path).json()
+            self.assertEqual(info["serverInfo"]["name"], f"com.daedalmap/free-{scope}")
+            self.assertEqual(len(info["tools"]), count)
+            card = client.get(f"/.well-known{path}/server-card.json").json()
+            self.assertEqual(card["pricing"]["model"], "free")
+            self.assertEqual(card["authentication"]["type"], "none")
+            self.assertEqual(card["serverInfo"]["name"], info["serverInfo"]["name"])
+            self.assertEqual([t["name"] for t in card["tools"]], info["tools"])
+            manifest = client.get(path + "/server.json").json()
+            self.assertTrue(manifest["remotes"][0]["url"].endswith(path))
+            init = client.post(path, json={"jsonrpc": "2.0", "id": 1, "method": "initialize",
+                               "params": {"protocolVersion": "2025-06-18"}}).json()
+            self.assertEqual(init["result"]["serverInfo"], info["serverInfo"])
+            response = self._modern("tools/list", path=path + "?registry=claude&entry=code&pack_id=free")
+            tools = {t["name"]: t for t in response.json()["result"]["tools"]}
+            self.assertEqual(set(tools), set(info["tools"]))
+            self.assertEqual(tools["get_catalog"]["inputSchema"]["properties"]["catalog"]["enum"], [catalog])
+            self.assertEqual(self.captured["mcp_product"], scope)
+            self.assertEqual(self.captured["mcp_facade_pack_id"], "free/" + scope)
+            self.assertEqual(self.captured["mcp_source_registry"], "claude")
+            self.assertEqual(self.captured["mcp_entry"], "code")
+            self.assertTrue(self.captured["mcp_free_only"])
+            self._modern("tools/list", path=path + "?entry=private-value")
+            self.assertNotIn("mcp_entry", self.captured)
+            resources = self._modern("resources/list", path=path).json()["result"]["resources"]
+            uris = {r["uri"] for r in resources}
+            self.assertIn("daedalmap://docs/loc-id", uris)
+            self.assertEqual("daedalmap://catalog" in uris, scope == "data")
+            if scope == "geography":
+                self.assertEqual(self._modern("prompts/list", path=path).json()["result"]["prompts"], [])
+                denied = self._modern("resources/read", {"uri": "daedalmap://catalog"}, path=path)
+                self.assertIn("error", denied.json())
+        self.assertEqual(client.get("/mcp/free/unknown").status_code, 404)
+        self.assertEqual(client.get("/mcp/free/server.json").json()["name"], "com.daedalmap/free")
+
+    def test_split_free_scope_and_charges(self):
+        def call(scope, name, args):
+            return self._modern("tools/call", {"name": name, "arguments": args},
+                                path="/mcp/free/" + scope, name=name).json()
+
+        for scope, name in (("data", "resolve_point"), ("geography", "get_data"),
+                            ("geography", "get_pack"), ("data", "get_shape")):
+            self.assertEqual(call(scope, name, {})["error"]["code"], -32601)
+        for scope, catalog in (("data", "geometry"), ("geography", "data")):
+            self.assertEqual(call(scope, "get_catalog", {"catalog": catalog})["error"]["code"], -32602)
+            help_data = call(scope, "get_tool_help", {})["result"]["structuredContent"]
+            for workflow in help_data["workflows"]:
+                step = workflow["next_call"]
+                if step["tool"] == "get_catalog":
+                    self.assertNotEqual(step["arguments"]["catalog"], catalog)
+                self.assertNotEqual(step["arguments"].get("type"), "remote_data")
+        self.assertIn("error", call("geography", "list_bridges", {"type": "remote_data"}))
+        with mock.patch("mapmover.routes.mcp.execute_query_dataset_payload") as execute, (
+            mock.patch("mapmover.routes.mcp._authorize_paid_batch_tool")
+        ) as authorize:
+            with mock.patch("mapmover.routes.mcp._pack_material_effective_access",
+                            return_value={"settlement_required": True}):
+                result = call("data", "get_data", {"pack_id": "paid"})
+                self.assertEqual(result["result"]["structuredContent"]["error"]["code"], "free_pack_required")
+            with mock.patch("mapmover.routes.mcp._pack_material_effective_access",
+                            return_value={"allow": True, "publication_cleared": True}), (
+                mock.patch("mapmover.routes.mcp._free_pack_ids", return_value={"wdi"})
+            ), mock.patch("mapmover.routes.mcp.free_facade_data_row_limit", return_value=7):
+                result = call("data", "get_data", {"pack_id": "wdi", "limit": 8})
+                self.assertEqual(result["result"]["structuredContent"]["error"]["code"], "free_facade_limit_exceeded")
+                result = call("data", "get_pack", {"pack_id": "paid"})
+                self.assertEqual(result["result"]["structuredContent"]["error"]["code"], "free_pack_required")
+            with mock.patch("mapmover.routes.mcp._tool_batch_item_limit", return_value=1):
+                result = call("geography", "resolve_point", {"points": [{"lat": 1, "lon": 2}] * 2})
+                self.assertEqual(result["result"]["structuredContent"]["error"]["code"], "free_facade_limit_exceeded")
+            execute.assert_not_called()
+            authorize.assert_not_called()
 
     def test_pack_discovery_access_and_large_roster_expansion(self):
         from contracts.access_policy import DEFAULT_POLICY

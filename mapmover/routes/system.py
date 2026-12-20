@@ -13,6 +13,7 @@ from urllib.parse import urlparse
 from fastapi import APIRouter, Request, Response
 from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, RedirectResponse
 
+from contracts.access_policy import FREE_MCP_FACADES, FREE_MCP_SCOPES
 from contracts.agent_surface import agent_ai_plugin_description_for_model
 from mapmover.admin_access import _require_admin, _require_local_or_admin
 from mapmover.auth_context import build_session_cache_key, get_authenticated_user
@@ -1419,11 +1420,11 @@ def _mcp_pricing_payload(pack_id: str | None = None) -> dict:
     )
 
     normalized = _normalize_mcp_facade_pack_id(pack_id)
-    if normalized == "free":
+    if normalized in FREE_MCP_FACADES:
         return {
             "model": "free",
-            "notes": "No account key or payment is accepted for execution on /mcp/free. Paid material and above-free batches return typed errors.",
-            "free_data_row_limit": free_facade_data_row_limit(),
+            "notes": f"No account key or payment is accepted for execution on /mcp/{normalized}. Paid material and above-free batches return typed errors.",
+            **({"free_data_row_limit": free_facade_data_row_limit()} if normalized != "free/geography" else {}),
         }
     if normalized == "bridges":
         return {"model": "free", "notes": "Bridge discovery and identity queries are free. Remote retrieval follows pack policy."}
@@ -1470,7 +1471,7 @@ def _mcp_auth_notes() -> str:
 
 def _mcp_server_card_auth_notes(pack_id: str | None) -> str:
     normalized = _normalize_mcp_facade_pack_id(pack_id)
-    if normalized == "free":
+    if normalized in FREE_MCP_FACADES:
         return "No account or payment required. Calls above the free ceiling and paid data material are rejected."
     if normalized == "data":
         return "Check hosted_access for each pack. Use an X-API-Key on /mcp/account/data for metered retrieval."
@@ -1500,7 +1501,7 @@ def _mcp_server_card_tools(pack_id: str | None) -> list[dict]:
         if not name:
             continue
         paid = tool_is_paid_bulk(name)
-        if normalized == "free":
+        if normalized in FREE_MCP_FACADES:
             paid = False
         elif name in {"get_data", "get_event"}:
             # No single price applies across a catalog. Never advertise every pack as paid.
@@ -1525,7 +1526,10 @@ def _build_mcp_server_card_payload(pack_id: str | None = None) -> dict:
     normalized = _normalize_mcp_facade_pack_id(pack_id)
     tools = _mcp_server_card_tools(normalized)
     is_geometry_family = normalized in {"geography", "reverse-geocoding", "boundaries"}
-    if is_geometry_family:
+    if normalized in FREE_MCP_SCOPES:
+        from mapmover.routes.mcp import _facade_resources
+        resources = _facade_resources(normalized)
+    elif is_geometry_family:
         resources = [
             {
                 "name": "geometry_catalog",
@@ -1557,7 +1561,7 @@ def _build_mcp_server_card_payload(pack_id: str | None = None) -> dict:
         "tool_count": len(tools),
     }
     if normalized:
-        metadata.update({"facade_id": normalized, "facade_kind": "product" if normalized in {"free", "data", "bridges"} else pack_kind(normalized)})
+        metadata.update({"facade_id": normalized, "facade_kind": "product" if normalized in FREE_MCP_FACADES or normalized in {"data", "bridges"} else pack_kind(normalized)})
     else:
         metadata["live_pack_ids"] = pack_ids
 
@@ -1995,6 +1999,21 @@ async def get_pack_mcp_server_json(pack_id: str):
     response = JSONResponse(_build_mcp_server_json_payload(normalized))
     response.headers["Cache-Control"] = "no-store"
     return response
+
+
+def _register_free_metadata(facade: str) -> None:
+    async def card():
+        return await get_pack_mcp_server_card(facade)
+
+    async def manifest():
+        return await get_pack_mcp_server_json(facade)
+
+    router.add_api_route(f"/.well-known/mcp/{facade}/server-card.json", card, name=f"{facade}_card")
+    router.add_api_route(f"/mcp/{facade}/server.json", manifest, name=f"{facade}_manifest")
+
+
+for _connector in FREE_MCP_SCOPES:
+    _register_free_metadata(_connector)
 
 
 @router.get("/api/v1/packs/{pack_id}")

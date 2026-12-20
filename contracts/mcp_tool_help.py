@@ -314,13 +314,13 @@ def topic_help_payload(
         raise ValueError(f"topic must be {', '.join(TOPIC_SUMMARIES)}")
     available = set(available_tool_names) or set(TOOL_GUIDANCE)
     data_calls = data_access_workflow()["steps"]
-    scoped_pack = facade_id not in {None, "free", "data"} and "get_data" in available
+    scoped_pack = facade_id not in {None, "free", "data", "free/data"} and "get_data" in available
     if scoped_pack:
         data_calls = data_calls[1:]
         for call in data_calls:
             call["arguments"]["pack_id"] = facade_id
     data_calls = [call for call in data_calls if call["tool"] in available]
-    if facade_id not in {None, "free", "data"} and not scoped_pack:
+    if facade_id not in {None, "free", "data", "free/data"} and not scoped_pack:
         data_calls = []
 
     catalog_data = _step("get_catalog", {"catalog": "data"}, "Browse published Data Packs and their hosted access.")
@@ -341,7 +341,7 @@ def topic_help_payload(
 
     if scoped_pack and data_calls:
         catalog_data = data_calls[0]
-    if not data_calls and "list_bridges" in available:
+    if not data_calls and "list_bridges" in available and facade_id != "free/geography":
         remote = _step("list_bridges", {"type": "remote_data"}, "List published Index Bridges.")
 
     tasks = [

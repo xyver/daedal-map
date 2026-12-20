@@ -21,7 +21,7 @@ from typing import Any
 from fastapi import APIRouter, Request
 from fastapi.responses import JSONResponse, Response
 
-from contracts.access_policy import MODE_LAUNCH_FREE, bulk_payment_waived, free_facade_data_row_limit, resolve_effective_access, load_access_policy
+from contracts.access_policy import FREE_MCP_FACADES, FREE_MCP_SCOPES, MODE_LAUNCH_FREE, bulk_payment_waived, free_facade_data_row_limit, resolve_effective_access, load_access_policy
 from contracts.mcp_surface import MARINE_POINT_FAMILIES
 from contracts.mcp_data_contract import normalize_data_tool_error
 from contracts.mcp_tool_help import topic_help_payload, tool_help_payload
@@ -72,7 +72,7 @@ from contracts.tool_access import (
     tool_sub_limit,
 )
 from mapmover.mcp_facade_catalog import (
-    AGENT_SAFETY_NOTICE, PRODUCT_FACADE_PROFILES,
+    AGENT_SAFETY_NOTICE, CONNECTOR_HELP_TOPICS, PRODUCT_FACADE_PROFILES,
     STATIC_UTILITY_FACADE_IDS,
     _facade_tool_names, _facade_tools,
     _free_pack_ids, _normalize_pack_id, _paid_pack_ids, hosted_pack_is_paid, hosted_pack_access, _api_catalog_pack,
@@ -491,9 +491,9 @@ def _prompt_facade(pack_id: str | None) -> str | None:
     normalized = _normalize_pack_id(raw)
     if not raw:
         return None
-    if normalized in STATIC_UTILITY_FACADE_IDS or normalized == "bridges" or normalized is None:
+    if normalized in STATIC_UTILITY_FACADE_IDS or normalized in {"bridges", "free/geography"} or normalized is None:
         return "__utility__"
-    if normalized == "free":
+    if normalized in FREE_MCP_FACADES:
         return "__free__"
     if normalized == "data":
         return None
@@ -505,7 +505,7 @@ def _prompt_packs(pack_id: str | None) -> tuple[list[dict[str, Any]], str | None
             if supports_mcp(row)]
     facade = _prompt_facade(pack_id)
     if facade == "__free__":
-        rows = [row for row in rows if not hosted_pack_is_paid(row)]
+        rows = [row for row in rows if not row.get("product_policy_unverified") and not hosted_pack_is_paid(row)]
         return rows, None
     return rows, facade
 
@@ -525,7 +525,9 @@ def _resource_allowed_for_facade(uri: str, pack_id: str | None) -> bool:
     normalized = _normalize_pack_id(pack_id)
     if not normalized:
         return True
-    if normalized == "free":
+    if normalized == "free/geography":
+        return uri == "daedalmap://docs/loc-id"
+    if normalized in FREE_MCP_FACADES:
         return uri in {"daedalmap://catalog", "daedalmap://docs/loc-id"}
     if normalized == "data":
         return uri in PACK_RESOURCE_COMMON_URIS
@@ -554,7 +556,7 @@ def _filter_catalog_payload_for_facade(payload: Any, pack_id: str | None) -> Any
         filtered = discovery_catalog(payload)
         if isinstance(filtered, dict):
             rows = [row for row in filtered.get("packs") or [] if supports_mcp(row)]
-            if normalized == "free":
+            if normalized in FREE_MCP_FACADES:
                 rows = [row for row in rows if not row.get("product_policy_unverified") and not hosted_pack_is_paid(row)]
             ids = {str(row.get("pack_id") or "") for row in rows}
             result = dict(filtered)
@@ -592,6 +594,10 @@ def _get_data_targets_facade(arguments: dict[str, Any], pack_id: str | None) -> 
 
 def _free_facade_gate(request: Request, tool_name: str, arguments: dict[str, Any]) -> tuple[str, str] | None:
     """Fail closed before any paid tool or pack can enter settlement."""
+    facade = getattr(request.state, "mcp_facade_pack_id", "free")
+    if facade == "free/data" and tool_name == "get_pack":
+        if str(arguments.get("pack_id") or "").strip().lower() not in _free_pack_ids():
+            return "free_pack_required", "Choose an eligible data pack from get_catalog."
     if tool_name in {"resolve_point", "resolve_deep_point", "convert_reference"}:
         field = str(tool_profile(tool_name).get("item_field") or "")
         batch = arguments.get(field)
@@ -600,7 +606,7 @@ def _free_facade_gate(request: Request, tool_name: str, arguments: dict[str, Any
         count = len(batch) if isinstance(batch, list) else 1
         limit = _tool_batch_item_limit(tool_name)
         if count > limit:
-            return "free_facade_limit_exceeded", f"{tool_name} accepts at most {limit} items on /mcp/free; split the request"
+            return "free_facade_limit_exceeded", f"{tool_name} accepts at most {limit} items on /mcp/{facade}; split the request"
     if tool_name == "get_event":
         row = _api_catalog_pack(str(arguments.get("pack_id") or ""))
         if hosted_pack_access(row).get("get_event") != "free":
@@ -612,7 +618,7 @@ def _free_facade_gate(request: Request, tool_name: str, arguments: dict[str, Any
         if access.get("settlement_required") or (
             pack_id not in _free_pack_ids() and access.get("operator_mode") != MODE_LAUNCH_FREE
         ):
-            return "free_pack_required", "get_data on /mcp/free requires a data pack eligible for free access; inspect get_catalog"
+            return "free_pack_required", f"get_data on /mcp/{facade} requires a data pack eligible for free access; inspect get_catalog"
         if not access.get("allow") or not access.get("publication_cleared"):
             return "free_material_required", "This pack is not cleared for free hosted retrieval"
         try:
@@ -620,7 +626,7 @@ def _free_facade_gate(request: Request, tool_name: str, arguments: dict[str, Any
         except (ValueError, TypeError):
             return "invalid_free_limit", f"limit must be an integer between 1 and {row_limit}"
         if not 1 <= limit <= row_limit:
-            return "free_facade_limit_exceeded", f"get_data accepts at most {row_limit} rows on /mcp/free"
+            return "free_facade_limit_exceeded", f"get_data accepts at most {row_limit} rows on /mcp/{facade}"
         # Bulletin lookup derives its row count from the exact product IDs.
         # An injected search limit would override its smaller per-call ceiling.
         if pack_id != "nws_alerts" or arguments.get("metrics") != ["bulletin_text"]:
@@ -826,7 +832,7 @@ def _geometry_material_effective_access(
     from mapmover.runtime.geometry_catalog import geometry_bank_access_facts
 
     caller, trusted, local = _material_caller_context(request)
-    free_only = getattr(request.state, "mcp_facade_pack_id", None) == "free"
+    free_only = getattr(request.state, "mcp_facade_pack_id", None) in FREE_MCP_FACADES
     scopes = set()
     if bank_ids:
         permissions, publication_cleared = geometry_bank_access_facts(
@@ -4655,7 +4661,7 @@ async def _execute_get_geometry_tool(request: Request, arguments: dict[str, Any]
 
     access_bank_by_loc_id = geometry_bank_id_map_for_metadata(access_rows or [])
     access_bank_ids = set(access_bank_by_loc_id.values())
-    free_only = getattr(request.state, "mcp_facade_pack_id", None) == "free"
+    free_only = getattr(request.state, "mcp_facade_pack_id", None) in FREE_MCP_FACADES
     denied_ids = set()
     unresolved_ids = set()
     missing_ids = set()
@@ -5565,7 +5571,7 @@ async def mcp_endpoint_info(pack_id: str | None = None):
             "Use identify_reference_system and convert_reference to reach loc_id, then get_loc_id_info or convert_reference to a destination system.",
             "Use get_data for free packs only; this endpoint never charges account credit.",
         ]
-    elif normalized_pack_id == "data":
+    elif normalized_pack_id in {"data", "free/data"}:
         how_to_start = [
             "Call get_catalog with catalog='data', then get_pack for the selected pack.",
             "Call get_data with exact metric ids and filters; use get_event with the same pack_id, the result's source_id, and one row's exact event_id.",
@@ -5575,7 +5581,7 @@ async def mcp_endpoint_info(pack_id: str | None = None):
             "Use list_bridges to discover Identity Bridges and Remote Data Bridges.",
             "Use query_bridge for identities and get_data on /mcp/data for remote observations.",
         ]
-    elif normalized_pack_id in {"geography", "reverse-geocoding", "boundaries"}:
+    elif normalized_pack_id in {"free/geography", "geography", "reverse-geocoding", "boundaries"}:
         how_to_start = [
             "Call get_tool_help with topic='geometry' for the family workflow.",
             "Call get_catalog with catalog='geometry', then get_geography for one family or scope.",
@@ -5776,7 +5782,7 @@ def _modernize_response(request: Request, response: Response) -> Response:
         meta.setdefault(META_SERVER_INFO, get_server_info(getattr(request.state, "mcp_facade_pack_id", None)))
         result["_meta"] = meta
         if method in MODERN_CACHEABLE_METHODS:
-            ttl = 60_000 if method == "tools/list" and request.state.mcp_facade_pack_id == "free" else MODERN_LIST_TTL_MS
+            ttl = 60_000 if method == "tools/list" and request.state.mcp_facade_pack_id in FREE_MCP_FACADES else MODERN_LIST_TTL_MS
             result.setdefault("ttlMs", ttl)
             result.setdefault("cacheScope", "public")
         body["result"] = result
@@ -5800,14 +5806,34 @@ async def mcp_endpoint(request: Request, pack_id: str | None = None):
     return response
 
 
+def _register_free_connector(facade: str) -> None:
+    # Bind scope in the route, never from a client-supplied query parameter.
+    async def info():
+        return await mcp_endpoint_info(facade)
+
+    async def invoke(request: Request):
+        return await mcp_endpoint(request, facade)
+
+    router.add_api_route(f"/mcp/{facade}", info, methods=["GET"], name=f"{facade}_info")
+    router.add_api_route(f"/mcp/{facade}", invoke, methods=["POST"], name=f"{facade}_invoke")
+
+
+for _connector in FREE_MCP_SCOPES:
+    _register_free_connector(_connector)
+
+
 async def _mcp_endpoint_impl(request: Request, pack_id: str | None = None):
     if pack_id in {"account", "x402"}:
         pack_id = None
     normalized_pack_id = _normalize_pack_id(pack_id)
     source_registry = _source_registry_from_request(request)
+    entry = request.query_params.get("entry")
     request.state.analytics_metadata = {
         "surface": "agent_api_mcp",
         "mcp_facade_pack_id": normalized_pack_id or "umbrella",
+        **({"mcp_product": FREE_MCP_SCOPES.get(normalized_pack_id, "combined"),
+            "mcp_free_only": True} if normalized_pack_id in FREE_MCP_FACADES else {}),
+        **({"mcp_entry": entry} if entry in {"api", "code", "directory"} else {}),
         **({"mcp_source_registry": source_registry} if source_registry else {}),
     }
     if pack_id and not normalized_pack_id:
@@ -6035,14 +6061,14 @@ async def _mcp_endpoint_impl(request: Request, pack_id: str | None = None):
                 data={"error": {"code": "unexpected_tool_fields", "rejected_fields": unexpected},
                       "next_step": {"tool": "get_tool_help", "arguments": {"tool_name": tool_name}}},
             )
-    if normalized_pack_id == "free":
+    if normalized_pack_id in FREE_MCP_FACADES:
         gate_started_at = time.perf_counter()
         free_denial = _free_facade_gate(request, tool_name, arguments)
         if free_denial is not None:
             code, message = free_denial
             payload = {
                 "ok": False, "error": {"code": code, "message": message},
-                "facade": "free", "request_id": caller_request_id or None,
+                "facade": normalized_pack_id, "request_id": caller_request_id or None,
             }
             _log_mcp_tool_usage_event(
                 request,
@@ -6057,7 +6083,7 @@ async def _mcp_endpoint_impl(request: Request, pack_id: str | None = None):
                 error_code=code,
                 analytics_pack_id=(
                     str(arguments.get("pack_id") or "").strip().lower()
-                    if tool_name == "get_data" else ANALYTICS_PACK_GEOGRAPHY
+                    if tool_name in {"get_pack", "get_data", "get_event"} else ANALYTICS_PACK_GEOGRAPHY
                 ),
                 metadata={"free_facade_guard": True},
             )
@@ -6082,6 +6108,9 @@ async def _mcp_endpoint_impl(request: Request, pack_id: str | None = None):
         available_help_tools = {item["name"] for item in facade_tools}
         if not target_name:
             topic = topic or "overview"
+            topics = CONNECTOR_HELP_TOPICS.get(normalized_pack_id)
+            if topics and topic not in topics:
+                return _jsonrpc_error(request_id, -32602, f"Choose a topic from {', '.join(topics)}")
             try:
                 payload = topic_help_payload(
                     topic,
@@ -6095,7 +6124,7 @@ async def _mcp_endpoint_impl(request: Request, pack_id: str | None = None):
                 )
             except ValueError as exc:
                 return _jsonrpc_error(request_id, -32602, str(exc))
-            if normalized_pack_id == "free" and "get_data" in available_help_tools:
+            if normalized_pack_id in FREE_MCP_FACADES and "get_data" in available_help_tools:
                 payload["facade_scope"] = (
                     "get_data accepts packs eligible for free access under the current policy. "
                     "Other packs and oversized batches return typed errors without a charge."
@@ -6149,7 +6178,7 @@ async def _mcp_endpoint_impl(request: Request, pack_id: str | None = None):
         payload = tool_help_payload(
             target_name,
             tool_definition=target_definition,
-            available_on_facades=["/mcp/free"] if normalized_pack_id == "free" else _tool_facade_urls(target_name),
+            available_on_facades=[f"/mcp/{normalized_pack_id}"] if normalized_pack_id in FREE_MCP_FACADES else _tool_facade_urls(target_name),
             effective_limits=effective_limits,
             local_installed=is_local_loopback_request(request),
         )
@@ -6189,7 +6218,9 @@ async def _mcp_endpoint_impl(request: Request, pack_id: str | None = None):
                 "families": sorted(marine_families),
                 "water_body_requires_water_kind": not unified,
             }
-        if normalized_pack_id == "free":
+        if normalized_pack_id in FREE_MCP_SCOPES and target_name in {"get_catalog", "list_bridges", "get_tool_help"}:
+            payload["examples"] = target_definition["inputSchema"]["examples"]
+        if normalized_pack_id in FREE_MCP_FACADES:
             payload["access"].update({
                 "pricing": "free" if target_name == "get_shape" else "free_facade",
                 "pricing_scope": ("geometry banks cleared for free testing" if target_name == "get_shape"
@@ -6229,10 +6260,12 @@ async def _mcp_endpoint_impl(request: Request, pack_id: str | None = None):
         if tool_name == "list_bridges":
             from mapmover.runtime.catalog_directory import remote_bridges
             kind = arguments.get("type")
+            if normalized_pack_id == "free/geography" and kind == "remote_data":
+                return _jsonrpc_error(request_id, -32602, "Only identity bridges are available here")
             if set(arguments) - {"type"} or ("type" in arguments and kind not in ("identity", "remote_data")):
                 return _jsonrpc_error(request_id, -32602, "Use type='identity' or 'remote_data', or omit it for both.")
             payload = bridge_mcp.list_bridges() if kind != "remote_data" else {"ok": True, "bridges": []}
-            if kind != "identity":
+            if kind != "identity" and normalized_pack_id != "free/geography":
                 listing = _filter_catalog_payload_for_facade(load_api_catalog() or {}, "free" if normalized_pack_id == "free" else None)
                 payload["bridges"].extend(remote_bridges(listing.get("packs", []),
                     has_data_tools=_tool_allowed_for_facade("get_data", normalized_pack_id), facade=normalized_pack_id))
@@ -6258,7 +6291,9 @@ async def _mcp_endpoint_impl(request: Request, pack_id: str | None = None):
         except ValueError as exc:
             return _jsonrpc_error(request_id, -32602, str(exc))
         catalog = arguments["catalog"]
-        if normalized_pack_id == "data" and catalog != "data":
+        if normalized_pack_id == "free/geography" and catalog != "geometry":
+            return _jsonrpc_error(request_id, -32602, "Only the geometry catalog is available here")
+        if normalized_pack_id in {"data", "free/data"} and catalog != "data":
             return _jsonrpc_error(request_id, -32602, "This MCP facade exposes catalog='data' only")
         if catalog == "geometry":
             from mapmover.runtime.reference_exchange import geography_directory
@@ -6277,7 +6312,8 @@ async def _mcp_endpoint_impl(request: Request, pack_id: str | None = None):
             source = _filter_catalog_payload_for_facade(load_api_catalog() or {"packs": []}, facade)
             payload = {
                 "ok": True, "catalog": "data",
-                **directory(source.get("packs") or [], arguments, hosted_pack_access, location),
+                **directory(source.get("packs") or [], arguments,
+                            lambda row: hosted_pack_access(row, facade=normalized_pack_id), location),
                 "download_url": CATALOG_DOWNLOADS["data"]["download_url"],
             }
             from mapmover.runtime.catalog_directory import endpoint_limits
@@ -6394,7 +6430,7 @@ async def _mcp_endpoint_impl(request: Request, pack_id: str | None = None):
                 return _finish_data_helper(request, tool_name=tool_name, started_at=helper_started_at,
                                            payload=payload, rpc_request_id=request_id,
                                            is_error=True, error_code="remote_query_unavailable")
-            payload.update(catalog="data", detail="indexed_admin1", hosted_access=hosted_pack_access(_api_catalog_pack(pack_id)))
+            payload.update(catalog="data", detail="indexed_admin1", hosted_access=hosted_pack_access(_api_catalog_pack(pack_id), facade=normalized_pack_id))
             return _finish_data_helper(request, tool_name=tool_name, started_at=helper_started_at,
                                        payload=payload, rpc_request_id=request_id, row_count=len(payload["regions"]))
         payload = load_api_pack_detail(pack_id, hydrate_source_metadata=True)
@@ -6416,7 +6452,7 @@ async def _mcp_endpoint_impl(request: Request, pack_id: str | None = None):
             payload = pack_roster_view(payload, arguments.get("detail"))
         if isinstance(payload, dict) and not payload.get("error"):
             row = _api_catalog_pack(pack_id) or {}
-            payload["hosted_access"] = hosted_pack_access(row)
+            payload["hosted_access"] = hosted_pack_access(row, facade=normalized_pack_id)
             if row.get("access_mode") == "remote":
                 from mapmover.runtime.catalog_directory import endpoint_limits
                 limits = endpoint_limits((row.get("remote_access") or {}).get("limits") or {}, normalized_pack_id)

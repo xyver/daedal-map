@@ -6,7 +6,7 @@ from copy import deepcopy
 from functools import lru_cache
 from typing import Any
 
-from contracts.access_policy import free_facade_data_row_limit, policy_fingerprint, resolve_effective_access
+from contracts.access_policy import FREE_MCP_FACADES, FREE_MCP_SCOPES, free_facade_data_row_limit, policy_fingerprint, resolve_effective_access
 from contracts.mcp_surface import build_mcp_instructions, build_tool_definitions
 from contracts.catalog_products import is_paid, supports_mcp, server_profile as product_server_profile, tool_names as product_tool_names
 from contracts.tool_families import tool_family_alias_ids, tool_family_ids, pack_mcp_server_profile
@@ -35,6 +35,20 @@ STATIC_UTILITY_FACADE_IDS = frozenset((*tool_family_ids(), *tool_family_alias_id
 
 
 PRODUCT_FACADE_PROFILES = {
+    "free/geography": {
+        "name": "com.daedalmap/free-geography",
+        "title": "DaedalMap Geography & Boundaries",
+        "version": "1.0.0",
+        "description": "Resolve places and coordinates, convert geographic codes, inspect relationships and retrieve eligible boundaries. Free, read-only access.",
+        "registry_meta": {"categories": ["geospatial", "geocoding"]},
+    },
+    "free/data": {
+        "name": "com.daedalmap/free-data",
+        "title": "DaedalMap Data Explorer",
+        "version": "1.0.0",
+        "description": "Discover eligible data packs and retrieve source-attributed observations and events. Free, read-only access.",
+        "registry_meta": {"categories": ["data"]},
+    },
     "free": {
         "name": "com.daedalmap/free",
         "title": "DaedalMap Free Geography and Data",
@@ -65,6 +79,12 @@ PRODUCT_FACADE_PROFILES = {
 }
 
 
+CONNECTOR_HELP_TOPICS = {
+    "free/geography": ("overview", "geometry", "custom_data", "bridges"),
+    "free/data": ("overview", "data", "disasters", "remote_data"),
+}
+
+
 PRODUCT_FACADE_TOOL_NAMES = {
     "free": frozenset({
         "get_tool_help", "get_catalog", "get_pack", "get_geography", "resolve_point", "resolve_deep_point", "resolve_bbox", "resolve_deep_bbox", "list_bridges", "get_bridge", "query_bridge",
@@ -80,7 +100,7 @@ def _api_catalog_packs() -> list[dict[str, Any]]:
     return [dict(row) for row in (load_api_catalog() or {}).get("packs") or [] if supports_mcp(row)]
 
 
-def hosted_pack_access(row: dict | None) -> dict:
+def hosted_pack_access(row: dict | None, *, facade: str | None = None) -> dict:
     """Public hosted pricing, independent of a local or trusted caller's grants."""
     from mapmover.api_query_commercial import pack_row_effective_access
 
@@ -98,7 +118,7 @@ def hosted_pack_access(row: dict | None) -> dict:
     if lane == "free":
         result["free_endpoint_row_limit"] = free_facade_data_row_limit()
     if decision["publication_cleared"] and "get_event" in product_tool_names(row):
-        result.update(get_event=lane, get_event_endpoint="/mcp/data")
+        result.update(get_event=lane, get_event_endpoint="/mcp/free/data" if facade == "free/data" else "/mcp/data")
     return result
 
 
@@ -153,6 +173,10 @@ def _facade_tool_names(pack_id: str | None) -> set[str] | None:
     normalized = _normalize_pack_id(pack_id)
     if not normalized:
         return None
+    if normalized in FREE_MCP_SCOPES:
+        # New tools require admission to both rosters. Geography has no pack queries.
+        scoped = _facade_tool_names(FREE_MCP_SCOPES[normalized])
+        return (scoped & PRODUCT_FACADE_TOOL_NAMES["free"]) - ({"get_pack"} if normalized == "free/geography" else set())
     if normalized in PRODUCT_FACADE_TOOL_NAMES:
         # Tool discovery must be stable even while the catalog is warming.
         # Material eligibility is checked against the requested pack at execution.
@@ -175,7 +199,7 @@ def _facade_tools_cached(pack_id: str | None, _epoch: int, free_limits: tuple[tu
     if allowed is None:
         return tools
     selected = [tool for tool in tools if str(tool.get("name") or "") in allowed]
-    if pack_id != "free":
+    if pack_id not in FREE_MCP_FACADES:
         # Generic examples must not send a caller to another pack or catalog.
         selected = deepcopy(selected)
         for tool in selected:
@@ -237,6 +261,31 @@ def _facade_tools_cached(pack_id: str | None, _epoch: int, free_limits: tuple[tu
                 value for value in guidance.get("wrong_input_first_call") or []
                 if isinstance(value, dict) and value.get("tool") in allowed
             ]
+        if pack_id in FREE_MCP_SCOPES:
+            if name == "get_tool_help":
+                topics = CONNECTOR_HELP_TOPICS[pack_id]
+                properties["topic"]["enum"] = list(topics)
+                properties["tool_name"]["enum"] = sorted(allowed)
+                schema["examples"] = [{}, {"topic": topics[1]}, {"tool_name": "get_catalog"}]
+            if name == "get_catalog":
+                catalog = "data" if pack_id == "free/data" else "geometry"
+                properties["catalog"]["enum"] = [catalog]
+                schema["examples"] = [{"catalog": catalog}]
+                definition["description"] = ("Discover free data packs by topic, location or year."
+                                             if catalog == "data" else "Discover geographic families and country coverage.")
+            elif name == "list_bridges":
+                properties["type"]["enum"] = ["identity"]
+                schema["examples"] = [{"type": "identity"}]
+                definition["description"] = "List geographic identity bridges for external place identifiers."
+            if pack_id == "free/geography":
+                contract = definition.get("_meta", {}).get("com.daedalmap/geometry-contract")
+                if contract and "discovery_flow" in contract:
+                    contract["discovery_flow"] = ["get_catalog", "get_geography"]
+                if name in {"list_bridges", "get_bridge"}:
+                    outputs = definition["outputSchema"]["properties"]
+                    bridge = outputs["bridges"]["items"] if name == "list_bridges" else outputs["bridge"]
+                    bridge["properties"]["type"]["enum"] = ["identity"]
+                    bridge["properties"]["execution_tool"]["enum"] = ["query_bridge"]
         free_tools.append(definition)
     return free_tools
 
@@ -247,9 +296,9 @@ def _facade_tools(pack_id: str | None) -> list[dict[str, Any]]:
         ("resolve_deep_point", _tool_batch_item_limit("resolve_deep_point")),
         ("convert_reference", _tool_batch_item_limit("convert_reference")),
         ("get_data", free_facade_data_row_limit()),
-    ) if pack_id == "free" else ()
+    ) if pack_id in FREE_MCP_FACADES else ()
     return _facade_tools_cached(pack_id, control_catalog_cache_epoch(), free_limits,
-                                policy_fingerprint() if pack_id == "free" else "")
+                                policy_fingerprint() if pack_id in FREE_MCP_FACADES else "")
 
 
 def _tool_batch_item_limit(
@@ -290,6 +339,13 @@ def get_server_info(pack_id: str | None = None) -> dict[str, Any]:
 
 def get_server_description(pack_id: str | None = None) -> str:
     normalized = _normalize_pack_id(pack_id)
+    if normalized in FREE_MCP_SCOPES:
+        workflow = (
+            f"Use get_catalog with catalog='data', then get_pack and get_data. Limit results to {free_facade_data_row_limit()} rows per call."
+            if normalized == "free/data" else
+            "Use get_catalog with catalog='geometry' for coverage, resolve_point for coordinates or convert_reference for codes."
+        )
+        return f"{_server_profile(normalized)['description']} {workflow} No payment is accepted. Safety: {AGENT_SAFETY_NOTICE}"
     if normalized == "free":
         return (
             f"{PRODUCT_FACADE_PROFILES['free']['description']} Safety: {AGENT_SAFETY_NOTICE} "

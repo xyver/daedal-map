@@ -33,6 +33,10 @@ POLICY_FILE_ENV = "DAEDALMAP_ACCESS_POLICY_FILE"
 RUNTIME_POLICY_FILE_ENV = "DAEDALMAP_ACCESS_POLICY_RUNTIME_FILE"
 
 MODE_ENFORCE = "enforce"
+# A route's product scope must never change its free execution guarantees.
+FREE_MCP_SCOPES = {"free/data": "data", "free/geography": "geography"}
+FREE_MCP_FACADES = frozenset({"free", *FREE_MCP_SCOPES})
+
 MODE_LAUNCH_FREE = "launch_free"
 MODE_DISABLED = "disabled"
 VALID_MODES = frozenset({MODE_ENFORCE, MODE_LAUNCH_FREE, MODE_DISABLED})
