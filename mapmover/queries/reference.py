@@ -609,6 +609,33 @@ def _spine_name_table(inner_sql: str, params: list[Any]) -> pa.Table:
         ).to_arrow_table()
 
 
+def projected_spine_names(paths: list[Path], level: int) -> pa.Table:
+    """Project only identity columns from the selected deep partitions."""
+    if is_cloud_mode():
+        from ..paths import DATA_ROOT
+        from ..runtime.published_artifacts import resolve_data_artifact_uri
+
+        uris = [resolve_data_artifact_uri(p, data_root=DATA_ROOT, max_bytes=0) for p in paths]
+    else:
+        uris = [path_to_uri(p) for p in paths]
+    return _spine_name_table(
+        "SELECT loc_id, admin_level, name FROM read_parquet(?) WHERE admin_level = ?",
+        [uris, level],
+    )
+
+
+def polygon_names(path: Path, column: str, release: str, keys: list[str]) -> list[tuple]:
+    """Match the current polygon labels without reading geometry."""
+    if column not in {"name", "source_name"}:
+        raise ValueError("Unknown polygon name column")
+    with lease_query_connection() as connection:
+        return connection.execute(
+            f"""SELECT DISTINCT loc_id, {column} FROM read_parquet(?)
+                WHERE source_release = ? AND list_contains(?, {name_key_sql(column)})
+                ORDER BY loc_id""", [path_to_uri(path), release, keys],
+        ).fetchall()
+
+
 def adopted_spine_names(bank_path: Path, max_level: int) -> pa.Table:
     """Keyed Admin 0..max_level names from a country's admitted Admin 0-3 bank."""
     return _spine_name_table(

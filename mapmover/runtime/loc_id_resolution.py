@@ -21,7 +21,7 @@ from .geography_reference import (
     translate_geometry_id_to_local_id,
 )
 from .marine_point_resolution import resolve_point_to_marine_stack
-from .graph_name_lookup import coextensive_admin_name_pair, name_keys, place_candidates, spine_candidates
+from .graph_name_lookup import coextensive_admin_name_pair, name_keys, place_candidates, polygon_candidates, spine_candidates
 
 _LOC_ID_RE = re.compile(r"^[A-Z]{3}(?:-[A-Z0-9]+)+$|^[A-Z]{3}$")
 _USA_ZIP_RE = re.compile(r"^\d{5}$")
@@ -453,7 +453,11 @@ def resolve_admin_text_to_loc_id(
         explicit_text_level if explicit_text_level is not None else alias_level
     )
 
+    admin_only = isinstance(matched_alias, dict) and matched_alias.get("admin_only")
+
     def place_result(lookup_name: str = matched_name, *, exact_only: bool = False) -> dict[str, Any] | None:
+        if admin_only:
+            return None
         try:
             place = place_candidates(country, lookup_name, parent_loc_id=parent_scope)
         except Exception as exc:
@@ -503,6 +507,22 @@ def resolve_admin_text_to_loc_id(
     # city answer for it.
     within_country = bool(country) and effective_level_hint != 0
     if within_country:
+        if effective_level_hint is None:
+            try:
+                areas = polygon_candidates(country, value, parent_scope)
+            except Exception as exc:
+                return {"query": value, "matches": {}, "should_persist_deepest_loc_id": False,
+                        "error_code": "place_lookup_failed", "error": f"Family lookup failed for {country}: {exc}"}
+            if areas is not None:
+                result = {"query": value, "match_type": "family_name", "matches": {},
+                          "should_persist_deepest_loc_id": len(areas) == 1}
+                if len(areas) == 1:
+                    area = areas[0]
+                    return {**result, "deepest_resolved_loc_id": area["loc_id"],
+                            "deepest_resolved_family": area["family"], "source_vintage": area["source_vintage"],
+                            "place": {k: v for k, v in area.items() if k != "loc_id"}}
+                return {**result, "error": "Multiple areas match." if areas else "No matching area in the selected edition.",
+                        "candidates": areas[:25], "candidate_count": len(areas), "candidates_truncated": len(areas) > 25}
         if effective_level_hint is not None:
             spine_levels: list[int] | None = [int(effective_level_hint)]
         elif parent_scope:
@@ -568,6 +588,18 @@ def resolve_admin_text_to_loc_id(
             years = (_layout_manifest(country).get("source_years_by_level") or {}) if layout_available(country) else {}
             row = spine["match"]
             related_place = None
+            if effective_level_hint is None:
+                try:
+                    alternatives = polygon_candidates(country, matched_name, parent_scope, alternative=True)
+                except Exception as exc:
+                    return {"query": value, "matches": {}, "should_persist_deepest_loc_id": False,
+                            "error_code": "place_lookup_failed", "error": f"Family lookup failed for {country}: {exc}"}
+                if alternatives:
+                    choices = [{**row, "family": f"admin_{row['admin_level']}"}, *alternatives]
+                    return {"query": value, "match_type": "direct_admin_name", "matches": {},
+                            "error": "The name matches a statistical area and a locality.",
+                            "candidate_count": len(choices), "candidates": choices[:25],
+                            "candidates_truncated": len(choices) > 25, "should_persist_deepest_loc_id": False}
             if int(row["admin_level"]) == 1 and effective_level_hint is None:
                 prior_candidates = len(ambiguous)
                 placed = place_result()

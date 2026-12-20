@@ -1,0 +1,117 @@
+{
+  "AUS": {
+    "release_id": "aus_places_20261220",
+    "release_manifest_sha256": "b49d0b26297a7fa65c8abeb543cbce230375b13ae0485429c59afa6c3545e813",
+    "polygon_routes": {
+      "local_government_area": {
+        "bank_id": "aus_9b577fad651fa6d6c6",
+        "geometry_sha256": "87a527c2aca0f941869b67d72ed6054e7ff2318db2b68d50f70fabbc5aeeb01e",
+        "source_release_id": "aus_lga_2026",
+        "source_release": "aus_lga_2026",
+        "name_column": "source_name"
+      },
+      "place_or_municipality": {
+        "bank_id": "aus_1d897b800bfb04d2ad",
+        "geometry_sha256": "431cc7a70b6f759034d38fe1baf1b16266abb8032e46d7d5bf3df559d0132acf",
+        "source_release_id": "aus_sal_2026",
+        "source_release": "aus_sal_2026",
+        "name_column": "source_name"
+      }
+    },
+    "alternative_family": "place_or_municipality",
+    "name_forms": [
+      [
+        "local_government_area",
+        "(?:city of|shire of|council of|lga of) (.+)",
+        "\\1"
+      ],
+      [
+        "local_government_area",
+        "(.+?) (?:city council|council|lga)",
+        "\\1"
+      ],
+      [
+        "place_or_municipality",
+        "(.+?) (?:suburb|locality|town)",
+        "\\1"
+      ]
+    ],
+    "place_labels": {
+      "AUS-SAL-": "suburb or locality",
+      "AUS-LGA-": "local government area"
+    }
+  },
+  "BRA": {
+    "release_id": "bra_places_20261220_r1",
+    "release_manifest_sha256": "459fd1812925df196ec6ca6abbd502d98b15abeb90a22529cd8f426bd7c9b7b7",
+    "named_admin_level": 4,
+    "polygon_routes": {
+      "neighborhood_area": {
+        "bank_id": "bra_0a8315541946830844",
+        "geometry_sha256": "5bd78d8bfbf5e1daad7ec5c2f339410bc2027706908ccd7570cf500b756a033b",
+        "source_release_id": "bra_ibge_census_2022_bairro",
+        "source_release": "ibge_censo_2022_bairros",
+        "name_column": "source_name"
+      }
+    },
+    "name_forms": [
+      [
+        "neighborhood_area",
+        "bairro (?:de )?(.+)",
+        "\\1"
+      ],
+      [
+        "neighborhood_area",
+        "(.+) (?:bairro|neighbou?rhood)",
+        "\\1"
+      ]
+    ]
+  },
+  "FRA": {
+    "release_id": "fra_places_20261220",
+    "release_manifest_sha256": "c4b620e937dbceed5047467feec8d8ca549ade3b2d1dd3be209366ac0d112602",
+    "named_admin_level": 4,
+    "polygon_routes": {
+      "neighborhood_area": {
+        "bank_id": "fra_fcd2a7b00e710c0ac9",
+        "geometry_sha256": "57f9945657952495eda359988fb972ec3be1dfbc479f44a734deec4708aaf551",
+        "source_release_id": "fra_ign_2026_arrondissement_municipal",
+        "source_release": "2026-01-01",
+        "name_column": "source_name"
+      },
+      "place_or_municipality": {
+        "bank_id": "fra_ign_habitation_2026",
+        "geometry_sha256": "bbed47677ebc5ed8de8bc678bc414165d57283c99d02ca14bd7f62fc27e75083",
+        "source_release_id": "ign_bdtopo_habitation_20260915",
+        "source_release": "ign_bdtopo_habitation_20260915",
+        "name_column": "name"
+      }
+    },
+    "name_forms": [
+      [
+        "neighborhood_area",
+        "(.+) 0?1(?:er|st|e|eme)?(?: arrondissement)?",
+        "\\1 1er arrondissement"
+      ],
+      [
+        "neighborhood_area",
+        "(.+) 0?([2-9]|1[0-9]|20)(?:e|eme|nd|rd|th)?(?: arrondissement)?",
+        "\\1 \\2e arrondissement"
+      ],
+      [
+        "neighborhood_area",
+        "1(?:er|st) arrondissement (?:de )?(.+)",
+        "\\1 1er arrondissement"
+      ],
+      [
+        "neighborhood_area",
+        "([2-9]|1[0-9]|20)(?:e|eme|nd|rd|th) arrondissement (?:de )?(.+)",
+        "\\2 \\1e arrondissement"
+      ]
+    ],
+    "place_labels": {
+      "FRA-HAB-": "settlement boundary",
+      "FRA-PLACE-": "municipal seat"
+    }
+  }
+}

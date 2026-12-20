@@ -15,6 +15,7 @@ from ..duckdb_helpers import is_cloud_mode, parquet_available, path_to_uri, run_
 from ..paths import DATA_ROOT
 from ..queries.points import read_bounded_family_shape_rows
 from .bbox_geometry import MAX_BBOX_CANDIDATES, overlap_percentages, projected_viewport, rectangle_bounds
+from .selected_discovery import selected_discovery
 from .family_artifacts import MANIFEST_FAMILY_ALIASES
 from .geometry_catalog import load_geometry_catalog, selected_family_inventory_bank
 from .geometry_predicate_query import read_bbox_candidates_for_points
@@ -33,6 +34,8 @@ class SelectedFamilyPointRoute:
     banks: dict[str, dict]
     editions: dict[tuple[str, str], dict]
     embedded_current_source: str | None = None
+    name_column: str = "name"
+    stored_release: str | None = None
 
 
 def _selected_family_layout(catalog: dict, country: str, family: str) -> dict | None:
@@ -111,13 +114,44 @@ def _inventory_point_route(catalog: dict, country: str, family: str) -> Selected
                                     {key: bank}, {(key, e["source_release_id"]): e for e in rows}, current)
 
 
+def _selected_polygon_route(catalog: dict, country: str, family: str) -> SelectedFamilyPointRoute | None:
+    """Use only a reviewed current polygon bank, excluding point and edition-index siblings."""
+    spec = selected_discovery(catalog, country).get("polygon_routes", {}).get(family)
+    if not spec or spec.get("name_column") not in {"name", "source_name"} or not spec.get("source_release"):
+        return None
+    profile = next(p for p in catalog["country_profiles"] if p.get("country_code") == country)
+    key, source = spec["bank_id"], spec["source_release_id"]
+    banks = [b for b in catalog.get("geometry_banks", [])
+             if b.get("scope") == country and b.get("family_id") == family and b.get("bank_id") == key]
+    if len(banks) != 1 or family not in profile.get("available_family_ids", []):
+        return None
+    bank = banks[0]
+    rows = [e for e in catalog.get("family_edition_index", [])
+            if e.get("scope_id") == country and e.get("family_id") == family and e.get("bank_id") == key]
+    if (bank.get("bank_role") != "selected_source_editions_detail"
+            or bank.get("geometry_sha256") != spec["geometry_sha256"]
+            or bank.get("source_release_ids") != [source] or len(rows) != 1
+            or rows[0].get("source_release_id") != source or not rows[0].get("authority")
+            or type(rows[0].get("edition_year")) is not int
+            or rows[0].get("publication_status") not in {"published", "approved_for_publication"}):
+        return None
+    path = _selected_shape_path(catalog, country, family, {
+        "bank_id": key, "shape_path": bank["geometry_path"], "shape_sha256": bank["geometry_sha256"],
+    })
+    if not path:
+        return None
+    return SelectedFamilyPointRoute(path, {key: (path, "source_release")}, False, bank["geometry_sha256"],
+                                    {key: bank}, {(key, source): rows[0]}, source,
+                                    spec["name_column"], spec["source_release"])
+
+
 def selected_family_point_route(country: str, family: str) -> SelectedFamilyPointRoute | None:
     """Admit a multi-bank point route against the selected country and material catalog."""
     catalog = load_geometry_catalog()
     route = _selected_family_layout(catalog, country, family)
     layouts = (catalog.get("runtime_query_layouts") or {}).get("family_bounds") or {}
     if family not in layouts.get(country, {}):
-        return _inventory_point_route(catalog, country, family)
+        return _inventory_point_route(catalog, country, family) or _selected_polygon_route(catalog, country, family)
     if route is None or not isinstance(route.get("shape_routes"), dict) or not route["shape_routes"]:
         return None
     index = _selected_bounds_path(route)
@@ -281,11 +315,12 @@ def resolve_routed_family_points(
         source = route.embedded_current_source
         edition = route.editions[bank, source]
         candidates = read_bbox_candidates_for_points(
-            route.index, points, columns=("loc_id", "name", "source_release"),
+            route.index, points, columns=("loc_id", route.name_column, "source_release"),
         ).to_dict("records")
-        rows = [dict(row, shape_route=bank, source_edition=source, source_authority=edition["authority"],
+        stored = route.stored_release or source
+        rows = [dict(row, name=row[route.name_column], shape_route=bank, source_edition=stored, source_authority=edition["authority"],
                      is_current=True, subtype=None, valid_from=None, valid_to=None)
-                for row in candidates if row["source_release"] == source]
+                for row in candidates if row["source_release"] == stored]
     else:
         rows = read_bbox_candidates_for_points(
             route.index, points,
@@ -314,6 +349,8 @@ def resolve_routed_family_points(
         for row in candidates:
             position = int(row["point_position"])
             if exact[row["loc_id"], row["source_edition"]].covers(point_shapes[position]):
+                if route.embedded_current_source:
+                    row = dict(row, source_edition=route.embedded_current_source)
                 matches[position].append({"family": family, **{key: row[key] for key in _ROUTED_ATTRIBUTES
                                                                  if row[key] is not None},
                                           **_edition_evidence(route, bank, row["source_edition"])})

@@ -1,0 +1,83 @@
+"""Exercise name projections and spatial selection without external storage."""
+from copy import deepcopy
+
+import pyarrow as pa
+import pyarrow.parquet as pq
+import pytest
+from shapely.geometry import box
+
+from mapmover.foundation_helpers import load_reference_json
+from mapmover.runtime import graph_name_lookup as lookup
+from mapmover.runtime import selected_family_query as spatial
+from mapmover.runtime import loc_id_resolution as resolver
+
+
+def catalog_for(country, family):
+    config = load_reference_json("selected_discovery.json")[country]
+    spec = config["polygon_routes"][family]
+    profile = {k: config[k] for k in ("release_id", "release_manifest_sha256")}
+    profile.update(country_code=country, release_status="published", available_family_ids=[family])
+    bank = dict(scope=country, family_id=family, bank_id=spec["bank_id"],
+                geometry_sha256=spec["geometry_sha256"], bank_role="selected_source_editions_detail",
+                source_release_ids=[spec["source_release_id"]], geometry_path="selected.parquet")
+    edition = dict(scope_id=country, family_id=family, bank_id=spec["bank_id"], authority="Official",
+                   source_release_id=spec["source_release_id"], edition_year=2026, publication_status="published")
+    return dict(country_profiles=[profile], geometry_banks=[bank], family_edition_index=[edition])
+
+
+@pytest.mark.parametrize("country,family,text,name,identity", [
+    ("AUS", "local_government_area", "City of Sydney", "Sydney", "AUS-LGA-2026-17200"),
+    ("AUS", "place_or_municipality", "Alice Springs suburb", "Alice Springs", "AUS-SAL-2026-70005"),
+    ("BRA", "neighborhood_area", "Bairro Copacabana", "Copacabana", "BRA-NEIGHBORHOOD-3304557018"),
+    ("FRA", "neighborhood_area", "Lyon 2e", "Lyon 2e Arrondissement", "FRA-84-69-1-123-ARM-69382"),
+    ("FRA", "place_or_municipality", None, "Lyon", "FRA-HAB-example"),
+])
+def test_selected_polygon(tmp_path, monkeypatch, country, family, text, name, identity):
+    catalog = catalog_for(country, family)
+    spec = load_reference_json("selected_discovery.json")[country]["polygon_routes"][family]
+    path = tmp_path / "selected.parquet"
+    row = dict(loc_id=identity, source_release=spec["source_release"], geometry=box(0, 0, 1, 1).wkb,
+               bbox_min_lon=0., bbox_min_lat=0., bbox_max_lon=1., bbox_max_lat=1.)
+    row[spec["name_column"]] = name
+    pq.write_table(pa.Table.from_pylist([row, dict(row, loc_id="old", source_release="old")]), path)
+    monkeypatch.setattr(lookup.graph, "load_geometry_catalog", lambda: catalog)
+    monkeypatch.setattr(spatial, "load_geometry_catalog", lambda: catalog)
+    monkeypatch.setattr(spatial, "_selected_shape_path", lambda *args: path)
+    route = spatial.selected_family_point_route(country, family)
+    results = spatial.resolve_routed_family_points(route, family, [dict(lon=.5, lat=.5), dict(lon=2, lat=2)])
+    match, = results[0]["matches"]
+    assert (match["loc_id"], match["source_edition"], match["name"]) == (identity, spec["source_release_id"], name)
+    assert not results[1]["matches"]
+    with pytest.raises(ValueError, match="no dated"):
+        spatial.resolve_routed_family_points(route, family, [], as_of="2015-01-01")
+    if text:
+        found = resolver.resolve_admin_text_to_loc_id(text, country_hint=country)
+        assert found["deepest_resolved_loc_id"] == identity
+        assert found["deepest_resolved_family"] == family
+        assert not lookup.polygon_candidates(country, text, country + "-OTHER")
+    for table, field in [("country_profiles", "release_manifest_sha256"), ("geometry_banks", "geometry_sha256"),
+                         ("family_edition_index", "publication_status")]:
+        changed = deepcopy(catalog)
+        changed[table][0][field] = "changed"
+        assert spatial._selected_polygon_route(changed, country, family) is None
+
+
+def test_deep_names_use_only_selected_level(tmp_path, monkeypatch):
+    catalog = catalog_for("BRA", "neighborhood_area")
+    path = tmp_path / "deep.parquet"
+    pq.write_table(pa.table({"loc_id": ["BRA-RJ-3304557-05-10", "BRA-unrelated"],
+                             "admin_level": [4, 5], "name": ["Copacabana", "Copacabana"]}), path)
+    shallow = tmp_path / "shallow.parquet"
+    pq.write_table(pa.table({"loc_id": ["BRA-RJ"], "admin_level": [1], "name": ["Rio de Janeiro"]}), shallow)
+    monkeypatch.setattr(lookup, "_SPINE_CACHE", {})
+    monkeypatch.setattr(lookup, "_spine_source", lambda _: (
+        str(shallow), lambda: lookup.queries.adopted_spine_names(shallow, 3), 3))
+    monkeypatch.setattr(lookup.graph, "load_geometry_catalog", lambda: catalog)
+    monkeypatch.setattr(lookup.graph, "reference_graph_roots", lambda: {"BRA": tmp_path})
+    monkeypatch.setattr(lookup.graph, "published_partition_path", lambda root, name, digest: root / name)
+    monkeypatch.setattr(lookup.queries, "partition_index_rows", lambda *args: [
+        dict(family="admin_4", kind="admin_spine_query_layout", path=path.name, sha256="a"*64)])
+    assert lookup.spine_candidates("BRA", "Copacabana")["match"]["loc_id"] == "BRA-RJ-3304557-05-10"
+    assert lookup.spine_candidates("BRA", "Copacabana", levels=[3])["status"] == "not_found"
+    catalog["country_profiles"][0]["release_id"] = "replaced"
+    assert lookup.spine_candidates("BRA", "Copacabana", levels=[4])["status"] == "level_not_served"

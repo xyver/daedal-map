@@ -4,7 +4,7 @@ Every country uses the same two sources, both selected by the geometry
 catalog and read the same way in local and cloud mode:
 
 - spine names (Admin 0 and below): the country's admitted Admin 0-3 query
-  bank, or the Global Baseline graph's Admin 0-2 identities where no country
+  bank and selected named deep partitions, or the Global Baseline graph's Admin 0-2 identities where no country
   spine is adopted;
 - place names: the country reference graph's name aliases in its city and
   urban-area alias partitions, selected by the partition index's family.
@@ -31,6 +31,7 @@ from ..queries import reference as queries
 from ..foundation_helpers import load_reference_json
 from . import reference_graph as graph
 from .admin_spine_query import layout_available, layout_root
+from .selected_discovery import selected_discovery
 from .admin_hierarchy import get_parent_loc_id
 from .geography_reference import translate_geometry_id_to_local_id
 
@@ -153,12 +154,26 @@ def spine_name_table(country: str) -> tuple[pa.Table, int, frozenset[int]] | Non
     if source is None:
         return None
     source_identity, load_table, max_level = source
-    cache_key = (country, source_identity)
+    config = selected_discovery(graph.load_geometry_catalog(), country) if max_level == SPINE_MAX_LEVEL_ADOPTED else {}
+    level = config.get("named_admin_level")
+    cache_key = (country, source_identity + ":" + config.get("release_manifest_sha256", ""))
     with _SPINE_LOCK:
         cached = _SPINE_CACHE.get(cache_key)
     if cached is not None:
         return cached
     table = load_table()
+    if level and level > max_level:
+        root = graph.reference_graph_roots()[country]
+        rows = queries.partition_index_rows(
+            root / graph.PARTITION_INDEXES["identities"], ("family", "kind", "path", "sha256"),
+        )
+        paths = {graph.published_partition_path(root, r["path"], r["sha256"]) for r in (rows or [])
+                 if r["family"] == f"admin_{level}" and r["kind"] == "admin_spine_query_layout"}
+        if not paths:
+            raise LookupError(f"Missing selected Admin {level} names for {country}")
+        deep = queries.projected_spine_names(sorted(paths), level)
+        table = pa.concat_tables([table, deep.cast(table.schema)])
+        max_level = level
     if country in _admin_vocabulary().get("_admin_utf8_as_latin1", {}):
         raw = table["name"].to_pylist()
         forms = [admin_spelling(country, level, name)
@@ -340,6 +355,39 @@ def _place_anchor(loc_id: str) -> str | None:
     return None
 
 
+def polygon_candidates(country: str, query: str, parent: str | None, *, alternative: bool = False):
+    """Match qualified family names only within an admitted current polygon edition."""
+    from .selected_family_query import selected_family_point_route
+
+    config = selected_discovery(graph.load_geometry_catalog(), country)
+    if not config:
+        return None
+    family = config.get("alternative_family") if alternative else None
+    if alternative and not family:
+        return None
+    keys = name_keys(query)["exact"]
+    if not keys:
+        return None
+    if not alternative:
+        for target, pattern, replacement in config.get("name_forms", []):
+            match = re.fullmatch(pattern, keys[0])
+            if match:
+                family, keys = target, [match.expand(replacement)]
+                break
+    if not family:
+        return None
+    route = selected_family_point_route(country, family)
+    if not route or not route.embedded_current_source:
+        return None
+    source = route.embedded_current_source
+    rows = queries.polygon_names(route.index, route.name_column, route.stored_release or source, list(keys))
+    labels = config.get("place_labels", {})
+    return [{"loc_id": loc_id, "name": name, "family": family, "name_match_strength": "exact",
+             "source_vintage": source,
+             "area_type": next((v for k, v in labels.items() if loc_id.startswith(k)), family.replace("_", " "))}
+            for loc_id, name in rows if _in_scope(loc_id, parent)]
+
+
 def place_candidates(country: str, query: str, *, parent_loc_id: str | None = None) -> dict[str, Any]:
     """Match a name against one country graph's city and urban-area names.
 
@@ -395,8 +443,13 @@ def place_candidates(country: str, query: str, *, parent_loc_id: str | None = No
     best = [c for c in candidates if (c["name_match_strength"], c["family"]) ==
             (first["name_match_strength"], first["family"])]
     spine = spine_name_table(country)
+    labels = selected_discovery(graph.load_geometry_catalog(), country).get("place_labels", {})
     for candidate in best:
         _label_candidate(candidate, country, spine[0] if spine else None)
+        for prefix, label in labels.items():
+            if candidate["loc_id"].startswith(prefix):
+                candidate["area_type"] = label
+                break
     if len(best) == 1:
         return {"status": "matched", "match": best[0]}
     return {"status": "ambiguous", "candidates": best}
