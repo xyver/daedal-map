@@ -320,6 +320,21 @@ def decorate_shared_help_definition(definition: dict[str, Any]) -> dict[str, Any
     return decorated
 
 
+def apply_metric_choices(payload: dict[str, Any], choices: list[dict]) -> bool:
+    """Expose the same bounded candidates to clients reading hints or structured details."""
+    ids = list(dict.fromkeys(item["metric_id"] for item in choices
+                             if isinstance(item, dict) and isinstance(item.get("metric_id"), str)
+                             and item["metric_id"]))[:3]
+    if not ids:
+        return False
+    error = payload["error"]
+    error["details"] = {**error["details"], "suggestions": choices}
+    error["retry_hint"] = "Choose the intended metric and retry with its exact ID: " + ", ".join(ids)
+    payload["next_step"] = {"action": "inspect_metric_choices", "tool": "get_pack",
+                            "arguments": {"pack_id": payload["pack_id"], "metrics": ids}}
+    return True
+
+
 def normalize_data_tool_error(
     tool_name: str,
     payload: Any,
@@ -363,7 +378,25 @@ def normalize_data_tool_error(
     elif status == 403:
         next_step = {"action": "check_mcp_key_permissions", "url": "https://www.daedalmap.com/account?tab=agents"}
     elif status == 429:
+        info = details if isinstance(details, dict) else {}
+        busy = code == "query_capacity_busy" or info.get("scope") in {"caller", "global"}
+        delay = normalized.get("retry_after") or info.get("retry_after")
         next_step = {"action": "retry_after_delay"}
+        if isinstance(delay, int) and delay > 0:
+            normalized["retry_after"] = delay
+            next_step["retry_after_seconds"] = delay
+        hint = error.get("retry_hint") or ("Wait for active queries to finish before retrying." if busy
+                                           else "Slow down and retry after the indicated delay.")
+        normalized.setdefault("guidance", {"action": "wait_then_retry", "message": hint})
+        normalized.setdefault("clarification", {"required": False, "questions": [],
+                                               "reason": "server_busy" if busy else "rate_limited"})
+    elif code == "metric_not_in_pack" and pack_id and isinstance(details, dict):
+        choices = details.get("suggestions")
+        if isinstance(choices, list) and apply_metric_choices(normalized, choices):
+            return normalized
+        error["retry_hint"] = "Search this pack for an exact metric ID or inspect its available fields."
+        next_step = {"action": "inspect_pack_query_contract", "tool": "get_pack",
+                     "arguments": {"pack_id": pack_id}}
     elif code in {"metric_not_available", "multi_source_not_supported"} and pack_id:
         if code == "multi_source_not_supported":
             error["retry_hint"] = (

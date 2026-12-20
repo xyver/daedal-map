@@ -124,3 +124,24 @@ def test_annual_dates_and_years_use_the_same_filter(raw, expected):
         parse_time_filter(spec, {"start": "unknown"})
     with pytest.raises(ValueError, match="start_after_end"):
         parse_time_filter(spec, {"start": "2022-01-01", "end": "2021-12-31"})
+
+
+@pytest.mark.parametrize("query,expected", [
+    ("total_rainfall", ["rainfall_jan", "rainfall_jul"]),
+    ("mean_temperature", ["temp"]),
+    ("unrelated", []),
+])
+def test_pack_error_guidance_matches_published_suggestions(query, expected):
+    pack = {"pack_id": "sample", "sources": [{"source_id": "observations", "metrics": {
+        "rainfall_jan": {"name": "Total rainfall January"},
+        "rainfall_jul": {"name": "Total rainfall July"},
+        "temp": {"name": "Mean temperature"},
+    }}]}
+    raw = mcp_pack_metric_detail(pack, metric_ids=[query])
+    normalized = mcp.normalize_data_tool_error("get_pack", raw)
+    payload = mcp._tool_result(normalized, is_error=True)["structuredContent"]
+    assert payload["next_step"]["tool"] == "get_pack"
+    assert payload["next_step"]["arguments"].get("metrics", []) == expected
+    assert payload["guidance"]["message"] == payload["error"]["retry_hint"]
+    for metric in expected:
+        assert metric in payload["guidance"]["message"]

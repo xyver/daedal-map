@@ -23,7 +23,8 @@ from fastapi.responses import JSONResponse, Response
 
 from contracts.access_policy import FREE_MCP_FACADES, FREE_MCP_SCOPES, MODE_LAUNCH_FREE, bulk_payment_waived, free_facade_data_row_limit, resolve_effective_access, load_access_policy
 from contracts.mcp_surface import MARINE_POINT_FAMILIES
-from contracts.mcp_data_contract import normalize_data_tool_error
+from contracts.mcp_data_contract import apply_metric_choices, normalize_data_tool_error
+from contracts.mcp_retry import rate_limit_fields, wait_message
 from contracts.mcp_tool_help import topic_help_payload, tool_help_payload
 from contracts.mcp_discovery import (CATALOG_DOWNLOADS, mcp_full_pack_detail, pack_roster_view, mcp_pack_source_detail,
                                      mcp_pack_metric_detail, mcp_pack_metric_search, metric_suggestions)
@@ -337,7 +338,7 @@ def _guard_mcp_execution(tool_name: str):
                 _stamp_mcp_tool_analytics(request, **analytics_metadata)
                 noun = "geography" if tool_name in MCP_GEOMETRY_READ_TOOLS | MCP_GEOMETRY_BULK_TOOLS else "MCP"
                 message = (
-                    f"All {noun} workers are busy. {tool_name} did not start."
+                    f"All {noun} workers are busy. {tool_name} did not start. {wait_message(retry_after)}"
                     if not timeout
                     else f"{tool_name} exceeded the {analytics_metadata['execution_timeout_seconds']:g}-second hosted time limit."
                 )
@@ -1111,7 +1112,12 @@ def _live_tool_rate_limit_response(request: Request, tool_name: str, request_id:
     if allowed:
         request.state.mcp_tool_rate_limit_checked = tool_name
         return None
-    data: dict[str, Any] = {"tool": tool_name, "retry_after": retry_after, "tier": tier}
+    fields = rate_limit_fields(limit, window_seconds, retry_after, tool=tool_name)
+    message = fields.pop("message")
+    request.state.analytics_error_code = "mcp_tool_rate_limit"
+    _stamp_mcp_tool_analytics(request, tool_name=tool_name, retry_after_seconds=retry_after,
+                              rate_limit=limit, rate_window_seconds=window_seconds)
+    data = {"tool": tool_name, "tier": tier, "error_code": "mcp_tool_rate_limit", **fields}
     if tier == "free":
         data["upgrade"] = (
             "Free-tier rate limit reached. A paid DaedalMap plan raises utility-tool "
@@ -1120,7 +1126,7 @@ def _live_tool_rate_limit_response(request: Request, tool_name: str, request_id:
     response = _jsonrpc_error(
         request_id,
         -32000,
-        "Tool rate limit exceeded",
+        message,
         data=data,
         status_code=429,
     )
@@ -2000,13 +2006,7 @@ async def _add_metric_guidance(result: dict, arguments: dict) -> None:
         # A failed optional lookup must preserve the original validation error.
         return
     if choices:
-        details["suggestions"] = choices
-        error["retry_hint"] = "Choose the intended metric and retry with its exact ID: " + ", ".join(
-            item["metric_id"] for item in choices
-        )
-        result["next_step"] = {"action": "inspect_metric_choices", "tool": "get_pack",
-                               "arguments": {"pack_id": pack_id,
-                                             "metrics": list(dict.fromkeys(item["metric_id"] for item in choices))}}
+        apply_metric_choices(result, choices)
 
 
 async def _execute_paid_tool(request: Request, tool_name: str, arguments: dict[str, Any], rpc_request_id: Any) -> Response:

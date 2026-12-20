@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import os
 import ipaddress
+import math
 import threading
 import sys
 import time
@@ -235,7 +236,7 @@ class SlidingWindowRateLimiter:
                 bucket.popleft()
 
             if len(bucket) >= limit:
-                retry_after = max(1, int(bucket[0] + window_seconds - now))
+                retry_after = max(1, math.ceil(bucket[0] + window_seconds - now))
                 return False, retry_after
 
             bucket.append(now)

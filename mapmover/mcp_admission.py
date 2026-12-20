@@ -10,6 +10,7 @@ process itself and therefore have no trusted-token bypass.
 from __future__ import annotations
 
 import asyncio
+import math
 import json
 import os
 import threading
@@ -18,6 +19,7 @@ from collections import deque
 from dataclasses import dataclass
 from typing import Callable, Deque
 
+from contracts.mcp_retry import wait_message
 from mapmover.runtime_config import env_int
 from mapmover.security import is_loopback_host, local_install_runtime
 
@@ -88,7 +90,7 @@ class MCPAdmissionController:
     def _retry_after(events: Deque[float], window_seconds: int, now: float) -> int:
         if not events:
             return 1
-        return max(1, int(events[0] + window_seconds - now) + 1)
+        return max(1, math.ceil(events[0] + window_seconds - now))
 
     def try_enter(self, *, count_rate: bool = True) -> AdmissionDecision:
         now = self._clock()
@@ -96,24 +98,23 @@ class MCPAdmissionController:
             self._prune(self._burst_events, now - self.burst_window_seconds)
             self._prune(self._minute_events, now - 60)
 
-            if count_rate and len(self._burst_events) >= self.burst_limit:
-                return AdmissionDecision(
-                    allowed=False,
-                    status_code=429,
-                    error_code="mcp_global_burst_limit",
-                    message="The MCP service is receiving requests too quickly. Retry after the indicated delay.",
-                    retry_after=self._retry_after(self._burst_events, self.burst_window_seconds, now),
-                    limit=self.burst_limit,
-                )
-            if count_rate and len(self._minute_events) >= self.minute_limit:
-                return AdmissionDecision(
-                    allowed=False,
-                    status_code=429,
-                    error_code="mcp_global_minute_limit",
-                    message="The MCP service has reached its global request budget. Retry after the indicated delay.",
-                    retry_after=self._retry_after(self._minute_events, 60, now),
-                    limit=self.minute_limit,
-                )
+            if count_rate:
+                burst_wait = (self._retry_after(self._burst_events, self.burst_window_seconds, now)
+                              if len(self._burst_events) >= self.burst_limit else 0)
+                minute_wait = (self._retry_after(self._minute_events, 60, now)
+                               if len(self._minute_events) >= self.minute_limit else 0)
+                if burst_wait or minute_wait:
+                    # A retry must clear both sliding windows, even when they fill together.
+                    burst = burst_wait >= minute_wait
+                    delay = max(burst_wait, minute_wait)
+                    return AdmissionDecision(
+                        allowed=False, status_code=429,
+                        error_code="mcp_global_burst_limit" if burst else "mcp_global_minute_limit",
+                        message=(f"The shared MCP request limit has been reached. {wait_message(delay)} "
+                                 "Send requests one at a time."),
+                        retry_after=delay,
+                        limit=self.burst_limit if burst else self.minute_limit,
+                    )
             if self._active >= self.max_concurrency:
                 return AdmissionDecision(
                     allowed=False,
@@ -384,6 +385,14 @@ class MCPAdmissionMiddleware:
         }
         if decision.retry_after:
             payload["retry_after"] = decision.retry_after
+            wait = wait_message(decision.retry_after)
+            if decision.status_code == 429:
+                payload["window_seconds"] = (self.controller.burst_window_seconds
+                                             if decision.error_code == "mcp_global_burst_limit" else 60)
+            elif decision.error_code == "mcp_capacity_exceeded":
+                payload["error"] = f"All MCP workers are busy. {wait} If still busy, double the wait between retries."
+            else:
+                payload["error"] += f" {wait}"
         if decision.limit is not None:
             payload["limit"] = decision.limit
 

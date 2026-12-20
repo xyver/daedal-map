@@ -1417,12 +1417,17 @@ class _DatasetQueryRun:
             window_seconds=token_window,
         )
         if not allowed:
-            return self.spec_error(
+            from contracts.mcp_retry import wait_message
+
+            response = self.spec_error(
                 "rate_limited",
-                "Too many requests for this access token. Please slow down and try again shortly.",
+                f"Too many requests for this access token. {wait_message(retry_after)}",
                 429,
-                retry_hint=f"Retry after {retry_after} seconds.",
+                details={"retry_after": retry_after, "limit": token_limit, "window_seconds": token_window},
+                retry_hint=wait_message(retry_after),
             )
+            response.headers["Retry-After"] = str(retry_after)
+            return response
         get_api_analytics_metadata(
             req,
             query_scope=self.query_scope,

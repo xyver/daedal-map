@@ -63,6 +63,7 @@ from mapmover.caller_identity import (
     resolve_caller_identity,
 )
 from mapmover.logging_analytics import hash_ip_for_analytics, log_app_error, log_route_request_event
+from contracts.mcp_retry import rate_limit_fields
 from mapmover.mcp_admission import MCPAdmissionMiddleware
 from mapmover.resource_policy import request_resources
 from mapmover.request_body_limit import RequestBodyLimitMiddleware
@@ -214,7 +215,8 @@ def _error_response(path: str, payload: dict, status_code: int, headers: dict | 
     return msgpack_response(payload, status_code, headers)
 
 
-def _rate_limit_response(surface: str, retry_after: int, path: str = ""):
+def _rate_limit_response(surface: str, retry_after: int, path: str = "", *,
+                         policy: tuple[int, int] | None = None):
     messages = {
         "agent_api_discovery": "Too many Agent Catalog discovery requests. Please slow down and try again shortly.",
         "human_app_catalog": "Too many catalog requests. Please slow down and try again shortly.",
@@ -222,13 +224,14 @@ def _rate_limit_response(surface: str, retry_after: int, path: str = ""):
         "agent_api_paid": "Too many paid API requests. Please wait a moment and try again.",
         "agent_api_mcp": "Too many MCP requests. Please wait a moment and try again.",
     }
+    body = {"error": messages.get(surface, "Too many requests."), "retry_after": retry_after, "surface": surface}
+    if policy and (surface == "agent_api_mcp" or path == "/mcp" or path.startswith("/mcp/")):
+        fields = rate_limit_fields(*policy, retry_after)
+        body.update(error=fields.pop("message"), error_code="mcp_request_limit" if surface == "agent_api_mcp"
+                    else "server_safety_limit", **fields)
     response = _error_response(
         path,
-        {
-            "error": messages.get(surface, "Too many requests."),
-            "retry_after": retry_after,
-            "surface": surface,
-        },
+        body,
         429,
         {"Retry-After": str(retry_after)},
     )
@@ -708,7 +711,7 @@ async def static_no_cache(request: Request, call_next):
                         **request.state.analytics_metadata,
                         "server_safety_ceiling": hard_name,
                     }
-                    return finalize_identity(_rate_limit_response("server_safety", hard_retry, path))
+                    return finalize_identity(_rate_limit_response("server_safety", hard_retry, path, policy=(hard_limit, hard_window)))
 
     rate_limit_config = _rate_limit_config_for_surface(
         surface, access_tier=caller_identity.access_tier
@@ -734,7 +737,7 @@ async def static_no_cache(request: Request, call_next):
             allowed = allowed and key_allowed
             retry_after = max(retry_after, key_retry_after)
         if not allowed:
-            response = _rate_limit_response(surface, retry_after, path)
+            response = _rate_limit_response(surface, retry_after, path, policy=rate_limit_config)
             response_size_bytes = len(getattr(response, "body", b"") or b"")
             user_agent = request.headers.get("user-agent", "").strip() or None
             log_route_request_event(

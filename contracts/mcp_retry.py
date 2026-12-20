@@ -1,0 +1,24 @@
+"""Retry wording for hosted MCP responses. All timings come from the rejecting limiter."""
+
+from math import ceil
+
+
+def wait_message(seconds: int) -> str:
+    return f"Wait {seconds} second{'s' if seconds != 1 else ''} before retrying."
+
+
+def rate_limit_fields(limit: int, window_seconds: int, retry_after: int, *, tool: str = "") -> dict:
+    """Suggest steady pacing without promising that shared capacity will be available."""
+    interval = max(1, ceil(window_seconds / limit))
+    subject = f"{tool} rate limit reached." if tool else "MCP request limit reached."
+    unit = "call" if limit == 1 else "calls"
+    window = "second" if window_seconds == 1 else f"{window_seconds} seconds"
+    pace = "second" if interval == 1 else f"{interval} seconds"
+    return {
+        "message": (f"{subject} The limit is {limit} {unit} per {window}. "
+                    f"{wait_message(retry_after)} Then try one call every {pace}."),
+        "limit": limit,
+        "window_seconds": window_seconds,
+        "retry_after": retry_after,
+        "suggested_interval_seconds": interval,
+    }

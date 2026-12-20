@@ -85,6 +85,33 @@ class MCPAdmissionMiddlewareTests(unittest.IsolatedAsyncioTestCase):
         await middleware(scope, receive, send)
         return sent
 
+    async def test_shared_limits_name_the_actual_wait_and_preserve_capacity_status(self):
+        for burst, minute, expected, code in [
+            (1, 2, 10, "mcp_global_burst_limit"), (2, 1, 60, "mcp_global_minute_limit"),
+            (1, 1, 60, "mcp_global_minute_limit"),
+        ]:
+            clock = _Clock()
+            controller = MCPAdmissionController(burst_limit=burst, burst_window_seconds=10,
+                                                minute_limit=minute, max_concurrency=1, clock=clock)
+            middleware = MCPAdmissionMiddleware(None, controller=controller, log_rejections=False)
+            middleware.bypass_loopback = False
+            self.assertTrue(controller.try_enter().allowed)
+            busy = await self._request(middleware, path="/mcp/free", method="GET")
+            self.assertEqual(busy[0]["status"], 503)
+            self.assertIn("Wait 2 seconds", json.loads(busy[1]["body"])["error"])
+            controller.leave()
+            clock.value += 0.4
+            rejected = await self._request(middleware, path="/mcp/free/data", body=b'{"method":"tools/call"}')
+            payload = json.loads(rejected[1]["body"])
+            self.assertEqual(rejected[0]["status"], 429)
+            self.assertEqual(dict(rejected[0]["headers"])[b"retry-after"], str(expected).encode())
+            self.assertEqual(payload["error_code"], code)
+            self.assertEqual(payload["retry_after"], expected)
+            self.assertIn(f"Wait {expected} seconds", payload["error"])
+            clock.value += expected
+            self.assertTrue(controller.try_enter().allowed)
+            controller.leave()
+
     async def _chunked_request(self, middleware, chunks: list[bytes]):
         sent = []
         messages = [
