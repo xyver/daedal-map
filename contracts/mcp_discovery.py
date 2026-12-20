@@ -873,6 +873,26 @@ def _pack_base(payload: dict[str, Any], catalog: str, source_metadata: SourceMet
     if result.get("preferred_tool") in _LEGACY_DATA_TOOLS:
         result["preferred_tool"] = "get_data"
     census_starter = "usa_census_acs1_county_b01001"
+    if payload.get("pack_id") == "wildfires" and any(
+        s.get("source_id") == "wildfire_reviewed_annual" and "wildfire_reviewed_annual_count" in _metric_ids_of(s)
+        for s in sources
+    ):
+        args = dict(pack_id="wildfires", source_id="wildfire_reviewed_annual",
+                    metrics=["wildfire_reviewed_annual_count"],
+                    filters={"region_ids": ["USA"], "time": {"value": 2020}}, limit=10)
+        result["next_step"] = {"tool": "get_data", "arguments": args}
+        result["quick_start"] = dict(
+            first_query_template=deepcopy(args), starter_sources=[args["source_id"]],
+            starter_metrics=args["metrics"],
+            start_here=["Count reviewed fires by origin. Use the affected-place metric for places touched by fires.",
+                        "Choose wildfire_reviewed_10y or wildfire_reviewed_20y for longer windows, or wildfire_reviewed_events for individual fires.",
+                        "usgs_postfire_impacts covers post-fire impacts."],
+            important_rules=["A fire can affect several places. Do not add affected-place counts to estimate unique fires."])
+    if payload.get("pack_id") == "era5_climate_archive" and isinstance(result.get("quick_start"), dict):
+        result["quick_start"]["start_here"] = [
+            "Use filters.time.start and end (YYYY-MM) for a range. Use filters.time.value for one month.",
+            "For all 12 monthly 1991–2020 normals, request 2020-01 through 2020-12 with air_temperature_2m_normal_1991_2020_c. "
+            "Page with next_offset when querying multiple places."]
     if payload.get("pack_id") == census_discovery.PACK_ID and any(
         source.get("source_id") == census_starter and "B01001_E001_value" in _metric_ids_of(source)
         for source in sources
@@ -1232,7 +1252,19 @@ def mcp_pack_metric_search(payload: Any, *, query: str, source_metadata: SourceM
         result["truncated"] |= len(headings) > PACK_METRIC_SEARCH_LIMIT
         result["next_step"] = {"tool": "get_pack", "arguments": {
             "pack_id": result["pack_id"], "source_id": headings[0]["source_id"]}}
-    if not matches and not headings:
+    if result.get("pack_id") == "usa_cbp" and tokens and any(e["source_id"] == "cbp" for e in index):
+        sectors = [
+            {"source_id": "cbp", "field": "naics", "value": code + "----", "name": name}
+            for code, name in census_discovery.CBP_SECTORS.items()
+            if all(token in [code, *_search_tokens(name)] for token in tokens)
+        ]
+        if sectors:
+            result["filter_matches"] = sectors
+            result["filter_match_count"] = len(sectors)
+            result["filter_hint"] = "Use the exact value in filters.equals.naics with emp for employment or est for establishments."
+            if not matches:
+                result["next_step"] = {"tool": "get_pack", "arguments": {"pack_id": "usa_cbp", "source_id": "cbp"}}
+    if not matches and not headings and not result.get("filter_matches"):
         result["retry_hint"] = "No field matched every term. Try fewer or broader terms, or list a source with source_id."
     return result
 

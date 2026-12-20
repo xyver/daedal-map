@@ -41,6 +41,30 @@ def test_census_discovery_uses_selected_sources_and_native_boundary_field():
     assert detail["metrics"][0]["table_id"] == "B01003"
 
 
+def test_cbp_sector_search_returns_a_filter_not_a_metric():
+    pack = {"pack_id": "usa_cbp", "sources": [{"source_id": "cbp", "metrics": {"emp": {"name": "Employment"}}}]}
+    for term in ("accommodation", "food services", "72----"):
+        result = mcp_pack_metric_search(pack, query=term)
+        assert result["filter_matches"] == [dict(source_id="cbp", field="naics", value="72----",
+                                                  name="Accommodation and food services")]
+        assert result["match_count"] == 0 and "retry_hint" not in result
+        assert result["next_step"]["arguments"]["source_id"] == "cbp"
+    assert "filter_matches" not in mcp_pack_metric_search(pack, query="nonexistent")
+
+
+def test_wildfire_starter_and_climate_range_guidance():
+    pack = {"pack_id": "wildfires", "sources": [
+        {"source_id": "usgs_postfire_impacts", "metrics": {"event_count": {}}},
+        {"source_id": "wildfire_reviewed_annual", "metrics": {"wildfire_reviewed_annual_count": {}}}]}
+    result = mcp_full_pack_detail(pack, catalog="data")
+    args = result["quick_start"]["first_query_template"]
+    assert args == result["next_step"]["arguments"]
+    assert args["source_id"] == "wildfire_reviewed_annual"
+    archive = mcp_full_pack_detail({"pack_id": "era5_climate_archive",
+                                    "quick_start": {"start_here": ["Choose one month."]}}, catalog="data")
+    assert "filters.time.start" in archive["quick_start"]["start_here"][0]
+
+
 def test_bachelor_synonym_keeps_exact_metric_year_and_geography():
     metric_id = "B15003_E020_value_2025"
     source = census_source(

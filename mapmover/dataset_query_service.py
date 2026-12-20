@@ -2123,10 +2123,11 @@ class _DatasetQueryRun:
             self.offset + len(response_rows)
             if self.truncated and (not current_policy().hosted or self.offset + len(response_rows) <= 10000) else None
         )
-        if self.spec.pack_id in DISASTER_PACKS and self.event_identity_columns:
-            from .runtime.disaster_presentation import annotate_disaster_rows
+        if (self.spec.pack_id in DISASTER_PACKS or self.spec.pack_id == "usa_cbp"
+                or (self.spec.pack_id == "usa_census" and "_county" in self.spec.source_id)):
+            from .runtime.disaster_presentation import annotate_place_rows
 
-            await asyncio.to_thread(annotate_disaster_rows, response_rows)
+            await asyncio.to_thread(annotate_place_rows, response_rows)
         payload_out, warnings = self.build_response_payload(response_rows, null_only_rows_omitted)
         if self.archive_plan:
             from .runtime.nws_archive import annotate

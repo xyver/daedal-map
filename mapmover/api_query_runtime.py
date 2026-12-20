@@ -1117,6 +1117,18 @@ def _build_dynamic_source_spec(
             candidates.append(release_area)
         affected_area_path = next((path for path in candidates if path.exists() or parquet_available(path)), None)
 
+    row_key = _normalize_string_tuple(metadata.get("row_key"))
+    # The first ACS summary releases validated this grain but omitted row_key
+    # from the runtime metadata. A page can split tables for the same year.
+    if not row_key and pack_id == "usa_census" and source_id in {
+        "usa_census_acs1_county_summary", "usa_census_acs5_county_summary",
+        "usa_census_acs5_tract_summary",
+    }:
+        row_key = ("loc_id", "year", "table_id")
+    if not row_key and (pack_id, source_id) == ("usa_cbp", "cbp"):
+        # The released county business patterns grain includes industry.
+        row_key = ("loc_id", "year", "naics")
+
     spec = ApiSourceSpec(
         source_id=source_id,
         pack_id=str(metadata.get("pack_id") or source_defaults["pack_id"]),
@@ -1128,7 +1140,7 @@ def _build_dynamic_source_spec(
         metrics=metrics,
         filterable_fields=filterable_fields,
         sortable_fields=sortable_fields,
-        row_key=_normalize_string_tuple(metadata.get("row_key")),
+        row_key=row_key,
         text_dimensions=tuple(str(info.get("column") or key) for key, info in metadata_dimensions.items()
                               if isinstance(info, dict) and info.get("value_type") in {"string", "text"}
                               and metadata.get("row_key")),

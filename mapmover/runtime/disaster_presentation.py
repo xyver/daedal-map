@@ -7,7 +7,7 @@ import duckdb
 from mapmover.queries.disaster_columns import EVENT_DETAIL_LIMIT
 
 
-def annotate_disaster_rows(rows: list[dict], *, affected: bool = False) -> None:
+def annotate_place_rows(rows: list[dict], *, affected: bool = False) -> None:
     """Look up one bounded page of exact IDs in the selected reference graphs."""
     key, label = ("affected_loc_id", "affected_name") if affected else ("loc_id", "loc_name")
     ids = list(dict.fromkeys(row[key] for row in rows if row.get(key)))[:EVENT_DETAIL_LIMIT]
@@ -28,12 +28,15 @@ def annotate_disaster_rows(rows: list[dict], *, affected: bool = False) -> None:
         raise
     except (OSError, ValueError, RuntimeError, duckdb.Error):
         # A missing optional geometry installation must not hide source observations.
-        logging.getLogger(__name__).debug("Event place labels unavailable", exc_info=True)
+        logging.getLogger(__name__).debug("Place labels unavailable", exc_info=True)
         return
     names = {item["loc_id"]: item["name"] for item in matches if item.get("name")}
     for row in rows:
         if row.get(key) in names:
             row.setdefault(label, names[row[key]])
+
+
+annotate_disaster_rows = annotate_place_rows
 
 
 def annotate_hurricane_matches(payload: dict) -> None:

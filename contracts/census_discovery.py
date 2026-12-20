@@ -4,6 +4,20 @@ import re
 
 
 PACK_ID = "usa_census"
+# Broad sectors use the first code of a combined range and four filler
+# characters in the county CBP files (e.g. 31-33 manufacturing).
+CBP_SECTORS = {
+    "11": "Agriculture, forestry, fishing and hunting",
+    "21": "Mining, quarrying, and oil and gas extraction",
+    "22": "Utilities", "23": "Construction", "31": "Manufacturing",
+    "42": "Wholesale trade", "44": "Retail trade", "48": "Transportation and warehousing",
+    "51": "Information", "52": "Finance and insurance", "53": "Real estate and rental and leasing",
+    "54": "Professional, scientific and technical services", "55": "Management of companies and enterprises",
+    "56": "Administrative and support and waste management and remediation services",
+    "61": "Educational services", "62": "Health care and social assistance",
+    "71": "Arts, entertainment and recreation", "72": "Accommodation and food services",
+    "81": "Other services except public administration", "99": "Industries not classified",
+}
 PRODUCTS = {
     "acs1": "ACS 1-year estimates for eligible counties and county equivalents.",
     "acs5": "ACS 5-year estimates for counties, county equivalents and census tracts in this pack. Adjacent periods overlap.",
