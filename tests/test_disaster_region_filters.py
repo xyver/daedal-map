@@ -332,8 +332,8 @@ def test_affected_summary_precedes_country_pagination(tmp_path, monkeypatch):
         return service._event_affected_places({"pack_id": "hurricanes"}, "storm", limit=1, **kw)
     first = page()
     assert first["places"][0]["affected_loc_id"] == "ABW"
-    assert first["country_summary"] == [{"iso3": "ABW", "country_name": "Aruba", "places": 1, "records": 1},
-                                        {"iso3": "JAM", "country_name": "Jamaica", "places": 2, "records": 3}]
+    assert first["country_summary"] == [{"iso3": "ABW", "country_name": "Aruba", "places": 1, "records": 1, "country_level_records": 1},
+                                        {"iso3": "JAM", "country_name": "Jamaica", "places": 2, "records": 3, "country_level_records": 0}]
     jamaica = page(country="jam")
     assert jamaica["country_summary"] == first["country_summary"]
     assert jamaica["places"][0]["affected_loc_id"] == "JAM-A"
@@ -341,6 +341,22 @@ def test_affected_summary_precedes_country_pagination(tmp_path, monkeypatch):
     assert page(country="CAN")["places"] == []
     with pytest.raises(ValueError):
         page(country="J%")
+
+
+@pytest.mark.parametrize("real", [[], ["MAR", "MAR-01", "MAR-02"]])
+def test_marine_and_longer_scopes_do_not_collide_with_iso3(tmp_path, monkeypatch, real):
+    from mapmover.runtime import event_payload_service as service
+    ids = ["MARINE-XOA", "MARINE-XOA-SEA", "MARINE-XOA", "USAEXTRA-X", "USA-CO", *real]
+    pd.DataFrame({"event_id": ["storm"] * len(ids), "affected_loc_id": ids}).to_parquet(tmp_path / "event_areas.parquet")
+    monkeypatch.setattr(service, "_resolve_exact_event_parquet_for_candidate", lambda _: (tmp_path / "events.parquet", {}))
+    monkeypatch.setattr(service, "annotate_disaster_rows", lambda *a, **kw: None)
+    def page(country):
+        return service._event_affected_places({"pack_id": "hurricanes"}, "storm", limit=10, country=country)
+    result = page("MAR")
+    assert [r["affected_loc_id"] for r in result["places"]] == real
+    assert [r["iso3"] for r in result["country_summary"]] == (["MAR", "USA"] if real else ["USA"])
+    assert result["other_scope_summary"][0] == {"scope_id": "MARINE", "places": 2, "records": 3}
+    assert [r["affected_loc_id"] for r in page("USA")["places"]] == ["USA-CO"]
 
 
 def test_affected_places_have_stable_pages_and_keep_selected_source(tmp_path, monkeypatch):

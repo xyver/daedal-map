@@ -16,7 +16,7 @@ def test_country_scope_does_not_collapse_regions_or_ambiguous_names(monkeypatch)
         "global_admin_baseline": [{"country_code": code, "label": name, "geometry_status": "available"}
                                   for code, name in [("GBR", "United Kingdom"), ("KOR", "Korea"), ("PRK", "North Korea")]]
     })
-    for name in ("England", "Great Britain", "Britain", "Korea"):
+    for name in ("England", "Great Britain", "Britain", "Korea", "Svalbard"):
         assert loc_id_resolution.resolve_country_name(name) is None
         result = reference_exchange.resolve_reference(from_system="admin_boundary", iso3="GLOBAL", value=name)
         assert result["error"]["code"] == "reference_ambiguous"

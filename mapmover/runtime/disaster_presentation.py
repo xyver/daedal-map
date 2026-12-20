@@ -47,6 +47,13 @@ def annotate_hurricane_matches(payload: dict) -> None:
     notes = ["loc_id is the storm's event anchor. It does not establish where the storm formed."]
     if any(row.get("matched_via") == "origin" for row in rows):
         notes.append("An origin match means the event anchor matched the region.")
+        for row in rows:
+            if row.get("matched_via") == "origin":
+                row["matched_via_label"] = (
+                    "First recorded track position on land. The event start date is separate."
+                    if row.get("event_anchor_method") == "first_exact_land_track_position"
+                    else "Storm reference location, not necessarily where it formed."
+                )
     if any(row.get("matched_via") == "affected_area" for row in rows):
         notes.append("An affected_area match uses the storm's affected places, which can differ from its anchor.")
     if any(row.get("event_anchor_method") == "first_exact_land_track_position" for row in rows):

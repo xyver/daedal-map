@@ -850,7 +850,11 @@ def _pack_base(payload: dict[str, Any], catalog: str, source_metadata: SourceMet
                 for source in sources if source.get("source_id")
                 and (source["source_id"] == "floods" or (source.get("temporal_coverage") or {}).get("end") is not None)
             }
-            result["coverage_note"] = "The canonical cutoff applies to Dartmouth Flood Observatory events. The Brazil and NOAA sources have their own date ranges and reporting scopes."
+            result["coverage_note"] = (
+                f"Pack dates combine sources. Dartmouth Flood Observatory (source_id=floods) ends "
+                f"{DFO_V090_LATEST_EVENT_START}. Later dates apply to separate regional sources. "
+                "Check coverage_by_source before selecting a date range."
+            )
     timed_sources = [
         source for source in sources
         if (source.get("temporal_coverage") or source.get("time_granularity"))

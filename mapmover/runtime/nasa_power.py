@@ -737,6 +737,7 @@ def query_remote(pack_id: str, config, payload: dict, *, plan_only=False) -> dic
     if value_count > DIRECT_VALUES:
         exceeded_limits.append("value_limit")
     if exceeded_limits:
+        narrower = None
         limit_note = (f"This selection needs {len(plans)} NASA requests and about {value_count:,} upstream values. "
                       f"Direct fetch supports up to {DIRECT_REQUESTS} requests and {DIRECT_VALUES:,} values in total.")
         admin1_url = None
@@ -761,6 +762,13 @@ def query_remote(pack_id: str, config, payload: dict, *, plan_only=False) -> dic
                 if start.year != end.year:
                     reductions.append("a range covering fewer calendar years")
                 advice = f"Try {' or '.join(reductions)}."
+                if start.year != end.year:
+                    first_period = {"value": start.year, "granularity": grain}
+                    if start.month != 1:
+                        first_period = {"start": start.strftime("%Y-%m"), "end": f"{start.year}-12"}
+                    narrower = dict(pack_id=PACK, source_id=source_id, metrics=metrics[:1],
+                                    filters={**filters, "time": first_period})
+                    advice += " The example keeps your place and selects the first year. Request each remaining year separately."
         result.update(query_mode="remote_handoff", guidance={
             "action": "run_source_queries_or_narrow_request",
             "message": f"{limit_note} Run the URLs in next_step.plan.requests directly at NASA and apply "
@@ -782,7 +790,7 @@ def query_remote(pack_id: str, config, payload: dict, *, plan_only=False) -> dic
         })
         example = dict(pack_id=PACK, source_id=source_id, metrics=metrics[:1],
                        filters=dict(region_ids=["AND"], time={"value": "2024-01"}))
-        return handoff_result(result, payload, example)
+        return handoff_result(result, payload, narrower or example)
 
     if plan_only:
         return dict(result, query_mode="remote_fetch", plan_only=True, crosswalks=crosswalks,
@@ -812,6 +820,8 @@ def query_remote(pack_id: str, config, payload: dict, *, plan_only=False) -> dic
     expected_count = end.year - start.year + 1 if grain == "yearly" else (end.year - start.year) * 12 + end.month - start.month + 1
     for region, overlaps in weights.items():
         totals = defaultdict(dict)
+        rain = defaultdict(float)
+        rain_months = defaultdict(int)
         for cell, weight in overlaps.items():
             for metric, series in values.get(cell, {}).items():
                 if metric not in metrics:
@@ -819,6 +829,12 @@ def query_remote(pack_id: str, config, payload: dict, *, plan_only=False) -> dic
                 for period, value in series.items():
                     annual = period.endswith("13")
                     metric_start = definitions[metric][3].replace("-", "")
+                    if (grain == "yearly" and not annual and definitions[metric][2] == "mm/day"
+                            and max(lower, metric_start) <= period <= upper and re.fullmatch(r"\d{4}(0[1-9]|1[0-2])", period)
+                            and type(value) in (int, float) and isfinite(value) and value >= 0):
+                        key = (metric, period[:4])
+                        rain[key] += value * weight * monthrange(int(period[:4]), int(period[4:]))[1]
+                        rain_months[key] += 1
                     selected = (max(start.year, int(metric_start[:4])) <= int(period[:4]) <= end.year
                                 if annual else max(lower, metric_start) <= period <= upper)
                     if annual != (grain == "yearly") or not selected or type(value) not in (int, float) or not isfinite(value):
@@ -831,6 +847,16 @@ def query_remote(pack_id: str, config, payload: dict, *, plan_only=False) -> dic
                            "timestamp": f"{period_label}-01-01" if grain == "yearly" else f"{period_label}-01",
                            **{metric: matched[metric][0] / matched[metric][1] if metric in matched else None for metric in metrics},
                            "valid_area_fraction": {metric: round(matched.get(metric, (0, 0))[1], 9) for metric in metrics}})
+            if grain == "yearly" and "precipitation_note" in result["provenance"]:
+                result["provenance"]["precipitation_note"] = (
+                    "Provider rates are mm/day. precipitation_total_mm is derived from monthly rates "
+                    "times calendar days, weighted by area. Null means incomplete monthly or spatial coverage."
+                )
+                output[-1]["precipitation_total_mm"] = {
+                    m: rain[m, period_label] if rain_months[m, period_label] == 12 * len(overlaps)
+                    and abs(sum(overlaps.values()) - 1) < 1e-6 else None
+                    for m in metrics if definitions[m][2] == "mm/day"
+                }
         for metric in metrics:
             observed = sum(metric in matched for matched in totals.values())
             if observed < expected_count:

@@ -12,6 +12,7 @@ def test_country_spellings_keep_published_types_and_scope(monkeypatch):
     from mapmover.runtime import loc_id_resolution as resolver, reference_exchange as exchange
 
     cases = [
+        ("NPL", "Katmandu", "Kathmandu", 2, "NPL-G138925275B1624743257395-G279688334B75108943206003"),
         ("ITA", "Milan", "Milano", 3, "ITA-03-215-015146"),
         ("ITA", "Rome", "Roma", 3, "ITA-12-258-058091"),
         ("ITA", "Turin", "Torino", 3, "ITA-01-201-001272"),

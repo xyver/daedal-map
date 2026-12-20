@@ -98,7 +98,21 @@ def test_zero_count_keeps_missing_correspondence_warning(event_query, monkeypatc
     assert payload["aggregation"]["count_basis"] == "matching_event_rows"
     assert "incomplete" in payload["aggregation"]["coverage_warning"]
     assert "affected areas" in payload["aggregation"]["region_match"]
+    assert payload["coverage_status"] == "region_correspondence_unavailable"
+    assert "cannot establish zero" in payload["coverage_note"]
     assert "region_correspondence_unavailable" in {warning["code"] for warning in warnings}
+
+
+@pytest.mark.parametrize("reasons", [["origin"] * 6, ["origin", "affected_area"], ["affected_area"]])
+def test_quake_match_scope_describes_only_returned_rows(event_query, monkeypatch, reasons):
+    from dataclasses import replace
+    run = event_query("max_scale")
+    run.spec = replace(run.spec, pack_id="earthquakes", source_id="earthquakes_events")
+    monkeypatch.setattr(service, "_source_material_record", lambda _: {})
+    monkeypatch.setattr(service, "_pack_material_record", lambda _: {})
+    payload, _ = run.build_response_payload([{"matched_via": reason} for reason in reasons], 0)
+    assert payload["page_match_counts"] == {reason: reasons.count(reason) for reason in reasons}
+    assert ("only epicentres" in payload["location_basis"]) == (set(reasons) == {"origin"})
 
 
 def test_exact_match_evidence_and_direct_http_rows_remain_available(event_query):

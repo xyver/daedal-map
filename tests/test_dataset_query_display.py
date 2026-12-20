@@ -192,6 +192,25 @@ def test_event_count_synthetic_display_and_physical_aggregate(tmp_path, monkeypa
                                                exact_filters={"year": 2024})
         assert displayed.iloc[0]["event_count"] == 2
 
+@pytest.mark.parametrize("stamp,value,accepted", [
+    ("2022-12-01", "2022-12", True), ("2022-12-01", "2023-01", False),
+    ("2022-12-01", "2022-12-28", False), ("2024-02-29", "2024-02", True),
+    ("2024-02-29", "2024-01", False), ("2024-02-01", "2024-02", True),
+])
+def test_monthly_bounds_accept_edge_months_without_expanding_exact_dates(monkeypatch, stamp, value, accepted):
+    from types import SimpleNamespace
+    from mapmover import dataset_query_service as service
+    from mapmover.api_query_scope import parse_time_filter
+    spec = SimpleNamespace(time_field="timestamp", time_granularity="monthly", source_id="test")
+    raw = {"value": value}
+    normalized, _, _ = parse_time_filter(spec, raw)
+    run = SimpleNamespace(spec=spec, source_time_granularity="monthly", raw_time_filter=raw,
+                          normalized_time=normalized, archive_plan=None, _out_of_bounds_error=lambda *args: "outside")
+    monkeypatch.setattr(service, "get_api_source_columns", lambda _: {"timestamp"})
+    monkeypatch.setattr(service, "get_api_source_time_bounds", lambda _: (stamp, stamp))
+    assert (service._DatasetQueryRun.check_time_bounds(run) is None) == accepted
+
+
 def test_source_time_bounds_preserve_pre_epoch_and_year_columns(source, monkeypatch):
     from dataclasses import replace
 

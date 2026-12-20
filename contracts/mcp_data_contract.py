@@ -397,6 +397,10 @@ def normalize_data_tool_error(
         normalized.setdefault("guidance", {"action": "wait_then_retry", "message": hint})
         normalized.setdefault("clarification", {"required": False, "questions": [],
                                                "reason": "server_busy" if busy else "rate_limited"})
+    elif code == "time_range_out_of_bounds" and isinstance(details, dict) and (pack_id or details.get("pack_id")):
+        next_step = {"action": "inspect_source_dates", "tool": "get_pack",
+                     "arguments": {"pack_id": pack_id or details["pack_id"]}}
+        normalized["guidance"] = {"action": "choose_source_range", "message": error["message"]}
     elif code == "metric_not_in_pack" and pack_id and isinstance(details, dict):
         choices = details.get("suggestions")
         if isinstance(choices, list) and apply_metric_choices(normalized, choices):

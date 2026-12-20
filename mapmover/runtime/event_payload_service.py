@@ -425,10 +425,14 @@ def _event_relationship_rows(event_id: str, *, depth: int, limit: int) -> dict:
 
 def _event_affected_places(candidate: dict, event_id: str, *, limit: int, offset: int = 0,
                            country: str | None = None) -> dict:
+    from .geography_reference import load_iso_codes
+    names = load_iso_codes().get("iso3_to_name") or {}
     if country is not None:
         if not isinstance(country, str) or not re.fullmatch("[A-Za-z]{3}", country):
             raise ValueError("affected_country requires an ISO3 code")
         country = country.upper()
+        if country not in names:
+            raise ValueError("Unknown affected_country. Choose an ISO3 code from country_summary.")
     pack_id = str(candidate.get("pack_id") or "").strip().lower()
     source_id = str(candidate.get("source_id") or "").strip().lower()
     event_area_name = pack_id
@@ -454,6 +458,7 @@ def _event_affected_places(candidate: dict, event_id: str, *, limit: int, offset
     available = False
     columns = ("affected_loc_id", "impact_type", "area_km2", "pct_affected", "distance_km")
     summary = []
+    other_scopes = []
     for path in candidate_paths:
         if not parquet_available(path):
             continue
@@ -462,7 +467,7 @@ def _event_affected_places(candidate: dict, event_id: str, *, limit: int, offset
                 path,
                 columns=columns,
                 exact_filters={"event_id": event_id},
-                starts_with_filters={"affected_loc_id": country} if country else None,
+                loc_id_scope_filters={"affected_loc_id": country} if country else None,
                 order_by=columns,
                 limit=effective_limit + 1,
                 offset=offset,
@@ -479,18 +484,20 @@ def _event_affected_places(candidate: dict, event_id: str, *, limit: int, offset
         # Count the selected companion before paging. Never replace a selected
         # event with legacy rows just because its country page is empty.
         counts = run_df("""
-            SELECT left(affected_loc_id, 3) AS iso3, count(*) AS records,
-                   count(DISTINCT affected_loc_id) AS places
+            SELECT split_part(affected_loc_id, '-', 1) AS scope_id, count(*) AS records,
+                   count(DISTINCT affected_loc_id) AS places,
+                   count(*) FILTER (WHERE strpos(affected_loc_id, '-') = 0) AS country_level_records
             FROM read_parquet(?) WHERE event_id = ?
             GROUP BY 1 ORDER BY 1
         """, [path_to_uri(path), event_id])
         if not counts.empty:
-            from .geography_reference import load_iso_codes
-            names = load_iso_codes().get("iso3_to_name") or {}
-            summary = counts.to_dict("records")
-            for item in summary:
-                if item["iso3"] in names:
-                    item["country_name"] = names[item["iso3"]]
+            for item in counts.to_dict("records"):
+                scope = item.pop("scope_id")
+                if scope in names:
+                    summary.append({"iso3": scope, "country_name": names[scope], **item})
+                else:
+                    item.pop("country_level_records")
+                    other_scopes.append({"scope_id": scope, **item})
             break
     if not available:
         return {"places": [], "count": 0, "truncated": False, "available": False,
@@ -506,7 +513,9 @@ def _event_affected_places(candidate: dict, event_id: str, *, limit: int, offset
     annotate_disaster_rows(places, affected=True)
     return {"places": places, "count": len(places), "truncated": truncated, "available": True,
             "country_summary": summary, "affected_country": country,
-            "page_scope": "Rows ordered by affected ID, not severity. Whole-event country counts distinguish records from distinct places.",
+            "other_scope_summary": other_scopes,
+            "page_scope": "Sorted by affected ID, not severity. Whole-event counts reflect recorded links. "
+                          "Country-level records identify only a country or territory and do not imply nationwide impact.",
             "offset": offset, "next_offset": offset + len(places) if truncated else None}
 
 

@@ -188,6 +188,26 @@ def test_discovery_and_remote_weighted_result(payload, monkeypatch):
                              "valid_area_fraction": {METRIC: 1.0}}]
 
 
+@pytest.mark.parametrize("year,missing,expected", [(2024, False, 2196), (2023, False, 2190), (2024, True, None)])
+def test_annual_precipitation_requires_all_months_and_cells(payload, monkeypatch, year, missing, expected):
+    payload["filters"]["time"] = {"value": year, "granularity": "yearly"}
+    def upstream(plan, pack, cells):
+        values = {}
+        for cell in cells:
+            series = {f"{year}{month:02}": (4 if cell[1] == 575 else 12) for month in range(1, 13)}
+            series[f"{year}13"] = 5.9
+            if missing and cell[1] == 576:
+                series[f"{year}02"] = -999
+            values[cell] = {METRIC: series}
+        return values, -999, {"IMERG"}, {}
+    monkeypatch.setattr(power, "_fetch", upstream)
+    status, body = execute(payload)
+    assert status == 200
+    row = body["rows"][0]
+    assert row[METRIC] == pytest.approx(5.9)
+    assert row["precipitation_total_mm"][METRIC] == expected
+
+
 def test_multipart_fetch_merges_cells_and_reports_missing_months(payload, monkeypatch):
     payload["filters"]["time"]["end"] = "2024-03-31"
     plans = [{"url": f"https://example.test/{index}", "estimated_values": 100} for index in range(2)]
@@ -289,6 +309,8 @@ def test_oversized_query_hands_off_without_provider_access(payload, monkeypatch)
     assert body["next_step"]["plan"]["exceeded_limits"] == ["value_limit"]
     assert "crosswalk?loc_id=USA-CA-075" in body["next_step"]["plan"]["crosswalks"]["USA-CA-075"]
     assert "a range covering fewer calendar years" in body["guidance"]["message"]
+    assert body["guidance"]["example_query"]["filters"] == {
+        "region_ids": ["USA-CA-075"], "time": {"value": 2020, "granularity": "monthly"}}
     assert "fewer metrics" not in body["guidance"]["message"]
 
 

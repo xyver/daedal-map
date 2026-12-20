@@ -21,6 +21,7 @@ def select_rows(
     in_filters: dict | None = None,
     compare_filters: list[tuple[str, str, object]] | None = None,
     starts_with_filters: dict | None = None,
+    loc_id_scope_filters: dict[str, str] | None = None,
     order_by: str | tuple[str, ...] | None = None,
     limit: int | None = None,
     offset: int = 0,
@@ -36,6 +37,7 @@ def select_rows(
         *(exact_filters or {}).keys(),
         *(in_filters or {}).keys(),
         *(starts_with_filters or {}).keys(),
+        *(loc_id_scope_filters or {}).keys(),
         *(column for column, _operator, _value in (compare_filters or [])),
     }
     order_columns = (order_by,) if isinstance(order_by, str) else order_by or ()
@@ -83,6 +85,12 @@ def select_rows(
         if col in available_cols and prefix is not None:
             where.append(f"starts_with({quote_ident(col)}, ?)")
             params.append(prefix)
+
+    for col, scope in (loc_id_scope_filters or {}).items():
+        if col not in available_cols:
+            return pd.DataFrame(columns=selected or list(available_cols))
+        where.append(f"split_part({quote_ident(col)}, '-', 1) = ?")
+        params.append(scope)
 
     sql = f"SELECT {select_expr} FROM read_parquet(?)"
     if where:

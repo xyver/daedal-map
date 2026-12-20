@@ -131,6 +131,7 @@
   },
 
   "_geography_name_aliases": {
+    "NPL": {"Katmandu": "Kathmandu"},
     "USA": {
       "NYC": {"name": "New York City", "parent_loc_id": "USA-NY"},
       "N.Y.C.": {"name": "New York City", "parent_loc_id": "USA-NY"},

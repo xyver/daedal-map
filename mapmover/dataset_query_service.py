@@ -10,6 +10,7 @@ import hashlib
 import json
 import logging
 import os
+import re
 import time
 from typing import Any
 
@@ -1239,15 +1240,18 @@ class _DatasetQueryRun:
     def _out_of_bounds_error(self, bound: Any, requested_start: Any, requested_end: Any) -> JSONResponse:
         return self.spec_error(
             "time_range_out_of_bounds",
-            f"This source does not contain data for {bound}.",
+            f"Requested range extends beyond {self.spec.source_id} coverage "
+            f"({self.available_start} to {self.available_end}). No dates were changed.",
             400,
             details={
+                "pack_id": self.spec.pack_id,
+                "source_id": self.spec.source_id,
                 "available_start": self.available_start,
                 "available_end": self.available_end,
                 "requested_start": requested_start,
                 "requested_end": requested_end,
             },
-            retry_hint="Request a time range within the published coverage for this source.",
+            retry_hint="Choose dates inside this source's coverage or inspect other sources in get_pack.",
         )
 
     def check_time_bounds(self) -> JSONResponse | None:
@@ -1269,12 +1273,25 @@ class _DatasetQueryRun:
         requested_end_cmp = _coerce_temporal_bound_value(requested_end)
         available_start_cmp = _coerce_temporal_bound_value(available_start)
         available_end_cmp = _coerce_temporal_bound_value(available_end)
+        # Month/year tokens expand to calendar edges, while a monthly row
+        # may be stamped on any day. Preserve exact date/timestamp filters.
+        if normalize_time_granularity(self.source_time_granularity) == "monthly":
+            raw = self.raw_time_filter if isinstance(self.raw_time_filter, dict) else {}
+            def calendar_bound(key):
+                return re.fullmatch(r"\d{4}(?:-\d{2})?", str(raw.get("value", raw.get(key, ""))).strip())
+
+            if calendar_bound("start") and requested_start_cmp and available_start_cmp:
+                requested_start_cmp = requested_start_cmp.date().replace(day=1)
+                available_start_cmp = available_start_cmp.date().replace(day=1)
+            if calendar_bound("end") and requested_end_cmp and available_end_cmp:
+                requested_end_cmp = requested_end_cmp.date().replace(day=1)
+                available_end_cmp = available_end_cmp.date().replace(day=1)
         # Yearly-granularity sources are stamped at year-start (e.g. 2024-01-01),
         # but a bare numeric year like `end: 2024` is expanded upstream to
         # 2024-12-31T23:59:59 (see format_year_end in api_query_scope.py). Comparing
         # those full timestamps against a year-start available_end would reject the
         # source's own final published year. Fall back to a year-granular comparison
-        # for yearly sources only; timestamp/daily/weekly/monthly sources are unaffected.
+        # for yearly sources only.
         # Use the source's original granularity (source_time_granularity), not the
         # "effective" spec, since resolve_effective_time_spec may have already
         # rewritten yearly sources to "timestamp" for mixed-temporal query handling
@@ -1933,6 +1950,12 @@ class _DatasetQueryRun:
         }
         if self.truncated:
             payload_out["page_notice"] = "Partial page. row_count is the number of rows on this page, not a total."
+        if any(w.get("code") == "region_correspondence_unavailable" for w in warnings if isinstance(w, dict)):
+            payload_out["coverage_status"] = "region_correspondence_unavailable"
+            payload_out["coverage_note"] = (
+                "No verified GLOBAL link for one or more requested IDs. Empty matches cannot establish "
+                "zero events. Inspect boundary relationships before choosing another ID."
+            )
         if event_total:
             if any(isinstance(w, dict) and w.get("code") in {
                 "region_correspondence_unavailable", "unrecognized_region_ids"
@@ -1943,8 +1966,22 @@ class _DatasetQueryRun:
             payload_out["aggregation"]["count_basis"] = "matching_event_rows"
             if self.normalized_region_ids and spec.affected_area_path is not None:
                 payload_out["aggregation"]["region_match"] = (
-                    "Includes events matched through affected areas. Each matching event row counts once."
+                    "The filter checks event locations and recorded affected areas. Each matching event row "
+                    "counts once. A total does not show which match types occurred."
                 )
+        if spec.source_id == "earthquakes_events" and self.normalized_region_ids:
+            payload_out["location_basis"] = (
+                "Regional matches are recorded geographic links, not a complete history of shaking or damage. "
+                "Felt reports linked only to a wider region do not establish impact in each district."
+            )
+            if not event_total and response_rows:
+                reasons = {}
+                for row in response_rows:
+                    reason = row.get("matched_via") or "unspecified"
+                    reasons[reason] = reasons.get(reason, 0) + 1
+                payload_out["page_match_counts"] = reasons
+                if set(reasons) == {"origin"}:
+                    payload_out["location_basis"] = "This page matched only epicentres. " + payload_out["location_basis"]
         if spec.source_id == "hurricanes" and self.event_identity_columns:
             from .runtime.disaster_presentation import annotate_hurricane_matches
 
