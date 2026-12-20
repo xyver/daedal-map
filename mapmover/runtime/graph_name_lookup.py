@@ -364,8 +364,8 @@ def place_candidates(country: str, query: str, *, parent_loc_id: str | None = No
         if not paths:
             continue
         alias_rows.extend(
-            (int(rank), str(loc_id), str(name), family, vintage)
-            for loc_id, name, rank, vintage in queries.place_name_alias_rows(
+            (int(rank), str(loc_id), str(name), family, vintage, anchor)
+            for loc_id, name, rank, vintage, anchor in queries.place_name_alias_rows(
                 paths, list(keys), parent_loc_id=parent, name_forms=name_forms,
                 allow_short_forms=not re.fullmatch(r"[A-Z]{3}", query.strip()),
             )
@@ -373,10 +373,10 @@ def place_candidates(country: str, query: str, *, parent_loc_id: str | None = No
     if not alias_rows:
         return {"status": "not_found"}
     candidates_by_id: dict[str, dict[str, Any]] = {}
-    for rank, loc_id, name, family, vintage in sorted(alias_rows, key=lambda row: (
+    for rank, loc_id, name, family, vintage, published_anchor in sorted(alias_rows, key=lambda row: (
         row[0], PLACE_FAMILY_RANK[row[3]], row[1], row[2], row[4] or "",
     )):
-        anchor = _place_anchor(loc_id)
+        anchor = published_anchor or _place_anchor(loc_id)
         if not _in_scope(loc_id, parent, anchor):
             continue
         candidate = {

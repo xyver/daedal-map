@@ -658,10 +658,15 @@ def global_spine_names(identity_paths: list[Path], country: str, max_level: int)
 def place_name_alias_rows(
     paths: list[Path], keys: list[str], *, parent_loc_id: str | None = None,
     name_forms: dict[str, str], allow_short_forms: bool = True,
-) -> list[tuple[str, str, int, str | None]]:
+) -> list[tuple[str, str, int, str | None, str | None]]:
     """Rank published aliases ahead of short forms and qualified alternatives."""
-    parent_filter = "AND (loc_id = ? OR starts_with(loc_id, ? || '-'))" if parent_loc_id else ""
-    parent_params = [parent_loc_id, parent_loc_id] if parent_loc_id else []
+    # Older partitions encode scope in the ID. Stable national keys carry
+    # the reviewed browsing anchor separately, without asserting a legal parent.
+    source = f"""(SELECT * FROM read_parquet({_path_list(paths)}, union_by_name=True)
+                  UNION ALL BY NAME SELECT NULL::VARCHAR AS anchor_loc_id WHERE false)"""
+    parent_filter = """AND (loc_id = ? OR starts_with(loc_id, ? || '-')
+                        OR anchor_loc_id = ? OR starts_with(anchor_loc_id, ? || '-'))""" if parent_loc_id else ""
+    parent_params = [parent_loc_id] * 4 if parent_loc_id else []
     checks = [
         f"(list_contains(keys, {name_key_sql(name)}) "
         f"OR list_contains(keys, {name_key_sql(name, transliterate=True)}))"
@@ -670,8 +675,8 @@ def place_name_alias_rows(
     with lease_query_connection() as connection:
         exact = connection.execute(
             f"""WITH rules AS (SELECT ? AS keys)
-                SELECT DISTINCT loc_id, external_id, 0 AS match_rank, source_vintage
-                FROM read_parquet({_path_list(paths)}, union_by_name=True) CROSS JOIN rules
+                SELECT DISTINCT loc_id, external_id, 0 AS match_rank, source_vintage, anchor_loc_id
+                FROM {source} CROSS JOIN rules
                 WHERE lower(alias_type) LIKE '%name%'
                   AND lower(alias_type) NOT LIKE '%\\_id' ESCAPE '\\'
                   {parent_filter} AND {checks[0]}""",
@@ -683,8 +688,8 @@ def place_name_alias_rows(
             f"""WITH rules AS (
                     SELECT ? AS keys, ? AS qualifier, ? AS compound, ? AS suffix, ? AS prefix
                 ), aliases AS (
-                    SELECT DISTINCT loc_id, external_id, source_vintage
-                    FROM read_parquet({_path_list(paths)}, union_by_name=True)
+                    SELECT DISTINCT loc_id, external_id, source_vintage, anchor_loc_id
+                    FROM {source}
                     WHERE lower(alias_type) LIKE '%name%'
                       AND lower(alias_type) NOT LIKE '%\\_id' ESCAPE '\\'
                       {parent_filter}
@@ -695,13 +700,13 @@ def place_name_alias_rows(
                     ) AS short_name
                     FROM aliases CROSS JOIN rules
                 ), ranked AS (
-                    SELECT loc_id, external_id, source_vintage,
+                    SELECT loc_id, external_id, source_vintage, anchor_loc_id,
                            CASE WHEN {checks[0]} THEN 0 WHEN {checks[1]} THEN 1
                                 WHEN {checks[2]} THEN 2 END AS match_rank
                     FROM (
                         SELECT *, regexp_extract(short_name, prefix, 1, 'i') AS qualified_name FROM short_names
                     )
                 )
-                SELECT loc_id, external_id, match_rank, source_vintage FROM ranked WHERE match_rank IS NOT NULL""",
+                SELECT loc_id, external_id, match_rank, source_vintage, anchor_loc_id FROM ranked WHERE match_rank IS NOT NULL""",
             [list(keys), *(name_forms[key] for key in ("qualifier", "compound", "suffix", "prefix")), *parent_params],
         ).fetchall()

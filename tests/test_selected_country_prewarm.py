@@ -306,3 +306,37 @@ def test_global_component_prewarm_uses_selected_point_edition(tmp_path):
         result = reference_prewarm.prewarm_country_routing_indexes(catalog)
     assert result['global_component_bbox_bytes'] == len(component)
     assert component_path in pin.call_args.args[0]
+
+
+def test_added_family_uses_its_own_graph_and_pinned_prior_layout(tmp_path):
+    profile, content, path = _selected_controls()
+    manifest = json.loads(content[path])
+    layout = profile["query_layout_manifest"]
+    graph = "geometry/units/TST/releases/added/selected/runtime/reference_graph/manifest.json"
+    content[graph] = b'{"release_id":"added"}'
+    manifest.update(release_id="added", detail_release_id="added",
+                    runtime=dict(spatial_query_layout=layout, reference_graph=graph),
+                    objects=[dict(source_paths=[key], sha256=hashlib.sha256(content[key]).hexdigest())
+                             for key in (layout, graph)])
+    content[path] = json.dumps(manifest).encode()
+    profile.pop("detail_temporal_release")
+    profile.update(release_profile="selected_display", release_id="added", detail_release_id="added",
+                   reference_graph_manifest=graph, release_manifest_sha256=hashlib.sha256(content[path]).hexdigest(),
+                   query_layout_manifest_sha256=hashlib.sha256(content[layout]).hexdigest(),
+                   inherited_admin=dict(predecessor="tst_release", release_id="added",
+                                        baseline_sha256="a" * 64, gate2_sha256="b" * 64))
+    catalog = {"country_profiles": [profile]}
+    assert country_reference_root(tmp_path, "TST", profile) == (tmp_path / graph).parent
+    assert country_admin_spine_root(tmp_path, "TST", profile) == (tmp_path / layout).parent
+    with (patch("mapmover.runtime.published_artifacts.artifact_ref", return_value=SimpleNamespace(prefix="published/")),
+          patch("mapmover.runtime.published_artifacts.artifact_prefix", return_value="published/"),
+          patch("mapmover.runtime.published_artifacts.artifact_cache_enabled", return_value=True),
+          patch("mapmover.runtime.published_artifacts.read_artifact_bytes", side_effect=lambda path, lane: content[path]),
+          patch("mapmover.runtime.published_artifacts.pin_artifact_paths", return_value=0)):
+        assert reference_prewarm.prewarm_country_routing_indexes(catalog)["countries"] == ["TST"]
+        with patch.dict(profile, query_layout_manifest_sha256="0" * 64):
+            with pytest.raises(ValueError, match="layout pin differs"):
+                reference_prewarm.prewarm_country_routing_indexes(catalog)
+        with patch.dict(profile["inherited_admin"], predecessor="unrelated"):
+            with pytest.raises(ValueError, match="Unbound inherited"):
+                reference_prewarm.prewarm_country_routing_indexes(catalog)

@@ -13,6 +13,7 @@ from .geometry_catalog import load_geometry_catalog
 from ..paths import COUNTRY_GEOMETRY_DIR, GEOMETRY_DIR
 from .read_posture import prefer_local_geometry_reads
 from .published_artifacts import read_artifact_json, read_artifact_bytes
+from .geometry_storage_layout import selected_layout_owner
 
 
 def parquet_accessible(path: Path | None) -> bool:
@@ -64,13 +65,16 @@ def resolve_country_display_release(iso3: str) -> dict[str, Any] | None:
     # Never use that layer to fill a missing or corrupt selected release.
     selected = profile.get("release_profile") == "selected_display" or "release_manifest_sha256" in profile
     if selected and any(profile.get(k) is not None and not isinstance(profile[k], str)
-                        for k in ("detail_release_id", "query_layout_manifest")):
+                        for k in ("detail_release_id", "query_layout_manifest", "query_layout_manifest_sha256")):
         return None
     try:
         return _resolve_display(country, profile.get("release_version"), profile.get("release_id"),
                                 profile.get("release_manifest_path"), profile.get("release_manifest_sha256"),
                                 selected, profile.get("detail_release_id") if selected else None,
-                                profile.get("query_layout_manifest") if selected else None)
+                                profile.get("query_layout_manifest") if selected else None,
+                                profile.get("query_layout_manifest_sha256") if selected else None,
+                                (selected_layout_owner(country, profile) if profile.get("inherited_admin")
+                                 else profile.get("detail_release_id")) if selected else None)
     except OSError:
         # A transient read failure must not become a cached negative result.
         return None
@@ -78,7 +82,8 @@ def resolve_country_display_release(iso3: str) -> dict[str, Any] | None:
 
 @lru_cache(maxsize=64)
 def _resolve_display(country, version, release_id, manifest_ref, manifest_pin, selected,
-                     detail_release_id=None, layout_manifest=None):
+                     detail_release_id=None, layout_manifest=None, layout_manifest_pin=None,
+                     layout_owner=None):
     if not selected:
         return _legacy_display(country)
     if (not re.fullmatch(r"\d+\.\d+\.\d+", str(version))
@@ -114,10 +119,15 @@ def _resolve_display(country, version, release_id, manifest_ref, manifest_pin, s
         artifacts = []
         owners = set()
         unit_root = None
-        if isinstance(detail_release_id, str) and re.fullmatch(r"[A-Za-z0-9_-]+", detail_release_id):
-            directory = f"geometry/units/{country}/releases/{detail_release_id}/selected/serving_layout/"
+        if (isinstance(detail_release_id, str) and re.fullmatch(r"[A-Za-z0-9_-]+", detail_release_id)
+                and isinstance(layout_owner, str) and re.fullmatch(r"[A-Za-z0-9_-]+", layout_owner)):
+            directory = f"geometry/units/{country}/releases/{layout_owner}/selected/serving_layout/"
             if (layout_manifest == directory + "manifest.json" == doc["runtime"].get("spatial_query_layout")
-                    and layout_manifest in objects and doc.get("detail_release_id") == detail_release_id):
+                    and layout_manifest in objects and doc.get("detail_release_id") == detail_release_id
+                    and ((layout_owner == detail_release_id and layout_manifest_pin is None)
+                         or (isinstance(layout_manifest_pin, str)
+                             and re.fullmatch(r"[a-f0-9]{64}", layout_manifest_pin)
+                             and objects[layout_manifest]["sha256"] == layout_manifest_pin))):
                 unit_root = directory
         for row in selection["admin"]:
             owner = row["owner"]

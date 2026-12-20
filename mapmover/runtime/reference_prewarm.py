@@ -11,7 +11,7 @@ from typing import Any
 from ..foundation_helpers import load_country_crosswalk, load_reference_dict
 from .admin_spine_query import prewarm_shallow_identity_index
 from .global_admin0_query import load_global_admin0_identities
-from .geometry_storage_layout import selected_unit_detail
+from .geometry_storage_layout import selected_layout_owner, selected_unit_detail
 
 
 logger = logging.getLogger(__name__)
@@ -84,6 +84,9 @@ def prewarm_country_routing_indexes(catalog: dict[str, Any] | None = None) -> di
         base = f"geometry/countries/{country}"
         release_id = str(profile.get("release_id") or "")
         owner = selected_unit_detail(country, profile)
+        layout_owner = selected_layout_owner(country, profile)
+        if profile.get("inherited_admin") and not layout_owner:
+            raise ValueError(f"Unbound inherited country layout: {country}")
         selected_prefix = f"geometry/units/{country}/releases/{owner or release_id}/selected/"
         layout_path = str(profile.get("query_layout_manifest") or "")
         graph_path = str(profile.get("reference_graph_manifest") or "")
@@ -119,6 +122,10 @@ def prewarm_country_routing_indexes(catalog: dict[str, Any] | None = None) -> di
             }
             for role, relative in controls.items():
                 prefix = graph_path if owner and role == "reference_graph" else selected_prefix
+                if role == "spatial_query_layout" and profile.get("inherited_admin"):
+                    prefix = f"geometry/units/{country}/releases/{layout_owner}/selected/serving_layout/"
+                    if pins.get(relative) != profile["query_layout_manifest_sha256"]:
+                        raise ValueError(f"Inherited layout pin differs: {country}")
                 valid_name = relative.endswith("/manifest.json")
                 if role == "temporal_detail_access" and relative == selected_prefix + "temporal_access/release_manifest.json":
                     valid_name = temporal.get("sha256") == pins.get(relative)

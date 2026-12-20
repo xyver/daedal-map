@@ -25,10 +25,29 @@ def test_country_spellings_keep_published_types_and_scope(monkeypatch):
         ("BRA", "Sampa", "São Paulo", 2, "BRA-SP-3550308"),
         ("BRA", "Rio", "Rio de Janeiro", 2, "BRA-RJ-3304557"),
         ("BRA", "Salvador da Bahia", "Salvador", 2, "BRA-BA-2927408"),
+        ("ITA", "Genoa", "Genova", 3, "ITA-07-210-010025"),
+        ("ITA", "Padua", "Padova", 3, "ITA-05-028-028060"),
+        ("ITA", "Mantua", "Mantova", 3, "ITA-03-020-020030"),
+        ("ITA", "Syracuse", "Siracusa", 3, "ITA-19-089-089017"),
+        ("ITA", "Tuscany", "Toscana", 1, "ITA-09"),
+        ("ITA", "Lombardy", "Lombardia", 1, "ITA-03"),
+        ("ITA", "Sicily", "Sicilia", 1, "ITA-19"),
+        ("ITA", "Sardinia", "Sardegna", 1, "ITA-20"),
+        ("ITA", "Piedmont", "Piemonte", 1, "ITA-01"),
+        ("ITA", "Apulia", "Puglia", 1, "ITA-16"),
+        ("BRA", "Floripa", "Florian\u00f3polis", 2, "BRA-SC-4205407"),
+        ("FRA", "Brittany", "Bretagne", 1, "FRA-53"),
+        ("FRA", "Normandy", "Normandie", 1, "FRA-28"),
+        ("FRA", "Corsica", "Corse", 1, "FRA-94"),
+        ("AUS", "State of Victoria", "Victoria", 1, "AUS-VIC"),
+        ("AUS", "State of Queensland", "Queensland", 1, "AUS-QLD"),
+        ("AUS", "State of Tasmania", "Tasmania", 1, "AUS-TAS"),
+        ("AUS", "State of New South Wales", "New South Wales", 1, "AUS-NSW"),
+        ("SGP", "Northeast Region", "NORTH-EAST REGION", 1, "SGP-NER"),
         ("MEX", "Edomex", "México", 1, "MEX-15"),
     ]
     rows = [(loc, level, name) for _, _, name, level, loc in cases]
-    rows += [("ITA-12-258", 2, "Roma"), ("BRA-SP", 1, "São Paulo"), ("BRA-RJ", 1, "Rio de Janeiro"),
+    rows += [("ITA-07-210", 2, "Genova"), ("ITA-12-258", 2, "Roma"), ("BRA-SP", 1, "São Paulo"), ("BRA-RJ", 1, "Rio de Janeiro"),
              ("GBR-E92000001", 1, "England"), ("FRA-84-69-1", 3, "Lyon"), ("AUS-TAS-601", 2, "Hobart")]
     tables = {}
     for country in {loc[:3] for loc, _, _ in rows}:
@@ -47,10 +66,16 @@ def test_country_spellings_keep_published_types_and_scope(monkeypatch):
 
     for iso, alias, native, level, loc in cases:
         assert lookup(iso, alias, level)["resolved_loc_id"] == lookup(iso, native, level)["resolved_loc_id"] == loc
-    for iso, alias in [("ITA", "Rome"), ("BRA", "Rio")]:
+    for iso, alias in [("ITA", "Rome"), ("ITA", "Genoa"), ("BRA", "Rio")]:
         result = lookup(iso, alias)
         assert len(result["candidates"]) == 2 and not result.get("resolved_loc_id")
         assert len({row["admin_level_label"] for row in result["candidates"]}) == 2
+    assert not lookup("FRA", "Brittany", 3).get("resolved_loc_id")
+    assert not lookup("AUS", "State of Victoria", 2).get("resolved_loc_id")
+    assert lookup("BRA", "Floripa")["resolved_loc_id"] == "BRA-SC-4205407"
+    assert not lookup("BRA", "Floripa", 3).get("resolved_loc_id")
+    assert not lookup("FRA", "Lyons").get("resolved_loc_id")
+    assert lookup("SGP", "Northeast Region")["resolved_loc_id"] == "SGP-NER"
     assert lookup("BRA", "Sampa")["resolved_loc_id"] == "BRA-SP-3550308"
     assert not lookup("BRA", "Sampa", 1).get("resolved_loc_id")
     assert not lookup("BRA", "Sampa State").get("resolved_loc_id")
@@ -299,6 +324,10 @@ def test_scoped_place_aliases_resolve_through_selected_graph(monkeypatch):
         ("LA", "USA", "LA", None),
         ("NYC", "USA-TX", "NYC", "USA-TX"),
         ("NYC", "CAN", "NYC", None),
+        ("Brissie", "AUS", "Brisbane", None),
+        ("Brissy", "AUS", "Brisbane", None),
+        ("Melbs", "AUS", "Melbourne", None),
+        ("Brissie", "ITA", "Brissie", None),
         ("NOLA", "USA-LA-071", "New Orleans city", "USA-LA-071"),
     ]:
         calls.clear()
@@ -310,3 +339,19 @@ def test_scoped_place_aliases_resolve_through_selected_graph(monkeypatch):
         result = resolver.resolve_admin_text_to_loc_id(query, country_hint="USA", admin_level_hint=level)
         assert not result.get("deepest_resolved_loc_id")
         assert all(name != "New York City" for _, name, _ in calls)
+
+def test_place_scope_uses_reviewed_anchor_for_national_ids(tmp_path, monkeypatch):
+    aliases = tmp_path / "names.parquet"
+    rows = [dict(loc_id=f"TST-LOC-{i}", external_id="Town", source_vintage="2021",
+                 alias_type="official_name", anchor_loc_id=f"TST-0{i}-02") for i in (1, 2)]
+    pq.write_table(pa.Table.from_pylist(rows), aliases)
+    monkeypatch.setattr(reference_graph, "reference_graph_roots", lambda: {"TST": tmp_path})
+    monkeypatch.setattr(graph_name_lookup, "_place_alias_partitions", lambda _: ((aliases, "place_or_municipality"),))
+    monkeypatch.setattr(graph_name_lookup, "spine_name_table", lambda _: None)
+    lookup = graph_name_lookup.place_candidates
+    assert lookup("TST", "Town")["status"] == "ambiguous"
+    for scope in ("TST-01", "TST-01-02"):
+        hit = lookup("TST", "Town", parent_loc_id=scope)["match"]
+        assert hit["loc_id"] == "TST-LOC-1"
+        assert hit["anchor_loc_id"] == "TST-01-02"
+    assert lookup("TST", "Town", parent_loc_id="TST-03")["status"] == "not_found"

@@ -38,6 +38,8 @@ def catalog_artifact_path(data_root: Path, record: Any) -> Path | None:
 
 def selected_unit_detail(country: str, profile: dict[str, Any]) -> str | None:
     """Allow a Display successor to retain its explicitly selected unit layout."""
+    if profile.get("inherited_admin"):
+        return profile.get("detail_release_id") if _inherited_layout_owner(country, profile) else None
     owner = profile.get("detail_release_id")
     if (profile.get("release_profile") == "selected_display"
             and profile.get("country_code", country) == country
@@ -49,12 +51,39 @@ def selected_unit_detail(country: str, profile: dict[str, Any]) -> str | None:
     return None
 
 
+def selected_layout_owner(country: str, profile: dict[str, Any]) -> str | None:
+    """An additive release keeps its own graph and a pinned earlier Admin layout."""
+    if profile.get("inherited_admin"):
+        return _inherited_layout_owner(country, profile)
+    return selected_unit_detail(country, profile)
+
+
+def _inherited_layout_owner(country: str, profile: dict[str, Any]) -> str | None:
+    inherited = profile.get("inherited_admin")
+    if not isinstance(inherited, dict):
+        return None
+    owner = inherited.get("predecessor")
+    current = profile.get("release_id")
+    if (profile.get("release_profile") != "selected_display" or profile.get("country_code") != country
+            or not isinstance(owner, str) or not re.fullmatch(r"[a-z0-9_]+", owner)
+            or not isinstance(current, str) or not re.fullmatch(r"[a-z0-9_]+", current)
+            or owner == current or current != inherited.get("release_id")
+            or current != profile.get("detail_release_id")
+            or not all(re.fullmatch(r"[a-f0-9]{64}", str(pin or "")) for pin in (
+                profile.get("release_manifest_sha256"), profile.get("query_layout_manifest_sha256"),
+                inherited.get("baseline_sha256"), inherited.get("gate2_sha256")))
+            or profile.get("query_layout_manifest") !=
+            f"geometry/units/{_country(country)}/releases/{owner}/selected/serving_layout/manifest.json"):
+        return None
+    return owner
+
+
 def country_admin_spine_root(data_root: Path, country: str, profile: dict[str, Any]) -> Path:
     code = _country(country)
     release_id = country_release_id(profile)
     declared = catalog_artifact_path(data_root, {"path": profile.get("query_layout_manifest")})
     release_root = (data_root / "geometry" / "units" / code / "releases"
-                    / (selected_unit_detail(code, profile) or release_id) / "selected")
+                    / (selected_layout_owner(code, profile) or release_id) / "selected")
     country_spine = data_root / "geometry" / "countries" / code / "admin_spine"
     if (declared is not None and declared.name == "manifest.json"
             and declared.parent.is_relative_to(release_root)):

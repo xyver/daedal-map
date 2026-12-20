@@ -141,3 +141,49 @@ def test_selected_display_reuses_pinned_detail_owner(tmp_path):
                    {"release_manifest_sha256": ""}, {"detail_release_id": "../old"},
                    {"query_layout_manifest": parent+"other/manifest.json"}):
         assert country_admin_spine_root(tmp_path, "CAN", {**profile, **change}) == tmp_path / parent / "new"
+
+
+def test_selected_display_uses_inherited_layout_owner_but_keeps_detail_owner(tmp_path, monkeypatch):
+    from mapmover.runtime.geometry_storage_layout import selected_layout_owner
+
+    profile = dict(country_code="BRA", release_id="successor", release_version="1.4.0",
+                   release_profile="selected_display", release_manifest_sha256="a"*64,
+                   detail_release_id="successor", query_layout_manifest=(
+                       "geometry/units/BRA/releases/predecessor/selected/serving_layout/manifest.json"),
+                   query_layout_manifest_sha256="b"*64,
+                   inherited_admin={"predecessor": "predecessor", "release_id": "successor",
+                                    "baseline_sha256": "c"*64, "gate2_sha256": "d"*64})
+    assert selected_layout_owner("BRA", profile) == "predecessor"
+
+    monkeypatch.setattr(loader, "GEOMETRY_DIR", tmp_path / "geometry")
+    monkeypatch.setattr(loader, "prefer_local_geometry_reads", lambda: True)
+    ref = "geometry/countries/BRA/releases/1.4.0/manifest.json"
+    profile.update(release_manifest_path=ref)
+    national = "admin_0_3.parquet"
+    directory = "geometry/units/BRA/releases/predecessor/selected/serving_layout/"
+    rows, objects = [], []
+    for owner in (national,):
+        source = directory + owner
+        rows.append(dict(owner=owner, path=source, source=source, source_sha256="e"*64,
+                         representation="exact", sha256="e"*64, levels={"2": 1}))
+        objects.append(dict(sha256="e"*64, size_bytes=12, source_paths=[source]))
+    objects.append(dict(sha256="b"*64, size_bytes=80,
+                        source_paths=[profile["query_layout_manifest"]]))
+    doc = dict(release_id="successor", release_unit="BRA", version="1.4.0",
+               detail_release_id="successor", objects=objects,
+               runtime={"spatial_query_layout": profile["query_layout_manifest"],
+                        "display_selection": {"contract": "country_display_selection_v1",
+                                              "admin": rows, "expected_owners": [national]}})
+    path = tmp_path / ref
+    path.parent.mkdir(parents=True)
+    path.write_text(json.dumps(doc), encoding="utf-8")
+    profile["release_manifest_sha256"] = hashlib.sha256(path.read_bytes()).hexdigest()
+    monkeypatch.setattr(loader, "load_geometry_catalog", lambda: {"country_profiles": [profile]})
+    loader.resolve_country_display_release.cache_clear()
+    resolved = loader.resolve_country_display_release("BRA")
+    assert resolved and resolved["manifest"]["detail_release_id"] == "successor"
+    assert resolved["artifacts"][0]["relative_path"] == directory + national
+    profile["query_layout_manifest_sha256"] = "f" * 64
+    assert loader.resolve_country_display_release("BRA") is None
+    profile.pop("query_layout_manifest_sha256")
+    assert loader.resolve_country_display_release("BRA") is None
