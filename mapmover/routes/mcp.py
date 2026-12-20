@@ -4251,14 +4251,14 @@ def _convert_reference_scope_error(payload: dict[str, Any]) -> dict[str, str] | 
         value = str(row.get("value") or "").strip().upper()
         loc_id_sources = {"loc_id", "locid", "daedalmap.loc_id", "daedalmap_loc_id", "admin_local", "admin_geometry"}
         marine_systems = {"marine_eez", "eez", "water_body", "iho", "iho_water_body"}
-        global_systems = {"geoboundaries.code", "historical_country", "historical", "historical_country_name", "iso3166_3", "iso_3166_3"}
+        global_systems = {"geoboundaries.code", "un.m49", "historical_country", "historical", "historical_country_name", "iso3166_3", "iso_3166_3"}
         if scope in {"GLOBAL", "MARINE"}:
             if hint:
                 return {"code": "scope_hint_mismatch", "message": f"country_hint is not allowed inside the {scope} pack."}
             allowed = ({"loc_id", "locid", "daedalmap.loc_id", "daedalmap_loc_id"} |
                        (global_systems if scope == "GLOBAL" else marine_systems))
             country_name_source = scope == "GLOBAL" and source in {"admin_boundary", "admin_text"}
-            if (source not in allowed and not country_name_source) or target not in allowed:
+            if (source not in allowed and not country_name_source) or target not in allowed or target == "un.m49":
                 return {"code": "scope_system_mismatch", "message": f"from_system and to_system must belong to the declared {scope} pack."}
             if source in loc_id_sources and value:
                 if scope == "GLOBAL" and not (len(value) == 3 and value.isalpha()):
