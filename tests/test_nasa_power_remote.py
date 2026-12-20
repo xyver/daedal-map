@@ -556,3 +556,18 @@ def test_pages_share_successful_nasa_read(payload, monkeypatch):
     assert execute(dict(payload,limit=1))[1]["next_offset"] == 1
     assert execute(dict(payload,limit=1,offset=1))[1]["rows"][0][METRIC] == 4
     assert len(calls) == 1
+
+
+def test_us_zip_uses_county_overlap_guidance(payload, monkeypatch):
+    from mapmover.runtime import reference_graph
+    monkeypatch.setattr(power, "administrative_loc_id_aliases", lambda ids: {})
+    monkeypatch.setattr(reference_graph, "relationships_for_loc_id", lambda *a, **kw: [
+        dict(source_loc_id="USA-ZCTA-33139", target_loc_id="USA-FL-086",
+             relationship_type="spatial_overlap", source_area_share=1)])
+    monkeypatch.setattr(reference_graph, "identities", lambda ids: [])
+    payload["filters"]["region_ids"] = ["USA-ZCTA-33139"]
+    status, body = execute(payload)
+    assert status == 400
+    assert "USA-FL-086" in body["error"]["message"]
+    assert "GLOBAL" not in body["error"]["message"]
+    assert body["next_step"]["arguments"]["connection_family"] == "admin_2"

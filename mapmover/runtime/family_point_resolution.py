@@ -18,7 +18,7 @@ from ..duckdb_helpers import parquet_available
 from ..paths import DATA_ROOT
 from .geometry_catalog import load_geometry_catalog
 from .admin_spine_query import layout_available, load_route_rows_by_loc_ids
-from .geometry_inventory import country_capability_record
+from .geometry_inventory import country_capability_record, protected_area_coverage
 from .geometry_predicate_query import read_bbox_candidates_for_points
 from .reference_geometry_bank import load_reference_graph_geometry, load_routed_family_geometry
 
@@ -192,6 +192,7 @@ def resolve_family_points(
                 }
             continue
 
+        coverage = protected_area_coverage(catalog, country) if family == "protected_area" else {}
         routed = selected_family_point_route(country, family)
         selected_paths = None if routed else selected_family_paths(country, family)
         if routed or selected_paths:
@@ -218,7 +219,13 @@ def resolve_family_points(
                     "error": {"code": "family_query_failed", "message": str(exc)},
                 }] * len(point_rows)
             for result, outcome in zip(results, outcomes):
-                result[family] = outcome
+                result[family] = {**outcome, **coverage}
+                if coverage and outcome["status"] == "no_point_overlap":
+                    result[family]["warnings"] = [{
+                        "code": "limited_protected_area_coverage",
+                        "message": "This point falls outside the mapped USFS proclaimed boundaries. "
+                                   "Check another source for other protected-area designations.",
+                    }]
             continue
 
         family_files = artifacts.get(family) or {}

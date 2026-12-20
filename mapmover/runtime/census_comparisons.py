@@ -137,3 +137,46 @@ def comparison_warnings(source_id, rows, time, requested_ids=()):
                            "can mix population change with a change in area. Use common boundaries for trends.",
             })
     return warnings
+
+
+def missing_estimates(run, rows):
+    """Read source annotation columns only for a complete, single-location ACS summary series."""
+    from ..api_query_runtime import execute_dataset_query
+
+    required = {"metric", "loc_id", "year", "estimate_sentinel_code", "moe_sentinel_code"}
+    if (not run.spec.source_id.endswith("_summary") or not required <= run.available_columns
+            or run.selected_dimensions or run.offset or len(rows) > run.limit or run.raw_compare_filters):
+        return []
+    ids = set(run.normalized_region_ids)
+    if run.exact_filters.get("loc_id"):
+        ids.add(run.exact_filters["loc_id"])
+    if len(ids) != 1:
+        return []
+    loc = next(iter(ids))
+    pattern = r"USA-[A-Z]{2}-[0-9]{3}" + (r"-[0-9]{6}" if "_tract" in run.spec.source_id else "")
+    if not re.fullmatch(pattern, loc):
+        return []
+    metrics = {name.removesuffix("_moe") for name in run.metrics}
+    if "metric" in run.exact_filters or "metric" in run.in_filters:
+        return []
+    annotations = execute_dataset_query(
+        run.spec, select_columns=sorted(required),
+        exact_filters={**run.exact_filters, "loc_id": loc},
+        in_filters={**run.in_filters, "metric": sorted(metrics)},
+        compare_filters=run.compare_filters or None, limit=256,
+    )
+    reasons = defaultdict(set)
+    for item in annotations:
+        metric = item["metric"]
+        if metric in run.metrics and str(item["estimate_sentinel_code"]) == "-666666666":
+            reasons[metric, "estimate_not_computable"].add(int(item["year"]))
+        if (metric in run.metrics or metric + "_moe" in run.metrics) and str(item["moe_sentinel_code"]) == "-222222222":
+            reasons[metric, "insufficient_sample_for_margin"].add(int(item["year"]))
+    messages = {
+        "estimate_not_computable": "The Census Bureau could not publish a usable estimate for these years. Missing values do not mean zero.",
+        "insufficient_sample_for_margin": "The Census Bureau reported insufficient sample observations to compute the margin of error.",
+    }
+    return [{"code": reason, "loc_id": loc, "metric": metric, "years": sorted(years),
+             "message": messages[reason], "source_url": "https://www.census.gov/data/developers/data-sets/"
+             "acs-1year/notes-on-acs-estimate-and-annotation-values.html"}
+            for (metric, reason), years in sorted(reasons.items())]

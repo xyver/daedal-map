@@ -87,14 +87,14 @@ def _select_connection_editions(edges, canonical, identity, family_map, as_of, i
     return select_measured_edges(selected_edges, as_of=as_of)
 
 
-def _attach_overlap_banks(connections: list[dict[str, Any]], identity_cache: dict | None = None) -> None:
-    """Attach a selected bank only when the connected identity matches the edge edition."""
+def _attach_overlap_identity_metadata(connections: list[dict[str, Any]], identity_cache: dict | None = None) -> None:
+    """Label measured counterparts from the selected graph and attach edition-matched banks."""
     related = []
     for connection in connections:
         loc_id = connection.get("loc_id")
         endpoint = "source" if connection.get("direction") == "incoming" else "target"
         edition = connection.get(f"{endpoint}_edition")
-        if loc_id and edition and connection.get("relationship_id") and connection.get("overlap_evidence"):
+        if loc_id and connection.get("overlap_evidence"):
             related.append((connection, loc_id, edition))
     if not related:
         return
@@ -106,19 +106,22 @@ def _attach_overlap_banks(connections: list[dict[str, Any]], identity_cache: dic
     if missing:
         try:
             rows = identities(missing, require_route=True)
-        except ReferenceRouteUnavailable:
+        except Exception:
+            # Optional counterpart labels must never hide measured relationships.
             rows = []
         by_id.update((row["loc_id"], row) for row in rows)
     banks: dict[str, str | None] = {}
     for connection, loc_id, edition in related:
         row = by_id.get(loc_id, {})
-        reference = row.get("geometry_bank")
-        if row.get("source_vintage") != edition:
-            continue
-        if row.get("name") and row.get("admin_level") is not None:
+        edition_matches = bool(edition and row.get("source_vintage") == edition)
+        if row.get("name"):
             connection["name"] = row["name"]
+            if not edition_matches:
+                connection["name_basis"] = "selected_graph_identity"
+        if edition_matches and row.get("admin_level") is not None:
             connection["admin_level"] = row["admin_level"]
-        if not reference:
+        reference = row.get("geometry_bank")
+        if not edition_matches or not reference or not connection.get("relationship_id"):
             continue
         if reference not in banks:
             banks[reference] = geometry_bank_lineage(reference).get("bank_id")
@@ -737,7 +740,7 @@ def graph_info_items(loc_ids: list[str], *, connection_offset: int = 0,
             edges.sort(key=lambda edge: _connection_priority(edge, canonical, prioritize_overlays))
         connections = [_connection(edge, canonical, family_map)
                        for edge in edges[connection_offset:connection_offset + CONNECTION_LIMIT]]
-        _attach_overlap_banks(connections, connection_identities)
+        _attach_overlap_identity_metadata(connections, connection_identities)
         if as_of:
             for connection in connections:
                 if connection.get("overlap_evidence"):

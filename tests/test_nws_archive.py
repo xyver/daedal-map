@@ -89,6 +89,82 @@ def test_spatial_evidence(source):
     assert not read(source, point={"lon": .9, "lat": .9})
 
 
+def test_point_adds_direct_county_and_forecast_zone_without_duplicate_states(source, monkeypatch):
+    from mapmover.runtime import nws_point_areas
+
+    areas = [
+        {"kind": "county", "loc_id": PLACE, "boundary_basis": "dated_edition", "source_year": 2026},
+        {"kind": "forecast_zone", "loc_id": "USA-NWSZ-COZ040",
+         "boundary_basis": "current_boundary_comparison", "source_year": 2026},
+    ]
+    monkeypatch.setattr(nws_point_areas, "resolve_point_areas", lambda *_: (areas, []))
+    point = {"lon": .1, "lat": .1}
+    filters = {"time": WINDOW, "point": point}
+    plan = archive.prepare("alerts", filters, COVERAGE)
+    result = {"rows": archive.execute(source, plan, 50, 0), "warnings": []}
+    archive.annotate(result, plan, filters)
+    row, = result["rows"]
+    assert row["event_id"] == "b" and row["matching_states"] == 2
+    assert row["matched_via"] == ["native_point", "point_county", "point_forecast_zone_current_comparison"]
+    assert row["matched_region_ids"] == [PLACE, "USA-NWSZ-COZ040"]
+    assert result["point_areas"] == areas
+    assert "point_current_boundary_comparison" in {item["code"] for item in result["warnings"]}
+    assert read(source, "event_count", point=point) == [
+        dict(event_count=1, matching_states=2, unresolved_states=0),
+    ]
+    revisions = read(source, "revisions", point=point, limit=1, offset=1)
+    assert [row["event_id"] for row in revisions] == ["b"]
+    assert revisions[0]["matched_via"] == ["point_forecast_zone_current_comparison"]
+
+    def unexpected_lookup(*_):
+        pytest.fail("Polygon-only mode resolved a county or zone")
+
+    monkeypatch.setattr(nws_point_areas, "resolve_point_areas", unexpected_lookup)
+    row, = read(source, point=point, spatial_mode="overlap")
+    assert row["event_id"] == "a" and row["matched_via"] == ["native_point"]
+
+
+def test_point_area_fallback_is_reported_without_suppressing_native_hits(source, monkeypatch):
+    from mapmover.runtime import nws_point_areas
+
+    monkeypatch.setattr(nws_point_areas, "resolve_point_areas", lambda *_: ([], ["forecast_zone", "county"]))
+    filters = {"time": WINDOW, "point": {"lon": .1, "lat": .1}}
+    plan = archive.prepare("alerts", filters, COVERAGE)
+    result = {"rows": archive.execute(source, plan, 50, 0), "warnings": []}
+    archive.annotate(result, plan, filters)
+    assert result["point_areas"] == []
+    assert result["rows"][0]["matched_via"] == ["native_point"]
+    warning = next(row for row in result["warnings"] if row["code"] == "point_area_unavailable")
+    assert warning["area_types"] == ["forecast_zone", "county"]
+
+
+def test_point_area_resolves_public_zone_and_dated_county(monkeypatch):
+    from mapmover.runtime import family_point_resolution, nws_point_areas
+    from mapmover.runtime import selected_family_query, temporal_admin_point_query
+
+    point = {"lat": 39.9503, "lon": -105.2365}
+    time = datetime(2021, 12, 30, 18, tzinfo=timezone.utc)
+    zone = {"loc_id": "USA-NWSZ-COZ039", "source_year": 2026, "source_edition": "nws_public_zones_2026_04_16"}
+    county = {"loc_id": "USA-CO-013", "admin_level": 2, "source_year": 2021,
+              "source_edition": {"selection_start": "2021-01-01", "selection_end_exclusive": "2022-01-01"}}
+
+    def resolve_county(country, points, *, as_of):
+        assert (country, points, as_of) == ("USA", [point], "2021-12-30")
+        return [{"stack": [county]}]
+
+    monkeypatch.setattr(temporal_admin_point_query, "resolve_points", resolve_county)
+    monkeypatch.setattr(selected_family_query, "selected_family_point_route", lambda *_: None)
+    monkeypatch.setattr(family_point_resolution, "resolve_family_points", lambda *_: [
+        {"weather_zone": {"matches": [zone, {"loc_id": "USA-NWSFZ-COZ239"}]}},
+    ])
+    areas, unavailable = nws_point_areas.resolve_point_areas(point, time, time)
+    assert not unavailable
+    assert [(row["loc_id"], row["boundary_basis"], row["source_year"]) for row in areas] == [
+        ("USA-NWSZ-COZ039", "current_boundary_comparison", 2026),
+        ("USA-CO-013", "dated_edition", 2021),
+    ]
+
+
 def test_retroactive_and_post_expiry_products(source):
     path = source / "lifecycle.parquet"
     states = pq.read_table(path).to_pylist()
@@ -200,3 +276,16 @@ def test_service_local_only(source, monkeypatch):
     assert call(["bulletin_text", "alerts"], filters)[0] == 400
     assert call(["bulletin_text"], filters)[0] == 400
     assert call(["bulletin_text"], detail, limit=500)[0] == 400
+
+    from mapmover.runtime import nws_point_areas
+
+    zone = {"kind": "forecast_zone", "loc_id": "USA-NWSZ-COZ040",
+            "boundary_basis": "current_boundary_comparison", "source_year": 2026}
+    monkeypatch.setattr(nws_point_areas, "resolve_point_areas", lambda *_: ([zone], ["county"]))
+    point = {"time": WINDOW, "point": {"lat": .9, "lon": .9}}
+    status, data = call(["alerts"], point)
+    assert status == 200 and data["filters_applied"]["spatial_mode"] == "any"
+    assert data["point_areas"] == [zone]
+    assert data["rows"][0]["matched_via"] == ["point_forecast_zone_current_comparison"]
+    status, data = call(["alerts"], {**point, "spatial_mode": "overlap"})
+    assert status == 200 and data["row_count"] == 0

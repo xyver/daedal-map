@@ -251,6 +251,39 @@ def build_depth_index(catalog: dict[str, Any]) -> tuple[dict[str, dict[str, Any]
     }
 
 
+_USFS_PROCLAIMED_PRODUCT = "Original Proclaimed National Forests and National Grasslands"
+
+
+def protected_area_coverage(catalog: dict[str, Any], scope: str) -> dict[str, Any]:
+    """Describe the narrower coverage when the selected USA source proves it."""
+    if scope != "USA":
+        return {}
+    family_bounds = (catalog.get("runtime_query_layouts") or {}).get("family_bounds") or {}
+    route = family_bounds.get(scope, {}).get("protected_area") or {}
+    bank_id = route.get("bank_id")
+    if not bank_id:
+        return {}
+    editions = [row for row in catalog.get("family_edition_index") or []
+                if row.get("scope_id") == scope and row.get("family_id") == "protected_area"
+                and row.get("bank_id") == bank_id
+                and row.get("publication_status") in {"published", "approved_for_publication"}]
+    if not editions or any(row.get("source_product") != _USFS_PROCLAIMED_PRODUCT for row in editions):
+        return {}
+    edition = editions[0]
+    return {
+        "label": "USFS proclaimed national forests and grasslands",
+        "short_label": "USFS proclaimed areas",
+        "coverage_complete": False,
+        "coverage_note": (
+            "USA coverage includes only the USDA Forest Service's original proclaimed national forest and "
+            "national grassland boundaries. Other protected lands require a separate source."
+        ),
+        "source_product": _USFS_PROCLAIMED_PRODUCT,
+        "source_authority": edition.get("authority"),
+        "source_reference_url": edition.get("source_reference_url"),
+    }
+
+
 def country_capability_record(catalog: dict[str, Any], country_scope: str) -> dict[str, Any] | None:
     """Project one machine-readable country record from the overlay's index."""
     country_code = _country_code(country_scope)
@@ -302,6 +335,9 @@ def country_capability_record(catalog: dict[str, Any], country_scope: str) -> di
         for family in program.get("families") or []
         if isinstance(family, dict) and family.get("available") is True
     ]
+    for family in available_families:
+        if family.get("family_id") == "protected_area":
+            family.update(protected_area_coverage(catalog, country_code))
     active_depth = _as_int(resolved.get("max_admin_level"))
     available_family_ids = list(program.get("available_family_ids") or [])
     if not available_family_ids and not profile and baseline:
@@ -454,7 +490,8 @@ def _public_family_card(family: dict[str, Any]) -> dict[str, Any] | None:
             "family_id", "label", "short_label", "description",
             "coverage_status", "coverage_complete", "coverage_basis",
             "coverage_denominator", "hierarchy_coverage_status",
-            "hierarchy_coverage_complete", "hierarchy_node_count",
+            "hierarchy_coverage_complete", "hierarchy_node_count", "coverage_note",
+            "source_product", "source_authority", "source_reference_url",
         )
         if family.get(key) not in (None, "")
     } | {"available": True}
@@ -569,6 +606,12 @@ def _build_geometry_inventory_payload_cached(_epoch: int) -> dict[str, Any]:
             except (TypeError, ValueError):
                 continue
             properties = _feature_properties(loc_id, name, depth_index.get(loc_id), global_entry)
+            if loc_id == "USA":
+                coverage = protected_area_coverage(catalog, loc_id)
+                properties["families"] = [
+                    {**family, **coverage} if family.get("family_id") == "protected_area" else family
+                    for family in properties["families"]
+                ]
             area_km2 = _geodesic_area_km2(shape)
             if area_km2 is not None:
                 properties["area_km2"] = round(area_km2, 2)

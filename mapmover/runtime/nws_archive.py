@@ -60,7 +60,6 @@ def prepare(metric, filters, coverage):
                     type(point[k]) not in (int, float) or not -bound <= point[k] <= bound
                     for k, bound in (("lat", 90), ("lon", 180)))):
             raise ValueError("Use one point with valid lat and lon, without region_ids or targeted mode.")
-        spatial = "overlap"
     elif spatial != "any" and (not regions or "USA" in regions):
         raise ValueError("Spatial modes require a state, county, zone or point.")
     if spatial == "overlap" and any(r.startswith("USA-NWS") for r in regions):
@@ -120,8 +119,34 @@ def _point_ids(db, root, point):
 def _spatial(db, root, plan):
     if plan["point"]:
         ids = _point_ids(db, root, plan["point"])
-        return ("select unnest(?::varchar[]) event_id, 'native_point' evidence, "
-                "null::integer boundary_year, null::varchar matched_region"), [ids]
+        native = ("select unnest(?::varchar[]) event_id, 'native_point' evidence, "
+                  "null::integer boundary_year, null::varchar matched_region")
+        if plan["spatial"] == "overlap":
+            return native, [ids]
+        from .nws_point_areas import resolve_point_areas
+
+        areas, unavailable = resolve_point_areas(plan["point"], plan["lo"], plan["hi"])
+        plan["point_areas"], plan["unavailable_point_areas"] = areas, unavailable
+        if not areas:
+            return native, [ids]
+        # A county intersecting a warning polygon or a forecast zone cannot
+        # establish coverage of this point. Join only direct source targets.
+        terms, params = [], [ids]
+        for area in areas:
+            kind = area["kind"]
+            evidence = "direct_county" if kind == "county" else "direct_zone"
+            point_evidence = "point_" + kind
+            if area["boundary_basis"] == "current_boundary_comparison":
+                point_evidence += "_current_comparison"
+            terms.append("(?, ?, ?)")
+            params.extend((area["loc_id"], evidence, point_evidence))
+        explicit = f"""select e.event_id, point_area.point_evidence, e.boundary_year, e.loc_id
+            from (values {", ".join(terms)}) point_area(loc_id, evidence, point_evidence)
+            join read_parquet(?) e using (loc_id, evidence)
+            where e.loc_id in ({", ".join("?" for _ in areas)})"""
+        params.append(archive_uri(root / "spatial/explicit_areas.parquet"))
+        params.extend(area["loc_id"] for area in areas)
+        return f"{native} union all {explicit}", params
     if not plan["regions"] or "USA" in plan["regions"]:
         return None, []
     parts, args = [], []
@@ -272,8 +297,23 @@ def annotate(payload, plan, filters):
             payload["location_basis"] = "Use matched_region_ids and matched_via for coverage. The source loc_id can refer to a different area of the same alert."
     if plan["clipped"]:
         warnings.append({"code": "partial_period", "message": "Only the covered part of the requested period was searched."})
-    if plan["point"]:
-        warnings.append({"code": "native_only", "message": "Point results cover native polygons only. County and zone notices can also apply."})
+    if plan["point"] and plan["spatial"] == "any":
+        areas = plan.get("point_areas", [])
+        payload["point_areas"] = areas
+        payload["location_basis"] = ("Point results include native warning polygons and direct alert targets "
+                                     "for verified point areas. Use matched_via and matched_region_ids for evidence. "
+                                     "The boundary_years field describes the archive links. The point_areas field "
+                                     "lists the boundary editions used to place the coordinate.")
+        if any(area["boundary_basis"] == "current_boundary_comparison" for area in areas):
+            warnings.append({"code": "point_current_boundary_comparison",
+                             "message": "Some county or forecast zone targets use current boundaries because a "
+                                        "dated edition covering the requested period was unavailable. "
+                                        "Historical applicability for those targets is uncertain."})
+        unavailable = plan.get("unavailable_point_areas", [])
+        if unavailable:
+            warnings.append({"code": "point_area_unavailable", "area_types": unavailable,
+                             "message": "Some county or forecast zone targets could not be resolved. "
+                                        "Native warning polygons and resolved targets were still searched."})
     if plan["lo"].year < 2006:
         warnings.append({"code": "early_coverage", "message": "Before late 2005 the archive mainly covers core warnings."})
     if plan["metric"] == "alerts":

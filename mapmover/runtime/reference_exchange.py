@@ -2223,12 +2223,25 @@ def geography_detail(*, family_id: str | None = None, scope_id: str | None = Non
                 if note:
                     row["coverage_note"] = note
                     row["historical_editions_available"] = False
+            if fid == "protected_area":
+                from .geometry_inventory import protected_area_coverage
+
+                row.update(protected_area_coverage(catalog, unit))
             pairs.append(row)
     result = {"ok": True, "catalog": "geometry", "family_id": family or None,
               "scope_id": scope or None, "requested_year": selection_year,
               "year_defaulted": year is None, "coverage": pairs}
     if scope:
         from .bridge_mcp import country_bridge_coverage
+
+        layer_years = sorted({row["year_selection"]["selected_edition_year"] for row in pairs
+                              if row["year_selection"]["selected_edition_year"] is not None})
+        if len(layer_years) > 1:
+            result["mixed_layer_edition_years"] = layer_years
+            result["layer_edition_note"] = (
+                "Layers use different source edition years. Check the selected edition for each family "
+                "and the source edition of each feature when comparing layers."
+            )
         if scope in country_profiles or scope in domain_profiles or scope in country_coverage:
             result["publication_revision"] = scope_revisions.get(scope) or geometry_scope_fingerprint(catalog, scope)
         result["external_bridges"] = country_bridge_coverage(scope)

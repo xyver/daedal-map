@@ -1343,6 +1343,8 @@ def _read_nws_members(source, directory, metadata, plan, limit, offset):
             require("lifecycle.parquet")
             if plan["point"]:
                 require("spatial/native_polygons.parquet")
+                if plan["spatial"] != "overlap":
+                    require("spatial/explicit_areas.parquet")
             elif plan["regions"] and "USA" not in plan["regions"]:
                 if plan["spatial"] != "overlap":
                     require("spatial/explicit_areas.parquet")

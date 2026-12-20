@@ -119,6 +119,15 @@ def data_tool_output_schema(tool_name: str) -> dict[str, Any] | None:
                     "description": "Translated request loc_ids mapped to the indexed boundaries used. Rows retain the requested loc_ids.",
                 },
                 "filters_applied": {"type": "object"},
+                "point_areas": {
+                    "type": "array", "description": "NWS point search areas used for direct alert targets. "
+                    "Current boundaries may differ from those in force during a historical alert.",
+                    "items": {"type": "object", "properties": {
+                        "kind": {"enum": ["county", "forecast_zone"]},
+                        "loc_id": {"type": "string"},
+                        "boundary_basis": {"enum": ["dated_edition", "current_boundary_comparison"]},
+                    }},
+                },
                 "sort": {"type": "array"},
                 "limit": {"type": "integer"},
                 "row_count": {"type": "integer", "minimum": 0},
@@ -374,6 +383,10 @@ def normalize_data_tool_error(
     remote_unavailable = code.startswith("remote_") and (normalized.get("api_status") or normalized.get("availability_status"))
     if isinstance(normalized.get("next_step"), dict) and (remote_unavailable or remote_binding_missing or code == "pack_retired"):
         next_step = normalized["next_step"]
+    elif (code == "location_not_supported" and isinstance(details, dict)
+          and isinstance(details.get("next_step"), dict) and details["next_step"].get("tool") == "get_loc_id_info"):
+        next_step = details["next_step"]
+        normalized["guidance"] = {"action": "inspect_boundary_relationships", "message": error.get("retry_hint") or error["message"]}
     elif status == 401:
         next_step = {"action": "sign_in", "url": "https://www.daedalmap.com/login"}
     elif status == 402:

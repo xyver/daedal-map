@@ -1717,7 +1717,7 @@ class _DatasetQueryRun:
                     )
                     if candidates[0]["row_count"] > 50_000:
                         return self.reject_scope(self.selective_scope_rejection)
-                return await run_mcp_blocking(
+                rows = await run_mcp_blocking(
                     "get_data",
                     execute_dataset_query,
                     spec,
@@ -1737,6 +1737,10 @@ class _DatasetQueryRun:
                     include_match_reason=not selected_dimensions and not self.event_total,
                     include_matched_region_ids=not selected_dimensions and not self.event_total and spec.pack_id in DISASTER_PACKS,
                 )
+                if spec.pack_id == "usa_census" and spec.source_id.endswith("_summary"):
+                    from .runtime.census_comparisons import missing_estimates
+                    self.census_notes = await run_mcp_blocking("get_data", missing_estimates, self, rows)
+                return rows
         except QueryConcurrencyLimitError as exc:
             return self.spec_error(
                 exc.code,
@@ -2154,6 +2158,27 @@ class _DatasetQueryRun:
         if listed:
             self.in_filters["loc_id"] = [self.climate_aliases.get(loc, loc) for loc in listed]
 
+    async def check_us_area(self):
+        if self.spec.pack_id not in {"usa_census", "cejst"}:
+            return None
+        from .runtime.usa_query_context import non_admin_areas, county_alternatives
+
+        filters = self.payload.get("filters")
+        if not isinstance(filters, dict) or not isinstance(filters.get("region_ids", []), list):
+            return None
+        equals = filters.get("equals")
+        exact = equals.get("loc_id", []) if isinstance(equals, dict) else []
+        ids = [*filters.get("region_ids", []), *(exact if isinstance(exact, list) else [exact])]
+        areas = non_admin_areas(str(loc).strip().upper() for loc in ids)
+        if not areas:
+            return None
+        detail = await asyncio.to_thread(county_alternatives, areas[0])
+        level = "tract" if self.spec.pack_id == "cejst" or "_tract" in self.spec.source_id else "county"
+        return self.spec_error("location_not_supported",
+            f"This source reports {level} observations. It has no direct observations for {areas[0]}.",
+            400, details={**detail, "unsupported_ids": areas[:10], "observation_level": level},
+            retry_hint=detail["message"] + (" A county filter selects its tracts." if level == "tract" else ""))
+
     async def execute(self) -> Response:
         for stage in (
             self.resolve_source,
@@ -2166,6 +2191,10 @@ class _DatasetQueryRun:
             self.check_time_bounds,
             self.build_scope,
         ):
+            if stage == self.parse_filters:
+                rejection = await self.check_us_area()
+                if rejection is not None:
+                    return rejection
             rejection = stage()
             if rejection is not None:
                 return rejection
@@ -2195,11 +2224,25 @@ class _DatasetQueryRun:
 
             await asyncio.to_thread(annotate_place_rows, response_rows)
         payload_out, warnings = self.build_response_payload(response_rows, null_only_rows_omitted)
+        if self.spec.pack_id == "cejst":
+            from .runtime.usa_query_context import cejst_warning
+            note = cejst_warning(self.spec.source_id)
+            if note:
+                warnings.append(note)
+        if self.spec.query_mode == "single_source_events" and any(
+                w.get("code") == "no_rows_matched" for w in warnings):
+            from .runtime.usa_query_context import non_admin_areas, county_alternatives
+            areas = non_admin_areas(self.normalized_region_ids)
+            if areas:
+                alternative = await asyncio.to_thread(county_alternatives, areas[0])
+                warnings.append({"code": "inspect_county_overlap", **alternative})
+                payload_out["next_step"] = alternative["next_step"]
         if self.spec.pack_id == "usa_census":
             from .runtime.census_comparisons import comparison_warnings
 
             exact = self.equals_filters.get("loc_id") or []
             ids = [*self.normalized_region_ids, *(exact if isinstance(exact, list) else [exact])]
+            warnings.extend(getattr(self, "census_notes", []))
             payload_out["metric_availability_scope"] = "source, varies by geography"
             warnings.extend(await asyncio.to_thread(
                 comparison_warnings, self.spec.source_id, response_rows, self.normalized_time or {}, ids,
@@ -2358,6 +2401,21 @@ async def execute_query_dataset_payload(req: Request, payload: dict[str, Any]) -
                     "clarification": {"required": False, "reason": availability, "questions": []},
                 }, status_code=503)
             except UnindexedPowerRegions as exc:
+                from .runtime.usa_query_context import non_admin_areas, county_alternatives
+                areas = non_admin_areas(exc.loc_ids)
+                if areas:
+                    alternative = await asyncio.to_thread(county_alternatives, areas[0])
+                    return JSONResponse({
+                        "request_id": request_id, "pack_id": requested_pack, "access_mode": "remote",
+                        "access_label": ACCESS_LABEL,
+                        "error": {"code": "invalid_remote_query",
+                                  "message": f"No direct climate binding for {areas[0]}. " + alternative["message"],
+                                  "details": {"reason": "no_indexed_region_binding", "loc_ids": exc.loc_ids,
+                                              **alternative}},
+                        "next_step": alternative["next_step"],
+                        "guidance": {"action": "inspect_boundary_relationships", "message": alternative["message"]},
+                        "clarification": {"required": False, "reason": "no_indexed_region_binding", "questions": []},
+                    }, status_code=400)
                 facade = getattr(getattr(req, "state", None), "mcp_facade_pack_id", None)
                 admin2 = next((loc_id for loc_id in exc.loc_ids if infer_admin_level_from_loc_id(loc_id) == 2), None)
                 arguments = {"loc_id": admin2 or exc.loc_ids[0]}

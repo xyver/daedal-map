@@ -1440,6 +1440,8 @@ def _lifecycle_info(loc_id: str, *, limit: int, successors_only: bool, as_of: da
                     "first_observed_year": row["first_observed"],
                     "last_observed_year": row["last_observed"],
                     "geometry_versions": row["geometry_versions"],
+                    "geometry_change_basis": "Shape revisions can reflect redigitization. Use documented "
+                                             "lifecycle events to identify transfers or changes in territory.",
                     "geometry_changed_years": [int(year) for year in str(row["changed_years"] or "").split(",") if year],
                     "unobserved_years": [int(year) for year in str(row["gaps"] or "").split(",") if year],
                     "code_active_from": row["active_from"] or None,

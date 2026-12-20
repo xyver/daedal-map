@@ -58,13 +58,13 @@ def _data_filters_schema() -> dict:
             },
             "spatial_mode": {
                 "type": "string", "enum": ["any", "targeted", "overlap"],
-                "description": "NWS archive only. Use source and zone links, native polygon overlap, or both (any).",
+                "description": "NWS archive only. For a point, any includes native polygons and alerts directly targeting the resolved county or public forecast zone. Use overlap for native polygons only.",
             },
             "point": {
                 "type": "object", "required": ["lat", "lon"], "additionalProperties": False,
                 "properties": {"lat": {"type": "number", "minimum": -90, "maximum": 90},
                                "lon": {"type": "number", "minimum": -180, "maximum": 180}},
-                "description": "NWS archive only. Match a point against native warning polygons instead of region_ids.",
+                "description": "NWS archive only. Search a point instead of region_ids. Current county or forecast-zone boundaries can be used for comparison when dated boundaries are unavailable.",
             },
             "bulletin_offset": {
                 "type": "integer", "minimum": 0,

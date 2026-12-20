@@ -20,3 +20,14 @@ For ACS B19013, a top-coded median household income of 250001 represents **$250,
 For county GEOID `0500000US48301`, the 2020-2024 [B19013 household income table](https://www2.census.gov/programs-surveys/acs/summary_file/2024/table-based-SF/data/5YRData/acsdt5y2024-b19013.dat) reports $51,250 +/- $617. The [B01003 population table](https://www2.census.gov/programs-surveys/acs/summary_file/2024/table-based-SF/data/5YRData/acsdt5y2024-b01003.dat) reports 33 +/- 30 people. Both figures are survey estimates with 90% margins of error. Neither identifies how many households responded. These rows cannot explain the size of the income margin.
 
 As of December 20, 2026, the [official 2025 ACS schedule](https://www.census.gov/programs-surveys/acs/news/data-releases/2025/release-schedule.html) lists the five-year release date as TBD.
+
+### Missing ACS medians
+
+Loving County's 2021 and 2022 five-year B19013 releases include the county but mark its median as non-computable. The margin of error has insufficient sample observations. A query for a single county or tract can report these source annotations even when the corresponding numeric rows were omitted. The check applies to complete ACS summary results without comparison filters. See the [Census annotation definitions](https://www.census.gov/data/developers/data-sets/acs-1year/notes-on-acs-estimate-and-annotation-values.html).
+
+## Joining US layers
+
+* County and tract data cannot directly answer a question about a tribal area, ZIP area, municipality, metro area or school district. Inspect the proposed counties with `get_loc_id_info` and `connection_family=admin_2`. Even a full overlap of ZIP 33139 with Miami-Dade County does not make the county total a ZIP total.
+* Official CEJST designations use 2010 tracts. The 2020 tract estimates are analytical allocations. The CEQ did not designate those 2020 tracts.
+* The selected protected-area layer contains original proclaimed national forest and national grassland boundaries. An empty result at Old Faithful says nothing about National Park Service coverage.
+* The NWS archive checks native polygons and direct county and public forecast-zone targets for point queries. When the result reports `current_boundary_comparison`, historical coverage remains uncertain. Set `spatial_mode=overlap` for native polygons only.

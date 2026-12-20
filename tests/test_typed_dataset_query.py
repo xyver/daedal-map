@@ -231,3 +231,44 @@ def test_census_population_and_transfer(tmp_path, monkeypatch):
     assert check(source, rows[1:], {"start": 2000, "end": 2006})[0]["code"] == "boundary_comparison_context"
     assert check(source, [], {"start": 2019, "end": 2021})[0]["code"] == "acs1_standard_release_missing"
     assert not check(source.replace("acs1", "acs5"), [], {"value": 2020})
+
+
+def test_census_summary_explains_only_documented_nulls(tmp_path, monkeypatch):
+    from mapmover.runtime import reference_graph, census_comparisons
+    monkeypatch.setattr(reference_graph, "identities", lambda ids: [])
+    monkeypatch.setattr(census_comparisons, "administrative_events", lambda country: [])
+    path = tmp_path / "summary.parquet"
+    with duckdb.connect() as db:
+        db.execute("""COPY (SELECT 'USA-TX-301' AS loc_id, 'median_household_income' AS metric,
+                     'B19013' AS table_id, * FROM (VALUES
+                     (2021, NULL, '-666666666', '-222222222'), (2022, NULL, '-666666666', '-222222222'),
+                     (2023, 51087, NULL, NULL), (2024, 51250, NULL, NULL))
+                     AS v(year, median_household_income, estimate_sentinel_code, moe_sentinel_code))
+                     TO ? (FORMAT PARQUET)""", [str(path)])
+    metadata = dict(pack_id="usa_census", data_type="metrics", temporal_coverage=dict(field="year", granularity="yearly"),
+                    dimensions={"table_id": {"return_in_rows": True}},
+                    metrics={"median_household_income": {"value_type": "number"}})
+    execute = installed_query(monkeypatch, "usa_census_acs5_county_summary", metadata, path)
+    def get(start, limit=10):
+        return execute({"region_ids":["USA-TX-301"],"time":{"start":start,"end":2024}},
+                       metrics=["median_household_income"], limit=limit)
+    result = get(2021)
+    assert [r["year"] for r in result["rows"]] == [2023, 2024]
+    notes = {w["code"]: w.get("years") for w in result["warnings"]}
+    assert notes["estimate_not_computable"] == notes["insufficient_sample_for_margin"] == [2021, 2022]
+    for result in (get(2023), get(2021, 1)):
+        assert not any(w["code"] == "estimate_not_computable" for w in result["warnings"])
+
+
+@pytest.mark.parametrize("suffix,official", [("", True), ("_2020", False)])
+def test_cejst_rows_disclose_basis(tmp_path, monkeypatch, suffix, official):
+    path = tmp_path / "classification.parquet"
+    with duckdb.connect() as db:
+        db.execute("""COPY (SELECT 'USA-CO-013-000100' AS loc_id, 2022 AS year,
+                           1 AS disadvantaged) TO ? (FORMAT PARQUET)""", [str(path)])
+    metadata = dict(pack_id="cejst", data_type="metrics", temporal_coverage=dict(field="year", granularity="yearly"),
+                    metrics={"disadvantaged": {"value_type": "number"}})
+    execute = installed_query(monkeypatch, "cejst_classification" + suffix, metadata, path)
+    result = execute({"time":{"value":2022}}, metrics=["disadvantaged"])
+    assert result["rows"][0]["disadvantaged"] == 1
+    assert any(w.get("official") is official for w in result["warnings"])
