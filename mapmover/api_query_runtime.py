@@ -2004,7 +2004,9 @@ def execute_dataset_query(
             )
             params.append(normalized_values)
             continue
-        if col == "id" or col.endswith("_id") or col == spec.location_field:
+        # Keep the integer year column available for Parquet predicate pushdown.
+        numeric_years = col == "year" and all(type(v) is int for v in normalized_values)
+        if numeric_years or col == "id" or col.endswith("_id") or col == spec.location_field:
             placeholders = ", ".join("?" for _ in normalized_values)
             where_parts.append(f"{quote_ident(col)} IN ({placeholders})")
             params.extend(normalized_values)
@@ -2015,7 +2017,7 @@ def execute_dataset_query(
         elif normalized_values:
             normalized_upper_values = [str(value).upper() for value in normalized_values]
             placeholders = ", ".join("?" for _ in normalized_upper_values)
-            where_parts.append(f"upper({quote_ident(col)}) IN ({placeholders})")
+            where_parts.append(f"upper(CAST({quote_ident(col)} AS VARCHAR)) IN ({placeholders})")
             params.extend(normalized_upper_values)
 
     for col, prefixes in (hierarchical_prefix_filters or {}).items():

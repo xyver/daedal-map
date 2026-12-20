@@ -723,6 +723,20 @@ class _DatasetQueryRun:
         self.normalized_region_ids = normalized_region_ids
 
         time_filter = filters.get("time") or {}
+        equals = filters.get("equals")
+        years = equals.get("year") if isinstance(equals, dict) else None
+        if spec.time_field == "year" and isinstance(years, list) and not is_temporal_time_field(spec):
+            if not years or any(type(y) not in (int, str) or len(str(y)) != 4
+                                or not str(y).isascii() or not str(y).isdigit() for y in years):
+                return self.spec_error("invalid_time_range", "Use four-digit years in filters.equals.year.", 400,
+                                       retry_hint="For example, use filters.equals.year = [1990, 2000, 2010].")
+            # The range supplies bounds for coverage and scope checks. The IN
+            # predicate still selects only the requested years within it.
+            if "time" not in filters:
+                time_filter = {"start": min(map(int, years)), "end": max(map(int, years))}
+        if isinstance(time_filter, dict) and "years" in time_filter:
+            return self.spec_error("invalid_time_range", "filters.time.years is unsupported.", 400,
+                                   retry_hint="For annual sources with a year field, use filters.equals.year.")
         self.time_filter = time_filter
         if time_filter and not isinstance(time_filter, dict):
             return self.spec_error(

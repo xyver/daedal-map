@@ -91,7 +91,7 @@ def _data_filters_schema() -> dict:
             "equals": {
                 "type": "object",
                 "additionalProperties": scalar_or_list,
-                "description": "Match one value or any value in a list. Name fields (name, storm_name and other *_name fields) ignore case. IDs are exact. Field names vary by source. Use its published filterable_fields.",
+                "description": "Match one value or any value in a list. On annual sources with a filterable year column, use filters.equals.year = [1960, 1970, 1980] for selected years. Name fields ignore case. IDs are exact. Use published filterable_fields.",
             },
             "compare": {
                 "type": "array",

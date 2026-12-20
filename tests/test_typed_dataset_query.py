@@ -113,6 +113,31 @@ def test_census_table_ties_across_pages(tmp_path, monkeypatch, source_id):
             assert pages == full["rows"]
 
 
+@pytest.mark.parametrize("pack,source", [("world_bank_wdi", "wb_education"), ("un_wpp", "un_wpp")])
+def test_decade_samples_use_integer_year_filters(tmp_path, monkeypatch, pack, source):
+    path = tmp_path / "annual.parquet"
+    countries = ["IRN", "NGA", "ITA", "KOR", "BGD", "BRA"]
+    with duckdb.connect() as db:
+        db.execute("""COPY (SELECT loc_id, i::INTEGER AS year, i * 2 AS estimate
+                    FROM range(1960, 2024) t(i) CROSS JOIN
+                    (VALUES ('IRN'), ('NGA'), ('ITA'), ('KOR'), ('BGD'), ('BRA')) c(loc_id))
+                    TO ? (FORMAT PARQUET)""", [str(path)])
+    metadata = dict(pack_id=pack, data_type="metrics", metrics={"estimate": {}},
+                    temporal_coverage=dict(field="year", granularity="yearly", start="1960", end="2023"))
+    execute = installed_query(monkeypatch, source, metadata, path)
+    years = list(range(1960, 2024, 10))
+    filters = {"region_ids": countries, "equals": {"year": years}}
+    result = execute(filters, metrics=["estimate"], limit=100)
+    assert result["row_count"] == 42 and not result["truncated"]
+    assert {(r["loc_id"], r["year"]) for r in result["rows"]} == {(c, y) for c in countries for y in years}
+    assert result["filters_applied"]["time"] == {"start": 1960, "end": 2020}
+    subset = execute(dict(filters, time={"start": 1981, "end": 2001}), metrics=["estimate"], limit=100)
+    assert {r["year"] for r in subset["rows"]} == {1990, 2000}
+    for invalid in ([], [1960, True], ["bad"], [[1960]]):
+        assert execute({"equals": {"year": invalid}}, metrics=["estimate"]).status_code == 400
+    assert execute({"time": {"years": years}}, metrics=["estimate"]).status_code == 400
+
+
 def test_cbp_industry_breaks_county_year_ties(tmp_path, monkeypatch):
     from mapmover.runtime import reference_graph
     monkeypatch.setattr(reference_graph, "identities", lambda ids: [])

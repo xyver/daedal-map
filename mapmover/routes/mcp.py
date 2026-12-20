@@ -1937,10 +1937,10 @@ def _get_data_input_error(arguments: dict[str, Any]) -> str | None:
     time_filter = filters.get("time")
     if time_filter is not None:
         if not isinstance(time_filter, dict) or not any(key in time_filter for key in ("value", "start", "end")):
-            return "filters.time requires value, start, or end"
+            return "filters.time requires value, start, or end. For selected years on annual sources with a year column, use filters.equals.year."
         if any(type(value) not in {str, int} or (isinstance(value, str) and not value.strip())
                for key, value in time_filter.items() if key in {"value", "start", "end"}):
-            return "filters.time values must be nonempty dates or integer years"
+            return "filters.time values must be nonempty dates or integer years. For selected years on annual sources with a year column, use filters.equals.year."
         grains = {"daily", "weekly", "monthly", "yearly", "timestamp"}
         if arguments["pack_id"].strip().lower() == "gdex_era5_monthly":
             grains.add("hourly")

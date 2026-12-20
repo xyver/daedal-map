@@ -67,6 +67,15 @@ within that cell. Full valid area coverage does not imply local detail.
   For your own analysis, check the tile bounds against your chosen boundary
   and record which boundary you used.
 
+## Comparing selected years
+
+For annual sources with a filterable integer `year` column, pass
+`"equals": {"year": [1960, 1970, 1980]}` inside `filters`. The first and
+last selected years bound the request when `time` is omitted. An explicit
+time range further restricts the selection. Keep `time.value` scalar.
+Missing observations can leave gaps, so check the returned place-year pairs.
+On a capacity response, respect `retry_after` and retry with fewer parallel calls.
+
 ## Desktop programs and downloads
 
 **Show a result on the map** using [Mapping in Explore](../tools/mapping/README.md#show-a-result-in-mapping).

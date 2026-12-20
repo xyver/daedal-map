@@ -1270,6 +1270,15 @@ def mcp_pack_metric_search(payload: Any, *, query: str, source_metadata: SourceM
                 result["next_step"] = {"tool": "get_pack", "arguments": {"pack_id": "usa_cbp", "source_id": "cbp"}}
     if not matches and not headings and not result.get("filter_matches"):
         result["retry_hint"] = "No field matched every term. Try fewer or broader terms, or list a source with source_id."
+    if result.get("pack_id") == "world_bank_wdi":
+        # Build the executable next step before dropping the pack's unrelated
+        # starter query, geographic roster and release history from searches.
+        result = _copy_present(result, (
+            "catalog", "kind", "detail", "pack_id", "pack_name", "pack_version", "build_id",
+            "temporal_coverage", "canonical_available_through", "license", "licenses", "license_scope",
+            "redistribution_status", "citation", "attribution_text", "provenance",
+            "search", "match_count", "truncated", "metrics", "retry_hint", "next_step",
+        ))
     return result
 
 

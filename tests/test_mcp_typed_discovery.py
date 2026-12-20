@@ -105,7 +105,11 @@ def test_metric_search_retargets_wdi_without_changing_default():
                         {"source_id": "wb_infrastructure", "catalog_surfaces": ["mcp"], "metrics": {
                             "internet_users_pct": {"name": "Internet users", "years": [1990, 2025]},
                             "historical": {"name": "Historical", "years": [1990, 2010]}}}]}
+    pack.update(location={"countries": ["example"] * 500},
+                material_policy={"citation": {"text": "Test citation"}}, license="Test license")
     result = mcp_pack_metric_search(pack, query="internet")
+    assert "location" not in result and "quick_start" not in result
+    assert result["citation"] == "Test citation" and result["license"] == "Test license"
     assert result["next_step"] == {"tool": "get_data", "arguments": {
         "pack_id": "world_bank_wdi", "source_id": "wb_infrastructure", "metrics": ["internet_users_pct"],
         "filters": template["filters"], "limit": 25}}
