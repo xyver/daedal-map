@@ -621,7 +621,7 @@ def _free_facade_gate(request: Request, tool_name: str, arguments: dict[str, Any
         ):
             return "free_pack_required", f"get_data on /mcp/{facade} requires a data pack eligible for free access; inspect get_catalog"
         if not access.get("allow") or not access.get("publication_cleared"):
-            return "free_material_required", "This pack is not cleared for free hosted retrieval"
+            return "free_material_required", "Free retrieval could not be verified for this installation. This does not establish paid status or missing observations."
         try:
             limit = int(arguments.get("limit", row_limit))
         except (ValueError, TypeError):
@@ -6404,7 +6404,7 @@ async def _mcp_endpoint_impl(request: Request, pack_id: str | None = None):
                 except (MCPExecutionCapacityError, MCPExecutionTimeoutError):
                     return _jsonrpc_error(request_id, -32000, "Location index busy. Retry shortly or filter by country.")
                 if location is None:
-                    return _jsonrpc_error(request_id, -32602, "Unknown loc_id. Check get_loc_id_info or use country instead.")
+                    return _jsonrpc_error(request_id, -32602, "No matching loc_id in the selected geography index. Check the ID, country and installed edition.")
             facade = None if normalized_pack_id in STATIC_UTILITY_FACADE_IDS else normalized_pack_id
             source = _filter_catalog_payload_for_facade(load_api_catalog() or {"packs": []}, facade)
             payload = {
@@ -6438,12 +6438,13 @@ async def _mcp_endpoint_impl(request: Request, pack_id: str | None = None):
                     payload["related_coverage"] = related
                     if related.get("areas"):
                         payload["coverage_note"] = (
-                            "No direct administrative join was verified for this place. Related datasets "
-                            "are candidates for the named areas. Dates are pack-wide."
+                            f"Direct coverage for {location.get('name') or location['loc_id']} is unknown. "
+                            "The catalog checks administrative levels and cannot establish whether data exists "
+                            "for this separate place ID. The examples below are for related areas only."
                         )
                         payload["area_guidance"] = (
-                            "Shares describe polygon area. Do not use them to allocate population or values. "
-                            "Check boundary editions, source years and actual observations before reporting figures."
+                            "Even 100% overlap in both directions does not transfer statistics between IDs. "
+                            "Report figures only for the source geography and year. Never allocate values by area."
                         )
                         if related["status"] == "matched":
                             payload["overlap_details"] = payload.pop("next_step")
@@ -6572,11 +6573,18 @@ async def _mcp_endpoint_impl(request: Request, pack_id: str | None = None):
                                        payload=payload, rpc_request_id=request_id, row_count=len(payload["regions"]))
         payload = load_api_pack_detail(pack_id, hydrate_source_metadata=True)
         if not payload:
+            if _api_catalog_pack(pack_id):
+                return _finish_data_helper(
+                    request, tool_name=tool_name, started_at=helper_started_at, rpc_request_id=request_id,
+                    is_error=True, error_code="pack_detail_unavailable",
+                    payload={"pack_id": pack_id, "error": {"code": "pack_detail_unavailable",
+                             "message": "The catalog lists this pack, but this server could not load its details. "
+                                        "Check the installed release or retry later. Pricing and row availability are unchanged by this lookup."}})
             from mapmover.runtime.reference_exchange import geography_directory
             if pack_id.lower() in {item["family_id"] for item in geography_directory()["families"]}:
                 return _jsonrpc_error(request_id, -32602, "Geometry families use get_geography(family_id=...) instead of get_pack")
             return _finish_data_helper(request, tool_name=tool_name, started_at=helper_started_at,
-                                       payload={"error": {"code": "pack_not_found", "message": f"Pack '{pack_id}' is not published."}, "pack_id": pack_id},
+                                       payload={"error": {"code": "pack_not_found", "message": f"No matching pack '{pack_id}' in this connector's current catalog."}, "pack_id": pack_id},
                                        rpc_request_id=request_id, is_error=True, error_code="pack_not_found")
         if "source_id" in arguments:
             payload = mcp_pack_source_detail(payload, source_id=arguments["source_id"].strip(), source_metadata=load_source_metadata)

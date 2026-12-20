@@ -180,6 +180,15 @@ def _place_overview(result, args):
     examples.extend(p for group in subjects.values() for p in group[1:])
     examples = examples[:6]
     subject_counts = Counter({k: len(v) for k, v in subjects.items()})
+    counts = result["join_summary"]
+    if eligible:
+        status = "candidate_joins"
+    elif counts.get("unverified") or result["uncertain_pack_ids"]:
+        status = "coverage_unverified"
+    elif result["pack_count"]:
+        status = "geography_mismatch"
+    else:
+        status = "no_catalog_match"
     related = {}
     if result["location"].get("admin_level") is None:
         # Source windows were already filtered by country, topic and period.
@@ -196,7 +205,8 @@ def _place_overview(result, args):
                 "names and shares distinct. Area shares do not allocate population or observations."
             )
     return {
-        "view": "overview", "location": result["location"],
+        "view": "overview", "location": result["location"], "coverage_status": status,
+        "candidate_scope": "Catalog filters only. candidate_count is not a count of datasets for this place or its overlaps.",
         **related,
         "join_summary": result["join_summary"], "coverage_note": result["coverage_note"],
         "candidate_count": result["pack_count"], "uncertain_count": len(result["uncertain_pack_ids"]),
@@ -298,10 +308,15 @@ def directory(rows, args, access, location=None):
             "Dates are pack-wide. Check source years, boundary editions and actual rows before joining."
         )
         if location.get("admin_level") is None:
-            note += (
-                " This identifier has no administrative level. Check recorded overlaps before using "
-                "data from another area. An overlapping area can cover a different population."
+            note = (
+                "This identifier has no administrative level. The catalog cannot verify direct coverage "
+                "for this type of place. It may have data. Check recorded overlaps for related areas."
             )
+        elif not packs:
+            note = ("Coverage metadata is incomplete for this selection." if uncertain else
+                    "No catalog entry matched these filters. Try a broader period, topic or geographic level.")
+        elif not counts["direct"] and not counts["verified_alias"]:
+            note += " The geographic level or identifier could not be matched directly. Data may exist at another level."
         result.pop("coverage_note", None)
         result = {"location": location, "join_summary": dict(counts), "coverage_note": note, **result}
         if args.get("view") == "overview":

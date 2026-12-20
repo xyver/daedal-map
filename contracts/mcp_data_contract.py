@@ -408,7 +408,7 @@ def normalize_data_tool_error(
             "tool": "get_pack",
             "arguments": {"pack_id": pack_id, "detail": "full"},
         }
-    elif code in {"unknown_source", "pack_not_found"}:
+    elif code in {"unknown_source", "pack_not_found", "pack_detail_unavailable"}:
         next_step = {
             "action": "refresh_catalog",
             "tool": "get_catalog",

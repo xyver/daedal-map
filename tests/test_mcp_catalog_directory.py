@@ -124,6 +124,7 @@ def test_overview_large_catalog_preserves_terms_and_samples_subjects():
     location = {"loc_id": args["loc_id"], "admin_level": 2}
     result = directory(rows, args, hosted_pack_access, location)
     assert result["joinable_candidate_count"] == result["candidate_count"] == 200
+    assert result["coverage_status"] == "candidate_joins"
     assert result["subject_counts"] == {"Population": 199, "Weather": 1}
     assert result["pack_count"] == len(result["packs"]) == 6
     assert {p["category"] for p in result["packs"]} == {"Population", "Weather"}
@@ -131,6 +132,28 @@ def test_overview_large_catalog_preserves_terms_and_samples_subjects():
     assert result == directory(reversed(rows), args, hosted_pack_access, location)
     empty = directory(rows, {**args, "topic": "nonexistent"}, hosted_pack_access, location)
     assert empty["candidate_count"] == 0 and empty["packs"] == []
+    assert empty["coverage_status"] == "no_catalog_match"
+
+
+def test_wrong_level_and_unverified_coverage_are_distinct():
+    args = {"loc_id": "USA-CO", "view": "overview"}
+    location = {"loc_id": "USA-CO", "admin_level": 1}
+    mismatch = directory([pack()], args, hosted_pack_access, location)
+    assert mismatch["coverage_status"] == "geography_mismatch"
+    assert mismatch["join_summary"] == {"descendants": 1}
+    uncertain = directory([pack(coverage_windows=[{"coverage_contract": {}}])], args,
+                          hosted_pack_access, location)
+    assert uncertain["coverage_status"] == "coverage_unverified"
+
+
+@pytest.mark.parametrize("listed,code", [(True, "pack_detail_unavailable"), (False, "pack_not_found")])
+def test_pack_detail_error_respects_catalog_evidence(client, monkeypatch, listed, code):
+    monkeypatch.setattr(mcp, "load_api_pack_detail", lambda *a, **kw: None)
+    monkeypatch.setattr(mcp, "_api_catalog_pack", lambda _: pack() if listed else None)
+    monkeypatch.setattr("mapmover.runtime.reference_exchange.geography_directory", lambda: {"families": []})
+    out = call(client, "get_pack", {"pack_id": "population"})
+    assert out["error"]["code"] == code
+    assert out["next_step"]["tool"] == "get_catalog"
 
 
 def test_place_overview_suggests_filtered_levels_without_claiming_a_join(client, monkeypatch):
@@ -172,6 +195,7 @@ def test_overview_checks_related_areas_in_one_bounded_graph_read(client, monkeyp
         assert "related_coverage" not in call(client, "get_catalog", {**args, "view": "full"})
         graph.assert_called_once_with([loc], connection_group="overlaps", connection_family="admin_2")
     assert out["location"]["loc_id"] == loc and out["packs"] == []
+    assert out["coverage_status"] == "coverage_unverified"
     related = out["related_coverage"]
     assert related["status"] == ("partial" if count > 6 else "matched")
     assert ("next_step" in out) == (count > 6)

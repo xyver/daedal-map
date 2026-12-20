@@ -1911,7 +1911,7 @@ async def get_v1_agent_catalog(request: Request = None):
         if "loc_id" in args:
             location = await asyncio.to_thread(catalog_location, args["loc_id"])
             if location is None:
-                return JSONResponse({"error": "Unknown loc_id. Check the identifier or use country."}, status_code=400)
+                return JSONResponse({"error": "No matching loc_id in the selected geography index. Check the ID, country and installed edition."}, status_code=400)
         rows = {row["pack_id"]: row for row in payload.get("packs") or [] if isinstance(row, dict) and row.get("pack_id")}
         selection = directory(rows.values(), args, hosted_pack_access, location)
         if args.get("view") == "overview":
