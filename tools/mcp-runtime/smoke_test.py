@@ -96,6 +96,7 @@ def main() -> int:
         "where_is_research_data": {},
         "get_catalog": {"catalog": "data"},
         "resolve_research_geography": {"locations": ["United States"]},
+        "compare_tracts": {"loc_id": "USA-CO-013", "from_year": 2000, "to_year": 2020},
         "search_research_sources": {"query": "earthquakes"},
         "resolve_research_corpus_intent": {"query": "earthquakes"},
         "get_research_pack": {"pack_id": "earthquakes"},
@@ -147,7 +148,12 @@ def main() -> int:
                     )
                 calls = geometry_calls if service == "geometry" else research_calls
                 for name, arguments in calls.items():
-                    _call(client, service, name, arguments)
+                    response = _call(client, service, name, arguments)
+                    if name == "compare_tracts":
+                        result = response["result"]
+                        error = result["structuredContent"].get("error", {})
+                        if not result.get("isError") or error.get("code") != "tract_relationships_unavailable":
+                            raise RuntimeError(f"Research tract comparison did not report missing geometry: {result}")
                     dispatched_calls[service] += 1
             modes[services] = mode
 

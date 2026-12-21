@@ -20,3 +20,9 @@ full returned `source_ids` list and choose one `query.source_id` inside it.
 Call `get_tool_help` with an exact tool name whenever a schema or refusal is
 unclear. The published 1.0.2 download predates `get_catalog`; this sequence
 applies to current source and to the next packaged local release.
+
+For comparable U.S. census tract groups, call `compare_tracts` with a county
+or tract loc_id and two boundary years from 2000, 2010, and 2020. The tool
+reads the installed USA tract relationship tables. Its default keeps every
+positive-land link. Optional `min_share` from 0 to 1 explores the effect of
+dropping small overlaps. Land shares cannot allocate observations.

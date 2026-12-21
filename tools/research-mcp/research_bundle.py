@@ -38,7 +38,7 @@ INSTRUCTIONS = (
     "source selection, start with "
     "resolve_research_corpus_intent or search_research_sources when the user "
     "does not know ids. Always call ask_research_sources with pack_ids or "
-    "source_ids plus the question before any evidence query, even when "
+    "source_ids plus the question before querying source data, even when "
     "resolve_research_corpus_intent has needs_confirmation=false; "
     "ask_research_sources is the binding step that returns the active "
     "source_ids corpus. Copy that exact full source_ids list into every "
@@ -56,7 +56,9 @@ INSTRUCTIONS = (
     "the source boundary. Answer in the calling client model. Do not answer "
     "from the entire catalog when no source boundary is active, do not claim "
     "global/all-basin coverage unless the evidence calls actually covered it, "
-    "and label any outside model knowledge as outside the returned data."
+    "and label any outside model knowledge as outside the returned data. "
+    "For U.S. census tract comparisons across decennial boundary editions, call compare_tracts "
+    "directly with a county or tract loc_id when USA geometry is installed."
 )
 RESOURCE_MODE_URI = "daedalmap://research/mode"
 RESOURCE_BOOTSTRAP_URI = "daedalmap://research/bootstrap"
@@ -127,6 +129,41 @@ def _research_tool_definitions() -> list[dict[str, Any]]:
                     "country_hint": {"type": "string", "description": "Optional country context when a place name is ambiguous."},
                 },
                 "required": ["locations"],
+                "additionalProperties": False,
+            },
+            "annotations": {"readOnlyHint": True},
+        },
+        {
+            "name": "compare_tracts",
+            "title": "Compare U.S. Census Tracts Across Decades",
+            "description": (
+                "Find comparable groups of U.S. census tracts linked by positive land overlap "
+                "between two decennial boundary editions. Supply a county or tract loc_id. "
+                "Requires installed USA geometry with the tract relationship tables. "
+                "Use the groups to compare whole tracts. Land overlap measures only link significance."
+            ),
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "loc_id": {
+                        "type": "string", "pattern": "^USA-[A-Z]{2}-[0-9]{3}(-[0-9]{6})?$",
+                        "description": "Canonical U.S. county or census tract loc_id.",
+                    },
+                    "from_year": {"type": "integer", "enum": [2000, 2010, 2020],
+                                  "description": "Starting boundary edition."},
+                    "to_year": {"type": "integer", "enum": [2000, 2010, 2020],
+                                "description": "A different boundary edition. Nonadjacent editions are supported."},
+                    "min_share": {
+                        "type": "number", "minimum": 0, "maximum": 1, "default": 0,
+                        "description": "Exploratory fraction for filtering small land overlaps. "
+                                       "A link must meet this share on at least one side. Zero retains every positive-land link.",
+                    },
+                    "offset": {"type": "integer", "minimum": 0, "default": 0,
+                               "description": "Offset for the page of comparable groups. Use next_offset to continue."},
+                    "limit": {"type": "integer", "minimum": 1, "maximum": 100, "default": 100,
+                              "description": "Maximum groups to return on this page."},
+                },
+                "required": ["loc_id", "from_year", "to_year"],
                 "additionalProperties": False,
             },
             "annotations": {"readOnlyHint": True},
@@ -622,5 +659,5 @@ async def handle_jsonrpc_dict(body: dict[str, Any]) -> JSONResponse:
             status_code=500,
         )
 
-    is_error = result.get("outcome") == research_mcp_module.OUTCOME_ERROR
+    is_error = result.get("outcome") == research_mcp_module.OUTCOME_ERROR or result.get("ok") is False
     return _jsonrpc_response(_tool_result(result, is_error=is_error), request_id)

@@ -23,7 +23,7 @@ _TOOLS = {
     "research": ("get_tool_help", "how_research_mcp_works", "where_is_research_data",
                  "get_catalog", "resolve_research_geography", "search_research_sources",
                  "resolve_research_corpus_intent", "get_research_pack", "ask_research_sources",
-                 "query_research_source_data"),
+                 "query_research_source_data", "compare_tracts"),
 }
 _INSTRUCTIONS = (
     "You are the DaedalMap Launcher assistant. Use only the connected local DaedalMap MCPs. "

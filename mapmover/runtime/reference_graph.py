@@ -1407,6 +1407,13 @@ def _lifecycle_info(loc_id: str, *, limit: int, successors_only: bool, as_of: da
     crosswalks: list[dict[str, Any]] = []
     for root in graph_roots_for_loc_id(canonical):
         manifest = _graph_json(root / "manifest.json") or {}
+        if not successors_only and canonical.startswith("USA-") and manifest.get("tract_relationships"):
+            from .tract_comparisons import TRACT, direct_links
+            if TRACT.fullmatch(canonical):
+                links = [e for year in (2010, 2020)
+                         if (e := direct_links([canonical], year).get(canonical))]
+                if links:
+                    result["tract_relationships"] = links
         history = manifest.get("identity_history")
         spans = (history or {}).get("observed_periods", {}).get(canonical)
         period = None

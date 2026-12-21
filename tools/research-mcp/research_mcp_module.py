@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import asyncio
 import json
 import os
 import re
@@ -40,6 +41,12 @@ OUTCOME_ERROR = "error"
 OUTCOME_CONFIRMATION = "confirmation_needed"
 
 RESEARCH_TOOL_GUIDANCE: dict[str, dict[str, Any]] = {
+    "compare_tracts": {
+        "use_when": ["You need comparable groups of U.S. census tracts across decennial boundary editions."],
+        "do_not_use_for": ["Allocating population, households, or other observations by land area."],
+        "example": {"loc_id": "USA-CO-013", "from_year": 2000, "to_year": 2020},
+        "important_output_fields": ["groups", "total_groups", "sources", "next_offset", "error"],
+    },
     "get_tool_help": {"use_when": ["You need the exact contract for one Research MCP tool."], "do_not_use_for": ["Family-level workflow orientation."], "example": {"tool_name": "query_research_source_data"}, "next_calls": ["how_research_mcp_works"]},
     "how_research_mcp_works": {"use_when": ["You need the complete source-bound Research workflow."], "do_not_use_for": ["Retrieving evidence rows."], "example": {"question": "How do I research across earthquakes and currency?"}, "next_calls": ["search_research_sources", "ask_research_sources"]},
     "where_is_research_data": {"use_when": ["You need to inspect the active cloud or local data source."], "do_not_use_for": ["Selecting analytical sources."], "example": {}, "next_calls": ["get_catalog"]},
@@ -221,6 +228,7 @@ def call_tool(name: str, arguments: dict[str, Any] | None = None) -> dict[str, A
         "where_is_research_data": where_is_research_data,
         "get_catalog": get_research_catalog,
         "resolve_research_geography": resolve_research_geography,
+        "compare_tracts": compare_tracts,
         "search_research_sources": search_research_sources,
         "resolve_research_corpus_intent": resolve_research_corpus_intent,
         "get_research_pack": get_research_pack,
@@ -238,6 +246,8 @@ def call_tool(name: str, arguments: dict[str, Any] | None = None) -> dict[str, A
 
 async def call_tool_async(name: str, arguments: dict[str, Any] | None = None) -> dict[str, Any]:
     arguments = dict(arguments or {})
+    if name == "compare_tracts":
+        return await asyncio.to_thread(call_tool, name, arguments)
     funcs = {
         "ask_research_sources": ask_research_sources_async,
         "query_research_source_data": query_research_source_data_async,
@@ -275,7 +285,9 @@ def research_tool_help_payload(tool_name: str, tool_definition: dict[str, Any]) 
         "use_when": guidance.get("use_when") or [],
         "do_not_use_for": guidance.get("do_not_use_for") or [],
         "examples": [guidance.get("example") or {}],
-        "important_output_fields": ["outcome", "error", "guidance", "clarification"],
+        "important_output_fields": guidance.get("important_output_fields") or [
+            "outcome", "error", "guidance", "clarification",
+        ],
         "recommended_next_calls": guidance.get("next_calls") or [],
     }
 
@@ -313,7 +325,7 @@ def how_research_mcp_works(question: str | None = None) -> dict[str, Any]:
         },
         "binding_rule": (
             "resolve_research_corpus_intent and search_research_sources are discovery tools. "
-            "ask_research_sources is the corpus-binding tool; call it before any evidence query "
+            "ask_research_sources is the corpus-binding tool; call it before querying source data "
             "and copy its full source_ids list into every query_research_source_data call."
         ),
         "workflows": [
@@ -387,11 +399,16 @@ def how_research_mcp_works(question: str | None = None) -> dict[str, Any]:
                 "use_for": "Ask a question against explicit pack_ids and/or source_ids.",
             },
             {
+                "name": "compare_tracts",
+                "use_for": "Find comparable U.S. census tract groups across the 2000, 2010, and 2020 boundaries.",
+            },
+            {
                 "name": "query_research_source_data",
                 "use_for": "Run a deterministic data query against one source inside the explicit source boundary.",
             },
         ],
         "notes": [
+            "Compare census tract boundaries directly with compare_tracts when the USA geometry is installed.",
             "Packs are bundles of sources.",
             "source_ids are the precise boundary.",
             "The response should include normalized source_ids and source_versions.",
@@ -404,6 +421,20 @@ def how_research_mcp_works(question: str | None = None) -> dict[str, Any]:
         ],
         "input_question": str(question or "").strip() or None,
     }
+
+
+def compare_tracts(
+    loc_id: str | None = None,
+    from_year: int | None = None,
+    to_year: int | None = None,
+    *,
+    min_share: float = 0.0,
+    offset: int = 0,
+    limit: int = 100,
+) -> dict[str, Any]:
+    from mapmover.runtime.tract_comparisons import compare_tracts as compare
+
+    return compare(loc_id, from_year, to_year, min_share=min_share, offset=offset, limit=limit)
 
 
 def where_is_research_data(

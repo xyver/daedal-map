@@ -85,10 +85,36 @@ def comparison_warnings(source_id, rows, time, requested_ids=()):
         for vintage in (2010, 2020):
             if (start and end and start < vintage <= end) or any(
                     min(years) < vintage <= max(years) for years in editions.values()):
-                warnings.append({"code": "tract_redelineation_review", "vintage": vintage,
-                                 "boundary_materially_changed": None,
-                                 "message": f"The {vintage} Census redrew tract boundaries. Check the Census "
-                                            "tract relationship files before assuming this tract stayed comparable."})
+                from .tract_comparisons import TRACT, direct_links
+                ids = sorted(loc for loc in {r.get("loc_id") for r in rows}.union(requested_ids)
+                             if isinstance(loc, str) and TRACT.fullmatch(loc))
+                evidence = direct_links(ids, vintage)
+                if not evidence:
+                    warnings.append({"code": "tract_redelineation_review", "vintage": vintage,
+                                     "boundary_materially_changed": None,
+                                     "message": f"The {vintage} Census redrew tract boundaries. Check the Census "
+                                                "tract relationship files before assuming this tract stayed comparable."})
+                    continue
+                counts = defaultdict(int)
+                for comparison in evidence.values():
+                    counts[comparison["land_comparison"]] += 1
+                if len(evidence) < len(ids):
+                    counts["not_covered"] = len(ids) - len(evidence)
+                for row in rows:
+                    link = evidence.get(row.get("loc_id"))
+                    if link:
+                        row.setdefault("tract_land_comparison", {})[str(vintage)] = link["land_comparison"]
+                warnings.append({
+                    "code": "tract_land_comparison", "vintage": vintage, "tract_counts": dict(counts),
+                    "source_url": next(iter(evidence.values()))["source_url"],
+                    "message": "Census relationships compare reported land at consecutive decennial editions. "
+                               "Small changes may reflect mapping revisions. Inspect land shares via get_loc_id_info. "
+                               "Land area does not establish where residents lived.",
+                    "examples": [{"loc_id": loc, **{k: link[k] for k in (
+                        "land_comparison", "same_code_share_before", "same_code_share_after",
+                        "outgoing_land_links", "incoming_land_links")}}
+                                 for loc, link in list(evidence.items())[:5]],
+                })
         return warnings
     if "_county" not in source_id:
         return warnings

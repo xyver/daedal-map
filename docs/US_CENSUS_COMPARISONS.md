@@ -7,7 +7,7 @@ Check the query's warnings before plotting a series. The metric dates describe t
 * A `geography_discontinued` warning gives the last observed boundary year. Valdez-Cordova appears through 2019. Chugach and Copper River follow in 2020. The event date can differ from the last observed year.
 * Hartford County appears through 2021. Its statistical crosswalk links to the Capitol, Naugatuck Valley and Northwest Hills planning regions. Summing their totals would include areas outside Hartford County. An overlap share is not a population weight.
 * A documented transfer can change an area's footprint even when the identifier stays the same. On November 15, 2001, part of Boulder County went to Broomfield County. A Census 2000 baseline can therefore include a later event as comparison context. See [Census county changes](https://www.census.gov/programs-surveys/geography/technical-documentation/county-changes.2000.html).
-* A tract review warning marks a decennial delineation cycle. An unknown material-change flag means that the result does not establish whether this particular tract changed. Consult the [Census tract relationship files](https://www.census.gov/geographies/reference-files/time-series/geo/relationship-files.html) before joining editions.
+* With tract evidence installed, get_loc_id_info reports the contributing tracts and the receiving tracts for each decennial transition. The Census response distinguishes a retained land footprint, measured differences, new codes and discontinued codes. Tiny discrepancies can reflect map revisions. If evidence is unavailable the review warning remains. Consult the [Census tract relationship files](https://www.census.gov/geographies/reference-files/time-series/geo/relationship-files.html) before joining editions.
 
 ## Survey conventions
 
@@ -31,3 +31,24 @@ Loving County's 2021 and 2022 five-year B19013 releases include the county but m
 * Official CEJST designations use 2010 tracts. The 2020 tract estimates are analytical allocations. The CEQ did not designate those 2020 tracts.
 * The selected protected-area layer contains original proclaimed national forest and national grassland boundaries. An empty result at Old Faithful says nothing about National Park Service coverage.
 * The NWS archive checks native polygons and direct county and public forecast-zone targets for point queries. When the result reports `current_boundary_comparison`, historical coverage remains uncertain. Set `spatial_mode=overlap` for native polygons only.
+
+## Following an area across a tract split
+
+Use the local Research MCP with a USA geometry edition that includes the Census relationship files. Call `compare_tracts` with a county or tract. Use boundary editions for these arguments. Keep survey period dates in the data query.
+
+```json
+{"loc_id":"USA-IN-039-000800","from_year":2000,"to_year":2020}
+```
+
+Elkhart County, Indiana, tract 8 links to 8.01 and 8.02 in 2010. By 2020 the group contains 8.01, 8.03 and 8.04. Query the ACS five-year B17001 table for the old tract and the three later tracts. For the 2009 survey release the source uses 2000 boundaries. The 2024 release uses 2024 boundaries, so verify the later footprint separately.
+
+| ACS period | People below poverty | Population with poverty status determined | Estimated rate |
+| --- | ---: | ---: | ---: |
+| 2005-2009 | 1,317 | 12,171 | 10.8% |
+| 2020-2024 | 960 | 13,203 | 7.3% |
+
+Each rate divides the sum of `B17001_E002_value` by the sum of `B17001_E001_value` from `usa_census_acs5_tract_b17001`. The union of the three 2024 shapes differs from the 2000 shape by approximately 27 square meters across 158 square kilometers in EPSG:5070. These are descriptive estimates. Test sampling uncertainty before drawing a conclusion about the change.
+
+For the whole county, replace the tract ID with `USA-IN-039`. With all positive land links included, the 28 original and 45 later county tracts form nine connected groups. Two extend outside the county. Check those additional members before comparing group totals. Increasing `min_share` to 0.001 or 0.01 produces 17 or 23 groups respectively by excluding some small overlaps. These are sensitivity checks. Groups with omitted links should not be treated as identical areas.
+
+Census tracts approximate neighborhood scale. Block groups subdivide tracts and can support finer ACS five-year comparisons. Blocks are smaller and have limited decennial measures. Cities and named neighborhoods can cross all three statistical geographies.
