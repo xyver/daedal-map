@@ -2511,6 +2511,9 @@ def _shape_resolve_point_payload(raw: Any, request_id: str) -> dict[str, Any]:
             "scope_id": "GLOBAL",
             "message": "This is a global boundary ID. A dataset may require a country-specific ID at a particular level.",
         }
+        revision = (catalog.get("runtime_query_layouts", {}).get("global_admin0_2_point") or {}).get("revision_id")
+        if revision:
+            join_guidance["global_identity_revision"] = revision
         if country_published and country_levels and point.get("lat") is not None and point.get("lon") is not None:
             join_guidance["message"] += (
                 f" Resolve the point in {iso3} and use the stack entry matching the dataset's level."

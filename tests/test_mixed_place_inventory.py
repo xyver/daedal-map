@@ -155,3 +155,20 @@ def test_aggregate_handoff_is_coordinate_only(monkeypatch):
     asyncio.run(mcp._add_point_country_ids([item]))
     assert "country_loc_id" not in item["join_guidance"]
     assert [row["loc_id"] for row in item["country_point"]["stack"]] == ["MEX-23-005"]
+
+def test_coastal_bounds_are_hints_only(monkeypatch):
+    import pandas as pd
+    from shapely.geometry import box
+    from mapmover.runtime import global_admin_shallow_query as query
+    monkeypatch.setattr(query, "_selected_layout", lambda: {"bbox_index": "index", "admin_2": "two", "release":"1"})
+    monkeypatch.setattr(query, "record_mcp_file", lambda *_: None)
+    monkeypatch.setattr(query, "load_geometry_catalog", lambda: {})
+    monkeypatch.setattr(discovery, "selected_discovery", lambda *a: {"global_point_handoff": True})
+    monkeypatch.setattr(query, "admitted_admin_match", lambda *a: True)
+    monkeypatch.setattr(query, "read_bbox_candidates_for_points", lambda *a, **kw: pd.DataFrame([
+        dict(point_position=0, loc_id="SGP-G1-G2", admin_level=2)]))
+    monkeypatch.setattr(query, "read_rows_by_ids", lambda *a, **kw: pd.DataFrame([
+        dict(loc_id="SGP-G1-G2", admin_level=2, geometry_wkb=box(1, 1, 2, 2).wkb)]))
+    hit, = query.resolve_global_admin_shallow_points([dict(lat=0, lon=0)])
+    assert hit["error"]["code"] == "no_point_overlap"
+    assert hit["detail_scope_hint"] == "SGP" and not hit.get("matched")

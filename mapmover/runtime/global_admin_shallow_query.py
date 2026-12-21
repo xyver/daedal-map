@@ -111,6 +111,13 @@ def resolve_global_admin_shallow_points(points: Iterable[dict[str, Any]]) -> lis
                           "admin_level": level, "family": "administrative"})
         if not stack:
             scopes = {key.split("-", 1)[0] for level in (1, 2) for _, key, _ in candidates[level]}
+            if not scopes:
+                # Bounds can shortlist a national reader but cannot establish coverage.
+                from .selected_discovery import selected_discovery
+                catalog = load_geometry_catalog()
+                scopes = {key.split("-", 1)[0] for key in by_position.get(position, ())
+                          if key.count("-") == 2 and selected_discovery(
+                              catalog, key.split("-", 1)[0]).get("global_point_handoff")}
             hint = {"detail_scope_hint": next(iter(scopes))} if len(scopes) == 1 else {}
             output.append({"point": coordinate, "error": {"code": "no_point_overlap",
                            "message": "No Global country polygon covers this point. For an ocean point, try scope_id=MARINE with family=water_body or family=maritime_zone, depending on the feature you need."}, **hint})
