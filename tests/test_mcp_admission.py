@@ -77,15 +77,30 @@ class MCPAdmissionMiddlewareTests(unittest.IsolatedAsyncioTestCase):
                        (b"accept", b"application/json, text/event-stream")]
             await self._request(middleware, method="GET", headers=headers)
             await self._request(middleware, method="GET", headers=[(b"accept", b"text/event-stream")])
-            for method in ("initialize", "tools/list", "ping", "tools/call"):
+            for method in ("initialize", "tools/list", "ping", "tools/call", "server/discover", "resources/templates/list"):
                 await self._request(middleware, body=json.dumps(
                     {"jsonrpc": "2.0", "method": method, "params": {}}).encode())
         total = sum((sum(v.values()) for v in counters.hours.values()))
-        self.assertEqual(total, 5)
+        self.assertEqual(total, 7)
         self.assertIn("codex|root|GET|200|mixed", str(counters.hours))
         self.assertIn("GET|405|sse", str(counters.hours))
         self.assertNotIn("secret", str(counters.hours))
         self.assertNotIn("tools/call", str(counters.hours))
+
+    def test_only_routine_transport_skips_security_storage(self):
+        from mapmover.logging_analytics import _should_mirror_route_event_to_control_plane as mirror
+        with mock.patch("mapmover.mcp_hourly.hourly.active", True), mock.patch.dict(
+                os.environ, {"MCP_ADMISSION_ENABLED": "true"}):
+            for method in ("server/discover", "resources/templates/list"):
+                meta = {"mcp_method": method}
+                self.assertFalse(mirror("/mcp/free", "POST", 200, meta))
+                self.assertTrue(mirror("/mcp/free", "POST", 400, meta))
+                self.assertTrue(mirror("/mcp/free", "POST", 200, meta, error_code="denied"))
+            self.assertTrue(mirror("/mcp", "POST", 200, {"mcp_method": "tools/call"}))
+            self.assertFalse(mirror("/mcp", "DELETE", 405))
+            self.assertTrue(mirror("/mcp", "DELETE", 429, rate_limited=True))
+        with mock.patch("mapmover.mcp_hourly.hourly.active", False):
+            self.assertTrue(mirror("/mcp", "DELETE", 405))
 
     async def test_snapshots_retry_and_rotate(self):
         from datetime import datetime, timezone, timedelta

@@ -195,6 +195,16 @@ def _should_mirror_route_event_to_control_plane(
         if http_method in {"GET", "HEAD"}:
             return False
         mcp_method = (metadata or {}).get("mcp_method") or ""
+        # Routine discovery and unsupported session teardown are already
+        # counted at admission. Retain denials, tool calls and security signals.
+        if not rate_limited and not error_code and (
+            (http_method == "DELETE" and status_code == 405)
+            or (http_method == "POST" and mcp_method in {"server/discover", "resources/templates/list"}
+                and status_code is not None and 200 <= status_code < 300)
+        ):
+            from .mcp_hourly import hourly
+            if hourly.active and os.getenv("MCP_ADMISSION_ENABLED", "true").lower() in {"1", "true", "yes", "on"}:
+                return False
         if mcp_method in _MCP_SCANNER_METHODS:
             return False
         # Always log errors, rate limits, and 402 payment challenges

@@ -299,7 +299,7 @@ class MCPAdmissionMiddleware:
                 rpc = None
             if method == "POST" and isinstance(rpc, dict):
                 name = str(rpc.get("method") or "").strip()
-                if rpc.get("jsonrpc") == "2.0" and name in METHODS:
+                if name in METHODS:
                     scope["mcp_counter_method"] = name
                 if rpc.get("jsonrpc") == "2.0" and name in ("initialize", "notifications/initialized", "tools/list"):
                     setup = name

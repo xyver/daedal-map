@@ -7,7 +7,7 @@ from uuid import uuid4
 
 from .hosted_runtime_events import hosted_runtime_control_enabled, persist_runtime_event
 
-METHODS = {"initialize", "notifications/initialized", "notifications/cancelled",
+METHODS = {"server/discover", "resources/templates/list", "initialize", "notifications/initialized", "notifications/cancelled",
            "tools/list", "resources/list", "prompts/list", "ping"}
 
 
