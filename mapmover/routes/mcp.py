@@ -3929,6 +3929,9 @@ def _get_loc_id_info_items(loc_ids: list[str], payload: dict[str, Any]) -> list[
     from mapmover.runtime.global_country_crosswalk import CONNECTION_FAMILY, lookup
     from mapmover.runtime.loc_id_graph_info import graph_info_items
 
+    from mapmover.runtime import marine_country_crosswalk
+    if payload.get("connection_family") == marine_country_crosswalk.FAMILY:
+        return marine_country_crosswalk.lookup(loc_ids, payload)
     if payload.get("connection_family") == CONNECTION_FAMILY:
         if payload.get("as_of") is not None or payload.get("connection_group", "all") not in {"all", "overlaps"}:
             return [{"loc_id": loc_id, "error": {"code": "invalid_crosswalk_filter",

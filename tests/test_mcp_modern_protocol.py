@@ -322,6 +322,51 @@ class ModernProtocolTests(unittest.TestCase):
 
     # --- discovery ------------------------------------------------------------
 
+    def test_marine_contacts_keep_each_direction_and_edition(self):
+        import hashlib
+        import pyarrow as pa
+        import pyarrow.parquet as pq
+        from mapmover.runtime import marine_country_crosswalk as water
+
+        country, sea = "CAN-NU-6204-030", "MARINE-XON-MRG24018"
+        row = dict(country_id=country, marine_id=sea, country_name="Baffin", water_name="Hudson Bay",
+                   layer="a3",year=2001,first_y=2001,last_y=2001,country_source="Admin",country_edition_year=2001,
+                   marine_source="SeaVoX v19",marine_publication_year=2023)
+        rows = [row,dict(row,marine_id="MARINE-XON",water_name="Arctic Ocean"),
+                dict(row,year=None,first_y=None,last_y=None,country_id="CAN-HYDRO",layer="canvec",
+                     country_edition_year=2019,country_name="Water feature"),
+                dict(row,year=2026,country_name="Qikiqtaaluk",country_edition_year=2026,first_y=2026,last_y=2026)]
+        sink = pa.BufferOutputStream()
+        pq.write_table(pa.Table.from_pylist(rows).replace_schema_metadata({
+            "contract":"marine_country_intersections_v1","snapshot":"fixture"}),sink)
+        data = sink.getvalue().to_pybytes()
+        record = dict(years=[2001,2026],prefixes=["CAN"],country_geometry_release="test",
+                      snapshot_sha256="fixture",rows=4,sha256=hashlib.sha256(data).hexdigest())
+        selector = dict(marine_geometry_release="fixture",countries={"CAN":record})
+        water._partition.cache_clear()
+        self.addCleanup(water._partition.cache_clear)
+
+        def call(**options):
+            arguments = dict(loc_ids=[country,sea],connection_family="marine_country",
+                             connection_group="overlaps",**options)
+            response = self._modern("tools/call", {"name":"get_loc_id_info","arguments":arguments},
+                                    path="/mcp/geography",name="get_loc_id_info")
+            return response.json()["result"]["structuredContent"]["results"]
+
+        with mock.patch.object(water,"_selector",return_value=selector), mock.patch.object(
+                water,"read_artifact_bytes",return_value=data):
+            forward, reverse = call(as_of="2001-06-01")
+            assert forward["connection_count"] == 2 and forward["weight_basis"] is None
+            assert reverse["connections"][0]["name"] == "Baffin"
+            assert reverse["connections"][1]["country_edition_year"] == 2019
+            assert call()[1]["connection_count"] == 2
+            assert reverse["connections"][0]["marine_publication_year"] == 2023
+            assert call()[1]["connections"][0]["name"] == "Qikiqtaaluk"
+            assert call(as_of="2000-01-01")[0]["error"]["code"] == "unsupported_edition"
+            assert call(min_overlap_share=.1)[0]["error"]["code"] == "invalid_crosswalk_filter"
+            record["sha256"] = "0"*64
+            assert call()[0]["error"]["code"] == "crosswalk_unavailable"
+
     def test_global_country_connection_keeps_directional_weights_and_exact_alias_separate(self):
         import pandas as pd
         from types import SimpleNamespace
