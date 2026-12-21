@@ -1010,6 +1010,29 @@ def list_reference_systems(
             ]
             source = "selected_catalog"
         if not systems:
+            # New scope releases can have a pinned native alias index before
+            # curated examples exist. Admit only systems with verified routes.
+            from .reference_graph import (
+                ReferenceRouteUnavailable, _alias_system_index_rows,
+                _selected_alias_paths, reference_graph_roots,
+            )
+            profile = next((p for p in catalog.get("country_profiles", [])
+                            if p.get("country_code") == country and p.get("release_status")
+                            in {"published", "approved_for_publication"}), None)
+            if profile and profile.get("reference_graph_manifest_sha256"):
+                try:
+                    root = reference_graph_roots().get(country)
+                    if root:
+                        native = sorted({name for name, _ in _alias_system_index_rows(str(root), is_cloud_mode())
+                                         if name.endswith(".native_id")})
+                        if native and _selected_alias_paths(root, systems=tuple(native)):
+                            systems = [dict(system=name, country_scope=country, callable=True,
+                                            family_id="administrative" if name == "admin.native_id"
+                                            else name.removesuffix(".native_id")) for name in native]
+                            source = "selected_alias_index"
+                except ReferenceRouteUnavailable:
+                    systems = []
+        if not systems:
             code = ("reference_examples_not_selected" if not is_cloud_mode()
                     else "reference_scope_metadata_unavailable")
             return {"ok": False, "error": {"code": code}}

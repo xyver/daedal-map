@@ -30,6 +30,15 @@ _SHALLOW_IDENTITY_CACHE: dict[tuple[str, int], pd.DataFrame] = {}
 _SHALLOW_IDENTITY_CACHE_LOCK = threading.Lock()
 
 
+def _may_have_deep_banks(country: str) -> bool:
+    """A complete national Admin 0-3 layout has no per-owner files."""
+    profiles = [p for p in load_geometry_catalog().get("country_profiles", [])
+                if p.get("country_code") == country and p.get("release_status")
+                in {"published", "approved_for_publication"}]
+    counts = profiles[0].get("admin_level_counts") if len(profiles) == 1 else None
+    return not counts or any(not str(level).isdigit() or int(level) > 3 for level in counts)
+
+
 def layout_root(iso3: str) -> Path:
     country = str(iso3 or "").strip().upper()
     profiles = [
@@ -401,7 +410,7 @@ def resolve_point(
         deep: list[tuple[tuple, bytes, float]] = []
         deep_path = root / "deep" / f"{admin1}.parquet"
         needs_deep = target_admin_level is None or int(target_admin_level) > 3
-        if needs_deep and admin1 and (is_cloud_mode() or deep_path.is_file()):
+        if needs_deep and admin1 and _may_have_deep_banks(iso3) and (is_cloud_mode() or deep_path.is_file()):
             deep_candidates = point_queries.read_spine_candidates_at_point(
                 connection, deep_path, lon, lat, admin3=admin3 if admin3 else "",
             )
@@ -554,7 +563,7 @@ def resolve_points(
                     }
                     for levels in matches
                 ]
-            for owner, owned in by_owner.items():
+            for owner, owned in (by_owner.items() if _may_have_deep_banks(country) else ()):
                 deep_path = root / "deep" / f"{owner}.parquet"
                 if not is_cloud_mode() and not deep_path.is_file():
                     continue

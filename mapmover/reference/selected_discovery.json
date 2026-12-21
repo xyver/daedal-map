@@ -1,4 +1,48 @@
 {
+  "ARG": {
+    "release_id": "arg_census_20261220_r2",
+    "release_manifest_sha256": "6e04bb13d4cb67b4f81820174445f2e8df884a3e8e57717ca402d40008425489",
+    "official_anchors": {
+      "statistical_area": {
+        "source_release": "radio_2022",
+        "level": 3
+      }
+    },
+    "point_notices": [
+      {
+        "loc_id": "ARG-94-021",
+        "code": "disputed_territory",
+        "message": "This department follows Argentine census claims in the South Atlantic. The GLOBAL layer represents the Falkland Islands (Islas Malvinas) separately. Check the scope before joining data."
+      },
+      {
+        "loc_id": "ARG-94-028",
+        "code": "territorial_claim",
+        "message": "This census boundary represents Argentina\u2019s Antarctic claim. Check the geographic scope before joining data."
+      },
+      {
+        "loc_id": "ARG-38-084-04",
+        "bounds": [
+          -66.726656779,
+          -24.118066921,
+          -66.713608895,
+          -24.109062977
+        ],
+        "code": "census_boundary_review",
+        "message": "Near Olacapato, Jujuy and Salta census radios overlap. Check statistical_area for all covering radios before assigning census data."
+      },
+      {
+        "loc_id": "ARG-86-063-07",
+        "bounds": [
+          -65.139141083,
+          -28.777898462,
+          -64.924985644,
+          -28.605563169
+        ],
+        "code": "census_boundary_review",
+        "message": "Near Las Palmitas, a Catamarca radio crosses the Santiago del Estero census boundary. Check statistical_area and the recorded fraction before joining data."
+      }
+    ]
+  },
   "AUS": {
     "release_id": "aus_places_20261220",
     "release_manifest_sha256": "b49d0b26297a7fa65c8abeb543cbce230375b13ae0485429c59afa6c3545e813",

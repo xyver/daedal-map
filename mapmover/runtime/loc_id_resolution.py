@@ -757,6 +757,29 @@ def resolve_admin_text_to_loc_id(
                 # The outermost part is usually a state or province ("Oregon"
                 # must not become Oregon County, Missouri), so try admin 1 first.
                 step = resolve_admin_text_to_loc_id(part, country_hint=country, admin_level_hint=1)
+                # A capital and a province can share a short name. Use the child
+                # to disambiguate only when every possible parent was searched.
+                options = step.get("candidates") or []
+                if (len(parts) == 2 and 1 < len(options) <= 5 and not step.get("candidates_truncated")
+                        and all(row.get("admin_level") == 1 and row.get("loc_id") for row in options)):
+                    hits = []
+                    for row in options:
+                        parent = row["loc_id"]
+                        if parent_scope and parent_scope != parent and not parent_scope.startswith(parent + "-"):
+                            continue
+                        child = resolve_admin_text_to_loc_id(
+                            parts[0], country_hint=country, parent_loc_id=parent_scope or parent,
+                            admin_level_hint=admin_level_hint)
+                        if child.get("deepest_resolved_loc_id") and not child.get("error"):
+                            hits.append((parent_scope or parent, child))
+                        elif (child.get("candidates") or child.get("error_code") or child.get("matches")
+                              or child.get("error") != "no direct admin-name match found"):
+                            break
+                    else:
+                        if len(hits) == 1:
+                            parent, child = hits[0]
+                            return {**child, "query": value, "parent_loc_id": parent,
+                                    "parent_basis": "name_lookup_scope"}
                 if not step.get("deepest_resolved_loc_id") or step.get("error"):
                     step = resolve_admin_text_to_loc_id(part, country_hint=country)
             else:

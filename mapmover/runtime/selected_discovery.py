@@ -50,3 +50,18 @@ def present_admin_stack(stack: list[dict], config: dict) -> list[dict]:
         present_admin_row(row, config)
         shown.append(row)
     return shown
+
+
+def point_notices(config, point, stack):
+    """Limit publisher-specific context to its selected scope and vicinity."""
+    hits = {row.get("loc_id") for row in stack}
+    notices = []
+    for item in config.get("point_notices", []):
+        if item["loc_id"] not in hits:
+            continue
+        if "bounds" in item:
+            west, south, east, north = item["bounds"]
+            if not (west <= point["lon"] <= east and south <= point["lat"] <= north):
+                continue
+        notices.append({key: item[key] for key in ("code", "message", "loc_id")})
+    return notices

@@ -2458,10 +2458,12 @@ def _shape_resolve_point_payload(raw: Any, request_id: str) -> dict[str, Any]:
                 row.setdefault("source_name", row["name"])
             row["name"] = country_name
         stack.append(row)
+    discovery = {}
     if not global_route and profile:
         from mapmover.runtime.selected_discovery import present_admin_stack, selected_discovery
 
-        stack = present_admin_stack(stack, selected_discovery(catalog, iso3))
+        discovery = selected_discovery(catalog, iso3)
+        stack = present_admin_stack(stack, discovery)
     selected_years = {str(row["admin_level"]): row["source_year"] for row in stack
                       if row.get("admin_level") is not None and row.get("source_year") is not None}
     mixed_years = len(set(selected_years.values())) > 1
@@ -2525,6 +2527,10 @@ def _shape_resolve_point_payload(raw: Any, request_id: str) -> dict[str, Any]:
         from mapmover.runtime.usa_point_warnings import usa_point_warnings
 
         warnings = usa_point_warnings(point, stack, matched)
+    if discovery.get("point_notices") and family == "administrative":
+        from mapmover.runtime.selected_discovery import point_notices
+
+        warnings.extend(point_notices(discovery, point, stack))
     deeper_country_scope = (
         {"scope_id": iso3, "max_admin_level": max(country_levels),
          "next_call": join_guidance["next_call"]}
@@ -3017,7 +3023,7 @@ async def _execute_point_lookup_batch(
         shaped_by_index[point["index"]] = item
     for index in range(len(points)):
         item = shaped_by_index.get(index) or {"index": index, "error": {"code": "resolve_failed", "message": "point did not produce a result"}}
-        if item.get("error"):
+        if not _point_item_resolved(item):
             unresolved_count += 1
         else:
             resolved_count += 1
@@ -3056,7 +3062,7 @@ async def _execute_point_lookup_batch(
         successful_coordinates = {
             (float(item["point"]["lon"]), float(item["point"]["lat"]))
             for item in results
-            if not item.get("error") and isinstance(item.get("point"), dict)
+            if _point_item_resolved(item) and isinstance(item.get("point"), dict)
         }
         actual_quote = tool_quote(execution_tool_name, len(successful_coordinates))
         meter_receipt = {
@@ -3137,6 +3143,12 @@ async def _execute_point_lookup_batch(
         for key, value in settlement_headers(settlement_payload).items():
             response.headers[key] = value
     return response
+
+
+def _point_item_resolved(item: dict) -> bool:
+    """Use the same hit criterion in the batch summary and successful coordinate count."""
+    return not item.get("error") and (item.get("family_result") or {}).get("status") != "no_point_overlap"
+
 
 async def _execute_point_lookup_tool(
     request: Request,

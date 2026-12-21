@@ -136,7 +136,7 @@
     "IND": {"Bombay": {"name": "Mumbai", "admin_level": 2}},
     "FRA": {"Chamonix": {"name": "Chamonix-Mont-Blanc", "admin_level": 4, "admin_only": true}, "Brittany": {"name": "Bretagne", "admin_level": 1}, "Normandy": {"name": "Normandie", "admin_level": 1}, "Corsica": {"name": "Corse", "admin_level": 1}},
     "AUS": {"Brissie": "Brisbane", "Brissy": "Brisbane", "Melbs": "Melbourne", "State of Victoria": {"name": "Victoria", "admin_level": 1}, "State of Queensland": {"name": "Queensland", "admin_level": 1}, "State of Tasmania": {"name": "Tasmania", "admin_level": 1}, "State of New South Wales": {"name": "New South Wales", "admin_level": 1}},
-    "ARG": {"CABA": {"name": "Ciudad Autónoma de Buenos Aires", "admin_level": 1}, "Buenos Aires": {"name": "Ciudad Autónoma de Buenos Aires", "admin_level": 1, "include_literal": true}, "Buenos Aires Province": {"name": "Buenos Aires", "admin_level": 1}},
+    "ARG": {"Capital Federal": {"name": "Ciudad Autónoma de Buenos Aires", "admin_level": 1}, "Tierra del Fuego": {"name": "Tierra del Fuego, Antártida e Islas del Atlántico Sur", "admin_level": 1}, "CABA": {"name": "Ciudad Autónoma de Buenos Aires", "admin_level": 1}, "Buenos Aires": {"name": "Ciudad Autónoma de Buenos Aires", "admin_level": 1, "include_literal": true}, "Buenos Aires Province": {"name": "Buenos Aires", "admin_level": 1}},
     "NPL": {"Katmandu": "Kathmandu"},
     "USA": {
       "Brooklyn": {"also_admin": [["Kings County", 2, "USA-NY"]]},

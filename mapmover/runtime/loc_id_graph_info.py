@@ -460,7 +460,7 @@ def _edge_in_connection_group(edge: dict[str, Any], canonical: str, group: str) 
         return True
     kind = str(edge.get("relationship_type") or edge.get("relationship") or "")
     outgoing = str(edge.get("source_loc_id") or "").upper() == canonical
-    if kind == "strict_parent":
+    if kind == "strict_parent" or (kind == "official_membership" and edge.get("source_anchor")):
         return group == ("parent" if outgoing else "children")
     return group == "overlaps" and (kind in {"spatial_overlap", "overlap"}
                                     or edge.get("intersection_area") is not None)
@@ -543,6 +543,36 @@ def _marine_info_items(loc_ids: list[str], connection_offset: int = 0,
     return results
 
 
+def _official_anchors(catalog, rows):
+    """Read reviewed membership from the selected bank, never infer it from ID prefixes."""
+    from .geometry_predicate_query import read_rows_by_ids
+    from .selected_discovery import selected_discovery
+    from .selected_family_query import selected_family_point_route
+
+    groups = {}
+    for row in rows:
+        loc = row.get("loc_id")
+        family = row.get("geography_family") or row.get("family")
+        if loc and family and not row.get("parent_loc_id") and not row.get("parent_id"):
+            groups.setdefault((loc.split("-", 1)[0], family), []).append(loc)
+    anchors = {}
+    for (country, family), ids in groups.items():
+        rule = selected_discovery(catalog, country).get("official_anchors", {}).get(family)
+        if not rule:
+            continue
+        route = selected_family_point_route(country, family)
+        if not route or route.embedded_current_source != rule["source_release"]:
+            continue
+        result = read_rows_by_ids(route.index, ids, id_column="loc_id",
+                                  columns=["source_release", "anchor_loc_id"])
+        for row in result.to_dict("records"):
+            anchor = row["anchor_loc_id"]
+            if (row["source_release"] == rule["source_release"] and isinstance(anchor, str)
+                    and anchor.startswith(country + "-") and anchor.count("-") == rule["level"]):
+                anchors[row["loc_id"]] = (anchor, f"admin_{rule['level']}", rule["source_release"])
+    return anchors
+
+
 def graph_info_items(loc_ids: list[str], *, connection_offset: int = 0,
                      min_overlap_share: float = 0.0,
                      connection_group: str = "all",
@@ -620,6 +650,7 @@ def graph_info_items(loc_ids: list[str], *, connection_offset: int = 0,
     canonical_ids = list(dict.fromkeys(canonical_by_requested.values()))
     try:
         rows = identities(canonical_ids, require_route=True, include_scope=True) if canonical_ids else []
+        anchors = _official_anchors(catalog, rows) if not as_of else {}
     except ReferenceRouteUnavailable as exc:
         return [errors.get(value) or _route_error(value, str(exc)) for value in requested]
     except Exception as exc:
@@ -640,6 +671,9 @@ def graph_info_items(loc_ids: list[str], *, connection_offset: int = 0,
         family = identity.get("geography_family") or identity.get("family")
         family_map = family_maps[canonical.split("-", 1)[0]]
         parent_id = identity.get("parent_loc_id") or identity.get("parent_id")
+        membership = anchors.get(canonical)
+        if membership:
+            parent_id = membership[0]
         from .detail_temporal_mcp import confirmed_historical_start, coverage as temporal_detail_coverage
 
         detail_level = identity.get("admin_level") if identity.get("admin_level") is not None else family
@@ -701,6 +735,10 @@ def graph_info_items(loc_ids: list[str], *, connection_offset: int = 0,
                                   "source_family": family, "target_family": historical_parent[0],
                                   "relationship_type": "strict_parent", "authority": "selected_graph_identity",
                                   "valid_from": valid_from, "valid_to": identity.get("valid_to")})
+                if membership and connection_group in {"all", "parent"}:
+                    edges.append({"source_loc_id": canonical, "target_loc_id": parent_id,
+                                  "source_family": family, "target_family": membership[1],
+                                  "relationship_type": "official_membership", "source_anchor": True, "authority": membership[2]})
                 if connection_family:
                     edges = [
                         edge for edge in edges
@@ -770,6 +808,7 @@ def graph_info_items(loc_ids: list[str], *, connection_offset: int = 0,
             **({"graph_scope": identity["graph_scope"]} if identity.get("graph_scope") in {"global", "marine"} else {}),
             **({"source_vintage": identity["source_vintage"]} if identity.get("source_vintage") else {}),
             "parent_id": parent_id,
+            **({"parent_basis": "official_membership"} if membership else {}),
             **({"sibling_anchor_loc_id": identity["sibling_anchor_loc_id"],
                 "sibling_level": identity.get("sibling_level")} if identity.get("sibling_anchor_loc_id") else {}),
             **({"contained_in": contained_in} if contained_in else {}),

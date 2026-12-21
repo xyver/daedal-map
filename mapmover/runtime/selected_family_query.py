@@ -316,6 +316,25 @@ _ATTRIBUTES = ("loc_id", "name", "source_edition")
 _ROUTED_ATTRIBUTES = (*_ATTRIBUTES, "source_authority", "subtype", "valid_from", "valid_to")
 
 
+def _latest_held_candidates(index, candidates, years, column="source_edition"):
+    """Select per identity before containment, including newer versions outside this bbox."""
+    if column not in _SHAPE_EDITION_COLUMNS:
+        raise ValueError("Unsupported edition column")
+    if len(set(years.values())) > 1 and candidates:
+        loc_ids = sorted({row["loc_id"] for row in candidates})
+        if len(loc_ids) > MAX_BBOX_CANDIDATES:
+            raise ValueError("Too many family candidates. Split the point batch.")
+        held = run_rows(f"SELECT DISTINCT loc_id, {column} FROM read_parquet(?) WHERE loc_id IN (SELECT UNNEST(?))",
+                        [path_to_uri(index), loc_ids])
+        latest = {}
+        for loc_id, edition in held:
+            if edition in years:
+                latest[loc_id] = max(latest.get(loc_id, 0), years[edition])
+        candidates = [row for row in candidates if row[column] not in years
+                      or years[row[column]] == latest.get(row["loc_id"], years[row[column]])]
+    return candidates
+
+
 def resolve_routed_family_points(
     route: SelectedFamilyPointRoute, family: str, points: list[dict], *, as_of: str | None = None,
 ) -> list[dict]:
@@ -332,9 +351,18 @@ def resolve_routed_family_points(
             route.index, points, columns=("loc_id", route.name_column, "source_release"),
         ).to_dict("records")
         stored = route.stored_release or source
-        rows = [dict(row, name=row[route.name_column], shape_route=bank, source_edition=stored, source_authority=edition["authority"],
+        # A place bank can contain independent settlement points and locality
+        # polygons. Publication year alone cannot supersede an unrelated ID.
+        if family == "place_or_municipality" and route.stored_release is None:
+            years = {sid: e["edition_year"] for (key, sid), e in route.editions.items() if key == bank}
+            candidates = _latest_held_candidates(route.index, candidates, years, "source_release")
+            selected = set(years)
+        else:
+            selected = {stored}
+        rows = [dict(row, name=row[route.name_column], shape_route=bank,
+                     source_edition=row["source_release"], source_authority=edition["authority"],
                      is_current=True, subtype=None, valid_from=None, valid_to=None)
-                for row in candidates if row["source_release"] == stored]
+                for row in candidates if row["source_release"] in selected]
     else:
         rows = read_bbox_candidates_for_points(
             route.index, points,
@@ -363,7 +391,7 @@ def resolve_routed_family_points(
         for row in candidates:
             position = int(row["point_position"])
             if exact[row["loc_id"], row["source_edition"]].covers(point_shapes[position]):
-                if route.embedded_current_source:
+                if route.embedded_current_source and route.stored_release is not None:
                     row = dict(row, source_edition=route.embedded_current_source)
                 matches[position].append({"family": family, **{key: row[key] for key in _ROUTED_ATTRIBUTES
                                                                  if row[key] is not None},
@@ -386,18 +414,7 @@ def resolve_selected_family_points(paths: tuple[Path, Path], family: str, points
     candidates = read_bbox_candidates_for_points(index, points, columns=_ATTRIBUTES).to_dict("records")
     editions = snapshot_editions or {}
     years = {key: row["edition_year"] for key, row in editions.items()}
-    if len(set(years.values())) > 1 and candidates:
-        loc_ids = sorted({row["loc_id"] for row in candidates})
-        if len(loc_ids) > MAX_BBOX_CANDIDATES:
-            raise ValueError("Too many family candidates. Split the point batch.")
-        held = run_rows("SELECT DISTINCT loc_id, source_edition FROM read_parquet(?) WHERE loc_id IN (SELECT UNNEST(?))",
-                        [path_to_uri(index), loc_ids])
-        latest = {}
-        for loc_id, edition in held:
-            if edition in years:
-                latest[loc_id] = max(latest.get(loc_id, 0), years[edition])
-        candidates = [row for row in candidates if row["source_edition"] not in years
-                      or years[row["source_edition"]] == latest.get(row["loc_id"], years[row["source_edition"]])]
+    candidates = _latest_held_candidates(index, candidates, years)
     exact = _exact_shapes(shapes, candidates)
     points_geo = [Point(float(row["lon"]), float(row["lat"])) for row in points]
     matches: list[list[dict]] = [[] for _ in points]
