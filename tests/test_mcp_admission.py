@@ -61,6 +61,51 @@ class MCPAdmissionControllerTests(unittest.TestCase):
 
 
 class MCPAdmissionMiddlewareTests(unittest.IsolatedAsyncioTestCase):
+    async def test_transport_counts_setup_and_rejections_without_tool_calls(self):
+        from mapmover.mcp_hourly import Hourly
+        counters = Hourly()
+        counters.active = True
+
+        async def app(scope, receive, send):
+            await send({"type": "http.response.start", "status": 200})
+            await send({"type": "http.response.body", "body": b""})
+
+        with mock.patch("mapmover.mcp_admission.hourly", counters):
+            middleware = MCPAdmissionMiddleware(app)
+            middleware.enabled = True
+            headers = [(b"user-agent", b"codex-mcp-client/secret"),
+                       (b"accept", b"application/json, text/event-stream")]
+            await self._request(middleware, method="GET", headers=headers)
+            await self._request(middleware, method="GET", headers=[(b"accept", b"text/event-stream")])
+            for method in ("initialize", "tools/list", "ping", "tools/call"):
+                await self._request(middleware, body=json.dumps(
+                    {"jsonrpc": "2.0", "method": method, "params": {}}).encode())
+        total = sum((sum(v.values()) for v in counters.hours.values()))
+        self.assertEqual(total, 5)
+        self.assertIn("codex|root|GET|200|mixed", str(counters.hours))
+        self.assertIn("GET|405|sse", str(counters.hours))
+        self.assertNotIn("secret", str(counters.hours))
+        self.assertNotIn("tools/call", str(counters.hours))
+
+    async def test_snapshots_retry_and_rotate(self):
+        from datetime import datetime, timezone, timedelta
+        from mapmover.mcp_hourly import Hourly
+        hourly = Hourly()
+        hourly.active = True
+        now = datetime(2026, 12, 21, 12, tzinfo=timezone.utc)
+        with mock.patch("mapmover.mcp_hourly.persist_runtime_event", side_effect=[False, True, True]) as post:
+            for _ in range(1000):
+                hourly.record({}, "GET", 200, now)
+            await hourly.flush(now)
+            await hourly.flush(now)
+            await hourly.flush(now)
+            self.assertEqual(post.call_count, 2)
+            self.assertEqual(post.call_args_list[0], post.call_args_list[1])
+            hourly.record({}, "GET", 429, now)
+            await hourly.flush(now + timedelta(hours=1))
+            self.assertEqual(post.call_args.args[1]["occurrences"], 1001)
+            self.assertFalse(hourly.hours)
+
     async def _request(self, middleware, *, path="/mcp", method="POST", headers=None, client_host="203.0.113.10", body=b""):
         sent = []
 

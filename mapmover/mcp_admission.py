@@ -21,6 +21,7 @@ from typing import Callable, Deque
 
 from contracts.mcp_retry import wait_message
 from mapmover.runtime_config import env_int
+from mapmover.mcp_hourly import hourly, METHODS
 from mapmover.mcp_fairness import FairQueue, classify
 from starlette.requests import Request
 from mapmover.security import SlidingWindowRateLimiter, get_client_ip, is_loopback_host, local_install_runtime
@@ -209,6 +210,14 @@ class MCPAdmissionMiddleware:
             await self.app(scope, receive, send)
             return
 
+        if hourly.active:
+            original_send = send
+
+            async def send(message):
+                if message["type"] == "http.response.start":
+                    hourly.record(scope, scope.get("mcp_counter_method", method), message["status"])
+                await original_send(message)
+
         public_mode = _public_mode()
         if public_mode == "disabled" or (public_mode == "discovery_only" and method not in {"GET", "HEAD"}):
             await self._reject(
@@ -290,6 +299,8 @@ class MCPAdmissionMiddleware:
                 rpc = None
             if method == "POST" and isinstance(rpc, dict):
                 name = str(rpc.get("method") or "").strip()
+                if rpc.get("jsonrpc") == "2.0" and name in METHODS:
+                    scope["mcp_counter_method"] = name
                 if rpc.get("jsonrpc") == "2.0" and name in ("initialize", "notifications/initialized", "tools/list"):
                     setup = name
                 elif name == "tools/call" and isinstance(rpc.get("params"), dict):

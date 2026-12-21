@@ -419,9 +419,14 @@ async def lifespan(app: FastAPI):
     except Exception as exc:
         logger.warning("Pre-warmer failed to start: %s", exc)
 
+    from mapmover.mcp_hourly import hourly
+    stop_hourly = asyncio.Event()
+    hourly_task = asyncio.create_task(hourly.run(stop_hourly))
     try:
         yield
     finally:
+        stop_hourly.set()
+        await hourly_task
         stop_catalog_refresh.set()
         stop_memory_logging()
 
