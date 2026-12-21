@@ -673,7 +673,9 @@ def _official_anchor_comparison(child, parent, reverse=False):
         child_row, = rows.to_dict("records")
         if child_row["anchor_loc_id"] != anchor[0] or child_row["source_release"] != anchor[2]:
             return None
-        parent_row, = load_rows_by_loc_ids(key[:3], [anchor[0]], columns=["geometry"]).to_dict("records")
+        # The admitted Arrow reader preserves GeoParquet WKB. DuckDB's
+        # projected dataframe conversion cannot represent a native GEOMETRY.
+        parent_row, = load_rows_by_loc_ids(key[:3], [anchor[0]], columns=None).to_dict("records")
         if child_row["loc_id"] != key or parent_row["loc_id"] != anchor[0]:
             return None
         a, b = [from_wkb(bytes(row["geometry"])) for row in (child_row, parent_row)]
