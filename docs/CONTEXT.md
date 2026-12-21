@@ -7,6 +7,37 @@ for setup and [agent documentation](https://www.daedalmap.com/agents) for
 hosted connections. The [free plugin](../plugins/daedalmap-free/) contains
 client connection metadata. The MCP route owns the hosted tool interface.
 
+## Hosted request limits and worker isolation
+
+The [admission middleware](../mapmover/mcp_admission.py) handles GET and
+HEAD separately from MCP tool POSTs. JSON discovery is available on GET.
+An explicit event-stream GET without an application/json alternative gets
+405 with Allow POST because this server has no notification stream. Do not
+reconnect on 405. Use POST for initialization, tool discovery and execution.
+
+Limits below are process-local defaults. A 429 means a request budget has
+been reached. A 503 can indicate occupied workers. Honor Retry-After.
+An abandoned request keeps its worker until the underlying operation ends.
+
+| Setting | Default | Applies to |
+| --- | ---: | --- |
+| MCP_METADATA_PER_IP_PER_MINUTE | 120 | All metadata facades combined per client IP |
+| MCP_METADATA_BURST_REQUESTS | 100 | Metadata per 10 seconds across clients |
+| MCP_METADATA_REQUESTS_PER_MINUTE | 600 | Metadata per minute across clients |
+| MCP_METADATA_MAX_CONCURRENCY | 4 | Concurrent metadata requests |
+| MAP_READ_ANON_PER_MINUTE | 24 | Anonymous GeoJSON reads per IP |
+| MAP_READ_AUTH_PER_MINUTE | 60 | GeoJSON reads per verified caller |
+| MAP_UNFILTERED_BURST | 2 | Anonymous GeoJSON reads per IP per 10 seconds without year or both start and end |
+| MAP_READ_WORKERS | 2 | Concurrent hosted GeoJSON reads and encoding |
+| MAP_READ_PENDING | 4 | Additional queued map reads |
+
+Existing surface and account limits still apply. The [map pool](../mapmover/map_workers.py)
+is separate from the [MCP worker pool](../mapmover/mcp_execution.py).
+Keep synchronous database, storage and encoding work off the event loop.
+Direct local installs use the default thread pool for map reads. See
+[concurrency checks](../tests/test_map_workers.py) and
+[admission tests](../tests/test_mcp_admission.py).
+
 ## Trace a request
 
 1. Start at [app.py](../app.py). Follow the [MCP route](../mapmover/routes/mcp.py),

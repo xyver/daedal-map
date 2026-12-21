@@ -1,5 +1,6 @@
 """Landslide disaster endpoints."""
 
+from mapmover.map_workers import map_read
 from mapmover.queries.disaster_columns import LANDSLIDE_EVENT_COLUMNS
 
 from fastapi import APIRouter
@@ -17,7 +18,8 @@ router = APIRouter()
 
 
 @router.get("/api/landslides/geojson")
-async def get_landslides_geojson(
+@map_read
+def get_landslides_geojson(
     year: int = None,
     start: str = None,
     end: str = None,

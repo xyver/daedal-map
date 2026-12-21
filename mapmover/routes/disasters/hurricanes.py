@@ -1,5 +1,6 @@
 """Hurricane and tropical storm disaster endpoints."""
 
+from mapmover.map_workers import map_read
 from mapmover.queries.disaster_columns import HURRICANE_MAP_STORM_COLUMNS, HURRICANE_TRACK_POSITION_COLUMNS, HURRICANE_STORM_NAME_COLUMNS
 
 from fastapi import APIRouter
@@ -50,7 +51,8 @@ def _apply_storm_filters_pandas(storms_df, *, year=None, start=None, end=None, m
 
 
 @router.get("/api/storms/geojson")
-async def get_storms_geojson(
+@map_read
+def get_storms_geojson(
     year: int = None,
     start: str = None,
     end: str = None,
@@ -215,7 +217,8 @@ async def get_storm_track(storm_id: str):
 
 
 @router.get("/api/storms/tracks/geojson")
-async def get_storm_tracks_geojson(
+@map_read
+def get_storm_tracks_geojson(
     year: int = None,
     start: str = None,
     end: str = None,

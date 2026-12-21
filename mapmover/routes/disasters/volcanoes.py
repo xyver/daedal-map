@@ -1,5 +1,6 @@
 """Volcano and eruption disaster endpoints."""
 
+from mapmover.map_workers import map_read
 from mapmover.queries.disaster_columns import VOLCANO_EVENT_COLUMNS, VOLCANO_RELATED_EARTHQUAKE_COLUMNS
 
 import numpy as np
@@ -38,7 +39,8 @@ def _eruption_events_path():
 
 
 @router.get("/api/eruptions/geojson")
-async def get_eruptions_geojson(
+@map_read
+def get_eruptions_geojson(
     year: int = None,
     start: str = None,
     end: str = None,

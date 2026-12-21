@@ -721,22 +721,30 @@ async def static_no_cache(request: Request, call_next):
             path, authenticated=caller_identity.is_verified
         )
     artifact_surface_bypass = artifact_token_record is not None and surface in HARD_GATED_SURFACES
-    if rate_limit_config is not None and request.method != "OPTIONS" and not artifact_surface_bypass and not local_unrestricted and not mcp_connection_setup:
-        limit, window_seconds = rate_limit_config
-        limiter_keys = [caller_identity.binding]
-        if caller_identity.is_anonymous and ip_hash:
-            limiter_keys.append(f"ip:{ip_hash}")
-        allowed = True
+    if request.method != "OPTIONS" and not artifact_surface_bypass and not local_unrestricted and not mcp_connection_setup:
+        limits = []
+        if rate_limit_config is not None:
+            limiter_keys = [caller_identity.binding]
+            if caller_identity.is_anonymous and ip_hash:
+                limiter_keys.append(f"ip:{ip_hash}")
+            limits.extend((f"surface:{surface}:{key}", rate_limit_config) for key in dict.fromkeys(limiter_keys))
+        # A single caller can otherwise sweep all map layers with fresh cookies.
+        if path.startswith("/api/") and path.rstrip("/").endswith("/geojson") and request.method == "GET":
+            verified = caller_identity.is_verified
+            budget = env_int("MAP_READ_AUTH_PER_MINUTE", 60) if verified else env_int("MAP_READ_ANON_PER_MINUTE", 24)
+            principal = caller_identity.binding if verified else ip_hash or caller_identity.binding
+            limits.append((f"map-read:{principal}", (budget, 60)))
+            query = request.query_params
+            dated = query.get("year") or (query.get("start") and query.get("end"))
+            if not verified and not dated:
+                limits.append((f"map-unfiltered:{principal}", (env_int("MAP_UNFILTERED_BURST", 2), 10)))
         retry_after = 0
-        for limiter_key in dict.fromkeys(limiter_keys):
-            key_allowed, key_retry_after = rate_limiter.check(
-                f"surface:{surface}:{limiter_key}",
-                limit=limit,
-                window_seconds=window_seconds,
-            )
-            allowed = allowed and key_allowed
-            retry_after = max(retry_after, key_retry_after)
-        if not allowed:
+        for key, policy in limits:
+            allowed, delay = rate_limiter.check(key, limit=policy[0], window_seconds=policy[1])
+            if not allowed and delay > retry_after:
+                retry_after = delay
+                rate_limit_config = policy
+        if retry_after:
             response = _rate_limit_response(surface, retry_after, path, policy=rate_limit_config)
             response_size_bytes = len(getattr(response, "body", b"") or b"")
             user_agent = request.headers.get("user-agent", "").strip() or None

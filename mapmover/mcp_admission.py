@@ -21,7 +21,8 @@ from typing import Callable, Deque
 
 from contracts.mcp_retry import wait_message
 from mapmover.runtime_config import env_int
-from mapmover.security import is_loopback_host, local_install_runtime
+from starlette.requests import Request
+from mapmover.security import SlidingWindowRateLimiter, get_client_ip, is_loopback_host, local_install_runtime
 
 
 def _env_truthy(name: str, default: bool = False) -> bool:
@@ -183,6 +184,15 @@ class MCPAdmissionMiddleware:
     ) -> None:
         self.app = app
         self.controller = controller or controller_from_env()
+        self.metadata = MCPAdmissionController(
+            burst_limit=env_int("MCP_METADATA_BURST_REQUESTS", 100),
+            burst_window_seconds=10,
+            minute_limit=env_int("MCP_METADATA_REQUESTS_PER_MINUTE", 600),
+            max_concurrency=env_int("MCP_METADATA_MAX_CONCURRENCY", 4),
+        )
+        self.metadata_clients = SlidingWindowRateLimiter()
+        self.metadata_log_budget = SlidingWindowRateLimiter()
+        self.metadata_per_minute = env_int("MCP_METADATA_PER_IP_PER_MINUTE", 120)
         self.enabled = _env_truthy("MCP_ADMISSION_ENABLED", True)
         self.max_body_bytes = env_int("MCP_MAX_REQUEST_BODY_BYTES", 262_144)
         self.body_read_timeout_seconds = env_int("MCP_REQUEST_BODY_READ_TIMEOUT_SECONDS", 10)
@@ -256,8 +266,12 @@ class MCPAdmissionMiddleware:
                 )
                 return
 
-        setup_method = "metadata" if method in {"GET", "HEAD"} else None
-        decision = self.controller.try_enter(count_rate=setup_method is None)
+        if method in {"GET", "HEAD"}:
+            await self._serve_metadata(scope, receive, send)
+            return
+
+        setup_method = None
+        decision = self.controller.try_enter()
         if not decision.allowed:
             if method == "POST" and decision.error_code == "mcp_capacity_exceeded":
                 decision = await self._wait_for_post_capacity()
@@ -315,6 +329,36 @@ class MCPAdmissionMiddleware:
             await self.app(scope, admitted_receive, send)
         finally:
             self.controller.leave()
+
+    async def _serve_metadata(self, scope, receive, send):
+        # Streamable HTTP clients use GET for a server notification stream.
+        # We have no SSE stream. A JSON 200 here can trigger immediate retries.
+        request = Request(scope)
+        accepts = {part.partition(";")[0].strip().lower()
+                   for value in request.headers.getlist("accept") for part in value.split(",")}
+        if (scope["method"] == "GET" and "text/event-stream" in accepts
+                and "application/json" not in accepts):
+            await send({"type": "http.response.start", "status": 405, "headers": [
+                (b"allow", b"POST"), (b"vary", b"Accept"), (b"cache-control", b"no-store"),
+                (b"content-length", b"0")]})
+            await send({"type": "http.response.body", "body": b""})
+            return
+
+        allowed, delay = self.metadata_clients.check(get_client_ip(request), self.metadata_per_minute, 60)
+        if not allowed:
+            await self._reject(scope, receive, send, AdmissionDecision(
+                False, 429, "mcp_metadata_rate_limit", "Too many metadata requests.",
+                retry_after=delay, limit=self.metadata_per_minute))
+            return
+        decision = self.metadata.try_enter()
+        if not decision.allowed:
+            await self._reject(scope, receive, send, decision)
+            return
+        try:
+            scope["mcp_setup_method"] = "metadata"
+            await self.app(scope, receive, send)
+        finally:
+            self.metadata.leave()
 
     async def _wait_for_post_capacity(self) -> AdmissionDecision:
         """Wait briefly for transient saturation, with a strict waiter cap."""
@@ -389,8 +433,10 @@ class MCPAdmissionMiddleware:
             payload["retry_after"] = decision.retry_after
             wait = wait_message(decision.retry_after)
             if decision.status_code == 429:
-                payload["limit_scope"] = "shared_admission"
-                payload["window_seconds"] = (self.controller.burst_window_seconds
+                metadata = scope.get("method") in {"GET", "HEAD"}
+                payload["limit_scope"] = ("metadata_client" if decision.error_code == "mcp_metadata_rate_limit"
+                                          else "metadata_shared" if metadata else "shared_admission")
+                payload["window_seconds"] = ((self.metadata if metadata else self.controller).burst_window_seconds
                                              if decision.error_code == "mcp_global_burst_limit" else 60)
             elif decision.error_code == "mcp_capacity_exceeded":
                 payload["error"] = f"All MCP workers are busy. {wait} If still busy, double the wait between retries."
@@ -411,9 +457,12 @@ class MCPAdmissionMiddleware:
             response_headers.append((b"retry-after", str(decision.retry_after).encode("ascii")))
 
         await send({"type": "http.response.start", "status": decision.status_code, "headers": response_headers})
-        await send({"type": "http.response.body", "body": body})
+        await send({"type": "http.response.body", "body": b"" if scope.get("method") == "HEAD" else body})
         if self.log_rejections:
-            self._log_rejection(scope, decision, len(body))
+            # Keep samples without mirroring a metadata retry storm to the control plane.
+            if (scope.get("method") not in {"GET", "HEAD"}
+                    or self.metadata_log_budget.check(decision.error_code or "metadata", 5, 60)[0]):
+                self._log_rejection(scope, decision, len(body))
 
     @staticmethod
     def _log_rejection(scope: dict, decision: AdmissionDecision, response_size: int) -> None:

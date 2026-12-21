@@ -1,5 +1,6 @@
 """Tsunami disaster endpoints."""
 
+from mapmover.map_workers import map_read
 from mapmover.queries.disaster_columns import TSUNAMI_EVENT_COLUMNS, TSUNAMI_LINK_COLUMNS, EARTHQUAKE_LINK_SUMMARY_COLUMNS
 
 from fastapi import APIRouter
@@ -36,7 +37,8 @@ router = APIRouter()
 
 
 @router.get("/api/tsunamis/geojson")
-async def get_tsunamis_geojson(
+@map_read
+def get_tsunamis_geojson(
     year: int = None,
     start: str = None,
     end: str = None,

@@ -7,6 +7,7 @@ import time
 from fastapi import APIRouter, Request
 from fastapi.responses import JSONResponse
 
+from mapmover.map_workers import map_read
 from mapmover.resource_policy import current_policy
 from mapmover.logging_analytics import logger
 from mapmover.auth_context import get_authenticated_user
@@ -196,7 +197,8 @@ async def get_geometry_index_endpoint(parent_loc_id: str = None, admin_level: in
 
 
 @router.get("/api/overture/geojson")
-async def get_overture_divisions_geojson(req: Request, admin_level: int = None, iso3: str = "USA"):
+@map_read
+def get_overture_divisions_geojson(req: Request, admin_level: int = None, iso3: str = "USA"):
     """WIP comparison overlay: Overture divisions beside the DaedalMap spine.
 
     Local-or-admin gated because `overture_divisions` is a WIP source with
@@ -251,7 +253,8 @@ async def get_overture_divisions_geojson(req: Request, admin_level: int = None, 
 
 
 @router.get("/api/geometry/inventory/geojson")
-async def get_geometry_inventory_geojson(req: Request):
+@map_read
+def get_geometry_inventory_geojson(req: Request):
     """Visual geometry catalog, with an explicit operator-only detail view.
 
     Anonymous and ordinary users receive current usable depth and available

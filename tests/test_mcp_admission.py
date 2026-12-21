@@ -85,6 +85,26 @@ class MCPAdmissionMiddlewareTests(unittest.IsolatedAsyncioTestCase):
         await middleware(scope, receive, send)
         return sent
 
+    async def test_metadata_has_separate_capacity_and_ip_budget_across_facades(self):
+        async def inner(scope, receive, send):
+            await send({"type": "http.response.start", "status": 200})
+            await send({"type": "http.response.body", "body": b"ok"})
+        middleware = MCPAdmissionMiddleware(inner, log_rejections=False)
+        middleware.metadata_per_minute = 1
+        middleware.controller.max_concurrency = 1
+        self.assertTrue(middleware.controller.try_enter().allowed)
+        stream = await self._request(middleware, method="GET", headers=[(b"accept", b"text/event-stream")])
+        self.assertEqual(stream[0]["status"], 405)
+        self.assertEqual(dict(stream[0]["headers"])[b"allow"], b"POST")
+        self.assertEqual((await self._request(middleware, method="GET"))[0]["status"], 200)
+        rejected = await self._request(middleware, method="GET", path="/mcp/free")
+        self.assertEqual(rejected[0]["status"], 429)
+        self.assertEqual(json.loads(rejected[1]["body"])["limit_scope"], "metadata_client")
+        self.assertEqual((await self._request(middleware, method="GET", client_host="203.0.113.11"))[0]["status"], 200)
+        middleware.controller.leave()
+        self.assertEqual((await self._request(middleware, body=b'{"method":"tools/call"}'))[0]["status"], 200)
+        self.assertEqual(middleware.metadata.active, 0)
+
     async def test_shared_limits_name_the_actual_wait_and_preserve_capacity_status(self):
         for burst, minute, expected, code in [
             (1, 2, 10, "mcp_global_burst_limit"), (2, 1, 60, "mcp_global_minute_limit"),
@@ -96,7 +116,10 @@ class MCPAdmissionMiddlewareTests(unittest.IsolatedAsyncioTestCase):
             middleware = MCPAdmissionMiddleware(None, controller=controller, log_rejections=False)
             middleware.bypass_loopback = False
             self.assertTrue(controller.try_enter().allowed)
+            middleware.metadata.max_concurrency = 1
+            self.assertTrue(middleware.metadata.try_enter().allowed)
             busy = await self._request(middleware, path="/mcp/free", method="GET")
+            middleware.metadata.leave()
             self.assertEqual(busy[0]["status"], 503)
             self.assertIn("Wait 2 seconds", json.loads(busy[1]["body"])["error"])
             controller.leave()

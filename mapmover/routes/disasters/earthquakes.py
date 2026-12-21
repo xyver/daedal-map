@@ -1,5 +1,6 @@
 """Earthquake disaster endpoints."""
 
+from mapmover.map_workers import map_read
 from mapmover.queries.disaster_columns import EARTHQUAKE_MAP_COLUMNS, EARTHQUAKE_EVENT_COLUMNS, TSUNAMI_LINK_SUMMARY_COLUMNS
 
 from datetime import timedelta
@@ -66,7 +67,8 @@ def _build_aftershock_feature_collection(event_id: str, min_magnitude: float = N
 
 
 @router.get("/api/earthquakes/geojson")
-async def get_earthquakes_geojson(
+@map_read
+def get_earthquakes_geojson(
     year: int = None,
     start: str = None,
     end: str = None,

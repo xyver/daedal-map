@@ -1,5 +1,6 @@
 """Flood disaster endpoints."""
 
+from mapmover.map_workers import map_read
 from mapmover.queries.disaster_columns import FLOOD_EVENT_COLUMNS, FLOOD_EVENT_GEOMETRY_COLUMNS
 
 from fastapi import APIRouter
@@ -29,7 +30,8 @@ router = APIRouter()
 
 
 @router.get("/api/floods/geojson")
-async def get_floods_geojson(
+@map_read
+def get_floods_geojson(
     year: int = None,
     start: str = None,
     end: str = None,

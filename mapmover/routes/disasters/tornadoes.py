@@ -1,5 +1,6 @@
 """Tornado disaster endpoints."""
 
+from mapmover.map_workers import map_read
 from mapmover.queries.disaster_columns import TORNADO_MAP_COLUMNS, TORNADO_EVENT_COLUMNS
 
 from fastapi import APIRouter
@@ -40,7 +41,8 @@ def parse_scale(scale_value) -> int:
 
 
 @router.get("/api/tornadoes/geojson")
-async def get_tornadoes_geojson(
+@map_read
+def get_tornadoes_geojson(
     year: int = None,
     start: str = None,
     end: str = None,
