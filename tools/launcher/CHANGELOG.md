@@ -1,5 +1,10 @@
 # Launcher changelog
 
+## 0.1.9
+
+- Install pinned reference files under the same versioned country paths used by hosted geometry. Research MCP can read these files through the shared local geometry catalog.
+- Preserve existing GIS folders and earlier releases. Reject conflicting files and older selections.
+
 ## 0.1.8
 
 - Discover current downloadable data packs from the live catalog. Refresh the list after a publication to see new releases.

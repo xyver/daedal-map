@@ -89,23 +89,19 @@ def test_do_not_bridge_a_missing_middle_or_water_only_link():
 def test_launcher_install(bank, monkeypatch):
     import json
     from mapmover import paths
+    from mapmover.runtime import geometry_catalog
     monkeypatch.setattr(paths, "DATA_ROOT", bank.parent)
     monkeypatch.setattr(graph, "graph_root_for_loc_id", lambda _: None)
-    package = "united-states-reference-lite"
-    root = bank.parent / "geometry_downloads" / package
-    member = "reference/tract_relationships.parquet"
-    path = root / member
+    name = "geometry/countries/USA/releases/1.4.7/reference_graph/manifest.json"
+    path = bank.parent / name
     path.parent.mkdir(parents=True)
-    path.write_bytes(bank.read_bytes())
-    record = dict(graph._graph_json(None)["tract_relationships"], file=member)
-    row = dict(archive_path=member, component="reference", sha256=record["sha256"], size_bytes=path.stat().st_size)
-    meta = dict(profile="downloadable_geometry_package", country_code="USA", package_id=package,
-                package_tier="lite", files=[row], tract_relationships=record)
-    sidecar = root / "geometry.json"
-    sidecar.write_text(json.dumps(meta))
+    (path.parent / bank.name).write_bytes(bank.read_bytes())
+    path.write_text(json.dumps(dict(graph._graph_json(None), country="USA")))
+    profile = dict(country_code="USA", release_version="1.4.7", release_status="installed_reference",
+                   reference_graph_manifest=name, reference_graph_manifest_sha256=sha256(path.read_bytes()).hexdigest())
+    monkeypatch.setattr(geometry_catalog, "load_geometry_catalog", lambda: {"country_profiles": [profile]})
     assert tracts.compare_tracts(A, 2000, 2010)["groups"][0]["to_ids"] == [B, C]
-    row["sha256"] = "0" * 64
-    sidecar.write_text(json.dumps(meta))
+    profile["reference_graph_manifest_sha256"] = "0" * 64
     assert tracts.compare_tracts(A, 2000, 2010)["error"]["code"] == "tract_relationships_unavailable"
     monkeypatch.setattr(tracts, "is_cloud_mode", lambda: True)
     assert tracts._bank() is None

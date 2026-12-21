@@ -152,3 +152,35 @@ def test_geometry_tab_renders_one_country_card_with_three_editions(tmp_path: Pat
         assert opened == ["https://www.daedalmap.com/geometry/germany"]
     finally:
         root.destroy()
+
+
+def test_reference_selection_is_pinned_and_rollback_preserves_catalog(tmp_path):
+    data = tmp_path / "data"
+    archive = tmp_path / "reference.zip"
+    base = "geometry/countries/USA/releases/1.4.7/reference_graph/"
+    def install(body, version):
+        graph = json.dumps({"country": "USA", "output_hashes": {
+            "tract_relationships.parquet": hashlib.sha256(body).hexdigest()}}).encode()
+        members = {"manifest.json": graph, "tract_relationships.parquet": body}
+        meta = dict(profile="downloadable_geometry_package", package_id="us-lite", version=version,
+                    country_code="USA", source_country_release_version="1.4.7", package_tier="lite",
+                    runtime_reference={"members": list(members)}, files=[])
+        with zipfile.ZipFile(archive, "w") as z:
+            for name, raw in members.items():
+                z.writestr("reference/" + name, raw)
+                meta["files"].append(dict(archive_path="reference/" + name, source_path=base + name,
+                                          component="reference", size_bytes=len(raw),
+                                          sha256=hashlib.sha256(raw).hexdigest()))
+            z.writestr("geometry.json", json.dumps(meta))
+        return install_geometry_zip(archive, data, dict(packageId="us-lite", version=version,
+                                    sha256=hashlib.sha256(archive.read_bytes()).hexdigest(), size=archive.stat().st_size))
+    folder = install(b"original", "1.0.0")
+    catalog = data / "geometry/geometry_catalog.json"
+    before = catalog.read_bytes()
+    assert json.loads(before)["country_profiles"][0]["reference_graph_manifest"] == base + "manifest.json"
+    assert (data / base / "tract_relationships.parquet").samefile(folder / "reference/tract_relationships.parquet")
+    with pytest.raises(GeometryStoreError, match="Immutable"):
+        install(b"conflict", "1.0.1")
+    assert catalog.read_bytes() == before
+    assert installed_geometry(data)["us-lite"]["version"] == "1.0.0"
+    assert (folder / "reference/tract_relationships.parquet").read_bytes() == b"original"

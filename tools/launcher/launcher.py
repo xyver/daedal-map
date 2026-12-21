@@ -4746,7 +4746,7 @@ class LauncherApp:
             raise PackDownloadCancelled()
         path = install_geometry_zip(saved, RUNTIME_DATA_ROOT, selected)
         self.append_log(f"Installed {selected['title']} {selected['version']} in {path}")
-        self.append_log("Geometry MCP will use this package on its next start. The extracted folder is also usable by GIS programs.")
+        self.append_log("Restart Geometry and Research MCP to use newly installed files. The extracted folder also works with GIS programs.")
         self.invalidate_size_cache()
         self.root.after(0, self.update_geometry_list)
 

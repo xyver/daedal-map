@@ -127,6 +127,66 @@ def installed_geometry(data_root: Path) -> dict[str, dict]:
     return result
 
 
+def _activate_reference(data_root: Path, package: Path, meta: dict) -> None:
+    """Install verified cloud-relative members, then atomically select the local edition."""
+    selection = meta.get("runtime_reference")
+    if selection is None:
+        return  # Legacy GIS archives do not contain a complete pinned selection.
+    country = meta["country_code"]
+    version = meta["source_country_release_version"]
+    if (not re.fullmatch(r"[A-Z]{3}", country) or not re.fullmatch(r"[0-9]+[.][0-9]+[.][0-9]+", version)
+            or not isinstance(selection, dict)):
+        raise GeometryStoreError("Invalid country release selection")
+    prefix = f"geometry/countries/{country}/releases/{version}/reference_graph/"
+    names = selection.get("members")
+    if (not isinstance(names, list) or "manifest.json" not in names or len(set(names)) != len(names)
+            or any(not TOKEN.fullmatch(name) for name in names)):
+        raise GeometryStoreError("Invalid reference inventory")
+    members = {}
+    for name in names:
+        rows = [r for r in meta["files"] if r.get("source_path") == prefix + name and r.get("component") == "reference"]
+        if len(rows) != 1:
+            raise GeometryStoreError("Missing or duplicate reference member")
+        members[name] = rows[0]
+    graph = json.loads((package / members["manifest.json"]["archive_path"]).read_bytes())
+    if graph.get("country") != country or any(
+            graph.get("output_hashes", {}).get(name) != row["sha256"]
+            for name, row in members.items() if name != "manifest.json"):
+        raise GeometryStoreError("Reference graph does not pin installed members")
+    base = data_root.resolve()
+    folder = base / prefix
+    catalog = base / "geometry/geometry_catalog.json"
+    if not folder.resolve().is_relative_to(base) or not catalog.resolve().is_relative_to(base):
+        raise GeometryStoreError("Unsafe geometry library")
+    folder.mkdir(parents=True, exist_ok=True)
+    payload = json.loads(catalog.read_bytes()) if catalog.exists() else {"schema_version": "1.1.0"}
+    profiles = payload.setdefault("country_profiles", [])
+    prior = [r for r in profiles if r.get("country_code") == country]
+    if len(prior) > 1 or (prior and prior[0].get("release_status") != "installed_reference"):
+        raise GeometryStoreError("Cannot replace an independently managed country selection")
+    if prior and tuple(map(int, prior[0]["release_version"].split("."))) > tuple(map(int, version.split("."))):
+        raise GeometryStoreError("Refusing to downgrade the selected geometry release")
+    for name, row in members.items():
+        target = folder / name
+        if target.is_symlink() or not target.resolve().is_relative_to(base):
+            raise GeometryStoreError("Unsafe reference target")
+        if not target.exists():
+            os.link(package / row["archive_path"], target)
+        if _sha256(target) != row["sha256"]:
+            raise GeometryStoreError("Immutable reference member differs")
+    profile = dict(country_code=country, release_status="installed_reference", release_version=version,
+                   reference_graph_manifest=prefix + "manifest.json",
+                   reference_graph_manifest_sha256=members["manifest.json"]["sha256"])
+    payload["country_profiles"] = [r for r in profiles if r.get("country_code") != country] + [profile]
+    with tempfile.NamedTemporaryFile(dir=catalog.parent, delete=False) as stream:
+        tmp = Path(stream.name)
+        stream.write(json.dumps(payload, sort_keys=True).encode())
+    try:
+        os.replace(tmp, catalog)
+    finally:
+        tmp.unlink(missing_ok=True)
+
+
 def install_geometry_zip(archive_path: Path, data_root: Path, release: dict) -> Path:
     """Install one catalog-pinned ZIP atomically in the shared, GIS-readable data root."""
     archive_path = Path(archive_path)
@@ -177,6 +237,11 @@ def install_geometry_zip(archive_path: Path, data_root: Path, release: dict) -> 
             moved_old = True
         try:
             os.replace(stage, destination)
+            try:
+                _activate_reference(data_root, destination, sidecar)
+            except Exception:
+                os.replace(destination, stage)
+                raise
         except Exception:
             if moved_old:
                 os.replace(backup, destination)

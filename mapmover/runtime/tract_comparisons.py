@@ -27,43 +27,29 @@ def _verified_local(path, expected, size, modified):
     return path
 
 
-def _desktop_bank():
-    """Read only Launcher-installed US reference payloads, never remote paths."""
+def _installed_reference():
+    """Use the selected graph even when a reference tier lacks full shape indexes."""
     from ..paths import DATA_ROOT
+    from .geometry_catalog import load_geometry_catalog
 
-    library = DATA_ROOT / "geometry_downloads"
-    found = []
-    for package, tier in (("united-states-reference-lite", "lite"),
-                          ("united-states-geometry-display", "display"),
-                          ("united-states-geometry-detail", "detail")):
-        root = library / package
-        sidecar = root / "geometry.json"
-        if not sidecar.is_file():
-            continue
-        meta = json.loads(sidecar.read_bytes())
-        if not isinstance(meta, dict):
-            raise ValueError("Invalid geometry sidecar")
-        record = meta.get("tract_relationships")
-        if record is None:
-            continue
-        member = "reference/tract_relationships.parquet"
-        if not isinstance(meta.get("files"), list):
-            raise ValueError("Missing installed file inventory")
-        rows = [row for row in meta["files"] if isinstance(row, dict)
-                and row.get("archive_path") == member]
-        path = (root / member).resolve()
-        if (meta.get("profile") != "downloadable_geometry_package" or meta.get("country_code") != "USA"
-                or meta.get("package_id") != package or meta.get("package_tier") != tier
-                or not isinstance(record, dict) or record.get("file") != member
-                or not path.is_relative_to(root.resolve()) or len(rows) != 1
-                or not isinstance(record.get("sha256"), str)
-                or rows[0].get("component") != "reference" or rows[0].get("sha256") != record.get("sha256")
-                or rows[0].get("size_bytes") != path.stat().st_size):
-            raise ValueError("Invalid installed tract relationship inventory")
-        found.append((root, {"tract_relationships": record, "output_hashes": {member: record["sha256"]}}))
-    if len({m["tract_relationships"]["sha256"] for _, m in found}) > 1:
-        raise ValueError("Installed geometry packages disagree on tract relationships")
-    return found[0] if found else (None, {})
+    profiles = [p for p in load_geometry_catalog().get("country_profiles", [])
+                if p.get("country_code") == "USA" and p.get("release_status") == "installed_reference"]
+    if not profiles:
+        return None, {}
+    profile, = profiles
+    version = profile.get("release_version", "")
+    name = f"geometry/countries/USA/releases/{version}/reference_graph/manifest.json"
+    path = (DATA_ROOT / name).resolve()
+    if (not re.fullmatch(r"[0-9]+[.][0-9]+[.][0-9]+", version)
+            or profile.get("reference_graph_manifest") != name
+            or not path.is_relative_to(DATA_ROOT.resolve())):
+        raise ValueError("Unsafe installed geometry selection")
+    stat = path.stat()
+    _verified_local(path, profile.get("reference_graph_manifest_sha256"), stat.st_size, stat.st_mtime_ns)
+    manifest = json.loads(path.read_bytes())
+    if manifest.get("country") != "USA":
+        raise ValueError("Wrong reference country")
+    return path.parent, manifest
 
 
 def _bank():
@@ -73,7 +59,7 @@ def _bank():
     if root:
         manifest = _graph_json(root / "manifest.json") or {}
     elif not is_cloud_mode():
-        root, manifest = _desktop_bank()
+        root, manifest = _installed_reference()
     else:
         return None
     record = manifest.get("tract_relationships")
