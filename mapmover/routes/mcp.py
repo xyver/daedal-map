@@ -2366,6 +2366,7 @@ def _shape_resolve_point_payload(raw: Any, request_id: str) -> dict[str, Any]:
         return {
             "request_id": request_id,
             "point": raw.get("point"),
+            **({"detail_scope_hint": raw["detail_scope_hint"]} if raw.get("detail_scope_hint") else {}),
             "country": {"loc_id": raw["country"]} if isinstance(raw.get("country"), str) else raw.get("country"),
             "matched": raw.get("matched"),
             "target_admin_level": raw.get("target_admin_level"),
@@ -2577,10 +2578,8 @@ async def _add_point_country_ids(results: list[dict]) -> None:
     from mapmover.runtime.external_reference_adapters import display_country_ids
 
     points = [row for row in results if row.get("join_guidance")]
-    if not points:
-        return
     rows = [level for point in points for level in [*point["stack"], point["matched"]]]
-    pairs = await asyncio.to_thread(display_country_ids, [row.get("loc_id") for row in rows])
+    pairs = await asyncio.to_thread(display_country_ids, [row.get("loc_id") for row in rows]) if rows else {}
     for row in rows:
         if row.get("loc_id") in pairs:
             row["country_loc_id"] = pairs[row["loc_id"]]
@@ -2589,6 +2588,49 @@ async def _add_point_country_ids(results: list[dict]) -> None:
         if alias:
             point["join_guidance"]["country_loc_id"] = alias
             point["join_guidance"]["mapping"] = "global_to_preferred_lookup"
+            level = alias.count("-")
+            if level != point["deepest_resolved_loc_id"].count("-"):
+                point["join_guidance"]["country_admin_level"] = level
+
+    # A point in a historical aggregate can have a current national answer
+    # without implying that the two polygons are interchangeable.
+    from mapmover.runtime.admin_spine_query import resolve_points
+    from mapmover.runtime.geometry_catalog import load_geometry_catalog
+    from mapmover.runtime.selected_discovery import selected_discovery
+    groups = {}
+    for item in results:
+        guidance = item.get("join_guidance") or {}
+        args = (guidance.get("next_call") or {}).get("arguments") or {}
+        scope = item.pop("detail_scope_hint", None) or args.get("scope_id")
+        if not scope or args.get("as_of") or not item.get("point"):
+            continue
+        if guidance.get("country_loc_id") and item.get("deepest_resolved_loc_id", "").count("-") >= 2:
+            continue
+        groups.setdefault(scope, []).append(item)
+    for scope, items in groups.items():
+        config = selected_discovery(load_geometry_catalog(), scope)
+        if not config.get("global_point_handoff"):
+            continue
+        try:
+            matches = await asyncio.to_thread(resolve_points, scope, [i["point"] for i in items],
+                                              target_admin_level=2)
+        except Exception:
+            import logging
+            logging.getLogger(__name__).exception("Optional Detail point handoff failed for %s", scope)
+            continue
+        if not matches or len(matches) != len(items):
+            continue
+        for item, match in zip(items, matches):
+            if not match or match.get("error") or match.get("country") != scope:
+                continue
+            stack = [{k: r.get(k) for k in ("loc_id", "name", "admin_level")}
+                     for r in match.get("stack", []) if not r.get("identity_only") and r.get("admin_level")]
+            if not stack:
+                continue
+            item["country_point"] = {"scope_id": scope, "stack": stack, "mapping": "point_only",
+                "release_id": config["release_id"], "message": "National polygon coverage at this coordinate only. Do not use as an ID crosswalk."}
+            if match.get("geometry_review"):
+                item["country_point"]["geometry_review"] = match["geometry_review"]
 
 
 async def _execute_point_lookup_batch(

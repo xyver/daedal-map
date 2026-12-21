@@ -3111,6 +3111,14 @@ def resolve_reference(
                                     "candidate_loc_ids": sorted({row["loc_id"] for row in matches})})
         current = _admin_text_result(text, country_hint=country_hint or iso3,
                                      admin_level_hint=admin_level_hint, request_system=system)
+        if (not current.get("ok") and not current.get("candidates") and as_of is None
+                and admin_level_hint is None and current.get("error") == "no direct admin-name match found"):
+            from .geometry_catalog import load_geometry_catalog
+            from .selected_discovery import selected_discovery
+            config = selected_discovery(load_geometry_catalog(), country)
+            hint = config.get("global_name_guidance", {}).get(" ".join(text.casefold().split()))
+            if hint and (resolve_country_name(text) or {}).get("loc_id") == hint["global_loc_id"]:
+                current["error"] = dict(hint, code="reference_scope_mismatch", suggested_scope="GLOBAL")
         if (as_of is None and country == "USA" and admin_level_hint in {None, 2}
                 and not current.get("resolved_loc_id") and not current.get("candidates")):
             history = _historical_us_county_name(text)

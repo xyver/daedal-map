@@ -1,6 +1,14 @@
 {
   "ARG": {
+    "global_point_handoff": true,
     "release_id": "arg_census_20261220_r2",
+    "global_name_guidance": {
+      "islas malvinas": {
+        "global_loc_id": "FLK",
+        "related_loc_id": "ARG-94-021",
+        "message": "Use GLOBAL with Islas Malvinas for the Falkland Islands (FLK). The Argentine census department Islas del Atlantico Sur (ARG-94-021) covers a wider disputed area."
+      }
+    },
     "release_manifest_sha256": "6e04bb13d4cb67b4f81820174445f2e8df884a3e8e57717ca402d40008425489",
     "official_anchors": {
       "statistical_area": {
@@ -44,6 +52,7 @@
     ]
   },
   "AUS": {
+    "global_point_handoff": true,
     "release_id": "aus_places_20261220",
     "release_manifest_sha256": "b49d0b26297a7fa65c8abeb543cbce230375b13ae0485429c59afa6c3545e813",
     "polygon_routes": {
@@ -108,6 +117,7 @@
     }
   },
   "BRA": {
+    "global_point_handoff": true,
     "release_id": "bra_places_20261220_r1",
     "release_manifest_sha256": "459fd1812925df196ec6ca6abbd502d98b15abeb90a22529cd8f426bd7c9b7b7",
     "named_admin_level": 4,
@@ -134,6 +144,7 @@
     ]
   },
   "FRA": {
+    "global_point_handoff": true,
     "release_id": "fra_places_20261220",
     "release_manifest_sha256": "c4b620e937dbceed5047467feec8d8ca549ade3b2d1dd3be209366ac0d112602",
     "named_admin_level": 4,
@@ -187,10 +198,12 @@
     }
   },
   "ITA": {
+    "global_point_handoff": true,
     "release_id": "ita_places_20261220_r2",
     "release_manifest_sha256": "f8bddd445d6596bf569d7fd7df79c15653e683a70de76523c7af2694917edfe9"
   },
   "DEU": {
+    "global_point_handoff": true,
     "release_id": "deu_detail_20261216",
     "release_manifest_sha256": "769b3d7172f13a8b074d90db31b00936fdd7bb5569c11ce2863dbd66d42291b2",
     "named_admin_level": 5,
@@ -245,6 +258,7 @@
     }
   },
   "GBR": {
+    "global_point_handoff": true,
     "release_id": "gbr_repaired_20261216",
     "release_manifest_sha256": "6eb858f374e29013765e14c75fc99971330ffe4f8d90aac6c8a4489f5b818574",
     "family_labels": {
@@ -292,6 +306,7 @@
     }
   },
   "MEX": {
+    "global_point_handoff": true,
     "release_id": "mex_annual_20261216",
     "release_manifest_sha256": "4d6d84736fb4c561bedb2a810f194d53f84342795a3c25c9b2b645108782e7f8",
     "state_code_pattern": "^MEX-PLACE-([0-9]{2})[0-9]{7}(?:@[0-9]{4})?$",
@@ -315,6 +330,7 @@
     "release_manifest_sha256": "b7a0ff8c8f78bc8a4f558342073f3f1c224a6df42abeb83b0cf409bd8d2cdca2"
   },
   "SGP": {
+    "global_point_handoff": true,
     "release_id": "sgp_110_families_03",
     "release_manifest_sha256": "525f33842094de99d3a9c6c0f7ab636e78d7d3cf796d928c25f5ed0cfa3e60d9",
     "title_case": true,

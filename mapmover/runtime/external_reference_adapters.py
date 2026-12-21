@@ -621,14 +621,19 @@ def _translation_index(path: str, digest: str) -> dict[str, str]:
         raise ExternalReferenceUnavailable("The published Global-to-country identity lookup is unavailable.")
     try:
         frame = run_df(
-            "SELECT DISTINCT baseline_loc_id, preferred_loc_id FROM read_parquet(?) "
+            "SELECT DISTINCT baseline_loc_id, preferred_loc_id, "
+            "coalesce(json_extract_string(to_json(t), '$.identity_kind'), '') AS identity_kind "
+            "FROM read_parquet(?) AS t "
             "WHERE baseline_loc_id IS NOT NULL AND preferred_loc_id IS NOT NULL",
             [path_to_uri(DATA_ROOT / path)],
         )
         if frame is None:
             raise ValueError("Missing crosswalk")
         candidates: dict[str, set[str]] = {}
-        for baseline, preferred in frame.itertuples(index=False, name=None):
+        reviewed = set()
+        for baseline, preferred, kind in frame.itertuples(index=False, name=None):
+            if kind == "cross_level_equivalent" and baseline.count("-") == 2 and preferred.count("-") == 1:
+                reviewed.update(((baseline, preferred), (preferred, baseline)))
             candidates.setdefault(baseline, set()).add(preferred)
             candidates.setdefault(preferred, set()).add(baseline)
         pairs = {}
@@ -637,7 +642,8 @@ def _translation_index(path: str, digest: str) -> dict[str, str]:
                 continue
             alias, = targets
             if (alias != value and len(candidates[alias]) == 1 and alias[:4] == value[:4]
-                    and alias.count("-") == value.count("-") and "-" in value):
+                    and (alias.count("-") == value.count("-") or (value, alias) in reviewed)
+                    and "-" in value):
                 pairs[value] = alias
         return pairs
     except Exception as exc:

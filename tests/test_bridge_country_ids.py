@@ -81,3 +81,14 @@ def test_double_bridge_keeps_both_ids(catalog):
     assert result["ok"] and result["loc_id"] == "USA-CO"
     assert result["from"]["bridge_loc_id"] == CO
     assert result["results"][0]["value"] == GERS
+
+def test_reviewed_region_cross_level_only(tmp_path, monkeypatch):
+    path = tmp_path / "aliases.parquet"
+    pq.write_table(pa.Table.from_pylist([
+        dict(baseline_loc_id="ITA-G1-G2", preferred_loc_id="ITA-12", identity_kind="cross_level_equivalent"),
+        dict(baseline_loc_id="ITA-G1-G3", preferred_loc_id="ITA-13", identity_kind=""),
+        dict(baseline_loc_id="ITA-G1-G4", preferred_loc_id="FRA-14", identity_kind="cross_level_equivalent"),
+    ]), path)
+    monkeypatch.setattr(api, "DATA_ROOT", tmp_path)
+    pairs = api._translation_index(path.name, hashlib.sha256(path.read_bytes()).hexdigest())
+    assert pairs == {"ITA-12": "ITA-G1-G2", "ITA-G1-G2": "ITA-12"}

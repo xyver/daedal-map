@@ -107,3 +107,17 @@ def test_spanish_island_name_uses_selected_global_area(monkeypatch):
     assert result["resolved_loc_id"] == "FLK"
     areas.clear()
     assert not resolve_reference(from_system="admin_boundary", iso3="GLOBAL", value="Islas Malvinas")["ok"]
+
+def test_islands_use_global_scope_without_relabeling_department(monkeypatch):
+    from mapmover.runtime import geometry_catalog, reference_exchange as exchange
+    from mapmover.foundation_helpers import load_reference_json
+    config = load_reference_json("selected_discovery.json")["ARG"]
+    profile = dict(config, country_code="ARG", release_status="published")
+    monkeypatch.setattr(geometry_catalog, "load_geometry_catalog", lambda: {
+        "country_profiles": [profile], "global_admin_baseline": [
+        dict(country_code="FLK", label="Falkland Islands", geometry_status="available")]})
+    monkeypatch.setattr(exchange, "_admin_text_result", lambda *a, **kw:
+                        dict(ok=False, error="no direct admin-name match found"))
+    result = resolve_reference(from_system="admin_boundary", iso3="ARG", value="Islas Malvinas")
+    assert not result["ok"] and result["error"]["global_loc_id"] == "FLK"
+    assert result["error"]["related_loc_id"] == "ARG-94-021"

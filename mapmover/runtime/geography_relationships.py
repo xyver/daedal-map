@@ -645,6 +645,47 @@ def _selected_admin_shape_relationship(left_id: str, right_id: str) -> dict[str,
     }
 
 
+def _official_anchor_comparison(child, parent, reverse=False):
+    """Confirm the selected official membership with the actual current shapes."""
+    if (not child.get("geography_family") or child.get("admin_level") is not None
+            or parent.get("admin_level") is None
+            or child["loc_id"][:4] != parent["loc_id"][:4]):
+        return None
+    from .geometry_catalog import load_geometry_catalog
+    from .loc_id_graph_info import _official_anchors
+    from .selected_family_query import selected_family_point_route
+    from .geometry_predicate_query import read_rows_by_ids
+    from .admin_spine_query import load_rows_by_loc_ids
+    from shapely import from_wkb
+    from shapely.errors import GEOSException
+    from duckdb import Error as DuckDBError
+
+    key = child["loc_id"]
+    try:
+        anchor = _official_anchors(load_geometry_catalog(), [child]).get(key)
+        if not anchor or anchor[0] != parent["loc_id"] or anchor[1] != parent.get("geography_family"):
+            return None
+        route = selected_family_point_route(key[:3], child["geography_family"])
+        if not route or route.embedded_current_source != anchor[2]:
+            return None
+        rows = read_rows_by_ids(route.index, [key], id_column="loc_id", raw_geoparquet=True,
+                                columns=["geometry", "source_release", "anchor_loc_id"])
+        child_row, = rows.to_dict("records")
+        if child_row["anchor_loc_id"] != anchor[0] or child_row["source_release"] != anchor[2]:
+            return None
+        parent_row, = load_rows_by_loc_ids(key[:3], [anchor[0]], columns=["geometry"]).to_dict("records")
+        if child_row["loc_id"] != key or parent_row["loc_id"] != anchor[0]:
+            return None
+        a, b = [from_wkb(bytes(row["geometry"])) for row in (child_row, parent_row)]
+        if a.is_empty or b.is_empty or not a.is_valid or not b.is_valid or not b.covers(a):
+            return None
+    except (ValueError, LookupError, TypeError, OSError, GEOSException, DuckDBError):
+        return None
+    return dict(spatial_relation="contains" if reverse else "within",
+                relationship_basis="official_membership_and_selected_geometry",
+                geometry_loaded=True, intersects=True, authority=anchor[2])
+
+
 def compare_geographies(
     left_loc_id: str,
     right_loc_id: str,
@@ -799,6 +840,12 @@ def compare_geographies(
                 "common_ancestor_loc_id": admin_relationship.get("common_ancestor_loc_id"),
             } if admin_relationship else {}),
         }
+    if left_when is None and right_when is None:
+        membership = (_official_anchor_comparison(left_identity, right_identity)
+                      or _official_anchor_comparison(right_identity, left_identity, reverse=True))
+        if membership:
+            return dict(ok=True, left=left_response, right=right_response,
+                        temporal_relation=temporal_relation, **membership)
     if admin_relationship and left_when is None:
         spatial_evidence = _selected_admin_shape_relationship(left_id, right_id)
         if spatial_evidence:

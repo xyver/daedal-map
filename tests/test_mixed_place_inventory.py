@@ -97,3 +97,60 @@ def test_qualified_name_requires_unique_child_across_all_parents(monkeypatch):
     assert resolve()["deepest_resolved_loc_id"] == "ARG-06-441"
     parents.add("ARG-02")
     assert not resolve().get("deepest_resolved_loc_id")
+
+def test_radio_comparison_checks_membership_and_both_polygons(monkeypatch, tmp_path):
+    from shapely.geometry import box
+    from mapmover.runtime import geography_relationships as gr, geometry_catalog, admin_spine_query
+    path = tmp_path / "radio.parquet"
+    child, parent = "ARG-RAD-020070903", "ARG-02-007-09"
+    pd.DataFrame([dict(loc_id=child, anchor_loc_id=parent, source_release="radio_2022",
+                       geometry=box(0, 0, 1, 1).wkb)]).to_parquet(path)
+    monkeypatch.setattr(geometry_catalog, "load_geometry_catalog", lambda: {})
+    monkeypatch.setattr(discovery, "selected_discovery", lambda *a: {"official_anchors": {
+        "statistical_area": dict(level=3, source_release="radio_2022")}})
+    monkeypatch.setattr(query, "selected_family_point_route", lambda *a:
+                        query.SelectedFamilyPointRoute(path, {}, False, "", {}, {}, "radio_2022"))
+    region = box(-1, -1, 2, 2)
+    monkeypatch.setattr(admin_spine_query, "load_rows_by_loc_ids", lambda *a, **kw:
+                        pd.DataFrame([dict(loc_id=parent, geometry=region.wkb)]))
+    def compare(a, b, **kwargs):
+        return gr.compare_geographies(a, b, resolution_fetcher=lambda k: dict(ok=True, loc_id=k),
+            graph_fetcher=lambda *a: [], identity_fetcher=lambda k, when: dict(
+            loc_id=k, admin_level=3 if k==parent else None, lifecycle_status="reference_graph_versioned",
+            geography_family="admin_3" if k==parent else "statistical_area"), **kwargs)
+    assert compare(child, parent)["spatial_relation"] == "within"
+    assert compare(parent, child)["spatial_relation"] == "contains"
+    assert compare(child, parent, as_of="2010-01-01")["spatial_relation"] == "unknown"
+    region = box(0, 0, .5, .5)
+    assert compare(child, parent)["spatial_relation"] == "unknown"
+
+
+def test_argentine_province_qualified_name(monkeypatch):
+    from mapmover.runtime import loc_id_resolution as resolver
+    def lookup(country, name, **kwargs):
+        if name == "Buenos Aires":
+            return dict(status="matched", match=dict(loc_id="ARG-06", name=name, admin_level=1))
+        if name == "Quilmes" and kwargs.get("parent_loc_id") == "ARG-06":
+            return dict(status="matched", match=dict(loc_id="ARG-06-658", name=name, admin_level=2))
+        return dict(status="not_found")
+    monkeypatch.setattr(resolver, "spine_candidates", lookup)
+    monkeypatch.setattr(resolver, "place_candidates", lambda *a, **kw: {})
+    result = resolver.resolve_admin_text_to_loc_id("Quilmes, Provincia de Buenos Aires", country_hint="ARG")
+    assert result["deepest_resolved_loc_id"] == "ARG-06-658"
+
+def test_aggregate_handoff_is_coordinate_only(monkeypatch):
+    import asyncio
+    from mapmover.routes import mcp
+    from mapmover.runtime import geometry_catalog, admin_spine_query, external_reference_adapters
+    monkeypatch.setattr(geometry_catalog, "load_geometry_catalog", lambda: {})
+    monkeypatch.setattr(discovery, "selected_discovery", lambda *a: dict(global_point_handoff=True, release_id="current"))
+    monkeypatch.setattr(external_reference_adapters, "display_country_ids", lambda ids: {})
+    item = dict(point=dict(lon=-86.85, lat=21.16), stack=[], matched=dict(loc_id="MEX-G1-G2"),
+                join_guidance={"next_call": {"arguments": {"scope_id": "MEX"}}})
+    def resolve(*args, **kw):
+        return [dict(country="MEX", stack=[dict(loc_id="MEX-23", admin_level=1, identity_only=True),
+                                         dict(loc_id="MEX-23-005", admin_level=2)])]
+    monkeypatch.setattr(admin_spine_query, "resolve_points", resolve)
+    asyncio.run(mcp._add_point_country_ids([item]))
+    assert "country_loc_id" not in item["join_guidance"]
+    assert [row["loc_id"] for row in item["country_point"]["stack"]] == ["MEX-23-005"]
