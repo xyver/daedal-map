@@ -5,6 +5,7 @@ from __future__ import annotations
 from collections import defaultdict
 from functools import lru_cache
 import hashlib
+import json
 import logging
 import re
 
@@ -26,13 +27,55 @@ def _verified_local(path, expected, size, modified):
     return path
 
 
+def _desktop_bank():
+    """Read only Launcher-installed US reference payloads, never remote paths."""
+    from ..paths import DATA_ROOT
+
+    library = DATA_ROOT / "geometry_downloads"
+    found = []
+    for package, tier in (("united-states-reference-lite", "lite"),
+                          ("united-states-geometry-display", "display"),
+                          ("united-states-geometry-detail", "detail")):
+        root = library / package
+        sidecar = root / "geometry.json"
+        if not sidecar.is_file():
+            continue
+        meta = json.loads(sidecar.read_bytes())
+        if not isinstance(meta, dict):
+            raise ValueError("Invalid geometry sidecar")
+        record = meta.get("tract_relationships")
+        if record is None:
+            continue
+        member = "reference/tract_relationships.parquet"
+        if not isinstance(meta.get("files"), list):
+            raise ValueError("Missing installed file inventory")
+        rows = [row for row in meta["files"] if isinstance(row, dict)
+                and row.get("archive_path") == member]
+        path = (root / member).resolve()
+        if (meta.get("profile") != "downloadable_geometry_package" or meta.get("country_code") != "USA"
+                or meta.get("package_id") != package or meta.get("package_tier") != tier
+                or not isinstance(record, dict) or record.get("file") != member
+                or not path.is_relative_to(root.resolve()) or len(rows) != 1
+                or not isinstance(record.get("sha256"), str)
+                or rows[0].get("component") != "reference" or rows[0].get("sha256") != record.get("sha256")
+                or rows[0].get("size_bytes") != path.stat().st_size):
+            raise ValueError("Invalid installed tract relationship inventory")
+        found.append((root, {"tract_relationships": record, "output_hashes": {member: record["sha256"]}}))
+    if len({m["tract_relationships"]["sha256"] for _, m in found}) > 1:
+        raise ValueError("Installed geometry packages disagree on tract relationships")
+    return found[0] if found else (None, {})
+
+
 def _bank():
     from .reference_graph import graph_root_for_loc_id, _graph_json, _lifecycle_artifact
 
     root = graph_root_for_loc_id("USA")
-    if not root:
+    if root:
+        manifest = _graph_json(root / "manifest.json") or {}
+    elif not is_cloud_mode():
+        root, manifest = _desktop_bank()
+    else:
         return None
-    manifest = _graph_json(root / "manifest.json") or {}
     record = manifest.get("tract_relationships")
     if not isinstance(record, dict) or record.get("contract") != "tract_relationships_v1":
         return None

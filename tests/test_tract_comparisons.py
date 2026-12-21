@@ -84,3 +84,28 @@ def test_do_not_bridge_a_missing_middle_or_water_only_link():
     groups = tracts._components([(2000, A, S, 1, 1, 1), (2010, S, X, 0, 0, 0)], A, 2000, 2020, 0)
     assert groups[0]["relationship"] == "incomplete"
     assert groups[0]["to_ids"] == [] and not groups[0]["all_land_links_retained"]
+
+
+def test_launcher_install(bank, monkeypatch):
+    import json
+    from mapmover import paths
+    monkeypatch.setattr(paths, "DATA_ROOT", bank.parent)
+    monkeypatch.setattr(graph, "graph_root_for_loc_id", lambda _: None)
+    package = "united-states-reference-lite"
+    root = bank.parent / "geometry_downloads" / package
+    member = "reference/tract_relationships.parquet"
+    path = root / member
+    path.parent.mkdir(parents=True)
+    path.write_bytes(bank.read_bytes())
+    record = dict(graph._graph_json(None)["tract_relationships"], file=member)
+    row = dict(archive_path=member, component="reference", sha256=record["sha256"], size_bytes=path.stat().st_size)
+    meta = dict(profile="downloadable_geometry_package", country_code="USA", package_id=package,
+                package_tier="lite", files=[row], tract_relationships=record)
+    sidecar = root / "geometry.json"
+    sidecar.write_text(json.dumps(meta))
+    assert tracts.compare_tracts(A, 2000, 2010)["groups"][0]["to_ids"] == [B, C]
+    row["sha256"] = "0" * 64
+    sidecar.write_text(json.dumps(meta))
+    assert tracts.compare_tracts(A, 2000, 2010)["error"]["code"] == "tract_relationships_unavailable"
+    monkeypatch.setattr(tracts, "is_cloud_mode", lambda: True)
+    assert tracts._bank() is None
