@@ -3113,9 +3113,9 @@ def resolve_reference(
                                      admin_level_hint=admin_level_hint, request_system=system)
         if (not current.get("ok") and not current.get("candidates") and as_of is None
                 and admin_level_hint is None and current.get("error") == "no direct admin-name match found"):
-            from .geometry_catalog import load_geometry_catalog
+            from . import geometry_catalog
             from .selected_discovery import selected_discovery
-            config = selected_discovery(load_geometry_catalog(), country)
+            config = selected_discovery(geometry_catalog.load_geometry_catalog(), country)
             hint = config.get("global_name_guidance", {}).get(" ".join(text.casefold().split()))
             if hint and (resolve_country_name(text) or {}).get("loc_id") == hint["global_loc_id"]:
                 current["error"] = dict(hint, code="reference_scope_mismatch", suggested_scope="GLOBAL")
