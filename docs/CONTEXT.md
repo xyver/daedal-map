@@ -38,6 +38,47 @@ Direct local installs use the default thread pool for map reads. See
 [concurrency checks](../tests/test_map_workers.py) and
 [admission tests](../tests/test_mcp_admission.py).
 
+## MCP fairness and ChatGPT
+
+The [scheduler](../mapmover/mcp_fairness.py) reads optional
+[OpenAI tool metadata](https://developers.openai.com/apps-sdk/reference/)
+from params._meta. It derives separate keyed hashes for openai/subject
+and openai/session. Raw identifiers do not enter the usage ledger. An API
+credential takes precedence in the queue. Without a subject, the fallback
+is a signed anonymous cookie or the client IP. The latter can group
+multiple people. Subject and conversation hints are unverified. Never
+use them as account IDs, proof of origin, permissions or spending authority.
+
+Set MCP_FAIRNESS_SECRET consistently across replicas to keep aggregate
+counts comparable. Otherwise the key comes from ANON_SESSION_SECRET, or
+an ephemeral process secret when neither is configured. A restart with
+an ephemeral key or a key rotation splits the time series. Limits and
+queues are per process, even when hashes match across replicas.
+
+| Setting | Default | Applies to |
+| --- | ---: | --- |
+| MCP_USER_CONCURRENCY | 4 | Outstanding calls per caller, including queued calls |
+| MCP_CONVERSATION_CONCURRENCY | 2 | Outstanding calls per conversation within a caller |
+| MCP_USER_PER_MINUTE | 60 | Additional caller ceiling across tools |
+| MCP_FAIR_QUEUE_SIZE | 128 | Waiting tool requests |
+| MCP_FAIR_WAIT_MS | 15000 | Maximum queue wait before a retryable 503 |
+| MCP_MAX_BODY_READERS | 128 | Concurrent bounded request reads |
+| MCP_ADMISSION_BURST_REQUESTS | 120 | Shared request budget over 10 seconds |
+| MCP_ADMISSION_REQUESTS_PER_MINUTE | 300 | Shared budget across callers |
+| MCP_ADMISSION_MAX_CONCURRENCY | 8 | Concurrent requests after admission |
+| MCP_DISCOVERY_CONCURRENCY | 2 | Concurrent catalog, pack, geography, help and bridge discovery calls |
+| MCP_DISCOVERY_WORKERS | 2 | Dedicated synchronous discovery workers |
+| MCP_EXECUTION_MAX_WORKERS | 2 | Synchronous execution workers |
+
+The queue rotates by caller and preserves arrival order within a caller.
+Two admission slots are reserved from heavy traffic for discovery by default.
+The free surface default remains 30 calls per minute. Stricter operator,
+account, IP safety and per-tool limits still apply. A burst of 100 callers
+can queue behind one IP if subjects are supplied and budgets are available.
+Slow requests can still hit the queue deadline. Retry using Retry-After.
+See [fairness tests](../tests/test_mcp_fairness.py) for the shared-IP,
+single-caller, worker isolation, queue cleanup and fallback cases.
+
 ## Trace a request
 
 1. Start at [app.py](../app.py). Follow the [MCP route](../mapmover/routes/mcp.py),

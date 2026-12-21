@@ -24,6 +24,7 @@ from functools import partial
 from typing import Any, Callable, TypeVar
 
 from mapmover.runtime_config import env_float, env_int
+from mapmover.mcp_fairness import DISCOVERY
 
 
 T = TypeVar("T")
@@ -51,6 +52,9 @@ _LONG_JOB_TOOLS = frozenset({"create_geometry_export", "create_conversion_job"})
 _CAPACITY_WAIT_SECONDS = env_float("MCP_EXECUTION_CAPACITY_WAIT_SECONDS", 5.0, minimum=0.0)
 _EXECUTOR = ThreadPoolExecutor(max_workers=_MAX_WORKERS, thread_name_prefix="mcp-tool")
 _CAPACITY = threading.BoundedSemaphore(_MAX_WORKERS)
+_DISCOVERY_WORKERS = env_int("MCP_DISCOVERY_WORKERS", 2)
+_DISCOVERY_POOL = ThreadPoolExecutor(max_workers=_DISCOVERY_WORKERS, thread_name_prefix="mcp-discovery")
+_DISCOVERY_CAPACITY = threading.BoundedSemaphore(_DISCOVERY_WORKERS)
 _STATE_LOCK = threading.Lock()
 _ACTIVE_WORKERS = 0
 _TRACE_LOCAL = threading.local()
@@ -198,9 +202,9 @@ def _decrement_active_workers() -> None:
         _ACTIVE_WORKERS = max(0, _ACTIVE_WORKERS - 1)
 
 
-def _release_capacity(_future: Future[Any]) -> None:
+def _release_capacity(capacity, _future: Future[Any]) -> None:
     _decrement_active_workers()
-    _CAPACITY.release()
+    capacity.release()
 
 
 async def run_mcp_blocking(
@@ -227,7 +231,9 @@ async def run_mcp_blocking(
     )
     wait_started = asyncio.get_running_loop().time()
     deadline = wait_started + wait_budget
-    while not _CAPACITY.acquire(blocking=False):
+    executor, capacity = ((_DISCOVERY_POOL, _DISCOVERY_CAPACITY) if tool_name in DISCOVERY
+                          else (_EXECUTOR, _CAPACITY))
+    while not capacity.acquire(blocking=False):
         remaining = deadline - asyncio.get_running_loop().time()
         if remaining <= 0:
             raise MCPExecutionCapacityError(
@@ -242,12 +248,12 @@ async def run_mcp_blocking(
             round((asyncio.get_running_loop().time() - wait_started) * 1000),
             diagnostic_id,
         )
-        future = _EXECUTOR.submit(partial(_execute_traced, trace, function, *args, **kwargs))
+        future = executor.submit(partial(_execute_traced, trace, function, *args, **kwargs))
     except BaseException:
         _decrement_active_workers()
-        _CAPACITY.release()
+        capacity.release()
         raise
-    future.add_done_callback(_release_capacity)
+    future.add_done_callback(partial(_release_capacity, capacity))
 
     wrapped = asyncio.wrap_future(future)
     default_budget = (
@@ -286,7 +292,8 @@ def execution_status() -> dict[str, int]:
     with _STATE_LOCK:
         active_workers = _ACTIVE_WORKERS
     return {
-        "max_workers": _MAX_WORKERS,
+        "max_workers": _MAX_WORKERS + _DISCOVERY_WORKERS,
+        "discovery_workers": _DISCOVERY_WORKERS,
         "active_workers": active_workers,
         "default_timeout_seconds": _DEFAULT_TIMEOUT_SECONDS,
     }

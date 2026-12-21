@@ -1104,9 +1104,10 @@ def _live_tool_rate_limit_response(request: Request, tool_name: str, request_id:
         return None
     tier = _resolve_caller_rate_tier(request)
     limit, window_seconds = _tool_rate_limit_for_tier(tool_name, tier)
-    caller = request_caller_identity(
+    identity = request_caller_identity(
         request, ip_hash=hash_ip_for_analytics(get_client_ip(request))
-    ).binding
+    )
+    caller = getattr(request.state, "mcp_anonymous_bucket", None) or identity.binding
     allowed, retry_after = rate_limiter.check(
         f"mcp-tool:{tool_name}:{tier}:{caller}",
         limit=limit,
@@ -6230,6 +6231,8 @@ async def _mcp_endpoint_impl(request: Request, pack_id: str | None = None):
     source_registry = _source_registry_from_request(request)
     entry = request.query_params.get("entry")
     request.state.analytics_metadata = {
+        **{k: v for k, v in getattr(request.state, "analytics_metadata", {}).items()
+           if k in {"mcp_openai_subject_hash", "mcp_openai_session_hash", "mcp_fairness_source", "mcp_queue_ms"}},
         "surface": "agent_api_mcp",
         "mcp_facade_pack_id": normalized_pack_id or "umbrella",
         **({"mcp_product": FREE_MCP_SCOPES.get(normalized_pack_id, "combined"),

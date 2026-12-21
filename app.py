@@ -681,6 +681,14 @@ async def static_no_cache(request: Request, call_next):
 
     mcp_connection_setup = surface == "agent_api_mcp" and bool(request.scope.get("mcp_setup_method"))
 
+    # Provider hints only split anonymous fairness buckets. Keep the independent
+    # hard IP ceiling and never use a hint for verified identity or entitlements.
+    subject = request.scope.get("mcp_subject_bucket") if (
+        surface == "agent_api_mcp" and caller_identity.is_anonymous
+    ) else None
+
+    request.state.mcp_anonymous_bucket = subject
+
     # Non-dashboard safety fuse. These limits are process configuration, are
     # absent from the operator policy, and therefore cannot be raised by a
     # compromised dashboard session. Existing per-call item/response caps form
@@ -724,8 +732,8 @@ async def static_no_cache(request: Request, call_next):
     if request.method != "OPTIONS" and not artifact_surface_bypass and not local_unrestricted and not mcp_connection_setup:
         limits = []
         if rate_limit_config is not None:
-            limiter_keys = [caller_identity.binding]
-            if caller_identity.is_anonymous and ip_hash:
+            limiter_keys = [subject or caller_identity.binding]
+            if caller_identity.is_anonymous and ip_hash and not subject:
                 limiter_keys.append(f"ip:{ip_hash}")
             limits.extend((f"surface:{surface}:{key}", rate_limit_config) for key in dict.fromkeys(limiter_keys))
         # A single caller can otherwise sweep all map layers with fresh cookies.

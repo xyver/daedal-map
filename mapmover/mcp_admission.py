@@ -21,6 +21,7 @@ from typing import Callable, Deque
 
 from contracts.mcp_retry import wait_message
 from mapmover.runtime_config import env_int
+from mapmover.mcp_fairness import FairQueue, classify
 from starlette.requests import Request
 from mapmover.security import SlidingWindowRateLimiter, get_client_ip, is_loopback_host, local_install_runtime
 
@@ -133,14 +134,6 @@ class MCPAdmissionController:
             self._active += 1
             return AdmissionDecision(allowed=True, active=self._active)
 
-    def refund_rate(self) -> None:
-        """Remove one admitted connection setup from the shared request budgets."""
-        with self._lock:
-            if self._burst_events:
-                self._burst_events.pop()
-            if self._minute_events:
-                self._minute_events.pop()
-
     def leave(self) -> None:
         with self._lock:
             self._active = max(0, self._active - 1)
@@ -165,7 +158,7 @@ class MCPAdmissionController:
 
 def controller_from_env() -> MCPAdmissionController:
     return MCPAdmissionController(
-        burst_limit=env_int("MCP_ADMISSION_BURST_REQUESTS", 30),
+        burst_limit=env_int("MCP_ADMISSION_BURST_REQUESTS", 120),
         burst_window_seconds=env_int("MCP_ADMISSION_BURST_WINDOW_SECONDS", 10),
         minute_limit=env_int("MCP_ADMISSION_REQUESTS_PER_MINUTE", 300),
         max_concurrency=env_int("MCP_ADMISSION_MAX_CONCURRENCY", 8),
@@ -184,6 +177,8 @@ class MCPAdmissionMiddleware:
     ) -> None:
         self.app = app
         self.controller = controller or controller_from_env()
+        self.fair = FairQueue(self.controller, self._fair_rejection)
+        self.readers = threading.BoundedSemaphore(env_int("MCP_MAX_BODY_READERS", 128))
         self.metadata = MCPAdmissionController(
             burst_limit=env_int("MCP_METADATA_BURST_REQUESTS", 100),
             burst_window_seconds=10,
@@ -270,65 +265,77 @@ class MCPAdmissionMiddleware:
             await self._serve_metadata(scope, receive, send)
             return
 
-        setup_method = None
-        decision = self.controller.try_enter()
-        if not decision.allowed:
-            if method == "POST" and decision.error_code == "mcp_capacity_exceeded":
-                decision = await self._wait_for_post_capacity()
-            if not decision.allowed and (decision.status_code != 429 or method != "POST"):
-                await self._reject(scope, receive, send, decision)
+        call = None
+        setup = None
+        admitted_receive = receive
+        if method in {"POST", "PUT", "PATCH"}:
+            # Bound both memory and wall time before reading the scheduling hints.
+            if not self.readers.acquire(blocking=False):
+                await self._reject(scope, receive, send, AdmissionDecision(
+                    False, 503, "mcp_ingress_capacity", "Request readers busy.", retry_after=2))
                 return
-            if not decision.allowed:
-                # A saturated request budget must not prevent connector setup.
-                # Inspect only a small, bounded body on this rejection path.
-                buffered, body_error = await self._buffer_request_body(receive, max_bytes=4096)
-                if body_error is not None:
-                    await self._reject(scope, receive, send, body_error)
-                    return
-                setup_method = self._setup_method(buffered)
-                if setup_method is None:
-                    await self._reject(scope, receive, send, decision)
-                    return
-                decision = self.controller.try_enter(count_rate=False)
-                if not decision.allowed:
-                    await self._reject(scope, receive, send, decision)
-                    return
-                messages = deque(buffered)
+            try:
+                messages, error = await self._buffer_request_body(receive)
+            finally:
+                self.readers.release()
+            if error:
+                await self._reject(scope, receive, send, error)
+                return
+            if messages[-1].get("type") == "http.disconnect":
+                return
+            body = messages[0]["body"]
+            try:
+                rpc = json.loads(body)
+            except (ValueError, RecursionError):
+                rpc = None
+            if method == "POST" and isinstance(rpc, dict):
+                name = str(rpc.get("method") or "").strip()
+                if rpc.get("jsonrpc") == "2.0" and name in ("initialize", "notifications/initialized", "tools/list"):
+                    setup = name
+                elif name == "tools/call" and isinstance(rpc.get("params"), dict):
+                    call = classify(scope, rpc["params"])
+            del rpc
+            buffered = deque(messages)
 
-                async def replay_setup_receive():
-                    if messages:
-                        return messages.popleft()
-                    return {"type": "http.request", "body": b"", "more_body": False}
+            async def replay_receive():
+                if buffered:
+                    return buffered.popleft()
+                return await receive()
 
-                receive = replay_setup_receive
+            admitted_receive = replay_receive
 
+        if call:
+            started = time.monotonic()
+            decision = await self.fair.acquire(call)
+            scope["state"]["analytics_metadata"]["mcp_queue_ms"] = round((time.monotonic() - started) * 1000)
+        else:
+            decision = self.controller.try_enter(count_rate=setup is None)
+            if method == "POST" and decision.error_code == "mcp_capacity_exceeded":
+                decision = await self._wait_for_post_capacity(count_rate=setup is None)
+        if not decision.allowed:
+            await self._reject(scope, receive, send, decision)
+            return
         try:
-            admitted_receive = receive
-            if method in {"POST", "PUT", "PATCH"}:
-                buffered, body_error = await self._buffer_request_body(receive)
-                if body_error is not None:
-                    await self._reject(scope, receive, send, body_error)
-                    return
-
-                if setup_method is None:
-                    setup_method = self._setup_method(buffered)
-                    if setup_method is not None:
-                        self.controller.refund_rate()
-
-                messages = deque(buffered)
-
-                async def replay_receive():
-                    if messages:
-                        return messages.popleft()
-                    return {"type": "http.request", "body": b"", "more_body": False}
-
-                admitted_receive = replay_receive
-
-            if setup_method is not None:
-                scope["mcp_setup_method"] = setup_method
+            if setup:
+                scope["mcp_setup_method"] = setup
             await self.app(scope, admitted_receive, send)
         finally:
-            self.controller.leave()
+            if call:
+                self.fair.release(call)
+            else:
+                self.controller.leave()
+                self.fair.dispatch()
+
+    @staticmethod
+    def _fair_rejection(code, limit, delay):
+        capacity = code in {"mcp_queue_full", "mcp_queue_timeout"}
+        message = {
+            "mcp_user_concurrency": "Too many outstanding requests for this caller.",
+            "mcp_conversation_concurrency": "Too many outstanding requests in this conversation.",
+            "mcp_user_rate_limit": "Caller request rate reached.",
+        }.get(code, "The shared tool queue is busy.")
+        return AdmissionDecision(False, 503 if capacity else 429, code, message,
+                                 retry_after=delay, limit=limit)
 
     async def _serve_metadata(self, scope, receive, send):
         # Streamable HTTP clients use GET for a server notification stream.
@@ -360,7 +367,7 @@ class MCPAdmissionMiddleware:
         finally:
             self.metadata.leave()
 
-    async def _wait_for_post_capacity(self) -> AdmissionDecision:
+    async def _wait_for_post_capacity(self, *, count_rate=True) -> AdmissionDecision:
         """Wait briefly for transient saturation, with a strict waiter cap."""
         if not self.controller.try_join_waiters():
             return AdmissionDecision(
@@ -373,7 +380,7 @@ class MCPAdmissionMiddleware:
             wait_ms = max(0, min(5000, env_int("MCP_CAPACITY_WAIT_MS", 1500, minimum=0)))
             deadline = asyncio.get_running_loop().time() + wait_ms / 1000
             while True:
-                decision = self.controller.try_enter()
+                decision = self.controller.try_enter(count_rate=count_rate)
                 if decision.allowed or decision.error_code != "mcp_capacity_exceeded":
                     return decision
                 remaining = deadline - asyncio.get_running_loop().time()
@@ -383,23 +390,13 @@ class MCPAdmissionMiddleware:
         finally:
             self.controller.leave_waiters()
 
-    @staticmethod
-    def _setup_method(messages: list[dict]) -> str | None:
-        try:
-            body = json.loads(b"".join(message.get("body") or b"" for message in messages))
-        except (ValueError, TypeError):
-            return None
-        if not isinstance(body, dict) or body.get("jsonrpc") != "2.0":
-            return None
-        method = body.get("method")
-        return method if method in {"initialize", "notifications/initialized", "tools/list"} else None
-
-    async def _buffer_request_body(self, receive, *, max_bytes: int | None = None) -> tuple[list[dict], AdmissionDecision | None]:
-        messages: list[dict] = []
-        body_bytes = 0
+    async def _buffer_request_body(self, receive) -> tuple[list[dict], AdmissionDecision | None]:
+        messages = []
+        body = bytearray()
+        deadline = time.monotonic() + self.body_read_timeout_seconds
         while True:
             try:
-                message = await asyncio.wait_for(receive(), timeout=self.body_read_timeout_seconds)
+                message = await asyncio.wait_for(receive(), timeout=deadline - time.monotonic())
             except asyncio.TimeoutError:
                 return messages, AdmissionDecision(
                     allowed=False,
@@ -408,11 +405,10 @@ class MCPAdmissionMiddleware:
                     message="MCP request body was not received within the hosted timeout.",
                     retry_after=1,
                 )
-            messages.append(message)
             if message.get("type") == "http.disconnect":
-                return messages, None
-            body_bytes += len(message.get("body") or b"")
-            if body_bytes > (max_bytes or self.max_body_bytes):
+                return [message], None
+            chunk = message.get("body") or b""
+            if len(body) + len(chunk) > self.max_body_bytes:
                 return messages, AdmissionDecision(
                     allowed=False,
                     status_code=413,
@@ -420,8 +416,9 @@ class MCPAdmissionMiddleware:
                     message="MCP request body exceeds the hosted limit.",
                     limit=self.max_body_bytes,
                 )
+            body.extend(chunk)
             if not message.get("more_body", False):
-                return messages, None
+                return [{"type": "http.request", "body": bytes(body), "more_body": False}], None
 
     async def _reject(self, scope, receive, send, decision: AdmissionDecision) -> None:
         payload = {
@@ -438,6 +435,11 @@ class MCPAdmissionMiddleware:
                                           else "metadata_shared" if metadata else "shared_admission")
                 payload["window_seconds"] = ((self.metadata if metadata else self.controller).burst_window_seconds
                                              if decision.error_code == "mcp_global_burst_limit" else 60)
+                if decision.error_code in {"mcp_user_concurrency", "mcp_conversation_concurrency", "mcp_user_rate_limit"}:
+                    payload["limit_scope"] = "conversation" if decision.error_code == "mcp_conversation_concurrency" else "caller"
+                    payload["error"] += f" {wait}"
+                    if decision.error_code.endswith("_concurrency"):
+                        payload.pop("window_seconds", None)
             elif decision.error_code == "mcp_capacity_exceeded":
                 payload["error"] = f"All MCP workers are busy. {wait} If still busy, double the wait between retries."
             else:
@@ -491,6 +493,7 @@ class MCPAdmissionMiddleware:
                 concurrency_rejected=decision.error_code == "mcp_capacity_exceeded",
                 error_code=decision.error_code,
                 metadata={
+                    **scope.get("state", {}).get("analytics_metadata", {}),
                     "admission_layer": "pre_auth",
                     "admission_limit": decision.limit,
                     "admission_active": decision.active,
