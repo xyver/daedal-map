@@ -651,6 +651,7 @@ def graph_info_items(loc_ids: list[str], *, connection_offset: int = 0,
         try:
             lifecycle = lifecycle_info(canonical, as_of=as_of, report_absence=True) if (
                 str(family or "").startswith("admin_") or family == "administrative"
+                or (canonical.startswith("USA-") and identity.get("admin_level") in (2, 3))
             ) else {}
             if lifecycle.get("observed_period_absent"):
                 prepared[canonical] = {"loc_id": canonical, "error": {

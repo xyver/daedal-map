@@ -40,7 +40,7 @@ def _parquet_rows(path: Path, *, filters: dict, columns: list[str] | None = None
                  for key, value in row.items()}
                 for row in frame.to_dict("records")]
     table = pq.read_table(path, columns=columns,
-                          filters=[(key, "=", value) for key, value in filters.items()])
+                          filters=[(key, "=", value) for key, value in filters.items()] or None)
     return table.to_pylist()
 
 

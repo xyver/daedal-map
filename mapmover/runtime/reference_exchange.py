@@ -2916,7 +2916,7 @@ def resolve_reference(
                 },
             }
         source_vintage = "census_2020"
-        if loc_id.startswith("USA-CT-"):
+        if loc_id.startswith("USA-CT-") or (level == "admin_3" and as_of is not None):
             from .reference_graph import identity
 
             node = identity(loc_id) or {}
@@ -3316,7 +3316,7 @@ def resolve_references_batch(requests: list[dict[str, Any]]) -> list[dict[str, A
 
             value = str(request.get("value") or "").strip()
             loc_id = census_geoid_to_loc_id(value)
-            if loc_id and loc_id.startswith("USA-CT-"):
+            if loc_id and (loc_id.startswith("USA-CT-") or (request.get("as_of") and census_geoid_level(value) == "admin_3")):
                 results[index] = resolve_reference(**request)
                 continue
             census_candidates.append((index, request, value, loc_id, census_geoid_level(value)))

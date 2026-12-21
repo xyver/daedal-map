@@ -325,7 +325,9 @@ class MCPAdmissionMiddleware:
                 retry_after=1, limit=self.controller.max_concurrency,
             )
         try:
-            deadline = asyncio.get_running_loop().time() + 0.25
+            # Let short bursts drain without adding workers or relaxing caller limits.
+            wait_ms = max(0, min(5000, env_int("MCP_CAPACITY_WAIT_MS", 1500, minimum=0)))
+            deadline = asyncio.get_running_loop().time() + wait_ms / 1000
             while True:
                 decision = self.controller.try_enter()
                 if decision.allowed or decision.error_code != "mcp_capacity_exceeded":

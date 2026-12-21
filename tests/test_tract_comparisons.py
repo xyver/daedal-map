@@ -46,10 +46,12 @@ def test_direct_links_and_lifecycle(bank):
     assert evidence["land_comparison"] == "discontinued_code"
     assert [r["from_land_share"] for r in evidence["links"]] == [.7, .3]
     assert all(r["to_land_share"] == 1 for r in evidence["links"])
-    assert tracts.direct_links([X], 2020)[X]["land_comparison"] == "land_overlap_differs"
+    assert tracts.direct_links([X], 2020)[X]["land_comparison"] == "negligible_land_change"
+    assert tracts.direct_links([C], 2020)[C]["land_comparison"] == "discontinued_code"
+    assert tracts.direct_links([X], 2020)[X]["land_share_threshold"] == .99
     rows = [{"loc_id": S}, {"loc_id": X}]
     note, = comparison_warnings("usa_census_acs5_tract_summary", rows, {"start": 2012, "end": 2024})
-    assert note["tract_counts"] == {"same_reported_land": 1, "land_overlap_differs": 1}
+    assert note["tract_counts"] == {"same_reported_land": 1, "negligible_land_change": 1}
     assert rows[0]["tract_land_comparison"]["2020"] == "same_reported_land"
 
 
@@ -105,3 +107,56 @@ def test_launcher_install(bank, monkeypatch):
     assert tracts.compare_tracts(A, 2000, 2010)["error"]["code"] == "tract_relationships_unavailable"
     monkeypatch.setattr(tracts, "is_cloud_mode", lambda: True)
     assert tracts._bank() is None
+
+
+def test_different_dates_and_directional_evidence(bank):
+    from mapmover.runtime.geography_relationships import compare_geographies
+    def identity(loc, when):
+        return {"loc_id": loc, "lifecycle_status": "reference_graph_versioned",
+                "valid_at_requested_time": True,
+                "tract_relationships": [tracts.direct_links([loc], 2010)[loc]]}
+    kwargs = dict(resolution_fetcher=lambda loc: {"ok": True, "loc_id": loc}, identity_fetcher=identity)
+    for left, right, first, last in [(A, B, 2009, 2012), (B, A, 2012, 2009)]:
+        result = compare_geographies(left, right, left_as_of=f"{first}-01-01", right_as_of=f"{last}-01-01", **kwargs)
+        assert result["temporal_relation"] == "different_reference_dates"
+        assert result["spatial_relation"] == "not_evaluated"
+        assert result["tract_relationship"]["from_loc_id"] == A
+        assert result["tract_relationship"]["to_loc_id"] == B
+        assert result["tract_relationship"]["from_land_share"] == .3
+
+
+def test_ct_unique_hash_and_series_warning(tmp_path, monkeypatch):
+    old = "USA-CT-003-502100"
+    new = "USA-CT-110-502100"
+    path = tmp_path / "ct.parquet"
+    rows = [dict(loc_id=loc, first_y=year, last_y=year, geometry_hash="abc")
+            for loc, year in ((old, 2021), (new, 2022))]
+    pq.write_table(pa.Table.from_pylist(rows), path)
+    index = tracts._ct_index(path, "first")
+    assert index[old] == index[new] and index[old]["to_loc_id"] == new
+    monkeypatch.setattr(tracts, "ct_tract_links", lambda: index)
+    data = [{"loc_id": old}]
+    warning, = comparison_warnings("usa_census_acs5_tract_b17001", data, {"start": 2021, "end": 2024})
+    assert warning["linked_pairs"] == 1 and data[0]["related_tract_id"] == new
+    assert not comparison_warnings("usa_census_acs5_tract_b17001", data, {"value": 2021})
+    rows.append(dict(rows[-1], loc_id="USA-CT-120-502100"))
+    pq.write_table(pa.Table.from_pylist(rows), path)
+    assert tracts._ct_index(path, "different") == {}
+
+
+def test_retired_tract_conversion_uses_requested_edition(monkeypatch):
+    from mapmover.runtime import reference_exchange, detail_temporal_mcp, detail_temporal_release
+    monkeypatch.setattr(graph, "identity", lambda loc: {})
+    monkeypatch.setattr(detail_temporal_mcp, "selected", lambda loc: ({}, {}))
+    def lookup(selection, level, loc, *, as_of):
+        assert (level, loc) == (3, "USA-IN-039-002200")
+        if as_of != "2015-01-01":
+            raise KeyError(loc)
+        return {"source_year": 2015}
+    monkeypatch.setattr(detail_temporal_release, "read_identity_metadata", lookup)
+    answers = reference_exchange.convert_references_batch([
+        dict(from_system="us_census_geoid", value="18039002200", to_system="daedalmap.loc_id", as_of=year)
+        for year in ("2015", "2024")])
+    assert answers[0]["results"][0]["value"] == "USA-IN-039-002200"
+    assert answers[0]["from"]["source_vintage"] == "census_2015"
+    assert not answers[1]["ok"]

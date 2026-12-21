@@ -82,6 +82,24 @@ def comparison_warnings(source_id, rows, time, requested_ids=()):
         if year and row.get("loc_id"):
             editions.setdefault(row["loc_id"], set()).add(year)
     if "_tract" in source_id:
+        from .tract_comparisons import TRACT, ct_tract_links
+        ct_ids = {loc for loc in {row.get("loc_id") for row in rows}.union(requested_ids)
+                  if isinstance(loc, str) and loc.startswith("USA-CT-") and TRACT.fullmatch(loc)}
+        if ct_ids and (not start or not end or start < 2022 <= end
+                       or any(y < 2022 for loc in ct_ids for y in editions.get(loc, ()))
+                       and any(y >= 2022 for loc in ct_ids for y in editions.get(loc, ()))):
+            links = ct_tract_links()
+            matches = {links[loc]["from_loc_id"]: links[loc] for loc in sorted(ct_ids) if loc in links}
+            warnings.append({"code": "connecticut_tract_recode", "vintage": 2022,
+                             "message": "Connecticut switched to planning regions in 2022. Query both IDs across "
+                                        "the change. Only identical tract footprints are linked. Values remain on native IDs.",
+                             "linked_pairs": len(matches), "examples": list(matches.values())[:5],
+                             "unverified_ids": len(ct_ids.difference(links))})
+            for row in rows:
+                loc = row.get("loc_id")
+                if loc in links:
+                    link = links[loc]
+                    row["related_tract_id"] = link["to_loc_id"] if loc == link["from_loc_id"] else link["from_loc_id"]
         for vintage in (2010, 2020):
             if (start and end and start < vintage <= end) or any(
                     min(years) < vintage <= max(years) for years in editions.values()):
@@ -108,6 +126,7 @@ def comparison_warnings(source_id, rows, time, requested_ids=()):
                     "code": "tract_land_comparison", "vintage": vintage, "tract_counts": dict(counts),
                     "source_url": next(iter(evidence.values()))["source_url"],
                     "message": "Census relationships compare reported land at consecutive decennial editions. "
+                               "Negligible land change means at least 99% overlap in both directions. "
                                "Small changes may reflect mapping revisions. Inspect land shares via get_loc_id_info. "
                                "Land area does not establish where residents lived.",
                     "examples": [{"loc_id": loc, **{k: link[k] for k in (

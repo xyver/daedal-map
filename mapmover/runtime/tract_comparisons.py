@@ -80,6 +80,14 @@ def _bank():
     return path_to_uri(path), record
 
 
+@lru_cache(maxsize=512)
+def _single_tract_rows(uri, pin, loc_id):
+    # The two decennial transitions share a small release-pinned file. Read it once per tract.
+    return run_rows("""SELECT from_loc_id, to_loc_id, part_land_m2, from_land_m2, to_land_m2,
+                       part_water_m2, source_line, to_year FROM read_parquet(?)
+                       WHERE from_loc_id = ? OR to_loc_id = ? ORDER BY source_line""", [uri, loc_id, loc_id])
+
+
 def direct_links(ids, year):
     """Return a batch of both directions of one transition. Each area share uses its own denominator."""
     ids = sorted({loc for loc in ids if isinstance(loc, str) and TRACT.fullmatch(loc)})
@@ -90,7 +98,10 @@ def direct_links(ids, year):
         if not bank:
             return {}
         uri, record = bank
-        rows = run_rows("""SELECT from_loc_id, to_loc_id, part_land_m2, from_land_m2, to_land_m2,
+        if len(ids) == 1:
+            rows = [r[:-1] for r in _single_tract_rows(uri, record["sha256"], ids[0]) if r[-1] == year]
+        else:
+            rows = run_rows("""SELECT from_loc_id, to_loc_id, part_land_m2, from_land_m2, to_land_m2,
                           part_water_m2, source_line
                           FROM read_parquet(?) WHERE to_year = ?
                           AND (from_loc_id IN (SELECT unnest(?)) OR to_loc_id IN (SELECT unnest(?)))
@@ -127,9 +138,15 @@ def direct_links(ids, year):
             status = "same_reported_land"
         else:
             status = "land_overlap_differs"
+        if (status == "land_overlap_differs" and same
+                and min(same["from_land_share"] or 0, same["to_land_share"] or 0) >= .99):
+            status = "negligible_land_change"
         links = {edge["source_line"]: edge for edge in before + after}
         ordered = sorted(links.values(), key=lambda e: (-e["part_land_m2"], e["source_line"]))
         result[loc] = {"from_year": year - 10, "to_year": year, "land_comparison": status,
+                       **({"land_share_threshold": 0.99,
+                           "interpretation": "At least 99% of each edition's land overlaps. This does not measure population change."}
+                          if status == "negligible_land_change" else {}),
                        "outgoing_land_links": len(outgoing), "incoming_land_links": len(incoming),
                        "same_code_share_before": same["from_land_share"] if same else None,
                        "same_code_share_after": same["to_land_share"] if same else None,
@@ -272,3 +289,75 @@ def compare_tracts(loc_id: str, from_year: int, to_year: int, *, min_share: floa
             "guidance": "Check all group members before combining comparable counts. Recompute rates from "
                         "numerators and denominators. Never sum medians or apply land shares as population weights. "
                         "Filtered groups are exploratory. A one-to-one link alone does not establish identical boundaries."}
+
+
+@lru_cache(maxsize=4)
+def _ct_index(path, pin):
+    """Match unique identical footprints in the selected CT run bank without reading WKB."""
+    from .detail_temporal_release import _parquet_rows
+    rows = _parquet_rows(path, filters={}, columns=["loc_id", "geometry_hash", "first_y", "last_y"], limit=50001)
+    if len(rows) > 50000:
+        raise ValueError("Incomplete Connecticut tract index")
+    before, after = defaultdict(list), defaultdict(list)
+    for row in rows:
+        loc, digest = row["loc_id"], row["geometry_hash"]
+        if not digest or not loc.startswith("USA-CT-") or not TRACT.fullmatch(loc):
+            continue
+        for year, side in ((2021, before), (2022, after)):
+            if row["first_y"] <= year <= row["last_y"]:
+                side[digest].append(loc)
+    matches = {}
+    for digest in before.keys() & after.keys():
+        if len(before[digest]) != 1 or len(after[digest]) != 1:
+            continue
+        old, new = before[digest][0], after[digest][0]
+        if old == new or old[-6:] != new[-6:]:
+            continue
+        link = dict(from_loc_id=old, to_loc_id=new, from_year=2021, to_year=2022,
+                    basis="identical_geometry_hash", relationship="planning_region_recode",
+                    geometry_hash=digest)
+        matches[old] = matches[new] = link
+    return matches
+
+
+def ct_tract_links():
+    from .detail_temporal_mcp import selected
+    from .detail_temporal_routes import members, RUNS
+    try:
+        detail = selected("USA-CT")
+        if not detail or not detail[0].get("route_based"):
+            return {}
+        selection = detail[0]
+        banks = []
+        for year in (2021, 2022):
+            route = selection["routes"][(3, year, "USA-CT")]
+            if route.get("storage_backend") != RUNS:
+                return {}
+            banks.append((members(selection, route)[1], route["geometry_index_sha256"]))
+        return _ct_index(*banks[0]) if banks[0] == banks[1] else {}
+    except (OSError, ValueError, KeyError, RuntimeError, duckdb.Error):
+        _LOG.warning("Connecticut tract recode evidence unavailable", exc_info=True)
+        return {}
+
+
+def pair_evidence(left, right, left_when, right_when):
+    """Preserve chronology and distinguish edition evidence from a spatial predicate."""
+    a, b = left["loc_id"], right["loc_id"]
+    if not (TRACT.fullmatch(a) and TRACT.fullmatch(b)):
+        return None
+    for item in (left, right):
+        recode = item.get("tract_recode")
+        if recode and {recode["from_loc_id"], recode["to_loc_id"]} == {a, b}:
+            return dict(recode)
+        for group in item.get("tract_relationships", []):
+            for edge in group["links"]:
+                if {edge["from_loc_id"], edge["to_loc_id"]} != {a, b} or not edge["part_land_m2"]:
+                    continue
+                old_when, new_when = (left_when, right_when) if edge["from_loc_id"] == a else (right_when, left_when)
+                if old_when and not group["from_year"] <= old_when.year < group["to_year"]:
+                    continue
+                if new_when and not group["to_year"] <= new_when.year < group["to_year"] + 10:
+                    continue
+                return dict(edge, from_year=group["from_year"], to_year=group["to_year"],
+                            basis="census_tract_relationship", source_url=group["source_url"])
+    return None

@@ -1539,6 +1539,12 @@ def _lifecycle_info(loc_id: str, *, limit: int, successors_only: bool, as_of: da
     ):
         if rows:
             result[key] = rows
+    if canonical.startswith("USA-CT-") and not successors_only and result.get("identity_history"):
+        from .tract_comparisons import TRACT, ct_tract_links
+        if TRACT.fullmatch(canonical):
+            recode = ct_tract_links().get(canonical)
+            if recode:
+                result["tract_recode"] = dict(recode)
     return result
 
 

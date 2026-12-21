@@ -262,6 +262,18 @@ def _identity_state(loc_id: str, when: date | None, *, include_successors: bool 
     if graph_identity:
         valid_at = _valid_on(graph_identity, when)
         metadata = dict(graph_identity)
+        if (when and metadata.get("geometry_status") == "historical_temporal_only"
+                and re.fullmatch(r"USA-[A-Z]{2}-[0-9]{3}-[0-9]{6}", canonical)):
+            from .detail_temporal_mcp import selected
+            from .detail_temporal_release import read_shape_metadata
+            detail = selected(canonical)
+            if detail:
+                try:
+                    shape = read_shape_metadata(detail[0], 3, canonical, as_of=when.isoformat())
+                except KeyError:
+                    pass
+                else:
+                    metadata.update(has_shape=shape["has_shape"], shape_source_year=shape["source_year"])
         if (lifecycle.get("identity_history") or {}).get("observed_name"):
             metadata["name"] = lifecycle["identity_history"]["observed_name"]
         family_level = re.fullmatch(r"admin_(\d+)", str(metadata.get("geography_family") or ""))
@@ -705,11 +717,22 @@ def compare_geographies(
     right_valid = right_identity.get("valid_at_requested_time")
     if left_valid is False or right_valid is False:
         temporal_relation = "one_or_more_not_valid"
+    elif left_when != right_when:
+        temporal_relation = "different_reference_dates"
     elif left_valid is True and right_valid is True:
         temporal_relation = "coexistent"
     else:
         temporal_relation = "coexistence_unknown"
 
+    if left_id != right_id and (left_when != right_when or left_when is None):
+        from .tract_comparisons import pair_evidence
+        evidence = pair_evidence(left_response, right_response, left_when, right_when)
+        if evidence and left_valid is not False and right_valid is not False:
+            return {"ok": True, "left": left_response, "right": right_response,
+                    "temporal_relation": temporal_relation, "geometry_loaded": False,
+                    "spatial_relation": "not_evaluated", "relationship_basis": "tract_edition_link",
+                    "tract_relationship": evidence,
+                    "reason": "This link compares source editions. It does not establish same-date containment."}
     if left_valid is False or right_valid is False:
         return {
             "ok": True, "left": left_response, "right": right_response,

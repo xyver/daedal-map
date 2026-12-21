@@ -52,3 +52,11 @@ Each rate divides the sum of `B17001_E002_value` by the sum of `B17001_E001_valu
 For the whole county, replace the tract ID with `USA-IN-039`. With all positive land links included, the 28 original and 45 later county tracts form nine connected groups. Two extend outside the county. Check those additional members before comparing group totals. Increasing `min_share` to 0.001 or 0.01 produces 17 or 23 groups respectively by excluding some small overlaps. These are sensitivity checks. Groups with omitted links should not be treated as identical areas.
 
 Census tracts approximate neighborhood scale. Block groups subdivide tracts and can support finer ACS five-year comparisons. Blocks are smaller and have limited decennial measures. Cities and named neighborhoods can cross all three statistical geographies.
+
+## Following tract codes across editions
+
+For a retired GEOID, supply the observation date to convert_reference. For example, 18039002200 on 2015-01-01 resolves to USA-IN-039-002200. A query for 2024 must use the later edition's identifiers.
+
+When comparing two tracts, use left_as_of and right_as_of for their respective observation dates. The different_reference_dates result makes no assertion of coexistence. A tract_relationship can describe a link between editions even when spatial_relation is not_evaluated. The two land shares use the old and new footprints as their respective denominators. The negligible_land_change label requires at least 99% of each footprint to overlap under the same code. Even a small change in area can affect many residents.
+
+Connecticut replaced counties with planning regions in 2022. A tract_recode links a 2021 ID to a 2022 ID only when the selected geometry hashes match uniquely in both editions and the tract numbers agree. For example, USA-CT-003-502100 links to USA-CT-110-502100. Query both IDs for a series that crosses this transition. Retain the observation's original ID and edition. A missing link leaves comparability unresolved.
