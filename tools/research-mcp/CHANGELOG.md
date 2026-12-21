@@ -1,5 +1,11 @@
 # Research MCP changelog
 
+## 1.2.0
+
+- Use compare_tracts to trace splits and merges across the 2000, 2010 and 2020 Census editions. Install USA geometry with tract relationships to use this tool. Other data queries work without that upgrade.
+- Review linked groups and cross-county changes before comparing observations. The tool preserves published values and does not distribute them by area.
+- Clarify Census coverage, income bounds and CEJST boundary vintages in data responses.
+
 ## 1.1.0
 
 - Search pack metadata for text fields and historical profile headings.

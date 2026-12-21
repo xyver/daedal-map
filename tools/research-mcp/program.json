@@ -2,9 +2,9 @@
   "schema_version": "1.0.0",
   "product": "daedalmap-research-mcp",
   "title": "DaedalMap Research MCP",
-  "description": "Query installed data packs through the local Research MCP service.",
+  "description": "Query installed data packs and compare historical US census tracts using installed geography.",
   "info_url": "https://www.daedalmap.com/research",
-  "version": "1.1.0",
+  "version": "1.2.0",
   "kind": "mcp_service",
   "start": {
     "command": ["{python}", "server.py", "--data-root", "{data_root}", "--host", "{host}", "--port", "{port}"],
