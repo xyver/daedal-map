@@ -139,6 +139,13 @@ def test_ct_unique_hash_and_series_warning(tmp_path, monkeypatch):
     warning, = comparison_warnings("usa_census_acs5_tract_b17001", data, {"start": 2021, "end": 2024})
     assert warning["linked_pairs"] == 1 and data[0]["related_tract_id"] == new
     assert not comparison_warnings("usa_census_acs5_tract_b17001", data, {"value": 2021})
+    for loc, year in ((old, 2024), (new, 2021)):
+        note, = comparison_warnings("usa_census_acs5_tract_b17001", [], {"value": year}, [loc])
+        assert note["examples"] == [index[old]]
+    assert not comparison_warnings("usa_census_acs5_tract_b17001", [], {"value": 2022}, [new])
+    evidence = tracts.pair_evidence({"loc_id": new, "tract_recode": index[new]},
+                                    {"loc_id": old}, None, None)
+    assert "2021 and 2022 only" in evidence["comparison_scope"]
     rows.append(dict(rows[-1], loc_id="USA-CT-120-502100"))
     pq.write_table(pa.Table.from_pylist(rows), path)
     assert tracts._ct_index(path, "different") == {}

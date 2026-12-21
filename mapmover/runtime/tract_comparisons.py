@@ -348,7 +348,9 @@ def pair_evidence(left, right, left_when, right_when):
     for item in (left, right):
         recode = item.get("tract_recode")
         if recode and {recode["from_loc_id"], recode["to_loc_id"]} == {a, b}:
-            return dict(recode)
+            return dict(recode, comparison_scope=(
+                "Identical footprints verified for 2021 and 2022 only. Check other editions separately."
+            ))
         for group in item.get("tract_relationships", []):
             for edge in group["links"]:
                 if {edge["from_loc_id"], edge["to_loc_id"]} != {a, b} or not edge["part_land_m2"]:

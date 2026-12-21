@@ -2242,6 +2242,10 @@ def geography_detail(*, family_id: str | None = None, scope_id: str | None = Non
                 "Layers use different source edition years. Check the selected edition for each family "
                 "and the source edition of each feature when comparing layers."
             )
+        if scope in country_profiles and country_profiles[scope].get("release_version"):
+            country_url = f"https://www.daedalmap.com/geometry/{scope}"
+            result["release_notes_url"] = f"{country_url}/changelog"
+            result["country_history_url"] = f"{country_url}/history"
         if scope in country_profiles or scope in domain_profiles or scope in country_coverage:
             result["publication_revision"] = scope_revisions.get(scope) or geometry_scope_fingerprint(catalog, scope)
         result["external_bridges"] = country_bridge_coverage(scope)

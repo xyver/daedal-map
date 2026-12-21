@@ -137,6 +137,7 @@ def test_unknown_scope_offers_catalog_choices_without_substituting_geography():
 
 def test_scope_discovery_flags_independent_layer_editions(monkeypatch):
     catalog = _catalog()
+    catalog["country_profiles"][0]["release_status"] = "approved_for_publication"
     catalog["family_edition_index"].append({
         "scope_id": "TST", "family_id": "urban_or_metro_area",
         "edition_year": 2020, "publication_status": "published",
@@ -151,6 +152,8 @@ def test_scope_discovery_flags_independent_layer_editions(monkeypatch):
     monkeypatch.setattr(reference_exchange, "_scope_spine_metadata", lambda *args: {})
     monkeypatch.setattr("mapmover.runtime.bridge_mcp.country_bridge_coverage", lambda _: {})
     result = reference_exchange.geography_detail(scope_id="TST", year=2026)
+    assert result["release_notes_url"] == "https://www.daedalmap.com/geometry/TST/changelog"
+    assert result["country_history_url"] == "https://www.daedalmap.com/geometry/TST/history"
     assert result["mixed_layer_edition_years"] == [2020, 2026]
     assert "different source edition years" in result["layer_edition_note"]
     result = reference_exchange.geography_detail(scope_id="TST", family_id="weather_zone", year=2026)

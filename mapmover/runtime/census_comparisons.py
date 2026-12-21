@@ -85,14 +85,23 @@ def comparison_warnings(source_id, rows, time, requested_ids=()):
         from .tract_comparisons import TRACT, ct_tract_links
         ct_ids = {loc for loc in {row.get("loc_id") for row in rows}.union(requested_ids)
                   if isinstance(loc, str) and loc.startswith("USA-CT-") and TRACT.fullmatch(loc)}
+        # A request using the wrong parent code can return no rows.
+        def outside_vintage(loc):
+            parent = int(loc.split("-")[2])
+            if parent in range(1, 16, 2):
+                return end is not None and end >= 2022
+            return parent in range(110, 191, 10) and start is not None and start < 2022
+
         if ct_ids and (not start or not end or start < 2022 <= end
+                       or any(outside_vintage(loc) for loc in ct_ids)
                        or any(y < 2022 for loc in ct_ids for y in editions.get(loc, ()))
                        and any(y >= 2022 for loc in ct_ids for y in editions.get(loc, ()))):
             links = ct_tract_links()
             matches = {links[loc]["from_loc_id"]: links[loc] for loc in sorted(ct_ids) if loc in links}
             warnings.append({"code": "connecticut_tract_recode", "vintage": 2022,
-                             "message": "Connecticut switched to planning regions in 2022. Query both IDs across "
-                                        "the change. Only identical tract footprints are linked. Values remain on native IDs.",
+                             "message": "Use Connecticut county prefixes through 2021 and planning region prefixes from "
+                                        "2022. Query both tract IDs across the change. Links verify identical 2021 and "
+                                        "2022 footprints only. Values remain on native IDs.",
                              "linked_pairs": len(matches), "examples": list(matches.values())[:5],
                              "unverified_ids": len(ct_ids.difference(links))})
             for row in rows:
