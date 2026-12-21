@@ -96,3 +96,14 @@ def test_m49_mcp_scope_is_global_input_only():
         assert _convert_reference_scope_error({**request, "iso3": scope})["code"] == "scope_system_mismatch"
     reverse = {"iso3": "GLOBAL", "from_system": "loc_id", "value": "CAN", "to_system": "un.m49"}
     assert _convert_reference_scope_error(reverse)["code"] == "scope_system_mismatch"
+
+
+def test_spanish_island_name_uses_selected_global_area(monkeypatch):
+    from mapmover.runtime import geometry_catalog
+
+    areas = [{"country_code": "FLK", "label": "Falkland Islands", "geometry_status": "available"}]
+    monkeypatch.setattr(geometry_catalog, "load_geometry_catalog", lambda: {"global_admin_baseline": areas})
+    result = resolve_reference(from_system="admin_boundary", iso3="GLOBAL", value="Islas Malvinas")
+    assert result["resolved_loc_id"] == "FLK"
+    areas.clear()
+    assert not resolve_reference(from_system="admin_boundary", iso3="GLOBAL", value="Islas Malvinas")["ok"]
