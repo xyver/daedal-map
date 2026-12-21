@@ -2618,7 +2618,11 @@ async def _add_point_country_ids(results: list[dict]) -> None:
         if not scope or args.get("as_of") or not item.get("point"):
             continue
         if guidance.get("country_loc_id") and item.get("deepest_resolved_loc_id", "").count("-") >= 2:
-            continue
+            # A direct child can have a broader, unaliased GLOBAL parent.
+            if (guidance.get("country_admin_level") == 1 or not any(
+                    str(r.get("admin_level")) == "1" and not r.get("country_loc_id")
+                    for r in item.get("stack", []))):
+                continue
         groups.setdefault(scope, []).append(item)
     for scope, items in groups.items():
         config = selected_discovery(load_geometry_catalog(), scope)
@@ -2642,6 +2646,19 @@ async def _add_point_country_ids(results: list[dict]) -> None:
                 continue
             item["country_point"] = {"scope_id": scope, "stack": stack, "mapping": "point_only",
                 "release_id": config["release_id"], "message": "National polygon coverage at this coordinate only. Do not use as an ID crosswalk."}
+            # Compare only peers with an existing identity. A national point
+            # must never overwrite the GLOBAL polygon or become its alias.
+            aliases = {r["country_loc_id"] for r in item.get("stack", []) if r.get("country_loc_id")}
+            conflicts = [{"global_country_loc_id": alias, "point_loc_id": row["loc_id"]}
+                         for alias in sorted(aliases) for row in stack
+                         if row.get("loc_id") and alias.count("-") == row["loc_id"].count("-")
+                         and alias != row["loc_id"]]
+            if conflicts:
+                item["country_point"].update(
+                    boundary_disagreement=conflicts,
+                    message="GLOBAL and national boundaries disagree here. For this coordinate use the national "
+                            "point result. The GLOBAL alias identifies the full polygon only.",
+                )
             if match.get("geometry_review"):
                 item["country_point"]["geometry_review"] = match["geometry_review"]
 

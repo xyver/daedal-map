@@ -172,3 +172,29 @@ def test_coastal_bounds_are_hints_only(monkeypatch):
     hit, = query.resolve_global_admin_shallow_points([dict(lat=0, lon=0)])
     assert hit["error"]["code"] == "no_point_overlap"
     assert hit["detail_scope_hint"] == "SGP" and not hit.get("matched")
+
+
+def test_aggregate_parent_and_boundary_disagreement_keep_national_point_separate(monkeypatch):
+    import asyncio
+    from mapmover.routes import mcp
+    from mapmover.runtime import geometry_catalog, admin_spine_query, external_reference_adapters
+    monkeypatch.setattr(geometry_catalog, "load_geometry_catalog", lambda: {})
+    monkeypatch.setattr(discovery, "selected_discovery", lambda *a: dict(global_point_handoff=True, release_id="current"))
+    monkeypatch.setattr(external_reference_adapters, "display_country_ids",
+                        lambda ids: {"ARG-G1-G2": "ARG-06-441", "ARG-G3": "ARG-62"})
+    def item(ids):
+        rows = [dict(loc_id=k, admin_level=k.count("-")) for k in ids]
+        return dict(point=dict(lon=-58, lat=-35), stack=rows, matched=rows[-1],
+                    deepest_resolved_loc_id=ids[-1], join_guidance={"next_call": {"arguments": {"scope_id": "ARG"}}})
+    a, b = item(["ARG-G1", "ARG-G1-G2"]), item(["ARG-G3"])
+    monkeypatch.setattr(admin_spine_query, "resolve_points", lambda *args, **kw: [
+        dict(country="ARG", stack=[dict(loc_id=k, admin_level=k.count("-")) for k in ids])
+        for ids in [["ARG-06", "ARG-06-441"], ["ARG-58", "ARG-58-035"]]])
+    asyncio.run(mcp._add_point_country_ids([a, b]))
+    assert "country_loc_id" not in a["stack"][0]
+    assert a["join_guidance"]["country_loc_id"] == "ARG-06-441"
+    assert a["country_point"]["stack"][0]["loc_id"] == "ARG-06"
+    assert "boundary_disagreement" not in a["country_point"]
+    assert b["matched"]["country_loc_id"] == "ARG-62"
+    assert b["country_point"]["boundary_disagreement"] == [
+        {"global_country_loc_id": "ARG-62", "point_loc_id": "ARG-58"}]
