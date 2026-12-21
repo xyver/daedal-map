@@ -151,6 +151,38 @@ def test_ct_unique_hash_and_series_warning(tmp_path, monkeypatch):
     assert tracts._ct_index(path, "different") == {}
 
 
+@pytest.mark.parametrize("old,new,middle", [(A, D, C), (S, S, S)])
+def test_compare_two_editions_via_2010_in_either_order(bank, old, new, middle):
+    from mapmover.runtime.geography_relationships import compare_geographies
+    def identity(loc, when):
+        return dict(graph.lifecycle_info(loc), loc_id=loc, lifecycle_status="reference_graph_versioned",
+                    valid_at_requested_time=True)
+    kwargs = dict(resolution_fetcher=lambda loc: {"ok": True, "loc_id": loc}, identity_fetcher=identity)
+    for left, right, start, end in [(old, new, 2000, 2024), (new, old, 2024, 2000)]:
+        answer = compare_geographies(left, right, left_as_of=f"{start}-01-01",
+                                     right_as_of=f"{end}-01-01", **kwargs)
+        evidence = answer["tract_relationship"]
+        path, = evidence["paths"]
+        assert path["via_loc_id"] == middle
+        assert [step["to_year"] for step in path["steps"]] == [2010, 2020]
+        assert "from_land_share" not in evidence
+    assert "tract_relationship" not in compare_geographies(
+        A, S, left_as_of="2000-01-01", right_as_of="2024-01-01", **kwargs)
+    assert compare_geographies(S, S, left_as_of="2012-01-01", right_as_of="2024-01-01",
+                               **kwargs)["tract_relationship"]["basis"] == "census_tract_relationship"
+
+
+def test_undated_retired_code_distinguishes_unknown_tract(monkeypatch):
+    from mapmover.runtime import reference_exchange, detail_temporal_mcp
+    monkeypatch.setattr(graph, "identity", lambda loc: {"valid_to": "2020-01-01"} if loc == A else None)
+    monkeypatch.setattr(detail_temporal_mcp, "coverage", lambda *args, **kw: {"source_years": [2010, 2019]})
+    resolve = reference_exchange.resolve_reference
+    error = resolve(from_system="us_census_geoid", value="18039000800")["error"]
+    assert error["historical_candidates"][0]["suggested_as_of"] == "2019-01-01"
+    unknown = resolve(from_system="us_census_geoid", value="18039999999")["error"]
+    assert "historical_candidates" not in unknown
+
+
 def test_retired_tract_conversion_uses_requested_edition(monkeypatch):
     from mapmover.runtime import reference_exchange, detail_temporal_mcp, detail_temporal_release
     monkeypatch.setattr(graph, "identity", lambda loc: {})

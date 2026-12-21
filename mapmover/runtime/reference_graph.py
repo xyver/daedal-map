@@ -1545,6 +1545,12 @@ def _lifecycle_info(loc_id: str, *, limit: int, successors_only: bool, as_of: da
             recode = ct_tract_links().get(canonical)
             if recode:
                 result["tract_recode"] = dict(recode)
+            elif {2021, 2022}.intersection(result["identity_history"].get("observed_years", [])):
+                result["tract_recode_status"] = "unverified"
+                result["tract_recode_note"] = (
+                    "No unique identical footprint verified across Connecticut's 2022 planning region change. "
+                    "A redraw or split is possible. Do not join by tract number alone."
+                )
     return result
 
 

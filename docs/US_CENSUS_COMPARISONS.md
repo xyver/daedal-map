@@ -1,5 +1,22 @@
 # Interpreting US Census queries
 
+## Runtime updates
+
+The [USA geometry 1.4.7 release notes](https://www.daedalmap.com/geometry/USA/changelog) describe the 237,304 published tract links. The query service can change independently of the geometry and Census downloads. Use `get_geography(scope_id="USA")` to find the deployed `runtime_commit` and its `runtime_notes_url`. Older services may omit those fields.
+
+### Tract comparison follow-up
+
+* A dated comparison can follow the 2000 → 2010 → 2020 Census links in either direction, including a tract compared with its own earlier edition. Elkhart County tract 25 in 2000 connects through tract 29 in 2010 to tract 29 in 2020. Each step has its own land shares. A path alone cannot establish overlap between the first and last footprints.
+* Connecticut tract records flag unverified 2022 recodes. A matching tract number can hide a split. Check both shapes before joining.
+* Undated comparisons identify historical shapes and suggest a date. A known retired GEOID without a date returns a suggested `as_of` value. An unknown code gets no historical suggestion.
+
+### December 20, 2026 · build 76d69cec
+
+* Linked 846 Connecticut tracts whose 2021 and 2022 footprints match exactly across the planning region change. Census queries warn about the change and preserve each observation’s original ID.
+* Added dated conversions for retired tract GEOIDs, dated historical shape checks and direct comparisons between adjacent Census editions. Separate dates no longer imply coexistence.
+* Labeled same-code land changes negligible when at least 99% of each edition’s land overlaps. This threshold says nothing about the share of residents affected.
+* Added links to the pack release notes and country history in geography discovery.
+
 ## Geography and time
 
 Check the query's warnings before plotting a series. The metric dates describe the source. An individual county or tract may have fewer observations. An edition change alone does not establish a change in territory.

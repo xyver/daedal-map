@@ -340,11 +340,39 @@ def ct_tract_links():
         return {}
 
 
+def _two_step_evidence(earlier, later):
+    """Join the two published transitions on the same 2010 tract, without estimating endpoint shares."""
+    def edges(item, year, endpoint):
+        for group in item.get("tract_relationships", []):
+            if group["to_year"] != year or group["from_year"] != year - 10:
+                continue
+            for edge in group["links"]:
+                if edge[endpoint] == item["loc_id"] and edge["part_land_m2"] > 0:
+                    yield dict(edge, from_year=year - 10, to_year=year, source_url=group["source_url"])
+
+    first = {e["to_loc_id"]: e for e in edges(earlier, 2010, "from_loc_id")}
+    last = {e["from_loc_id"]: e for e in edges(later, 2020, "to_loc_id")}
+    middle = sorted(first.keys() & last.keys())
+    if not middle:
+        return None
+    return {"basis": "census_tract_relationship_path", "from_year": 2000, "to_year": 2020,
+            "from_loc_id": earlier["loc_id"], "to_loc_id": later["loc_id"],
+            "path_count": len(middle), "truncated": len(middle) > 10,
+            "paths": [{"via_loc_id": loc, "steps": [first[loc], last[loc]]} for loc in middle[:10]],
+            "comparison_scope": "Each step measures land overlap between adjacent editions. A path does not "
+                                "prove endpoint overlap. Do not multiply shares or use them as population weights."}
+
+
 def pair_evidence(left, right, left_when, right_when):
     """Preserve chronology and distinguish edition evidence from a spatial predicate."""
     a, b = left["loc_id"], right["loc_id"]
     if not (TRACT.fullmatch(a) and TRACT.fullmatch(b)):
         return None
+    if left_when and right_when:
+        if left_when > right_when:
+            return pair_evidence(right, left, right_when, left_when)
+        if 2000 <= left_when.year < 2010 and 2020 <= right_when.year < 2030:
+            return _two_step_evidence(left, right)
     for item in (left, right):
         recode = item.get("tract_recode")
         if recode and {recode["from_loc_id"], recode["to_loc_id"]} == {a, b}:

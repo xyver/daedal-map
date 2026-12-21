@@ -2246,6 +2246,15 @@ def geography_detail(*, family_id: str | None = None, scope_id: str | None = Non
             country_url = f"https://www.daedalmap.com/geometry/{scope}"
             result["release_notes_url"] = f"{country_url}/changelog"
             result["country_history_url"] = f"{country_url}/history"
+            if scope == "USA":
+                from ..runtime_build_info import runtime_build_info
+                commit = runtime_build_info()["commit"]
+                revision = commit if re.fullmatch(r"[0-9a-f]{40}", commit) else "main"
+                result["runtime_notes_url"] = (
+                    f"https://github.com/xyver/daedal-map/blob/{revision}/docs/US_CENSUS_COMPARISONS.md#runtime-updates"
+                )
+                if revision != "main":
+                    result["runtime_commit"] = revision
         if scope in country_profiles or scope in domain_profiles or scope in country_coverage:
             result["publication_revision"] = scope_revisions.get(scope) or geometry_scope_fingerprint(catalog, scope)
         result["external_bridges"] = country_bridge_coverage(scope)
@@ -2838,6 +2847,18 @@ def _resolve_us_zcta(value: str, *, limit: int | None, as_of: str | None = None)
                         "matches": matches, "match_count": len(matches)})
 
 
+def _retired_geoid(system, value, loc_id, level, valid_to):
+    from .detail_temporal_mcp import coverage
+
+    held = coverage(loc_id, level, valid_to=valid_to) or {}
+    years = held.get("source_years") or []
+    return _clean_json({"ok": False, "from_system": system, "input": value,
+        "error": {"code": "historical_reference_requires_as_of",
+            "message": "This Census GEOID is historical. Supply as_of to select its source edition.",
+            "historical_candidates": [{"loc_id": loc_id, "source_years": years,
+                "suggested_as_of": f"{years[-1]}-01-01" if years else None}]}})
+
+
 def resolve_reference(
     *,
     from_system: str,
@@ -2920,25 +2941,23 @@ def resolve_reference(
                 },
             }
         source_vintage = "census_2020"
-        if loc_id.startswith("USA-CT-") or (level == "admin_3" and as_of is not None):
+        if loc_id.startswith("USA-CT-") or level == "admin_3":
             from .reference_graph import identity
 
             node = identity(loc_id) or {}
+            if not node and level == "admin_3" and as_of is None:
+                return {"ok": False, "from_system": system, "input": value,
+                        "error": {"code": "admin_spine_match_not_found",
+                                  "message": "No matching Census tract in the selected geography."}}
             vintage = str(node.get("source_vintage") or "")
             if re.fullmatch(r"[0-9]{4}", vintage):
                 source_vintage = f"census_{vintage}"
             if node.get("valid_to") or as_of is not None:
-                from .detail_temporal_mcp import coverage, selected
+                from .detail_temporal_mcp import selected
                 from .detail_temporal_release import read_identity_metadata
 
                 if as_of is None:
-                    held = coverage(loc_id, level, valid_to=node["valid_to"]) or {}
-                    years = held.get("source_years") or []
-                    return _clean_json({"ok": False, "from_system": system, "input": value,
-                        "error": {"code": "historical_reference_requires_as_of",
-                            "message": "This Census GEOID is historical. Supply as_of to select its source edition.",
-                            "historical_candidates": [{"loc_id": loc_id, "source_years": years,
-                                "suggested_as_of": f"{years[0]}-01-01" if years else None}]}})
+                    return _retired_geoid(system, value, loc_id, level, node["valid_to"])
                 detail = selected(loc_id)
                 if detail:
                     when = str(as_of)
@@ -3462,7 +3481,14 @@ def resolve_references_batch(requests: list[dict[str, Any]]) -> list[dict[str, A
             for value in identity_rows.get("loc_id", [])
             if value
         }
+        from .reference_graph import identities
+        missing = [loc for _, _, _, loc, level in census_candidates
+                   if loc and loc not in matched_ids and level == "admin_3"]
+        retired = {row["loc_id"]: row["valid_to"] for row in identities(missing) if row.get("valid_to")}
         for index, request, value, loc_id, level in census_candidates:
+            if loc_id in retired:
+                results[index] = _retired_geoid("us_census_geoid", value, loc_id, level, retired[loc_id])
+                continue
             if loc_id and loc_id in matched_ids:
                 results[index] = {
                     "ok": True,

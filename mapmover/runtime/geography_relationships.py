@@ -262,18 +262,23 @@ def _identity_state(loc_id: str, when: date | None, *, include_successors: bool 
     if graph_identity:
         valid_at = _valid_on(graph_identity, when)
         metadata = dict(graph_identity)
-        if (when and metadata.get("geometry_status") == "historical_temporal_only"
+        if (metadata.get("geometry_status") == "historical_temporal_only"
                 and re.fullmatch(r"USA-[A-Z]{2}-[0-9]{3}-[0-9]{6}", canonical)):
             from .detail_temporal_mcp import selected
             from .detail_temporal_release import read_shape_metadata
             detail = selected(canonical)
-            if detail:
+            vintage = str(metadata.get("source_vintage") or "")
+            shape_date = when.isoformat() if when else (
+                f"{vintage}-01-01" if re.fullmatch(r"[0-9]{4}", vintage) else None)
+            if detail and shape_date:
                 try:
-                    shape = read_shape_metadata(detail[0], 3, canonical, as_of=when.isoformat())
+                    shape = read_shape_metadata(detail[0], 3, canonical, as_of=shape_date)
                 except KeyError:
                     pass
                 else:
                     metadata.update(has_shape=shape["has_shape"], shape_source_year=shape["source_year"])
+                    if not when and shape["has_shape"]:
+                        metadata.update(shape_requires_as_of=True, suggested_shape_as_of=shape_date)
         if (lifecycle.get("identity_history") or {}).get("observed_name"):
             metadata["name"] = lifecycle["identity_history"]["observed_name"]
         family_level = re.fullmatch(r"admin_(\d+)", str(metadata.get("geography_family") or ""))
@@ -724,7 +729,8 @@ def compare_geographies(
     else:
         temporal_relation = "coexistence_unknown"
 
-    if left_id != right_id and (left_when != right_when or left_when is None):
+    if (left_id != right_id and (left_when != right_when or left_when is None)) or (
+            left_when and right_when and left_when != right_when):
         from .tract_comparisons import pair_evidence
         evidence = pair_evidence(left_response, right_response, left_when, right_when)
         if evidence and left_valid is not False and right_valid is not False:
