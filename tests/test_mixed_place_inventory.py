@@ -117,7 +117,8 @@ def test_radio_comparison_checks_membership_and_both_polygons(monkeypatch, tmp_p
         return gr.compare_geographies(a, b, resolution_fetcher=lambda k: dict(ok=True, loc_id=k),
             graph_fetcher=lambda *a: [], identity_fetcher=lambda k, when: dict(
             loc_id=k, admin_level=3 if k==parent else None, lifecycle_status="reference_graph_versioned",
-            geography_family="admin_3" if k==parent else "statistical_area"), **kwargs)
+            family="admin_3" if k==parent else "statistical_area",
+            geography_family=None if k==parent else "statistical_area"), **kwargs)
     assert compare(child, parent)["spatial_relation"] == "within"
     assert compare(parent, child)["spatial_relation"] == "contains"
     assert compare(child, parent, as_of="2010-01-01")["spatial_relation"] == "unknown"

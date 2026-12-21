@@ -663,7 +663,8 @@ def _official_anchor_comparison(child, parent, reverse=False):
     key = child["loc_id"]
     try:
         anchor = _official_anchors(load_geometry_catalog(), [child]).get(key)
-        if not anchor or anchor[0] != parent["loc_id"] or anchor[1] != parent.get("geography_family"):
+        if (not anchor or anchor[0] != parent["loc_id"]
+                or anchor[1] != (parent.get("geography_family") or parent.get("family"))):
             return None
         route = selected_family_point_route(key[:3], child["geography_family"])
         if not route or route.embedded_current_source != anchor[2]:
