@@ -11,6 +11,8 @@ from mapmover.runtime import geometry_catalog, reference_exchange as exchange
 
 CO = "USA-G166186276B35012827062242"
 DEN = CO + "-G252423323B36183009250393"
+CT = "USA-G166186276B83663796884405"
+HARTFORD = CT + "-G252423323B68232654856936"
 GERS = "7098e004-89dd-4238-99e8-7a268be80ff1"
 DEN_GERS = "864f052c-1e34-44f9-a31a-1da96b791688"
 
@@ -26,6 +28,7 @@ def catalog(tmp_path, monkeypatch):
     lookup = artifact("geometry/runtime/global_admin0_2_point/test/preferred_lookup.parquet", [
         dict(baseline_loc_id=b, preferred_loc_id=p) for b, p in [
             (CO, "USA-CO"), (DEN, "USA-CO-031"), ("USA-G1", "USA-X"), ("USA-G1", "USA-Y"),
+            (CT, "USA-CT"), (HARTFORD, "USA-CT-003"),
             ("CAN-G2", "USA-Z"), ("USA-G3", "USA-Q"), ("USA-G4", "USA-Q"),
         ]
     ])
@@ -66,6 +69,43 @@ def test_country_and_global_round_trip(catalog, target, expected):
     assert not api.lookup_loc_id_edges(target, "USA-CO", country_scope="CAN")
     assert not api.lookup_loc_id_edges(target, CO, source_release="wrong")
     assert api._translation_index.cache_info().misses == 1
+
+
+def test_retired_county_is_not_a_current_bidirectional_alias(catalog):
+    from mapmover.api_query_runtime import _global_aliases_for_preferred_loc_id
+
+    assert api.administrative_loc_id_aliases([CT, HARTFORD, "USA-CT-003"]) == {CT: "USA-CT"}
+    assert not api.country_loc_id_aliases("USA", [HARTFORD])
+    assert not _global_aliases_for_preferred_loc_id("USA-CT-003", "unused.parquet")
+
+
+def test_ct_point_mapping_uses_each_coordinate_and_preserves_global_ids(catalog, monkeypatch):
+    import asyncio
+    from mapmover.routes import mcp
+
+    def point(lat, when=None):
+        return dict(point=dict(lat=lat, lon=-72.7), as_of=when, deepest_resolved_loc_id=HARTFORD,
+                    stack=[dict(loc_id=CT), dict(loc_id=HARTFORD)], matched=dict(loc_id=HARTFORD),
+                    join_guidance=dict(scope_id="GLOBAL"))
+
+    async def resolve(tool, fn, *args, **kwargs):
+        if kwargs.get("as_of"):
+            assert args[0] == "USA" and kwargs["as_of"] == "2021-01-01"
+            return [dict(stack=[dict(admin_level=2, loc_id="USA-CT-003")])]
+        assert kwargs["target_admin_level"] == 2 and kwargs["country_scope"] == "USA"
+        assert len(args[0]) == 4
+        return [dict(matched=dict(admin_level=2, loc_id=loc))
+                for loc in ("USA-CT-110", "USA-CT-140", "USA-CT-003", "USA-MA-013")]
+
+    monkeypatch.setattr(mcp, "run_mcp_blocking", resolve)
+    batch = [point(41.76), point(41.67), point(41.76, "2021-01-01"), point(41.7), point(41.8)]
+    asyncio.run(mcp._add_point_country_ids(batch))
+    for item, expected in zip(batch, ["USA-CT-110", "USA-CT-140", "USA-CT-003", None, None]):
+        assert item["matched"]["loc_id"] == item["deepest_resolved_loc_id"] == HARTFORD
+        assert item["stack"][0]["country_loc_id"] == "USA-CT"
+        for row in (item["stack"][1], item["matched"], item["join_guidance"]):
+            assert row.get("country_loc_id") == expected
+        assert item["join_guidance"].get("mapping") == ("point_containment" if expected else None)
 
 
 def test_denver_and_ambiguous_ids(catalog):

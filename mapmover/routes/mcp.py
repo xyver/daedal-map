@@ -2582,7 +2582,14 @@ async def _add_point_country_ids(results: list[dict]) -> None:
 
     points = [row for row in results if row.get("join_guidance")]
     rows = [level for point in points for level in [*point["stack"], point["matched"]]]
-    pairs = await asyncio.to_thread(display_country_ids, [row.get("loc_id") for row in rows]) if rows else {}
+    ids = [row.get("loc_id") for row in rows]
+    parents = {loc.rsplit("-", 1)[0] for loc in ids if loc and loc.startswith("USA-G") and loc.count("-") == 2}
+    pairs = await asyncio.to_thread(display_country_ids, [*ids, *parents]) if rows else {}
+    ct_points = []
+    for point in points:
+        loc = point.get("deepest_resolved_loc_id") or ""
+        if loc.startswith("USA-G") and loc.count("-") == 2 and pairs.get(loc.rsplit("-", 1)[0]) == "USA-CT":
+            ct_points.append(point)
     for row in rows:
         if row.get("loc_id") in pairs:
             row["country_loc_id"] = pairs[row["loc_id"]]
@@ -2594,6 +2601,9 @@ async def _add_point_country_ids(results: list[dict]) -> None:
             level = alias.count("-")
             if level != point["deepest_resolved_loc_id"].count("-"):
                 point["join_guidance"]["country_admin_level"] = level
+
+    if ct_points:
+        await _add_connecticut_point_regions(ct_points)
 
     # A point in a historical aggregate can have a current national answer
     # without implying that the two polygons are interchangeable.
@@ -2634,6 +2644,66 @@ async def _add_point_country_ids(results: list[dict]) -> None:
                 "release_id": config["release_id"], "message": "National polygon coverage at this coordinate only. Do not use as an ID crosswalk."}
             if match.get("geometry_review"):
                 item["country_point"]["geometry_review"] = match["geometry_review"]
+
+
+async def _add_connecticut_point_regions(points: list[dict]) -> None:
+    """A Global county may map to different USA regions for different coordinates."""
+    from mapmover.geometry_handlers import resolve_points_to_locations
+    from mapmover.runtime.external_reference_adapters import RETIRED_CT_COUNTIES
+    from mapmover.runtime.temporal_admin_point_query import resolve_points as dated_points
+
+    batches = {}
+    for point in points:
+        loc = point["deepest_resolved_loc_id"]
+        guidance = point["join_guidance"]
+        guidance.pop("country_loc_id", None)
+        guidance.pop("mapping", None)
+        guidance["message"] = (
+            "Connecticut replaced counties with planning regions in 2022. Resolve this point in USA "
+            "for its Admin 2 unit. Use global_country_admin overlaps for the whole Global area."
+        )
+        for row in [*point["stack"], point["matched"]]:
+            if row.get("loc_id") == loc:
+                row.pop("country_loc_id", None)
+        coords = point.get("point") or {}
+        if coords.get("lat") is not None and coords.get("lon") is not None:
+            batches.setdefault(point.get("as_of"), []).append(point)
+
+    for when, batch in batches.items():
+        coordinates = [p["point"] for p in batch]
+        try:
+            if when:
+                matches = await run_mcp_blocking("resolve_point", dated_points, "USA", coordinates,
+                                                 as_of=when, timeout_seconds=90)
+            else:
+                matches = await run_mcp_blocking(
+                    "resolve_point", resolve_points_to_locations, coordinates, country_scope="USA",
+                    target_admin_level=2, strict_scope=True, include_marine_context=False, shallow_banks_only=True,
+                )
+        except Exception as exc:
+            logger.warning("Connecticut point handoff unavailable: %s", type(exc).__name__)
+            continue
+        if len(matches) != len(batch):
+            continue
+        for point, result in zip(batch, matches):
+            units = {row.get("loc_id") for row in [*(result.get("stack") or []), result.get("matched") or {}]
+                     if str(row.get("admin_level")) in {"2", "admin_2"}}
+            if result.get("error") or len(units) != 1:
+                continue
+            unit, = units
+            if when and str(when)[:4] < "2022":
+                if unit not in RETIRED_CT_COUNTIES:
+                    continue
+            elif not re.fullmatch(r"USA-CT-1[1-9]0", unit or ""):
+                continue
+            for row in [*point["stack"], point["matched"]]:
+                if row.get("loc_id") == point["deepest_resolved_loc_id"]:
+                    row.update(country_loc_id=unit, country_loc_id_basis="point_containment")
+            point["join_guidance"].update(
+                country_loc_id=unit, mapping="point_containment",
+                message="The USA Admin 2 ID applies only to this point. Connecticut replaced counties with "
+                        "planning regions in 2022. Use global_country_admin overlaps for the entire Global area.",
+            )
 
 
 async def _execute_point_lookup_batch(

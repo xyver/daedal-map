@@ -24,6 +24,7 @@ class ExternalReferenceUnavailable(RuntimeError):
 
 ADMITTED_STATES = frozenset({"admitted", "published", "active"})
 GERS_SYSTEM = "overture_gers"
+RETIRED_CT_COUNTIES = frozenset(f"USA-CT-{code:03d}" for code in range(1, 16, 2))
 
 
 @dataclass(frozen=True)
@@ -641,6 +642,10 @@ def _translation_index(path: str, digest: str) -> dict[str, str]:
             if len(targets) != 1:
                 continue
             alias, = targets
+            # The eight Connecticut counties retired in 2022. Their Global
+            # boundaries can span multiple planning regions in today's USA pack.
+            if value in RETIRED_CT_COUNTIES or alias in RETIRED_CT_COUNTIES:
+                continue
             if (alias != value and len(candidates[alias]) == 1 and alias[:4] == value[:4]
                     and (alias.count("-") == value.count("-") or (value, alias) in reviewed)
                     and "-" in value):

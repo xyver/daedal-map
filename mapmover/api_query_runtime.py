@@ -806,7 +806,10 @@ def _preferred_global_aliases_for_region_id(loc_id: str) -> tuple[str, ...]:
 def _global_aliases_for_preferred_loc_id(preferred: str, translation_path: str) -> tuple[str, ...]:
     """Cache by the bridge's immutable selected revision path."""
     from .duckdb_helpers import run_df
+    from .runtime.external_reference_adapters import RETIRED_CT_COUNTIES
 
+    if preferred in RETIRED_CT_COUNTIES:
+        return ()
     lookup = path_to_uri(DATA_ROOT / translation_path)
     frame = run_df(
         "SELECT baseline_loc_id FROM read_parquet(?) "

@@ -4,6 +4,12 @@
 
 The [USA geometry 1.4.7 release notes](https://www.daedalmap.com/geometry/USA/changelog) describe the 237,304 published tract links. The query service can change independently of the geometry and Census downloads. Use `get_geography(scope_id="USA")` to find the deployed `runtime_commit` and its `runtime_notes_url`. Older services may omit those fields.
 
+### Connecticut point lookups
+
+For a Global point in Connecticut, `country_loc_id` at Admin 2 identifies the USA unit containing that coordinate. Check for `mapping="point_containment"`. Hartford and Bristol share a Global county but fall in different planning regions. A result for one point cannot translate a county total.
+
+For whole areas, use `get_loc_id_info` with `connection_family="global_country_admin"` to see measured overlaps. For a historical county, use `resolve_point` with `scope_id="USA"`, `family="administrative"` and an `as_of` date before 2022.
+
 ### Tract comparison follow-up
 
 * A dated comparison can follow the 2000 → 2010 → 2020 Census links in either direction, including a tract compared with its own earlier edition. Elkhart County tract 25 in 2000 connects through tract 29 in 2010 to tract 29 in 2020. Each step has its own land shares. A path alone cannot establish overlap between the first and last footprints.
