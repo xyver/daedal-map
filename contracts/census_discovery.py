@@ -1,9 +1,31 @@
-"""Discovery vocabulary and source context for the published U.S. Census pack."""
+"""Discovery vocabulary and source context for published census packs."""
 
 import re
 
 
 PACK_ID = "usa_census"
+
+
+def statcan_metadata(metadata):
+    """Describe the actual projection while keeping stable source IDs and official titles."""
+    result = dict(metadata)
+    metrics = result.get("metrics") or {}
+    if not isinstance(metrics, dict):
+        return result
+    result["metrics"] = {
+        key: {**record, "unit": "constant 2020 dollars (CAD)"}
+        if isinstance(record, dict) and record.get("unit") == "CAD 2020" else record
+        for key, record in metrics.items()
+    }
+    match = re.search(r"on (\d{4}) boundaries\.$", result.get("description") or "")
+    if match:
+        result.setdefault("geometry_source_year", int(match[1]))
+    if "comparison_population_2016" in metrics and "population" not in metrics:
+        result.setdefault("publisher_title", result.get("source_name"))
+        result["source_name"] = "2016 comparison population and 2016-2021 change | " + str(result.get("geographic_level") or "")
+    return result
+
+
 # Broad sectors use the first code of a combined range and four filler
 # characters in the county CBP files (e.g. 31-33 manufacturing).
 CBP_SECTORS = {

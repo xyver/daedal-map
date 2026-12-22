@@ -547,7 +547,7 @@ _METRIC_SOURCE_CODE_FIELDS = ("wdi_code", "indicator_code", "source_code", "seri
 # Fields copied into every compact metric line; full detail adds the rest.
 _CODEBOOK_FIELDS = ("category_ranges_usd", "category_source_url", "category_unknown")
 _COMPACT_METRIC_FIELDS = ("name", "unit", "aggregation", "value_type", "role", "supported_operations",
-                          "required_context", *_CODEBOOK_FIELDS)
+                          "required_context", "subcategory", *_CODEBOOK_FIELDS)
 _QUERY_CONTRACT_FIELDS = (
     "time_field", "time_granularity", "location_field", "geographic_level",
     "filterable_fields", "sortable_fields", "default_limit", "row_key",
@@ -617,6 +617,8 @@ def source_metric_records(source: dict[str, Any], metadata: dict[str, Any]) -> d
                 merged.update(layer)
             elif isinstance(layer, str) and layer.strip():
                 merged.setdefault("description", layer)
+        if str(source.get("source_id") or "").startswith("can_census_") and merged.get("unit") == "CAD 2020":
+            merged["unit"] = "constant 2020 dollars (CAD)"
         if source.get("source_id") == "earthquakes_events" and metric_id == "reported_deaths":
             merged.setdefault("description", "Deaths attributed to the earthquake. Excludes tsunami deaths. Use reported_total_deaths for the combined toll when reported.")
         if (merged.get("value_type") in ("number", "integer", "string", "date")
@@ -704,9 +706,18 @@ def _temporal_bounds(value: Any) -> dict[str, Any] | None:
     return bounds or None
 
 
+def _layer_taxonomy(entry):
+    source, metadata = entry["source"], entry["metadata"]
+    if metadata.get("layer_discovery", source.get("layer_discovery")) is not True:
+        return {}
+    return {key: value for key in ("subcategory", "subcategories")
+            if (value := metadata.get(key) or source.get(key))}
+
+
 def _source_summary(entry: dict[str, Any], pack_id: str) -> dict[str, Any]:
     source, metadata = entry["source"], entry["metadata"]
     summary = _copy_present(source, ("source_id", "source_name", "data_type", "time_granularity", "geographic_level"))
+    summary.update(_layer_taxonomy(entry))
     if source.get("access_mode") == "remote":
         summary.update(_copy_present(source, ("grid_resolution", "source_coverage", "geographic_coverage")))
     if entry["source_id"] in IMPACT_SCOPE_CODEBOOKS:
@@ -741,6 +752,9 @@ def _source_summary(entry: dict[str, Any], pack_id: str) -> dict[str, Any]:
         summary["profile_search"] = "Use get_pack search to find exact headings and editions. Search covers headings only."
     if pack_id == census_discovery.PACK_ID:
         summary.update(census_discovery.source_context(entry))
+    if pack_id == "can_census":
+        facts = census_discovery.statcan_metadata({**source, **metadata, "metrics": entry["metrics"]})
+        summary.update(_copy_present(facts, ("source_name", "publisher_title", "geometry_source_year")))
     metric_ids = list(entry["metrics"])
     summary["metric_ids"] = metric_ids[:20]
     if len(metric_ids) > 20:
@@ -926,6 +940,20 @@ def _pack_error(pack_id: str, code: str, message: str, **details: Any) -> dict[s
     return {"pack_id": pack_id, "error": {"code": code, "message": message, "details": details}}
 
 
+def _layer_topics(sources):
+    topics = {}
+    for source in sources:
+        if topic := source.get("subcategory"):
+            group = topics.setdefault(topic, {"layer_count": 0, "subcategories": set()})
+            group["layer_count"] += 1
+            group["subcategories"].update(source.get("subcategories") or ())
+    return [
+        {"topic": topic, "search": topic, "layer_count": item["layer_count"],
+         "subcategory_count": len(item["subcategories"]), "subcategories": sorted(item["subcategories"])}
+        for topic, item in sorted(topics.items())
+    ]
+
+
 def mcp_full_pack_detail(payload: Any, *, catalog: str, source_metadata: SourceMetadataLoader = None) -> Any:
     """Shallow get_pack: what sources are in this pack and how to inspect each."""
     if not isinstance(payload, dict):
@@ -936,8 +964,20 @@ def mcp_full_pack_detail(payload: Any, *, catalog: str, source_metadata: SourceM
     index = _pack_metric_index(payload, source_metadata)
     if index:
         result["sources"] = [_source_summary(entry, pack_id) for entry in index]
+        if topics := _layer_topics(result["sources"]):
+            result["layer_topics"] = topics
         if pack_id == census_discovery.PACK_ID:
             result["census_discovery"] = census_discovery.discovery_guide(index)
+        elif pack_id == "can_census":
+            result["census_discovery"] = {
+                "boundary_field": "geometry_source_year",
+                "guidance": "Use resolve_point with as_of set to the table boundary year. Keep overlapping "
+                            "estimate editions separate. Null values with metric_symbols are publisher flags.",
+                "population_sources": [
+                    {"source_id": entry["source_id"], "geographic_level": entry["source"].get("geographic_level")}
+                    for entry in index if "population" in entry["metrics"]
+                ],
+            }
         codebooks = {
             metric: {"source_id": entry["source_id"], **_copy_present(record, _CODEBOOK_FIELDS)}
             for entry in index for metric, record in entry["metrics"].items() if record.get("category_ranges_usd")
@@ -987,7 +1027,8 @@ def mcp_full_pack_detail(payload: Any, *, catalog: str, source_metadata: SourceM
 
 def pack_roster_view(result: dict, detail: str | None = None) -> dict:
     """Preserve small rosters and let callers expand large ones explicitly."""
-    if detail == "full" or (detail is None and len(json.dumps(result, default=str)) <= 16384):
+    grouped_layers = bool(result.get("layer_topics"))
+    if detail == "full" or (detail is None and not grouped_layers and len(json.dumps(result, default=str)) <= 16384):
         return result
     omitted = {"metric_ids", "metric_codebooks", "metric_availability", "topic_tags"}
     if result.get("sources"):
@@ -999,13 +1040,26 @@ def pack_roster_view(result: dict, detail: str | None = None) -> dict:
         fields = ("source_id", "source_name", "metric_count", "field_counts", "profile_field_count")
         if result.get("pack_id") == census_discovery.PACK_ID:
             fields += ("geographies",)
-        view["sources"] = [_copy_present(source, fields)
-                           for source in result["sources"]]
+        sources = result["sources"]
+        if grouped_layers:
+            fields += ("subcategory", "geographic_level")
+            first_by_topic = {}
+            for source in sources:
+                first_by_topic.setdefault(source.get("subcategory"), source)
+            selected = {source["source_id"] for source in first_by_topic.values()}
+            sources = [*first_by_topic.values(), *(source for source in sources if source["source_id"] not in selected)]
+            if len(sources) > 16:
+                view["sources_truncated"] = True
+                sources = sources[:16]
+        view["sources"] = [_copy_present(source, fields) for source in sources]
     view["detail"] = "summary"
     view["full_call"] = {"tool": "get_pack", "arguments": {"pack_id": result["pack_id"], "detail": "full"}}
     if result.get("pack_id") != census_discovery.PACK_ID:
         view["narrowing"] = ("Use get_pack with pack_id and source_id for fields, search for keywords, "
                              "or metrics for exact IDs. Use detail='full' for the complete roster.")
+    if grouped_layers:
+        view["narrowing"] = ("Search for a listed topic or subcategory to find its layers. "
+                             "Pass source_id to inspect a layer, or detail='full' to list every layer.")
     return view
 
 
@@ -1207,6 +1261,14 @@ def mcp_pack_metric_search(payload: Any, *, query: str, source_metadata: SourceM
     result = _pack_base(payload, "data", source_metadata)
     tokens = _search_tokens(query)
     index = _pack_metric_index(payload, source_metadata)
+    matching_layers = []
+    for entry in index:
+        taxonomy = _layer_taxonomy(entry)
+        labels = [taxonomy.get("subcategory") or "", *(taxonomy.get("subcategories") or ())]
+        if tokens and any(tokens == _search_tokens(label) for label in labels):
+            matching_layers.append(entry["source_id"])
+    if matching_layers:
+        result["matching_layers"] = matching_layers
     locations = _metric_locations(index)
     is_census = result.get("pack_id") == census_discovery.PACK_ID
     ranked: list[tuple[tuple, int, dict[str, Any]]] = []

@@ -36,6 +36,52 @@ def annotate_place_rows(rows: list[dict], *, affected: bool = False) -> None:
             row.setdefault(label, names[row[key]])
 
 
+def annotate_edition_names(rows, *, source_id):
+    """Resolve one page by exact edition and route, without falling back to current names."""
+    from .detail_temporal_mcp import selected
+    from .detail_temporal_routes import members, route_for
+    from ..data_loading import load_source_metadata
+    from ..queries.tables import select_rows
+    from ..duckdb_helpers import is_cloud_mode
+    import pyarrow.parquet as pq
+
+    level = str((load_source_metadata(source_id) or {}).get("geographic_level", ""))
+    if not level.startswith("admin_") or not level[6:].isdigit():
+        return
+    level = int(level[6:])
+    countries, groups = {}, {}
+    for row in rows:
+        loc = row.get("loc_id")
+        year = (row.get("row_dimensions") or {}).get("geometry_source_year")
+        if not loc or not year:
+            continue
+        country = loc.split("-")[0]
+        try:
+            if country not in countries:
+                countries[country] = selected(country)
+            result = countries[country]
+            if result and result[0].get("route_based"):
+                route = route_for(result[0], level, int(year), loc)
+                group = groups.setdefault((country, year, route["identity"]), (route, {}))
+                group[1].setdefault(loc, []).append(row)
+        except (OSError, KeyError, ValueError, RuntimeError, duckdb.Error):
+            logging.getLogger(__name__).debug("Edition route unavailable", exc_info=True)
+    for (country, _, _), (route, by_id) in groups.items():
+        try:
+            path, _, _ = members(countries[country][0], route)
+            fields = ["loc_id", "name"]
+            if is_cloud_mode():
+                matches = select_rows(path, columns=fields, in_filters={"loc_id": list(by_id)}).to_dict("records")
+            else:
+                matches = pq.read_table(path, columns=fields, filters=[("loc_id", "in", list(by_id))]).to_pylist()
+            for item in matches:
+                if isinstance(item["name"], str) and item["name"].strip():
+                    for row in by_id[item["loc_id"]]:
+                        row.setdefault("loc_name", item["name"])
+        except (OSError, KeyError, ValueError, RuntimeError, duckdb.Error):
+            logging.getLogger(__name__).debug("Edition labels unavailable", exc_info=True)
+
+
 annotate_disaster_rows = annotate_place_rows
 
 

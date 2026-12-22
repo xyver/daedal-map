@@ -1110,6 +1110,9 @@ def _load_source_document(source_id: str, filename: str):
 def load_source_metadata(source_id: str):
     """Read the selected source's metadata with surface/transport-aware caching."""
     metadata = _load_source_document(source_id, "metadata.json")
+    if isinstance(metadata, dict) and metadata.get("pack_id") == "can_census":
+        from contracts.census_discovery import statcan_metadata
+        return statcan_metadata(metadata)
     if source_id == "nws_alerts_historical" and isinstance(metadata, dict):
         return classify_weather_alert_record({**metadata, "source_id": source_id})
     return metadata

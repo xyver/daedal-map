@@ -152,6 +152,8 @@ def _coerce_temporal_bound_value(value: Any) -> datetime | None:
         text = str(value or "").strip()
         if not text:
             return None
+        if re.fullmatch(r"[0-9]{4}", text):
+            text += "-01-01"
         normalized = text[:-1] + "+00:00" if text.endswith("Z") else text
         try:
             parsed = datetime.fromisoformat(normalized)
@@ -1301,6 +1303,22 @@ class _DatasetQueryRun:
         requested_end_cmp = _coerce_temporal_bound_value(requested_end)
         available_start_cmp = _coerce_temporal_bound_value(available_start)
         available_end_cmp = _coerce_temporal_bound_value(available_end)
+        # Compare whole calendar years at quarter precision. The last
+        # observation in a complete year is dated October 1. Keep explicit
+        # date predicates and the actual scan interval unchanged.
+        if normalize_time_granularity(self.source_time_granularity) == "quarterly":
+            raw = self.raw_time_filter if isinstance(self.raw_time_filter, dict) else {}
+            def quarter_start(value):
+                return value.replace(month=1 + 3 * ((value.month - 1) // 3), day=1,
+                                     hour=0, minute=0, second=0, microsecond=0)
+            if (requested_start_cmp and available_start_cmp
+                    and re.fullmatch(r"\d{4}", str(raw.get("value", raw.get("start", ""))))):
+                requested_start_cmp = quarter_start(requested_start_cmp)
+                available_start_cmp = quarter_start(available_start_cmp)
+            if (requested_end_cmp and available_end_cmp
+                    and re.fullmatch(r"\d{4}", str(raw.get("value", raw.get("end", ""))))):
+                requested_end_cmp = quarter_start(requested_end_cmp)
+                available_end_cmp = quarter_start(available_end_cmp)
         # Month/year tokens expand to calendar edges, while a monthly row
         # may be stamped on any day. Preserve exact date/timestamp filters.
         if normalize_time_granularity(self.source_time_granularity) == "monthly":
@@ -1331,6 +1349,20 @@ class _DatasetQueryRun:
             if requested_end_cmp is not None and available_end_cmp is not None:
                 requested_end_cmp = datetime(requested_end_cmp.year, 1, 1, tzinfo=timezone.utc)
                 available_end_cmp = datetime(available_end_cmp.year, 1, 1, tzinfo=timezone.utc)
+        # Keep the original predicates. The scan naturally intersects them with
+        # coverage, and scope and billing still see the entire requested range.
+        if (normalize_time_granularity(self.source_time_granularity) in {"yearly", "quarterly"}
+                and not getattr(self, "in_filters", {}).get(spec.time_field) and "value" not in normalized_time
+                and requested_start_cmp and requested_end_cmp and available_start_cmp and available_end_cmp
+                and requested_start_cmp <= available_end_cmp and requested_end_cmp >= available_start_cmp
+                and (requested_start_cmp < available_start_cmp or requested_end_cmp > available_end_cmp)):
+            self.partial_coverage = {
+                "code": "partial_time_coverage",
+                "message": "Only the overlap with published coverage can be returned. Missing dates are not zero.",
+                "available_start": json_safe(available_start), "available_end": json_safe(available_end),
+                "requested_start": json_safe(requested_start), "requested_end": json_safe(requested_end),
+            }
+            return None
         if requested_start is not None and (
             (requested_start_cmp is not None and available_start_cmp is not None and requested_start_cmp < available_start_cmp)
             or (requested_start_cmp is None or available_start_cmp is None) and requested_start < available_start
@@ -1658,6 +1690,11 @@ class _DatasetQueryRun:
                 valid = "valid_" + column
                 if valid in self.available_columns and valid not in select_columns:
                     select_columns.append(valid)
+        self.symbol_columns = {
+            metric: spec.metrics[metric].column + "__symbol" for metric in self.metrics
+            if not selected_dimensions and spec.metrics[metric].column + "__symbol" in self.available_columns
+        }
+        select_columns.extend(col for col in self.symbol_columns.values() if col not in select_columns)
         self.select_columns = select_columns
         self.event_identity_columns = event_identity_columns
         self.event_label_columns = event_label_columns
@@ -1683,6 +1720,12 @@ class _DatasetQueryRun:
             for metric in warning["metrics"]
         }
         return not set(self.metrics).issubset(outside_coverage)
+
+    def required_observation_columns(self):
+        """Allow a publisher symbol to carry an observation even without a numeric value."""
+        if self.selected_dimensions or self._retain_null_event_rows():
+            return None
+        return [*self.metric_columns, *getattr(self, "symbol_columns", {}).values()]
 
     async def run_query(self) -> list[dict[str, Any]] | JSONResponse:
         spec = self.spec
@@ -1731,9 +1774,7 @@ class _DatasetQueryRun:
                     offset=self.offset,
                     aggregate_dimension_columns=[dimension.column for dimension in selected_dimensions] if selected_dimensions else None,
                     aggregate_label_columns=self.label_columns or None,
-                    require_any_non_null_columns=(
-                        self.metric_columns if not selected_dimensions and not self._retain_null_event_rows() else None
-                    ),
+                    require_any_non_null_columns=self.required_observation_columns(),
                     include_match_reason=not selected_dimensions and not self.event_total,
                     include_matched_region_ids=not selected_dimensions and not self.event_total and spec.pack_id in DISASTER_PACKS,
                 )
@@ -1851,7 +1892,12 @@ class _DatasetQueryRun:
                 shaped[metric] = metric_value
                 if metric_value is not None:
                     non_null_metric_count += 1
-            if non_null_metric_count == 0 and not retain_nulls:
+            symbols = {metric: str(row[column]).strip()
+                       for metric, column in getattr(self, "symbol_columns", {}).items()
+                       if row.get(column) is not None and str(row[column]).strip()}
+            if symbols:
+                shaped["metric_symbols"] = symbols
+            if non_null_metric_count == 0 and not retain_nulls and not symbols:
                 null_only_rows_omitted += 1
                 continue
             stated_units = {metric: unit for metric, unit in metric_units.items() if unit}
@@ -1884,6 +1930,8 @@ class _DatasetQueryRun:
             filters_applied["compare"] = self.raw_compare_filters
 
         warnings: list[dict[str, Any]] = []
+        if getattr(self, "partial_coverage", None):
+            warnings.append(self.partial_coverage)
         if self.unrecognized_region_ids:
             warnings.append({
                 "code": "unrecognized_region_ids",
@@ -1936,6 +1984,11 @@ class _DatasetQueryRun:
                     "region_ids": missing,
                     "outside_admin0_scope": [region for region in missing if "-" in region],
                 })
+        from .runtime.observation_coverage import coverage_warnings
+        warnings.extend(coverage_warnings(
+            {**source_metadata, "source_id": spec.source_id}, response_rows, self.normalized_region_ids,
+            complete=not (self.truncated or self.offset or self.selected_dimensions or event_total),
+        ))
         if null_only_rows_omitted:
             warnings.append(
                 {
@@ -2218,7 +2271,10 @@ class _DatasetQueryRun:
             self.offset + len(response_rows)
             if self.truncated and (not current_policy().hosted or self.offset + len(response_rows) <= 10000) else None
         )
-        if (self.spec.pack_id in DISASTER_PACKS or self.spec.pack_id == "usa_cbp"
+        if response_rows and "geometry_source_year" in getattr(self, "row_dimension_columns", ()):
+            from .runtime.disaster_presentation import annotate_edition_names
+            await asyncio.to_thread(annotate_edition_names, response_rows, source_id=self.spec.source_id)
+        elif (self.spec.pack_id in DISASTER_PACKS or self.spec.pack_id == "usa_cbp"
                 or (self.spec.pack_id == "usa_census" and "_county" in self.spec.source_id)):
             from .runtime.disaster_presentation import annotate_place_rows
 

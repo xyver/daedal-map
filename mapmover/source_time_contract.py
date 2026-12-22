@@ -37,6 +37,7 @@ def available_years_for_range(min_year: int | None, max_year: int | None, *, max
 
 GRANULARITY_ALIASES = {
     "annual": "yearly", "year": "yearly", "yearly": "yearly",
+    "quarter": "quarterly", "quarterly": "quarterly",
     "month": "monthly", "monthly": "monthly",
     "week": "weekly", "weekly": "weekly",
     "day": "daily", "daily": "daily", "date": "daily",
@@ -91,7 +92,7 @@ def resolve_temporal_axis(metadata: dict | None, available_columns: list[str] | 
     if granularity == "yearly" and "year" in cols:
         return "year", "yearly", False
 
-    use_timestamps = granularity in {"timestamp", "daily", "weekly", "monthly", "seconds",
+    use_timestamps = granularity in {"timestamp", "daily", "weekly", "monthly", "quarterly", "seconds",
                                      "12m", "1h", "2h", "6h", "12h", "2d"}
     return field, granularity, use_timestamps
 

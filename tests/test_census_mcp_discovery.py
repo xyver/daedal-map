@@ -41,6 +41,68 @@ def test_census_discovery_uses_selected_sources_and_native_boundary_field():
     assert detail["metrics"][0]["table_id"] == "B01003"
 
 
+def test_canada_census_search_uses_metric_subcategory_terms_and_keeps_query_details():
+    source_id = "can_census_98100237_a3"
+    pack = {"pack_id": "can_census", "sources": [{"source_id": source_id}]}
+    metadata = {
+        "layer_discovery": True,
+        "subcategory": "Housing",
+        "subcategories": ["Housing suitability", "Housing tenure"],
+        "metrics": {
+            "households_over_one_person_per_room": {
+                "name": "Households over one person per room", "subcategory": "Housing suitability",
+                "keywords": ["Housing suitability", "overcrowding"], "years": [2021, 2021],
+            },
+            "renter_households": {
+                "name": "Renter households", "subcategory": "Housing tenure",
+                "keywords": ["Housing tenure"],
+            },
+        },
+    }
+    loader = {source_id: metadata}.get
+
+    result = mcp_pack_metric_search(pack, query="overcrowding", source_metadata=loader)
+    assert result["match_count"] == 1
+    match = result["metrics"][0]
+    assert match["source_id"] == source_id
+    assert match["metric_id"] == "households_over_one_person_per_room"
+    assert match["subcategory"] == "Housing suitability"
+    assert match["years"] == [2021, 2021]
+    assert result["next_step"] == {
+        "tool": "get_pack", "arguments": {
+            "pack_id": "can_census", "metrics": ["households_over_one_person_per_room"],
+        },
+    }
+    detail = mcp_pack_source_detail(pack, source_id=source_id, source_metadata=loader)
+    assert detail["source"]["subcategories"] == ["Housing suitability", "Housing tenure"]
+
+
+def test_canada_census_default_roster_preserves_topics_and_caps_layers():
+    sources = [
+        {"source_id": f"can_census_{i}", "layer_discovery": True, "subcategory": "Housing", "subcategories": ["Housing tenure"]}
+        for i in range(25)
+    ]
+    sources.append({
+        "source_id": "can_census_education", "layer_discovery": True, "subcategory": "Education",
+        "subcategories": ["Educational attainment"],
+    })
+    pack = {"pack_id": "can_census", "sources": sources}
+    full = mcp_full_pack_detail(pack, catalog="data")
+    overview = pack_roster_view(full)
+
+    assert overview["source_count"] == 26
+    assert overview["sources_truncated"] is True
+    assert len(overview["sources"]) == 16
+    assert {item["subcategory"] for item in overview["sources"]} == {"Education", "Housing"}
+    assert overview["layer_topics"][0] == {
+        "topic": "Education", "search": "Education", "layer_count": 1,
+        "subcategory_count": 1, "subcategories": ["Educational attainment"],
+    }
+    assert len(pack_roster_view(full, "full")["sources"]) == 26
+    search = mcp_pack_metric_search(pack, query="housing tenure")
+    assert search["matching_layers"] == [f"can_census_{i}" for i in range(25)]
+
+
 def test_cbp_sector_search_returns_a_filter_not_a_metric():
     pack = {"pack_id": "usa_cbp", "sources": [{"source_id": "cbp", "metrics": {"emp": {"name": "Employment"}}}]}
     for term in ("accommodation", "food services", "72----"):
