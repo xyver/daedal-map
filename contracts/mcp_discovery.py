@@ -909,11 +909,21 @@ def _pack_base(payload: dict[str, Any], catalog: str, source_metadata: SourceMet
                         "Choose wildfire_reviewed_10y or wildfire_reviewed_20y for longer windows, or wildfire_reviewed_events for individual fires.",
                         "usgs_postfire_impacts covers post-fire impacts."],
             important_rules=["A fire can affect several places. Do not add affected-place counts to estimate unique fires."])
-    if payload.get("pack_id") == "era5_climate_archive" and isinstance(result.get("quick_start"), dict):
-        result["quick_start"]["start_here"] = [
+    if payload.get("pack_id") == "era5_climate_archive":
+        result["related_packs"] = list(dict.fromkeys([*(payload.get("related_packs") or []), "gdex_era5_monthly"]))
+        result.setdefault("quick_start", {})["start_here"] = [
             "Use filters.time.start and end (YYYY-MM) for a range. Use filters.time.value for one month.",
+            "Stored ERA5 summaries use the 0.25 degree grid on fixed GLOBAL Admin 0-2. "
+            "For Canadian census subdivisions or US tracts (Admin 3), call get_pack with pack_id "
+            "gdex_era5_monthly. Choose an indexed boundary_year separately from the weather date. "
+            "Archive water fluxes are monthly totals. The remote service gives daily equivalents.",
             "For all 12 monthly 1991–2020 normals, request 2020-01 through 2020-12 with air_temperature_2m_normal_1991_2020_c. "
             "Page with next_offset when querying multiple places."]
+    if payload.get("pack_id") == "gdex_era5_monthly" and (payload.get("remote_access") or {}).get("archive"):
+        archive = payload["remote_access"]["archive"]
+        if archive.get("pack_id") == "era5_climate_archive":
+            result["related_packs"] = list(dict.fromkeys([*(payload.get("related_packs") or []), archive["pack_id"]]))
+            result.setdefault("quick_start", {}).setdefault("start_here", []).insert(0, archive["summary"])
     if payload.get("pack_id") == census_discovery.PACK_ID and any(
         source.get("source_id") == census_starter and "B01001_E001_value" in _metric_ids_of(source)
         for source in sources

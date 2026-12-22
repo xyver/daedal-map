@@ -166,7 +166,9 @@ def add_remote_catalog(catalog):
     if any(p.get("pack_id") == "era5_climate_archive" for p in catalog["packs"]):
         record["remote_access"]["archive"] = dict(
             pack_id="era5_climate_archive", tool="get_pack", arguments={"pack_id":"era5_climate_archive"},
-            summary="Stored monthly ERA5 highlights for GLOBAL Admin 0-2. Check the archive years and units. "
+            summary="For fast monthly summaries on fixed GLOBAL Admin 0-2, call get_pack with pack_id "
+                    "era5_climate_archive. Use gdex_era5_monthly for indexed Canadian subdivisions and US tracts "
+                    "(Admin 3) on the same 0.25 degree grid. Check available editions and years. "
                     "Water fluxes there are monthly totals, while the remote bridge returns daily equivalents.")
     elif any(p.get("pack_id") == ARCHIVE for p in catalog["packs"]):
         record["remote_access"]["archive"] = dict(

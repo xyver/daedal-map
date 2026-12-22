@@ -322,3 +322,16 @@ def test_native_country_routes_use_immutable_selection(monkeypatch, tmp_path):
     can = [spine for spine in pack["remote_access"]["loc_id_coverage"] if spine["scope"] == "CAN"]
     assert [spine["boundary_year"] for spine in can] == [2016, 2021]
     assert all(spine["admin_levels"] == [0, 1, 2, 3] for spine in can)
+
+
+def test_stored_and_remote_era5_point_to_each_other(mock_source):
+    from contracts.mcp_discovery import mcp_full_pack_detail, pack_roster_view
+    stored = {"pack_id": "era5_climate_archive"}
+    remote = g.add_remote_catalog({"packs": [stored], "sources": []})["packs"][-1]
+    for current, other in [(remote, stored), (stored, remote)]:
+        detail = pack_roster_view(mcp_full_pack_detail(current, catalog="data"), "summary")
+        assert other["pack_id"] in detail["related_packs"]
+        guidance = " ".join(detail["quick_start"]["start_here"])
+        for phrase in (other["pack_id"], "GLOBAL Admin 0-2", "Admin 3", "0.25 degree", "daily equivalents"):
+            assert phrase in guidance
+    assert stored == {"pack_id": "era5_climate_archive"}
