@@ -82,10 +82,39 @@ class MCPAdmissionMiddlewareTests(unittest.IsolatedAsyncioTestCase):
                     {"jsonrpc": "2.0", "method": method, "params": {}}).encode())
         total = sum((sum(v.values()) for v in counters.hours.values()))
         self.assertEqual(total, 7)
-        self.assertIn("codex|root|GET|200|mixed", str(counters.hours))
+        self.assertIn("codex|root|GET|405|mixed", str(counters.hours))
         self.assertIn("GET|405|sse", str(counters.hours))
         self.assertNotIn("secret", str(counters.hours))
         self.assertNotIn("tools/call", str(counters.hours))
+
+    async def test_codex_mixed_stream_is_rejected_without_consuming_discovery_quota(self):
+        async def app(scope, receive, send):
+            await send({"type": "http.response.start", "status": 200})
+            await send({"type": "http.response.body", "body": b"ok"})
+
+        middleware = MCPAdmissionMiddleware(app, log_rejections=False)
+        middleware.enabled = True
+        middleware.metadata_per_minute = 1
+        agent = (b"user-agent", b"codex-mcp-client/0.0.0")
+        accept = (b"accept", b"application/json, text/event-stream")
+        for path in ("/mcp", "/mcp/free"):
+            result = await self._request(middleware, path=path, method="GET", headers=[agent, accept])
+            self.assertEqual(result[0]["status"], 405)
+            self.assertEqual(dict(result[0]["headers"])[b"allow"], b"POST")
+            self.assertEqual(result[1]["body"], b"")
+        self.assertEqual((await self._request(middleware, method="GET", headers=[
+            agent, (b"accept", b"application/json")]))[0]["status"], 200)
+        middleware.metadata_per_minute = 120
+        for path, method, headers in [
+            ("/mcp", "POST", [agent, accept]), ("/mcp", "HEAD", [agent, accept]),
+            ("/mcp", "GET", [accept]), ("/mcp/server.json", "GET", [agent, accept]),
+            ("/mcp", "GET", [agent, (b"accept", b"application/json, text/event-stream;q=0")]),
+        ]:
+            result = await self._request(middleware, path=path, method=method, headers=headers)
+            self.assertEqual(result[0]["status"], 200)
+        with mock.patch.dict(os.environ, {"MCP_REJECT_CODEX_STREAM_GET": "0"}):
+            fallback = MCPAdmissionMiddleware(app, log_rejections=False)
+            self.assertEqual((await self._request(fallback, method="GET", headers=[agent, accept]))[0]["status"], 200)
 
     def test_only_routine_transport_skips_security_storage(self):
         from mapmover.logging_analytics import _should_mirror_route_event_to_control_plane as mirror

@@ -13,6 +13,7 @@ import asyncio
 import math
 import json
 import os
+import re
 import threading
 import time
 from collections import deque
@@ -188,6 +189,7 @@ class MCPAdmissionMiddleware:
         )
         self.metadata_clients = SlidingWindowRateLimiter()
         self.metadata_log_budget = SlidingWindowRateLimiter()
+        self.reject_codex_stream_get = _env_truthy("MCP_REJECT_CODEX_STREAM_GET", True)
         self.metadata_per_minute = env_int("MCP_METADATA_PER_IP_PER_MINUTE", 120)
         self.enabled = _env_truthy("MCP_ADMISSION_ENABLED", True)
         self.max_body_bytes = env_int("MCP_MAX_REQUEST_BODY_BYTES", 262_144)
@@ -352,12 +354,23 @@ class MCPAdmissionMiddleware:
         # Streamable HTTP clients use GET for a server notification stream.
         # We have no SSE stream. A JSON 200 here can trigger immediate retries.
         request = Request(scope)
-        accepts = {part.partition(";")[0].strip().lower()
-                   for value in request.headers.getlist("accept") for part in value.split(",")}
+        accepts = set()
+        for value in request.headers.getlist("accept"):
+            for part in value.lower().split(","):
+                media, _, params = part.partition(";")
+                if not re.search(r"(?:^|;)\s*q\s*=\s*0(?:\.0*)?\s*(?:;|$)", params):
+                    accepts.add(media.strip())
+        # Codex advertises JSON as well as SSE when opening its notification
+        # stream. Reject only that transport on the two observed endpoints.
+        codex_stream = (
+            self.reject_codex_stream_get
+            and scope["path"] in {"/mcp", "/mcp/free"}
+            and request.headers.get("user-agent", "").lower().startswith("codex-mcp-client/")
+        )
         if (scope["method"] == "GET" and "text/event-stream" in accepts
-                and "application/json" not in accepts):
+                and ("application/json" not in accepts or codex_stream)):
             await send({"type": "http.response.start", "status": 405, "headers": [
-                (b"allow", b"POST"), (b"vary", b"Accept"), (b"cache-control", b"no-store"),
+                (b"allow", b"POST"), (b"vary", b"Accept, User-Agent"), (b"cache-control", b"no-store"),
                 (b"content-length", b"0")]})
             await send({"type": "http.response.body", "body": b""})
             return
