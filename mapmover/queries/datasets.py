@@ -194,3 +194,14 @@ def filtered_row_count(parquet_path: Path, *, where_parts=(), where_params=()) -
     if where_parts:
         sql += " WHERE " + " AND ".join(where_parts)
     return int(run_df(sql, [path_to_uri(parquet_path), *where_params]).iloc[0]["row_count"])
+
+
+def annual_region_bounds(parquet_path: Path, ids: list[str]):
+    """Bounds for exact regional annual rows. Missing years remain missing."""
+    if not ids:
+        return []
+    return run_rows(
+        "SELECT loc_id, min(year), max(year), count(DISTINCT year) FROM read_parquet(?) "
+        "WHERE loc_id IN (SELECT unnest(?)) AND year IS NOT NULL GROUP BY loc_id ORDER BY loc_id",
+        [path_to_uri(parquet_path), ids],
+    )

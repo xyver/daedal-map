@@ -759,6 +759,8 @@ def _source_summary(entry: dict[str, Any], pack_id: str) -> dict[str, Any]:
     summary["metric_ids"] = metric_ids[:20]
     if len(metric_ids) > 20:
         summary["metric_ids_truncated"] = True
+        summary["metrics_call"] = {"tool": "get_pack", "arguments": {
+            "pack_id": pack_id, "source_id": entry["source_id"]}}
     filterable = metadata.get("filterable_fields") or source.get("filterable_fields") or []
     if not filterable:
         filterable = [source.get("location_field") or metadata.get("location_field") or "loc_id"]
@@ -981,6 +983,12 @@ def mcp_full_pack_detail(payload: Any, *, catalog: str, source_metadata: SourceM
         elif pack_id == "can_census":
             result["census_discovery"] = {
                 "boundary_field": "geometry_source_year",
+                "metric_lookup": "Use get_pack with source_id for all measures, or search for a topic or field.",
+                "common_measures": [key for key in (
+                    "population", "july_population_estimate", "quarterly_population_estimate",
+                    "july_population_estimate_age_65_plus", "share_65_plus", "annual_immigrants",
+                    "annual_net_interprovincial_migration", "median_after_tax_household_income",
+                ) if any(key in entry["metrics"] for entry in index)],
                 "guidance": "Use resolve_point with as_of set to the table boundary year. Keep overlapping "
                             "estimate editions separate. Null values with metric_symbols are publisher flags.",
                 "population_sources": [
@@ -1092,6 +1100,8 @@ def mcp_pack_source_detail(payload: Any, *, source_id: str, source_metadata: Sou
     result["detail"] = "source_metrics"
     result["source"] = _source_summary(entry, pack_id)
     result["source"].pop("metrics_call", None)
+    if result["source"].get("metric_ids_truncated"):
+        result["source"]["metric_ids_note"] = "The metrics array below contains every field in this source."
     source_citation = query_result_citation(entry["source"], payload)
     if source_citation:
         result["source"]["citation"] = source_citation
@@ -1268,7 +1278,9 @@ def mcp_pack_metric_search(payload: Any, *, query: str, source_metadata: SourceM
     """get_pack(search): compact metric lines whose id, name, description, or keywords match every term."""
     if not isinstance(payload, dict):
         return payload
-    result = _pack_base(payload, "data", source_metadata)
+    canada = payload.get("pack_id") == "can_census"
+    result = (_copy_present(payload, ("pack_id", "pack_name", "pack_version", "build_id", "license"))
+              if canada else _pack_base(payload, "data", source_metadata))
     tokens = _search_tokens(query)
     index = _pack_metric_index(payload, source_metadata)
     matching_layers = []
@@ -1300,6 +1312,34 @@ def mcp_pack_metric_search(payload: Any, *, query: str, source_metadata: SourceM
                 line.update(census_discovery.metric_context(metric_id, record, entry, include_source=True))
             else:
                 line["matched_fields"] = fields
+            if canada:
+                sid = entry["source_id"]
+                level = entry["metadata"].get("geographic_level") or entry["source"].get("geographic_level")
+                if not level and sid[-3:-1] == "_a" and sid[-1:].isdigit():
+                    level = "admin_" + sid[-1]
+                if level:
+                    line["geographic_level"] = level
+                if "65+" in query:
+                    rank = (0 if metric_id in {"population_65_plus", "share_65_plus",
+                            "july_population_estimate_age_65_plus"} else 1, *rank)
+                line.pop("also_in_sources", None)
+                line.pop("matched_fields", None)
+                line = _copy_present(line, ("metric_id", "source_id", "name", "years", "unit",
+                                             "geographic_level", "subcategory", "scope_note"))
+                years = entry["metadata"].get("available_years") or []
+                bounds = line.get("years")
+                if (isinstance(bounds, list) and len(bounds) == 2 and all(type(y) is int for y in bounds)
+                        and isinstance(years, list) and all(type(y) is int for y in years)):
+                    periods = []
+                    for year in sorted(set(years)):
+                        if not bounds[0] <= year <= bounds[1]:
+                            continue
+                        if periods and year == periods[-1][1] + 1:
+                            periods[-1][1] = year
+                        else:
+                            periods.append([year, year])
+                    if len(periods) > 1:
+                        line["source_periods"] = periods
             ranked.append((rank, order, line))
             order += 1
     ranked.sort(key=lambda item: (item[0], item[1]))
@@ -1347,6 +1387,15 @@ def mcp_pack_metric_search(payload: Any, *, query: str, source_metadata: SourceM
                 result["next_step"] = {"tool": "get_pack", "arguments": {"pack_id": "usa_cbp", "source_id": "cbp"}}
     if not matches and not headings and not result.get("filter_matches"):
         result["retry_hint"] = "No field matched every term. Try fewer or broader terms, or list a source with source_id."
+    if canada:
+        result["catalog"] = "data"
+        result["kind"] = "data_pack"
+        result["source_detail_hint"] = "Pass source_id to get_pack for all fields, full scope and citations."
+        if any(line["metric_id"].startswith("annual_") and "source_periods" in line
+               for line in result["metrics"]):
+            result["series_hint"] = ("For Canada and provinces, match the same metric and level across sources. "
+                "Use 17-10-0153 for years ending 2002-2025. Check the corresponding extension table "
+                "for earlier years and 2026. Years end June 30. Some components ended earlier.")
     if result.get("pack_id") == "world_bank_wdi":
         # Build the executable next step before dropping the pack's unrelated
         # starter query, geographic roster and release history from searches.

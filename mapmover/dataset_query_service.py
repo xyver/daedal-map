@@ -346,7 +346,10 @@ class _DatasetQueryRun:
         source_id: str | None = None,
     ) -> JSONResponse:
         self.req.state.analytics_error_code = code
-        self.req.state.analytics_concurrency_rejected = code == "rate_limited"
+        self.req.state.analytics_concurrency_rejected = status_code == 429
+        if status_code == 429:
+            details = {"retry_after": 2, **(details or {})}
+            retry_hint = "Wait %s seconds, then retry one request at a time." % details["retry_after"]
         response = build_api_error_response(
             self.request_id,
             code,
@@ -355,6 +358,8 @@ class _DatasetQueryRun:
             details=details,
             retry_hint=retry_hint,
         )
+        if status_code == 429:
+            response.headers["Retry-After"] = str(details["retry_after"])
         if self.request_id and source_id:
             self.log_event(
                 pack_id=pack_id or "unknown",
@@ -1781,6 +1786,10 @@ class _DatasetQueryRun:
                 if spec.pack_id == "usa_census" and spec.source_id.endswith("_summary"):
                     from .runtime.census_comparisons import missing_estimates
                     self.census_notes = await run_mcp_blocking("get_data", missing_estimates, self, rows)
+                if spec.source_id == "wildfire_reviewed_annual" and self.normalized_region_ids:
+                    from .runtime.observation_coverage import wildfire_bounds
+                    self.regional_bounds = await run_mcp_blocking("get_data", wildfire_bounds, spec,
+                                                                  self.normalized_region_ids)
                 return rows
         except QueryConcurrencyLimitError as exc:
             return self.spec_error(
@@ -2054,6 +2063,11 @@ class _DatasetQueryRun:
                     "The filter checks event locations and recorded affected areas. Each matching event row "
                     "counts once. A total does not show which match types occurred."
                 )
+        if getattr(self, "regional_bounds", None):
+            payload_out["regional_coverage"] = self.regional_bounds
+            warnings.append({"code": "last_year_completeness_unverified",
+                             "message": "Latest observed years vary by area. The last year may be partial. "
+                                        "Missing annual rows do not establish zero fires."})
         add_metric_scopes(payload_out, spec.source_id, self.metrics)
         if spec.source_id == "earthquakes_events" and self.normalized_region_ids:
             payload_out["location_basis"] = (
@@ -2198,11 +2212,13 @@ class _DatasetQueryRun:
                             and not re.match(r"^[A-Z]{3}-G[12][0-9]", loc)})
         self.climate_aliases = {}
         if not requested:
+            self._exact_climate_regions()
             return
         try:
             pairs = await asyncio.to_thread(administrative_loc_id_aliases, requested)
         except ExternalReferenceUnavailable:
             self.climate_aliases = None
+            self._exact_climate_regions()
             return
         self.climate_aliases = {loc: value for loc, value in pairs.items()
                                 if loc in requested and re.match(r"^[A-Z]{3}-G[12][0-9]", value)}
@@ -2210,6 +2226,18 @@ class _DatasetQueryRun:
             self.exact_filters["loc_id"] = self.climate_aliases[exact]
         if listed:
             self.in_filters["loc_id"] = [self.climate_aliases.get(loc, loc) for loc in listed]
+
+        _DatasetQueryRun._exact_climate_regions(self)
+
+    def _exact_climate_regions(self):
+        # Apply exact archive geography before SQL pagination, even for GLOBAL IDs.
+        prefixes = getattr(self, "hierarchical_prefix_filters", {})
+        regions = prefixes.get("loc_id")
+        if not regions or "loc_id" in self.exact_filters or "loc_id" in self.in_filters:
+            return
+        aliases = self.climate_aliases or {}
+        self.in_filters["loc_id"] = list(dict.fromkeys(aliases.get(loc, loc) for loc in regions))
+        del prefixes["loc_id"]
 
     async def check_us_area(self):
         if self.spec.pack_id not in {"usa_census", "cejst"}:
@@ -2248,7 +2276,18 @@ class _DatasetQueryRun:
                 rejection = await self.check_us_area()
                 if rejection is not None:
                     return rejection
-            rejection = stage()
+            if current_policy().hosted and stage in (self.resolve_source, self.check_time_bounds, self.build_scope):
+                # Catalog and Parquet reads must not block the hosted event loop.
+                from contextvars import copy_context
+                try:
+                    rejection = await run_mcp_blocking("get_data", copy_context().run, stage)
+                except MCPExecutionCapacityError:
+                    return self.error("query_capacity_busy", "Query workers are busy.", 429)
+                except MCPExecutionTimeoutError:
+                    return self.error("query_timeout", "Query preparation timed out.", 504,
+                                      retry_hint="Select one source_id, one region and a shorter time range.")
+            else:
+                rejection = stage()
             if rejection is not None:
                 return rejection
         rejection = await self.authorize_access()
@@ -2274,11 +2313,19 @@ class _DatasetQueryRun:
         if response_rows and "geometry_source_year" in getattr(self, "row_dimension_columns", ()):
             from .runtime.disaster_presentation import annotate_edition_names
             await asyncio.to_thread(annotate_edition_names, response_rows, source_id=self.spec.source_id)
+        elif self.spec.source_id == "era5_climate_archive":
+            from .runtime.disaster_presentation import annotate_place_rows
+            await asyncio.to_thread(annotate_place_rows, response_rows)
+            country_ids = {stored: native for native, stored in (self.climate_aliases or {}).items()}
+            for row in response_rows:
+                if row.get("loc_id") in country_ids:
+                    row.setdefault("country_loc_id", country_ids[row["loc_id"]])
         elif (self.spec.pack_id in DISASTER_PACKS or self.spec.pack_id == "usa_cbp"
                 or (self.spec.pack_id == "usa_census" and "_county" in self.spec.source_id)):
             from .runtime.disaster_presentation import annotate_place_rows
 
-            await asyncio.to_thread(annotate_place_rows, response_rows)
+            bounds = getattr(self, "regional_bounds", None)
+            await asyncio.to_thread(annotate_place_rows, response_rows + bounds if bounds else response_rows)
         payload_out, warnings = self.build_response_payload(response_rows, null_only_rows_omitted)
         if self.spec.pack_id == "cejst":
             from .runtime.usa_query_context import cejst_warning

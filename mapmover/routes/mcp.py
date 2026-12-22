@@ -349,7 +349,15 @@ def _guard_mcp_execution(tool_name: str):
                     message=message,
                     retry_after=retry_after,
                 )
-                if timeout and quantity > 1:
+                if timeout and tool_name == "get_data":
+                    payload["guidance"] = {
+                        "action": "reduce_query_scope",
+                        "message": ("Retry one region, one metric and one year at a time. "
+                                    "Send the next request after this one finishes." +
+                                    (" For wildfire counts use wildfire_reviewed_annual."
+                                     if arguments.get("pack_id") == "wildfires" else "")),
+                    }
+                elif timeout and quantity > 1:
                     payload["guidance"] = {
                         "action": "reduce_batch_size",
                         "message": f"You can split the {quantity} items into smaller calls.",
@@ -1540,7 +1548,7 @@ def _tool_result(payload: Any, *, is_error: bool = False, structured_only: bool 
         error = payload.get("error")
         execution_error_code = error.get("code") if isinstance(error, dict) else None
         retryable_execution_error = execution_error_code in {
-            "mcp_execution_capacity", "mcp_execution_timeout",
+            "mcp_execution_capacity", "mcp_execution_timeout", "query_capacity_busy", "rate_limited",
         }
         if "guidance" not in payload:
             payload = {
@@ -4384,6 +4392,12 @@ def _convert_reference_scope_error(payload: dict[str, Any]) -> dict[str, str] | 
         return {"code": "invalid_scope_pack", "message": "iso3 must name one ISO3 country, GLOBAL, or MARINE."}
     items = payload.get("items")
     rows = items if isinstance(items, list) else [payload]
+    if isinstance(payload.get("value"), (list, dict)) or any(
+        not isinstance(row, dict) or isinstance(row.get("value"), (list, dict)) for row in rows
+    ):
+        return {"code": "invalid_convert_request",
+                "message": 'Use one string per value. For a batch send items=[{"value":"Ontario"},{"value":"Alberta"}] '
+                           'with iso3="CAN" and from_system="admin_boundary".'}
     selected_pair: tuple[str, str, str] | None = None
     maximum_rows = 0
     for row in rows:

@@ -583,7 +583,7 @@ def build_tool_definitions(*, include_paused: bool = False) -> list[dict]:
                 "type": "object",
                 "properties": {
                     "from_system": {"type": "string", "description": "Input reference system, such as admin_boundary (admin and city names; admin_text and place_name are accepted aliases), un.m49 (country or area numbers under GLOBAL, e.g. 124 for Canada), zip, overlay_zcta, nws_fire, tribal, or loc_id."},
-                    "value": {"type": "string", "description": "Identifier or name in the input system, for example 'Springfield, Illinois' with admin_boundary."},
+                    "value": {"type": "string", "description": "One identifier or place name. For multiple names use items, for example [{\"value\":\"Ontario\"},{\"value\":\"Alberta\"}] with iso3 CAN and from_system admin_boundary."},
                     "to_system": {"type": "string", "default": "daedalmap.loc_id", "description": "Optional output reference system. Defaults to DaedalMap loc_id; provide zcta, nws_fire, overlay_nws_public_zone, overlay_tribal, admin_local, or another catalog system for any-to-any conversion."},
                     "items": {
                         "type": "array",

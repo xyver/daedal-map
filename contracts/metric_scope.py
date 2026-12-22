@@ -24,6 +24,10 @@ DAMAGE_SCOPES = {
 
 
 def metric_scope(source_id, metric, unit=None):
+    if str(source_id).startswith("can_census_98100254_"):
+        return ("Statistics Canada 98-10-0254 covers only private households in on-reserve, "
+                "non-farm private dwellings (2021 Census, 25% sample). National and provincial "
+                "figures describe this population only. Do not use them as general shelter costs.")
     if "LCU" in str(unit or "").upper().split():
         return ("Local currency units differ across economies. For international comparisons, "
                 "select a common currency or purchasing-power measure with a consistent price basis.")

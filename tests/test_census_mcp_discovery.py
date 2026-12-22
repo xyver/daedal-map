@@ -180,3 +180,30 @@ def test_summary_distinguishes_years_and_census_2000_alias():
     detail = mcp_pack_source_detail(pack, source_id=sf["source_id"])
     assert detail["source"]["metric_aliases"] == {"population": "value"}
     assert detail["metrics"][0]["measure_type"] == "count"
+
+
+def test_statcan_search_is_compact_and_shows_level_and_population():
+    source = "can_census_98100254_detail_a1"
+    pack = dict(pack_id="can_census", description="long"*500, source_ids=[source],
+                sources=[dict(source_id=source,metrics={"median_shelter_cost": {"name":"Median shelter cost"}})])
+    result = mcp_pack_metric_search(pack,query="shelter cost")
+    assert "description" not in result and "source_ids" not in result
+    metric, = result["metrics"]
+    assert metric["geographic_level"] == "admin_1" and "on-reserve" in metric["scope_note"]
+    fields = {f"age_65_{n}": {"name": "Age 65"} for n in range(30)}
+    fields["july_population_estimate_age_65_plus"] = {"name":"Population aged 65 years and over"}
+    pack["sources"] = [dict(source_id="can_census_17100005_detail_a1", metrics=fields)]
+    assert mcp_pack_metric_search(pack,query="65+")["metrics"][0]["metric_id"] == "july_population_estimate_age_65_plus"
+    detail = mcp_pack_source_detail(pack,source_id=pack["sources"][0]["source_id"])
+    assert len(detail["metrics"]) == 31 and "metric_ids_note" in detail["source"]
+
+
+def test_statcan_search_exposes_disjoint_source_periods():
+    source = "can_census_17100015_detail_a1"
+    metric = {"name": "Annual migration", "years": [1972, 2026]}
+    pack = dict(pack_id="can_census", sources=[
+        dict(source_id=source, metrics={"annual_migration": metric})])
+    result = mcp_pack_metric_search(pack, query="migration", source_metadata=lambda sid: {
+        "available_years": [*range(1972, 2002), 2026]})
+    assert result["metrics"][0]["source_periods"] == [[1972, 2001], [2026, 2026]]
+    assert "2002-2025" in result["series_hint"]
