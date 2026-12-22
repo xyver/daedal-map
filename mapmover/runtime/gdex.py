@@ -13,7 +13,7 @@ from urllib.parse import urlencode
 import requests
 
 from mapmover.duckdb_helpers import build_guarded_connection
-from mapmover.runtime.grid_requests import Budget, grid_routes, plan_grid
+from mapmover.runtime.grid_requests import Budget, boundary_route, grid_routes, plan_grid
 from mapmover.runtime.published_artifacts import read_artifact_bytes, resolve_artifact_path
 
 from .remote_climate import WEIGHTING, describe, handoff_result, page, page_bounds
@@ -102,13 +102,21 @@ def selection(root, epoch):
     pin = index["source_sha256"]
     check(re.fullmatch("[0-9a-f]{64}", pin))
     sources = document(root, f"{ROOT}/sources/{pin}.json", pin)
-    bridge = document(root, SHARED + "/index.json", index["shared_sha256"])
+    collection = index.get("shared_collection_sha256")
+    if collection is not None:
+        check(isinstance(collection, str) and re.fullmatch("[0-9a-f]{64}", collection))
+    bridge_key = f"{SHARED}/collections/{collection}/index.json" if collection else f"{SHARED}/index.json"
+    shared_pin = index["shared_sha256"]
+    check(re.fullmatch("[0-9a-f]{64}", shared_pin))
+    bridge = document(root, bridge_key, shared_pin)
     grid = bridge["bindings"]["0.25deg-centered"]["grid_sha256"]
     years = [s["year"] for s in sources]
     check(years and years == list(range(years[0], years[-1]+1)) and all(s["grid"] == grid for s in sources))
-    selected = grid_routes(bridge, "0.25deg-centered", {"GLOBAL", "MARINE", "USA"})
+    selected = grid_routes(bridge, "0.25deg-centered", {"GLOBAL", "MARINE", "CAN", "USA"})
     routes = {key: entry[0] for key, entry in selected.items()}
-    check(set(routes) == {("USA", y) for y in (2010, 2020, 2026)} | {("GLOBAL", None), ("MARINE", None)})
+    check({("GLOBAL", None), ("MARINE", None)} <= routes.keys())
+    check(all((type(year) is int) if scope in ("CAN", "USA") else year is None
+              for scope, year in routes))
     geometries = [geo for _, geo in selected.values()]
     return years, routes, geometries
 
@@ -129,7 +137,7 @@ def add_remote_catalog(catalog):
     sample = example(2020 if 2020 in years else years[-1])
     spines = [dict(scope=g["scope"], geometry_release=g["version"], boundary_year=g["source_year"],
                    family_id="water_body" if g["scope"] == "MARINE" else "administrative",
-                   admin_levels=list(range({"GLOBAL": 3, "USA": 4, "MARINE": 6}[g["scope"]]))) for g in geos]
+                   admin_levels=list(range({"GLOBAL": 3, "CAN": 4, "USA": 4, "MARINE": 6}[g["scope"]]))) for g in geos]
     citation = dict(text=CREDIT, url=REFERENCE)
     record = dict(pack_id=PACK, pack_name=title, pack_version="1.1.0", access_mode="remote",
                   dataset="ERA5", publisher="ECMWF", subcategory="climate",
@@ -142,13 +150,13 @@ def add_remote_catalog(catalog):
                   license="CC BY 4.0", material_policy=dict(citation=citation, attribution=dict(text=CREDIT),
                       license=dict(name="CC BY 4.0", url="https://creativecommons.org/licenses/by/4.0/"),
                       hosted_access=dict(publication_ready=True)),
-                  scope="global", scopes=["global", "USA", "MARINE"], geographic_levels=[0, 1, 2, 3, 4, 5],
+                  scope="global", scopes=sorted({g["scope"] if g["scope"] != "GLOBAL" else "global" for g in geos}), geographic_levels=[0, 1, 2, 3, 4, 5],
                   geographic_coverage=dict(type="global", basis="crosswalk", indexed_spines=spines),
                   catalog_surfaces=["api", "mcp"], grid_resolution="0.25 degree",
                   quick_start={"first_query_template": sample, "important_rules": [
                       "Select up to 100 places in one scope and edition. A year returns monthly rows, ordered by month then place.",
-                      "For USA places filters.boundary_year defaults to 2026. Choose 2010 or 2020 for older "
-                      "boundaries. The observation year is separate. Omit boundary_year outside the USA.",
+                      "Country boundaries default to the latest indexed edition. Choose an exact indexed "
+                      "boundary_year from get_pack. The observation year is separate. Omit it for GLOBAL or MARINE IDs.",
                       "Up to 8 requests, 20,000 values each and 50,000 total. Larger queries get a source link."]},
                   temporal_coverage=dict(start=f"{years[0]}-01", end=f"{years[-1]}-12", granularity="monthly"),
                   remote_access=dict(cadences=["monthly"], direct_values=BUDGET.total, direct_requests=BUDGET.requests,
@@ -189,7 +197,7 @@ def add_remote_catalog(catalog):
                     "Choose one indexed place, one metric and one month in a verified year.")
     record["remote_access"]["geographic_binding"] = (
         "Prefer direct IDs. Only GLOBAL can use a verified one-to-one alias within its index. "
-        "USA editions and MARINE require exact IDs. Returned rows retain the requested ID.")
+        "Country editions and MARINE require exact IDs. Returned rows retain the requested ID.")
     record["remote_access"]["last_indexed_month"] = record["temporal_coverage"]["end"]
     packs = catalog["packs"] + [dict(record, source_ids=list(FAMILIES), source_count=len(FAMILIES),
                                      metric_count=sum(len(fields) for _, fields in FAMILIES.values()))]
@@ -235,7 +243,7 @@ def resolve_weights(pin, places, geometry):
     groups = {places[0]: weights(pin, places[0])} if len(places) == 1 else weights_many(pin, places)
     missing = [place for place in places if not groups[place]]
     translated = {}
-    # An explicit USA edition or a water body must never switch geometry.
+    # Only the GLOBAL partition permits verified administrative aliases.
     if missing and geometry["scope"] == "GLOBAL":
         aliases = administrative_loc_id_aliases(missing)
         targets = sorted(set(aliases.values()) - set(groups))
@@ -306,16 +314,8 @@ def fetch(url):
 
 
 def binding(loc, boundary=None):
-    scope = "GLOBAL"
-    if loc.startswith("MARINE-"):
-        scope = "MARINE"
-    elif loc == "USA" or re.match(r"USA-[A-Z]{2}(-|$)", loc):
-        scope = "USA"
-        if boundary is None:
-            boundary = 2026
-    if boundary is not None and (scope != "USA" or type(boundary) is not int or boundary not in (2010, 2020, 2026)):
-        raise ValueError("USA boundary_year must be 2010, 2020 or 2026. Omit it elsewhere.")
     years, routes, geos = active()
+    scope, boundary = boundary_route(routes, loc, boundary)
     geom = next(g for g in geos if g["scope"] == scope and g["source_year"] == boundary)
     return years, routes[scope, boundary], geom
 
@@ -345,7 +345,9 @@ def crosswalk(loc, boundary, offset, limit):
 def query(payload, *, plan_only=False):
     filters = payload.get("filters")
     if not isinstance(filters, dict) or set(filters) - {"region_ids", "time", "boundary_year"}:
-        raise ValueError("Use filters.region_ids, time and optional USA boundary_year.")
+        raise ValueError("Use filters.region_ids, time and optional boundary_year.")
+    if "boundary_year" in filters and type(filters["boundary_year"]) is not int:
+        raise ValueError("Supply boundary_year as an integer.")
     ids, period = filters.get("region_ids"), filters.get("time")
     if (not isinstance(ids, list) or not 1 <= len(ids) <= MAX_PLACES
             or not all(isinstance(i, str) and 0 < len(i.strip()) <= 150 for i in ids)):
@@ -371,7 +373,7 @@ def query(payload, *, plan_only=False):
     months = [int(stamp[5:])] if len(stamp) > 4 else list(range(1, 13))
     loc = places[0]
     years, pin, geometry = binding(loc, filters.get("boundary_year"))
-    if any(binding(item, filters.get("boundary_year"))[1] != pin for item in places[1:]):
+    if any(binding(item, filters.get("boundary_year"))[2] != geometry for item in places[1:]):
         raise ValueError("Use a single geographic scope and boundary edition per request.")
     if year not in years:
         if 1940 <= year <= datetime.now().year:

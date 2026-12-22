@@ -48,7 +48,7 @@ def mock_source(monkeypatch):
 def test_month(mock_source):
     from contracts.mcp_surface import _data_filters_schema
 
-    assert _data_filters_schema()["properties"]["boundary_year"]["enum"] == [2010, 2020, 2026]
+    assert _data_filters_schema()["properties"]["boundary_year"]["type"] == "integer"
     other = dict(mock_source, pack_id="nasa_power_meteorology")
     assert asyncio.run(execute_query_dataset_payload(SimpleNamespace(), other)).status_code == 400
     page = g.crosswalk("USA-CO-013", 2010, 0, 1)
@@ -166,7 +166,7 @@ def test_era5_sources_and_source_specific_guidance(mock_source):
     catalog = g.add_remote_catalog({"packs": [], "sources": []})
     pack, = catalog["packs"]
     assert g.METRIC in pack["description"] and g.SOURCE in pack["description"]
-    assert "defaults to 2026" in " ".join(pack["quick_start"]["important_rules"])
+    assert "default to the latest indexed edition" in " ".join(pack["quick_start"]["important_rules"])
     detail = dict(pack, sources=catalog["sources"])
     info = mcp_full_pack_detail(detail, catalog="data")
     assert (info["source_count"], info["metric_count"]) == (7, 17)
@@ -277,3 +277,48 @@ def test_cloud_roundoff_and_soil_mask():
         field = g.select(dict(metrics=[key]))[1][key]
         raw = sample().replace("VAR_2T",var).replace("273.15, 293.15",vals)
         assert [x[-1] for x in g.decode(raw,2020,[1],(360,360,0,1),field)] == expected
+
+
+def test_native_country_routes_use_immutable_selection(monkeypatch, tmp_path):
+    from hashlib import sha256
+    import json
+
+    pin = "a" * 64
+    scope_years = [("GLOBAL", None), ("MARINE", None), ("CAN", 2016), ("CAN", 2021), ("USA", 2020)]
+    geos = [dict(scope=scope, source_year=year, release="selected",
+                 version={"CAN": "1.5.0", "USA": "1.4.7"}.get(scope, "1.3.0"))
+            for scope, year in scope_years]
+    routes = {key: str(i) * 64 for i, key in enumerate(scope_years)}
+    bridge = dict(bindings={"0.25deg-centered": {"grid_sha256": pin}}, geometries=geos,
+                  coverage=dict(partitions=[dict(geo, grid_sha256=pin, output_sha256=routes[key])
+                                            for geo, key in zip(geos, routes)]))
+    def write(path, value):
+        target = tmp_path / path
+        target.parent.mkdir(parents=True, exist_ok=True)
+        raw = json.dumps(value).encode()
+        target.write_bytes(raw)
+        return sha256(raw).hexdigest()
+
+    source_pin = write(f"{g.ROOT}/sources/temp.json", [dict(year=2020, grid=pin)])
+    (tmp_path / g.ROOT / "sources/temp.json").rename(tmp_path / g.ROOT / f"sources/{source_pin}.json")
+    shared_pin = write(f"{g.SHARED}/collections/{pin}/index.json", bridge)
+    write(f"{g.ROOT}/index.json", dict(pack_id=g.PACK, dataset="d633001", source_sha256=source_pin,
+                                      shared_sha256=shared_pin, shared_collection_sha256=pin))
+    monkeypatch.setenv("GDEX_INDEX_ROOT", str(tmp_path))
+    monkeypatch.setattr(g, "weights", lambda pin, loc: {(360, 0): 1.0})
+    monkeypatch.setattr(g, "fetch", lambda *_: pytest.fail("Unexpected provider call"))
+    assert g.binding("CAN-BC-5935")[2]["source_year"] == 2021
+    assert g.binding("CAN-BC-5935-001", 2016)[1] == routes["CAN", 2016]
+    assert g.binding("USA-CO-013")[2]["version"] == "1.4.7"
+    assert g.binding("CAN-G1")[2]["scope"] == "GLOBAL"
+    assert g.binding("MARINE-XON-MRG24018")[2]["scope"] == "MARINE"
+    with pytest.raises(ValueError, match="No indexed CAN boundary_year"):
+        g.binding("CAN-BC-5935", 2026)
+    result = g.query({"filters": {"region_ids": ["CAN-BC-5935"], "time": {"value": "2020-01"}}},
+                     plan_only=True)
+    assert result["provenance"]["boundary_year"] == 2021
+    assert "boundary_year=2021" in result["crosswalk_url"]
+    pack = g.add_remote_catalog(dict(packs=[], sources=[]))["packs"][0]
+    can = [spine for spine in pack["remote_access"]["loc_id_coverage"] if spine["scope"] == "CAN"]
+    assert [spine["boundary_year"] for spine in can] == [2016, 2021]
+    assert all(spine["admin_levels"] == [0, 1, 2, 3] for spine in can)

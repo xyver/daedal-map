@@ -114,3 +114,23 @@ def grid_routes(collection, binding, scopes):
             raise ValueError(f"Duplicate or invalid grid partition for {key}")
         routes[key] = digest, dict(geo, source_year=key[1])
     return routes
+
+
+def boundary_route(routes, loc_id, year=None):
+    """Select an exact indexed edition or the newest indexed country edition."""
+    scope = "GLOBAL"
+    if loc_id.startswith("MARINE-") and ("MARINE", None) in routes:
+        scope = "MARINE"
+    elif loc_id in ("CAN", "USA") or re.match(r"^(CAN|USA)-[A-Z]{2}(?:-|$)", loc_id):
+        country = loc_id[:3]
+        if year is not None or any(key[0] == country for key in routes):
+            scope = country
+    if scope in ("CAN", "USA"):
+        years = sorted(y for s, y in routes if s == scope and type(y) is int)
+        if year is None and years:
+            year = years[-1]
+        if type(year) is not int or year not in years:
+            raise ValueError(f"No indexed {scope} boundary_year for this request. See get_pack for exact editions.")
+    elif year is not None:
+        raise ValueError("Omit boundary_year for GLOBAL and MARINE IDs.")
+    return scope, year

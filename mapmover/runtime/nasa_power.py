@@ -20,7 +20,7 @@ from urllib.parse import urlencode
 import requests
 
 from mapmover.duckdb_helpers import build_guarded_connection
-from mapmover.runtime.grid_requests import Budget, grid_routes, plan_grid
+from mapmover.runtime.grid_requests import Budget, boundary_route, grid_routes, plan_grid
 from mapmover.runtime.remote_climate import BRIDGE_LABEL, WEIGHTING, describe, handoff_result, page, page_bounds
 from mapmover.runtime.provider_limits import ProviderGate, ProviderBusy
 from mapmover.paths import get_data_plane_mode
@@ -165,7 +165,9 @@ def _group(records):
         summary["description"] += (" For 2 m temperature use nasa_power_meteorology_monthly and T2M (°C). "
                                    "Set filters.time.granularity to yearly for annual values.")
     summary["temporal_coverage"]["end"] = max(r["temporal_coverage"]["end"] for r in records)
-    summary["geographic_coverage"]["levels"] = sorted({l for s in spines for l in s["admin_levels"]})
+    summary["scopes"] = sorted({scope for row in records for scope in row["scopes"]})
+    summary["geographic_levels"] = sorted({level for spine in spines for level in spine["admin_levels"]})
+    summary["geographic_coverage"]["levels"] = summary["geographic_levels"]
     access["summary"] = "Monthly and annual climate and solar observations for indexed places. Select one source."
     return describe_power(summary, max(len(r["metrics"]) for r in records))
 
@@ -233,7 +235,7 @@ def _grid_files(root: str | None, pin: str, pack_id: str, lane=None):
             or hashlib.sha256(raw).hexdigest() != pin):
         raise ValueError("Unexpected POWER grid selection")
     files = {}
-    for key, (digest, geo) in grid_routes(doc, pack_id, {"GLOBAL", "USA"}).items():
+    for key, (digest, geo) in grid_routes(doc, pack_id, {"GLOBAL", "CAN", "USA"}).items():
         if folder is None:
             files[key] = artifact_ref(f"{base}/objects/{digest}.parquet", lane="active").uri, geo["version"]
             continue
@@ -244,7 +246,9 @@ def _grid_files(root: str | None, pin: str, pack_id: str, lane=None):
             if hashlib.file_digest(stream, "sha256").hexdigest() != digest:
                 raise ValueError("POWER grid content differs from the selected release")
         files[key] = str(path), geo["version"]
-    if set(files) != {("GLOBAL", None), ("USA", 2010), ("USA", 2020), ("USA", 2026)}:
+    if (("GLOBAL", None) not in files
+            or any(scope == "GLOBAL" and year is not None for scope, year in files)
+            or any(type(year) is not int for scope, year in files if scope != "GLOBAL")):
         raise ValueError("Incomplete POWER grid collection")
     return files
 
@@ -264,15 +268,6 @@ def _grid_pin():
     return os.environ["NASA_POWER_CLOUD_GRID_PIN" if get_data_plane_mode() == "cloud" else "NASA_POWER_GRID_PIN"]
 
 
-def _boundary_config(pack_id, config, year):
-    if year is None:
-        return config
-    files = _selected_grids(pack_id)
-    if not files or type(year) is not int or ("USA", year) not in files:
-        raise ValueError("Select an indexed USA boundary_year from get_pack.")
-    return config[0], files["USA", year][0], None
-
-
 def configured_pack(pack_id: str) -> tuple[PowerPack, str, str | None] | None:
     root = os.environ.get("NASA_POWER_CROSSWALK_ROOT")
     pack = PACKS.get(pack_id)
@@ -280,7 +275,7 @@ def configured_pack(pack_id: str) -> tuple[PowerPack, str, str | None] | None:
         return None
     grids = _selected_grids(pack_id)
     if grids:
-        return pack, grids["GLOBAL", None][0], grids["USA", 2026][0]
+        return pack, grids["GLOBAL", None][0], None
     if root:
         crosswalk = Path(root) / pack.crosswalk
         if not crosswalk.is_file() and pack_id == "nasa_power_solar_radiation":
@@ -378,9 +373,11 @@ def add_remote_catalog(catalog: dict) -> dict:
                               "loc_id_coverage": spines, "metrics": variants},
         }
         if grids:
+            record["scopes"] = sorted({s["scope"] if s["scope"] != "GLOBAL" else "global" for s in spines})
+            record["geographic_levels"] = sorted({level for s in spines for level in s["admin_levels"]})
             record["remote_access"]["coverage_note"] = (
-                "GLOBAL Admin 0-2 and USA Admin 0-3. USA defaults to 2026. "
-                "Use filters.boundary_year for exact USA IDs on 2010, 2020 or 2026 boundaries."
+                "Country boundaries default to the latest indexed edition. Choose an exact indexed "
+                "boundary_year from get_pack. Observation time is separate. Omit boundary_year for GLOBAL IDs."
             )
         record["temporal_coverage"]["end"] = max(m[4] for m in pack.metrics)
         record["geographic_coverage"]["levels"] = sorted({l for s in spines for l in s["admin_levels"]})
@@ -422,7 +419,7 @@ def _read_weights(path: str, supplement: str | None, regions: list[str], used=No
     if set(bindings) != set(regions):
         missing = sorted(set(regions) - bindings.keys())
         if exact:
-            raise UnindexedPowerRegions(missing, "No exact USA ID on the selected boundary_year: " + ", ".join(missing))
+            raise UnindexedPowerRegions(missing, "No exact ID on the selected boundary_year: " + ", ".join(missing))
         message = f"These loc_ids are outside this pack's configured crosswalk: {', '.join(missing)}."
         if any("-" in loc_id for loc_id in missing):
             message += (" No indexed exact counterpart was found. Inspect published boundary relationships where "
@@ -435,11 +432,18 @@ def _read_weights(path: str, supplement: str | None, regions: list[str], used=No
 
 
 def crosswalk_page(pack_id: str, config, loc_id: str, offset: int, limit: int, boundary_year=None) -> dict:
-    pack, path, supplement = _boundary_config(pack_id, config, boundary_year)
+    pack, path, supplement = config
     selected_grids = _selected_grids(pack_id)
-    if boundary_year is None and selected_grids:
-        path, supplement = supplement, path
-    selection = {"boundary_year": boundary_year} if boundary_year is not None else {}
+    selection = {}
+    if selected_grids:
+        key = boundary_route(selected_grids, loc_id, boundary_year)
+        path, release = selected_grids[key]
+        supplement = None
+        selection["geometry_release"] = release
+        if key[1] is not None:
+            selection["boundary_year"] = key[1]
+    elif boundary_year is not None:
+        raise ValueError("See get_pack for indexed boundary_year options.")
     statement = """
         SELECT grid_row, grid_col, shape_fraction FROM read_parquet(?)
         WHERE loc_id = ? AND shape_fraction > 0
@@ -456,7 +460,7 @@ def crosswalk_page(pack_id: str, config, loc_id: str, offset: int, limit: int, b
             return None
 
         rows = read_page(loc_id)
-        if rows is None and boundary_year is None:
+        if rows is None and "boundary_year" not in selection:
             alias = administrative_loc_id_aliases([loc_id]).get(loc_id)
             if alias:
                 rows = read_page(alias)
@@ -465,9 +469,11 @@ def crosswalk_page(pack_id: str, config, loc_id: str, offset: int, limit: int, b
     rows = rows or []
     next_url = None
     if len(rows) > limit:
-        params = urlencode({"loc_id": loc_id, "offset": offset + limit, "limit": limit, **selection})
+        params = {"loc_id": loc_id, "offset": offset + limit, "limit": limit}
+        if "boundary_year" in selection:
+            params["boundary_year"] = selection["boundary_year"]
         base = "" if selected_grids and get_data_plane_mode() != "cloud" else "https://app.daedalmap.com"
-        next_url = f"{base}/api/v1/packs/{pack_id}/crosswalk?{params}"
+        next_url = f"{base}/api/v1/packs/{pack_id}/crosswalk?{urlencode(params)}"
     return {**selection, "pack_id": pack_id, "loc_id": loc_id, "indexed_loc_id": indexed_loc_id,
             "grid_resolution": pack.grid, "offset": offset,
             "weight_definition": "Fraction of the indexed place's area that overlaps this NASA POWER cell. "
@@ -489,8 +495,9 @@ def indexed_admin1_page(pack_id: str, config, country: str, offset: int, limit: 
     from mapmover.runtime.reference_graph import identities
 
     _, path, supplement = config
-    if country == "USA" and _selected_grids(pack_id):
-        path = supplement
+    selected_grids = _selected_grids(pack_id)
+    if selected_grids:
+        path = selected_grids[boundary_route(selected_grids, country)][0]
     with build_guarded_connection(configure_cloud=path.startswith("s3://")) as db:
         rows = db.execute(
             """SELECT DISTINCT loc_id FROM read_parquet(?)
@@ -704,16 +711,25 @@ def query_remote(pack_id: str, config, payload: dict, *, plan_only=False) -> dic
     selected_grids = _selected_grids(pack_id)
     year = filters.get("boundary_year")
     if "boundary_year" in filters and type(year) is not int:
-        raise ValueError("Supply a USA boundary_year as an integer.")
-    if year is not None:
-        _, path, supplement = _boundary_config(pack_id, config, year)
-    elif selected_grids:
-        path, supplement = supplement, path
+        raise ValueError("Supply boundary_year as an integer.")
     used = set()
-    if year is None:
-        weights, bindings = _read_weights(path, supplement, regions, used)
+    route_by_region = {}
+    if selected_grids:
+        by_route = defaultdict(list)
+        for region in regions:
+            key = boundary_route(selected_grids, region, year)
+            by_route[key].append(region)
+            route_by_region[region] = key
+        weights, bindings = {}, {}
+        for key, group in by_route.items():
+            artifact, _ = selected_grids[key]
+            group_weights, group_bindings = _read_weights(artifact, None, group, exact=key[1] is not None)
+            weights.update(group_weights)
+            bindings.update(group_bindings)
     else:
-        weights, bindings = _read_weights(path, supplement, regions, used, exact=True)
+        if year is not None:
+            raise ValueError("See get_pack for indexed boundary_year options.")
+        weights, bindings = _read_weights(path, supplement, regions, used)
     cells = set().union(*(set(w) for w in weights.values()))
     plans = _requests(pack, cells, metrics, start, end)
     result = {"request_id": payload.get("request_id"), "pack_id": pack_id, "source_id": source_id,
@@ -732,17 +748,20 @@ def query_remote(pack_id: str, config, payload: dict, *, plan_only=False) -> dic
     if translated:
         result["region_id_bindings"] = translated
     value_count = sum(plan["estimated_values"] for plan in plans)
-    selection = {"boundary_year": year} if year is not None else {}
     base = "" if selected_grids and get_data_plane_mode() != "cloud" else "https://app.daedalmap.com"
     if selected_grids:
         result["provenance"]["grid_collection_sha256"] = _grid_pin()
-    crosswalks = {loc_id: f"{base}/api/v1/packs/{pack_id}/crosswalk?{urlencode({'loc_id': loc_id, **selection})}"
-                  for loc_id in regions}
+    crosswalks = {}
+    for loc_id in regions:
+        params = {"loc_id": loc_id}
+        edition = route_by_region.get(loc_id, (None, None))[1]
+        if edition is not None:
+            params["boundary_year"] = edition
+        crosswalks[loc_id] = f"{base}/api/v1/packs/{pack_id}/crosswalk?{urlencode(params)}"
     # Attribute only the actual files that supplied weights, including verified aliases.
     if selected_grids:
-        releases = {scope: dict(geometry_release=version, boundary_year=edition)
-                    for (scope, edition), (artifact, version) in selected_grids.items()
-                    if artifact in used and edition in (None, year or 2026)}
+        releases = {scope: dict(geometry_release=selected_grids[scope, edition][1], boundary_year=edition)
+                    for scope, edition in by_route}
         result["provenance"]["boundary_selection"] = {
             scope: info["boundary_year"] or "undated" for scope, info in releases.items()}
     else:

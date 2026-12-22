@@ -571,3 +571,33 @@ def test_us_zip_uses_county_overlap_guidance(payload, monkeypatch):
     assert "USA-FL-086" in body["error"]["message"]
     assert "GLOBAL" not in body["error"]["message"]
     assert body["next_step"]["arguments"]["connection_family"] == "admin_2"
+
+
+def test_power_native_country_routes_preserve_global_ids(payload, monkeypatch, tmp_path):
+    table = str(tmp_path / power.PACKS[PACK_ID].crosswalk)
+    grids = {("GLOBAL", None): (table, "1.3.0"),
+             ("CAN", 2016): (table, "1.5.0"), ("CAN", 2021): (table, "1.5.0"),
+             ("USA", 2026): (table, "1.4.7")}
+    monkeypatch.setattr(power, "_selected_grids", lambda key: grids if key == PACK_ID else None)
+    monkeypatch.setenv("NASA_POWER_GRID_PIN", "a" * 64)
+    requests = []
+
+    def weights(path, supplement, group, *, exact):
+        requests.append((group, exact))
+        return {loc: {(1277, 575): 1.0} for loc in group}, {loc: loc for loc in group}
+
+    monkeypatch.setattr(power, "_read_weights", weights)
+    config = power.configured_pack(PACK_ID)
+    payload["filters"]["region_ids"] = ["CAN-BC-5935", "CAN-G1", "USA-CA-075"]
+    result = power.query_remote(PACK_ID, config, payload, plan_only=True)
+    assert requests == [(["CAN-BC-5935"], True), (["CAN-G1"], False), (["USA-CA-075"], True)]
+    assert result["provenance"]["boundary_selection"] == {"CAN": 2021, "GLOBAL": "undated", "USA": 2026}
+    assert result["provenance"]["geometry"]["USA"]["geometry_release"] == "1.4.7"
+    assert "boundary_year=2021" in result["crosswalks"]["CAN-BC-5935"]
+    assert "boundary_year" not in result["crosswalks"]["CAN-G1"]
+    payload["filters"].update(region_ids=["CAN-BC-5935"], boundary_year=2016)
+    assert power.query_remote(PACK_ID, config, payload, plan_only=True)["provenance"]["boundary_selection"] == {"CAN": 2016}
+    payload["filters"]["boundary_year"] = 2026
+    with pytest.raises(ValueError, match="No indexed CAN boundary_year"):
+        power.query_remote(PACK_ID, config, payload, plan_only=True)
+    assert power.crosswalk_page(PACK_ID, config, "CAN-BC-5935", 0, 1)["boundary_year"] == 2021

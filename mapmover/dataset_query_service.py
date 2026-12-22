@@ -2494,5 +2494,5 @@ async def execute_query_dataset_payload(req: Request, payload: dict[str, Any]) -
             return JSONResponse(result)
     if isinstance(payload, dict) and isinstance(payload.get("filters"), dict) and "boundary_year" in payload["filters"]:
         return build_api_error_response(normalize_api_request_id(payload), "invalid_filter",
-                                        "filters.boundary_year requires a pack with indexed USA boundary years.", 400)
+                                        "filters.boundary_year requires a pack with indexed boundary years.", 400)
     return await _DatasetQueryRun(req, payload).execute()
