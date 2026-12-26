@@ -1141,6 +1141,22 @@ def mcp_pack_source_detail(payload: Any, *, source_id: str, source_metadata: Sou
         if result["metrics"]:
             arguments["metrics"] = [result["metrics"][0]["metric_id"]]
         result["next_step"] = {"tool": "get_pack", "arguments": arguments}
+    # A source may demonstrate a single, non-overlapping row using declared fields.
+    example = entry["metadata"].get("example_equals") or entry["source"].get("example_equals")
+    step = result.get("next_step") or {}
+    if (step.get("tool") == "get_data" and isinstance(example, dict) and example
+            and set(example) <= set(result["query_contract"]["filterable_fields"])
+            and all(type(v) in (str, int, bool) for v in example.values())
+            and not step["arguments"].get("filters")):
+        step["arguments"].update(filters={"equals": deepcopy(example)}, limit=1)
+        time_field = entry["metadata"].get("time_field") or entry["source"].get("time_field")
+        if time_field == "year" and type(example.get("year")) is int:
+            step["arguments"]["filters"]["time"] = {"value": example["year"]}
+        result["query_contract"]["row_context"] = list(example)
+        result["query_contract"]["dimension_values"] = {
+            k: deepcopy(v["values"]) for k,v in (entry["metadata"].get("dimensions") or {}).items()
+            if k in example and isinstance(v, dict) and isinstance(v.get("values"), list) and len(v["values"]) <= 64
+        }
     return result
 
 

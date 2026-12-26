@@ -181,7 +181,7 @@ TOOL_GUIDANCE: dict[str, dict[str, Any]] = {
         ["You have exact loc_ids and need shape availability, bbox, centroid, or opt-in polygons.",
          "Use source_year or as_of for a published historical administrative edition.",
          "For the free facade, check free_shape_access in get_geography. It describes the selected banks. get_shape checks the exact loc_id and edition for an admitted shape and its bank policy."],
-        ["Identifying unknown geography", "Resolving names", "Inferring independent families from admin ancestry", "Bulk export packaging"],
+        ["Disaster event IDs (use get_event on the data endpoint)", "Identifying unknown geography", "Resolving names", "Inferring independent families from admin ancestry", "Bulk export packaging"],
         {"loc_id": "USA-ZCTA-00601", "include_polygon": False},
         ["selection", "requested", "available", "missing", "items", "geometry_bank_citations"],
         ["get_loc_id_info"],
@@ -189,9 +189,20 @@ TOOL_GUIDANCE: dict[str, dict[str, Any]] = {
     ),
     "get_event": _g(
         ["You have the pack_id used for get_data, its result's source_id, and one exact event_id from its row.",
+         "Omit include for core facts. Request observations for source records or relationships for linked events.",
+         "For maps include geometry. Use current for a representative shape, timeline for supported progression, or footprint_summary for layer choices without polygons.",
+         "Copy geometry.layers[].basis into footprint_basis with geometry_mode=footprint to fetch one layer. Omitting the selector can return large GeoJSON up to the feature limit. Check truncated.",
+         "Earthquake area_km2 describes each separate modeled shaking band from mmi_floor up to mmi_upper_exclusive. It does not measure damage. Other methods may overlap.",
+         "For tsunamis omit footprint_basis. The summary counts returned runup points. These observations do not define an inundation boundary.",
          "Include affected_places for a whole-event country_summary. Select affected_country by ISO3 to page through one country. Counts describe recorded places and impact rows, not severity."],
         ["Searching broadly for events", "Unbounded graph traversal", "Loading geometry implicitly"],
-        {"event_id": "USA-HRCN-2022301N07140", "pack_id": "hurricanes", "source_id": "hurricanes", "include": ["relationships", "observations"]},
+        [
+            {"event_id": "USA-HRCN-2022301N07140", "pack_id": "hurricanes", "source_id": "hurricanes", "include": ["relationships", "observations"]},
+            {"pack_id": "earthquakes", "source_id": "earthquakes_events", "event_id": "usgs_comcat:ci3144585",
+             "include": ["geometry"], "geometry_mode": "footprint_summary"},
+            {"pack_id": "earthquakes", "source_id": "earthquakes_events", "event_id": "usgs_comcat:ci3144585",
+             "include": ["geometry"], "geometry_mode": "footprint", "footprint_basis": "modeled_mmi_floor_6"},
+        ],
         ["event", "available", "relationships", "affected_places", "observations", "geometry"],
         ["get_data"], ["source event id", "relationship source/method", "companion-layer provenance"]
     ),
@@ -202,6 +213,7 @@ TOOL_GUIDANCE: dict[str, dict[str, Any]] = {
             "For NASA POWER, region_id_bindings maps translated request IDs to the indexed boundaries used. Rows keep the original loc_id. See get_pack remote_access.geographic_binding for alias eligibility and overlap guidance.",
             "Split metrics by source and make one get_data call per source_id. Inspect get_pack with pack_id and source_id first. Use only its filterable_fields for filters.equals and sortable_fields for sort. Specify source_id when sources share event_count.",
             "For a total, request event_count alone on an event source. Read rows[0].event_count, not row_count. Grouping or an aggregate source returns counts per group. Request a measurement for an event list.",
+            "Copy pack_id, source_id and an exact row event_id to get_event for companion layers or a footprint_summary.",
             "For long event queries, narrow the time window or add region_ids. Bounded top-N queries can use longer time windows when the source itself is small.",
             "Event rows come back in time order unless you send sort, and carry the source's descriptive text fields (listed in label_fields). To rank, send sort with the metric and direction desc.",
             "Region-filtered disaster events can report matched_via as origin, affected_area, eez, or source_country. eez indicates that the offshore origin falls within a published exclusive economic zone. loc_id remains the stored event location. For hurricanes, origin means the event anchor, not necessarily where the storm formed.",
@@ -278,7 +290,7 @@ TOPIC_SUMMARIES = {
     "overview": "Choose the task that matches the information you have. Use exact tool help for inputs, limits, and examples.",
     "geometry": "Geography resolves places to loc_id and exposes recorded relationships and admitted boundaries.",
     "data": "Data Packs provide published observations. Inspect the selected source for coverage, metrics, and filters.",
-    "disasters": "Find published disaster events, then use exact event IDs to inspect details and relationships.",
+    "disasters": "Find disaster events, inspect linked events and affected places, or preview map layers before requesting shapes.",
     "custom_data": "Identify geography in a bounded column sample and convert confirmed identifiers through loc_id.",
     "bridges": "Identity Bridges connect external place IDs to loc_id. Only equivalent_identity establishes identity.",
     "remote_data": "Index Bridges connect a supported place to observations, files or model cells.",
@@ -384,11 +396,18 @@ def topic_help_payload(
         first = {"data": catalog_data, "remote_data": remote, "disasters": disasters}[selected]
         proposed = [first, *data_calls[1:]] if data_calls[0]["tool"] == "get_catalog" else data_calls
         if selected == "disasters":
+            for step in proposed:
+                if step["tool"] == "get_data":
+                    step["arguments"].update(source_id="<selected event source_id>", limit=10)
+                    step["outcome"] = (
+                        "Choose an event measurement and narrow the time or region. Keep the exact event_id "
+                        "from one row. A total from event_count alone cannot identify an event."
+                    )
             proposed = [*proposed, _step(
                 "get_event",
                 {"pack_id": "<pack from get_data>", "source_id": "<source from get_data>",
                  "event_id": "<exact row event_id>", "include": ["relationships"]},
-                "Follow the returned event ID and inspect its published relationships.",
+                "Inspect links. For map layers instead, set include=['geometry'] and geometry_mode=footprint_summary. Use get_event help for the next call.",
             )]
     if selected == "remote_data" and not data_calls:
         proposed = [remote]

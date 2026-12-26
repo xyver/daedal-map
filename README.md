@@ -87,7 +87,8 @@ same data filters, for example `/api/v1/catalog?country=USA&geographic_level=3&d
 | Learn the model | `get_tool_help` with a topic or exact tool name |
 | Find what exists | `get_catalog`, then `get_pack` for a data pack or `get_geography` for a geometry family or scope |
 | Query maintained data | `get_data` with a `pack_id`, exact metrics, and structured filters |
-| Inspect one disaster event | `get_event` with an exact `event_id` returned by `get_data` |
+| Inspect one disaster event | `get_event` with the `pack_id`, `source_id` and exact row `event_id` from `get_data` |
+| Map a disaster | [Check the footprint summary, then select a layer](docs/disaster_event_maps.md) |
 | Coordinates to places | `resolve_point`, then `resolve_deep_point` when Admin 4-6 or one deeper family is needed |
 | Identify a column of codes | `identify_dataset_geography`, `identify_reference_system` |
 | Translate codes between systems | `convert_reference` |

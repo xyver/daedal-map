@@ -5597,8 +5597,14 @@ async def _execute_get_event_tool(
                                                or not 1 <= arguments["relationship_depth"] <= 2):
         return _jsonrpc_error(rpc_request_id, -32602, "get_event relationship_depth must be 1 or 2")
     if "geometry_mode" in arguments and (not isinstance(arguments["geometry_mode"], str)
-                                         or arguments["geometry_mode"] not in {"current", "timeline"}):
-        return _jsonrpc_error(rpc_request_id, -32602, "get_event geometry_mode must be current or timeline")
+                                         or arguments["geometry_mode"] not in {"current", "timeline", "footprint_summary", "footprint"}):
+        return _jsonrpc_error(rpc_request_id, -32602, "get_event geometry_mode must be current, timeline, footprint_summary or footprint")
+    if arguments.get("geometry_mode") in ("footprint_summary", "footprint") and "geometry" not in arguments.get("include", []):
+        return _jsonrpc_error(rpc_request_id, -32602, "Footprint modes require include=['geometry']")
+    if "footprint_basis" in arguments and (arguments.get("geometry_mode") != "footprint"
+            or not isinstance(arguments["footprint_basis"], str) or not arguments["footprint_basis"].strip()
+            or str(arguments.get("pack_id")).lower() == "tsunamis"):
+        return _jsonrpc_error(rpc_request_id, -32602, "Select an exact polygon basis in footprint mode")
     if "limit" in arguments and (type(arguments["limit"]) is not int or not 1 <= arguments["limit"] <= 500):
         return _jsonrpc_error(rpc_request_id, -32602, "get_event limit must be an integer from 1 to 500")
     if "affected_country" in arguments and (
@@ -5667,7 +5673,7 @@ async def _execute_get_event_tool(
             or int(geometry_policy.get("free_item_limit") or base_limit)
         )
         effective_limit = min(base_limit, geometry_limit) if "geometry" in include else base_limit
-        default_limit = effective_limit if pack_id_hint == "hurricanes" and set(include) & {"observations", "geometry"} else 100
+        default_limit = effective_limit if pack_id_hint == "hurricanes" and "observations" in include else min(100, effective_limit)
         requested_limit = int(explicit_limit) if explicit_limit is not None else default_limit
         if requested_limit < 1 or requested_limit > effective_limit:
             limit_kind = "geometry expansion" if "geometry" in include else "event companion rows"
@@ -5690,6 +5696,14 @@ async def _execute_get_event_tool(
             timeout_seconds=5,
             diagnostic_id=str(payload.get("request_id") or ""),
         )
+        client_geometry = hinted_access.get("client_geometry") is True
+        if (hinted_access.get("allow") and "geometry" in include and not client_geometry
+                and payload.get("geometry_mode") != "footprint_summary"):
+            return _jsonrpc_response(_tool_result({
+                "request_id": payload["request_id"], "pack_id": pack_id_hint,
+                "error": {"code": "material_access_blocked",
+                          "message": "This pack does not permit client geometry. Use geometry_mode=footprint_summary with include=['geometry'] for layer information."},
+            }, is_error=True), rpc_request_id)
         commercial_context, access_error = await _authorize_material_tool(
             request,
             tool_name="get_event",
@@ -5710,6 +5724,7 @@ async def _execute_get_event_tool(
             include=include,
             relationship_depth=int(payload.get("relationship_depth") or 1),
             geometry_mode=str(payload.get("geometry_mode") or "current"),
+            **({"footprint_basis": payload["footprint_basis"]} if "footprint_basis" in payload else {}),
             limit=requested_limit,
             affected_places_offset=int(payload.get("affected_places_offset") or 0),
             affected_country=payload.get("affected_country"),
@@ -5769,6 +5784,11 @@ async def _execute_get_event_tool(
             }, is_error=True),
             rpc_request_id,
         )
+    if not client_geometry:
+        result.get("next_steps", {}).pop("geometry", None)
+        result.get("available", {})["geometry"] = False
+        if "geometry" in result:
+            result["geometry"]["map_hint"] = "Only layer information is available. This pack restricts client geometry."
     settlement_payload = None
     if commercial_context is not None:
         settled, settlement_payload, meter_receipt = await _settle_paid_batch_tool(

@@ -319,8 +319,9 @@ def build_tool_definitions(*, include_paused: bool = False) -> list[dict]:
                         "description": "Optional companion layers. Omit for the lightweight event summary. Geometry is never returned implicitly.",
                     },
                     "relationship_depth": {"type": "integer", "minimum": 1, "maximum": 2, "default": 1, "description": "Bounded cross-hazard traversal depth when relationships is included."},
-                    "geometry_mode": {"type": "string", "enum": ["current", "timeline"], "default": "current", "description": "current returns the representative/current shape; timeline returns bounded progression frames where supported."},
-                    "limit": {"type": "integer", "minimum": 1, "maximum": 500, "default": 100, "description": "Per-section ceiling for relationships, affected places, observations, or geometry frames."},
+                    "geometry_mode": {"type": "string", "enum": ["current", "timeline", "footprint_summary", "footprint"], "default": "current", "description": "With include=['geometry'], current returns the representative shape and timeline returns progression frames. Use footprint_summary for available layers and intensity band areas without polygons. Only request footprint for mapping. Full GeoJSON can be large. Tsunamis use runup observations."},
+                    "footprint_basis": {"type": "string", "minLength": 1, "description": "For footprint mode, select one exact basis from footprint_summary. Omit for all layers up to limit. Not applicable to tsunami runup points."},
+                    "limit": {"type": "integer", "minimum": 1, "maximum": 500, "description": "Per-section row or feature limit. Omit to use the endpoint default. Including geometry lowers the cap (normally 25). A single polygon can still be large."},
                     "affected_places_offset": {"type": "integer", "minimum": 0, "default": 0, "description": "Start of the affected-place page. Pass next_offset from the previous affected_places result until it is null."},
                     "affected_country": {"type": "string", "pattern": "^[A-Za-z]{3}$", "description": "ISO3 filter for the affected_places layer only. Start at offset 0 when changing country. Country counts cover the whole event."},
                     "request_id": {"type": "string", "description": "Optional caller-supplied request id for tracing."},
@@ -678,7 +679,7 @@ def build_tool_definitions(*, include_paused: bool = False) -> list[dict]:
         {
             "name": "get_shape",
             "title": "Retrieve Shapes for Known loc_ids",
-            "description": "Shape lookup for exact existing loc_ids only. The default returns shape availability, centroid, and bounding box; include_polygon=true adds GeoJSON coordinates. Obtain any descendant IDs before this call. Historical geometry is returned first and successors are never substituted automatically. When the selected release declares temporal Detail, omit time for its latest held source edition or select one with source_year/as_of. Legacy releases retain their existing current-shape behavior.",
+            "description": "Shape lookup for exact existing loc_ids only. For a disaster event_id use get_event on the data endpoint. The default returns shape availability, centroid, and bounding box; include_polygon=true adds GeoJSON coordinates. Obtain any descendant IDs before this call. Historical geometry is returned first and successors are never substituted automatically. When the selected release declares temporal Detail, omit time for its latest held source edition or select one with source_year/as_of. Legacy releases retain their existing current-shape behavior.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
@@ -996,7 +997,7 @@ def build_tool_definitions(*, include_paused: bool = False) -> list[dict]:
     for definition in definitions:
         examples = TOOL_GUIDANCE.get(definition["name"], {}).get("examples")
         if examples:
-            definition["inputSchema"].setdefault("examples", [deepcopy(examples[0])])
+            definition["inputSchema"].setdefault("examples", deepcopy(examples if definition["name"] == "get_event" else examples[:1]))
     return [
         decorate_shared_help_definition(
             decorate_bridge_tool_definition(decorate_geometry_tool_definition(decorate_data_tool_definition(definition)))

@@ -334,7 +334,7 @@ def get_server_description(pack_id: str | None = None) -> str:
     normalized = _normalize_pack_id(pack_id)
     if normalized in FREE_MCP_SCOPES:
         workflow = (
-            f"Use get_catalog with catalog='data', then get_pack and get_data. Limit results to {free_facade_data_row_limit()} rows per call."
+            f"Use get_catalog with catalog='data', then get_pack and get_data. Limit results to {free_facade_data_row_limit()} rows per call. Pass pack_id, source_id and event_id to get_event. Start maps with include=['geometry'] and geometry_mode=footprint_summary."
             if normalized == "free/data" else
             "Use get_catalog with catalog='geometry' for coverage, resolve_point for coordinates or convert_reference for codes."
         )
@@ -362,7 +362,8 @@ def get_server_description(pack_id: str | None = None) -> str:
         return (
             f"{PRODUCT_FACADE_PROFILES['data']['description']} Safety: {AGENT_SAFETY_NOTICE} "
             "Start with get_catalog, then get_pack, then get_data with exact metrics and filters. "
-            "Use get_event only with the pack_id, source_id, and exact event_id from a returned data row."
+            "Use get_event only with the pack_id, source_id, and exact event_id from a returned data row. "
+            "Start event maps with include=['geometry'] and geometry_mode=footprint_summary."
         )
     if normalized == "bridges":
         return (f"{PRODUCT_FACADE_PROFILES['bridges']['description']} Safety: {AGENT_SAFETY_NOTICE} "

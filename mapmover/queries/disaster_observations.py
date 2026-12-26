@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import json
+from pathlib import Path
+import re
 
 import pandas as pd
 
@@ -390,8 +392,37 @@ def _resolve_wildfire_event_year(event_id: str, year: int | None = None) -> int 
     return None
 
 
-def load_wildfire_progression_matches(event_id: str, *, resolved_year: int | None = None, include_perimeter: bool = True, limit: int | None = None):
+def wildfire_frame_file(event_path: Path, event_id: str):
+    """Return (is_release, frame_path). A release must never borrow frames from another install."""
+    source = Path(event_path).parent
+    if source.parent.name != "sources" or source.parent.parent.name != "data":
+        return False, None
+    match = re.fullmatch(r"gfa:([0-9]{4}):[^:]+", event_id)
+    if not match:
+        return True, None
+    # A December ignition can continue into January. Partition by the
+    # source-file key encoded in the event ID, not the requested date.
+    directory = source.parent.parent / "packs/wildfires/data/sources/gfa/progression"
+    return True, directory / f"frames_{match[1]}.parquet"
+
+
+def load_wildfire_progression_matches(event_id: str, *, event_path: Path | None = None, resolved_year: int | None = None, include_perimeter: bool = True, limit: int | None = None):
     """Read matching year-partitioned progression frames for map and MCP."""
+    if event_path is not None:
+        packaged, path = wildfire_frame_file(event_path, event_id)
+        if packaged:
+            if path is None or not parquet_available(path):
+                return []
+            columns = ["event_id", "frame_part_id", "day_num", "date", "area_km2",
+                       "frame_date_provenance", "frame_geometry_provenance"]
+            if include_perimeter:
+                columns.append("derived_frame_polygon_geojson")
+            frame = select_rows(path, columns=columns, exact_filters={"event_id": event_id},
+                                order_by=("date", "day_num", "frame_part_id"), limit=limit)
+            if frame.empty:
+                return []
+            return [(wildfire_year_from_path(path),
+                     frame.rename(columns={"derived_frame_polygon_geojson": "perimeter"}))]
     progression_path = GLOBAL_DIR / "disasters/wildfires"
     if resolved_year is None:
         resolved_year = _resolve_wildfire_event_year(event_id)

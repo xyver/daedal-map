@@ -179,6 +179,62 @@ class ModernProtocolTests(unittest.TestCase):
                                   path="/mcp/free/data", name="get_event").json()["result"]
             self.assertEqual(result["structuredContent"]["error"]["code"], "free_pack_required")
 
+    def test_event_map_examples_through_mcp(self):
+        from pathlib import Path
+        from tempfile import TemporaryDirectory
+        import pandas as pd
+        from shapely.geometry import box
+        from contracts.mcp_tool_help import TOOL_GUIDANCE
+        from mapmover.runtime import event_payload_service as detail
+
+        summary, polygon = TOOL_GUIDANCE["get_event"]["examples"][-2:]
+        row = {"pack_id": "earthquakes", "product_policy": {"pricing": "free", "query_profile": "event_data"},
+               "material_policy": {"permission": "free", "hosted_access": {"publication_ready": True}}}
+        def call(args, path="/mcp/free/data"):
+            return self._modern("tools/call", {"name": "get_event", "arguments": args},
+                                path=path, name="get_event").json()
+
+        with TemporaryDirectory() as tmp, mock.patch("mapmover.routes.mcp._api_catalog_pack", return_value=row), \
+                mock.patch("mapmover.routes.mcp._pack_material_effective_access", return_value={"allow": True, "client_geometry": True}):
+            data = Path(tmp) / "data"
+            events = data / "sources/earthquakes_events/events.parquet"
+            events.parent.mkdir(parents=True)
+            event_id = summary["event_id"]
+            pd.DataFrame([dict(event_id=event_id, year=1994, magnitude=6.7)]).to_parquet(events)
+            folder = data / "packs/earthquakes/data/map_inputs"
+            folder.mkdir(parents=True)
+            layer = dict(event_id=event_id, basis=polygon["footprint_basis"], mmi_floor=6)
+            pd.DataFrame([dict(**layer, area_km2=12., part="a", row_group=0, row_offset=0)]).to_parquet(
+                folder / "event_lookup.parquet")
+            pd.DataFrame([dict(**layer, geometry=box(1, 2, 3, 4).wkb)]).to_parquet(folder / "a.parquet")
+            candidate = dict(pack_id="earthquakes", source_id="earthquakes_events", parquet_path=events)
+            with mock.patch.object(detail, "_get_exact_event_candidates", return_value=[candidate]):
+                for path in ("/mcp/free/data", "/mcp/data"):
+                    basic = call({k: summary[k] for k in ("pack_id", "source_id", "event_id")}, path)["result"]["structuredContent"]
+                    self.assertIn("event", basic)
+                    self.assertNotIn("geometry", basic)
+                    info = call(summary, path)["result"]["structuredContent"]["geometry"]
+                    self.assertIsNone(info["geometry"])
+                    self.assertIn("footprint_basis", info["map_hint"])
+                    self.assertEqual(info["layers"][0]["area_km2"], 12.)
+                    self.assertEqual(info["layers"][0]["basis"], polygon["footprint_basis"])
+                    shape = call(polygon, path)["result"]["structuredContent"]["geometry"]
+                    self.assertEqual(shape["geometry"]["features"][0]["geometry"]["type"], "Polygon")
+                with mock.patch("mapmover.routes.mcp._pack_material_effective_access",
+                                return_value={"allow": True, "client_geometry": False}):
+                    for mode in ("footprint", "current", "timeline"):
+                        denied = call(dict(summary, geometry_mode=mode))["result"]["structuredContent"]
+                        self.assertEqual(denied["error"]["code"], "material_access_blocked")
+                    compact = call(summary)["result"]["structuredContent"]
+                    self.assertIsNone(compact["geometry"]["geometry"])
+                    self.assertIn("restricts", compact["geometry"]["map_hint"])
+                missing = call(dict(polygon, footprint_basis="unknown"))["result"]["structuredContent"]["geometry"]
+                self.assertEqual(missing["kind"], "none")
+                self.assertIn("footprint_summary", missing["map_hint"])
+                for invalid in (dict(summary, include=[]), dict(summary, footprint_basis="a"),
+                                dict(polygon, footprint_basis=" "), dict(polygon, pack_id="tsunamis")):
+                    self.assertEqual(call(invalid)["error"]["code"], -32602)
+
     def test_split_free_discovery_and_attribution(self):
         from mapmover.routes.system import router as system_router
         app = FastAPI()

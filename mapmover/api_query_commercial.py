@@ -73,11 +73,13 @@ def pack_effective_access(
             local_installed=local_installed,
             trusted_artifact=trusted_artifact,
         )
-    return pack_row_effective_access(
+    from contracts.material_policy import material_access_facts
+    decision = pack_row_effective_access(
         pack, normalized, license_permissions=license_permissions,
         caller_authenticated=caller_authenticated, caller_entitled=caller_entitled,
         local_installed=local_installed, trusted_artifact=trusted_artifact,
     )
+    return {**decision, "client_geometry": material_access_facts(pack)["surface_access"]["client_geometry"]}
 
 
 def pack_row_effective_access(

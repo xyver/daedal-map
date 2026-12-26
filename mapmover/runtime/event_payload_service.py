@@ -26,9 +26,10 @@ from mapmover.queries.disaster_frames import load_hurricane_positions
 from mapmover.queries.disaster_observations import (
     load_earthquake_aftershock_rows, load_tsunami_runup_rows,
     tsunami_runups_available, load_tornado_sequence_rows,
-    load_wildfire_progression_matches,
+    load_wildfire_progression_matches, wildfire_frame_file,
 )
 from mapmover.queries.tables import select_rows
+from mapmover.queries.disaster_paths import release_data
 from mapmover.runtime.disaster_presentation import annotate_disaster_rows, annotate_hurricane_matches
 from mapmover.runtime.event_catalog_search import (
     _classify_exact_event_identifier, _get_exact_event_candidates,
@@ -222,7 +223,7 @@ def _query_exact_event_projected(
     *,
     include_geometry: bool = False,
     exact_only: bool = False,
-) -> pd.DataFrame:
+) -> tuple[Path, pd.DataFrame]:
     """Resolve an event without loading shape fields unless requested."""
     from mapmover.mcp_execution import mark_mcp_stage, record_mcp_file
 
@@ -235,10 +236,16 @@ def _query_exact_event_projected(
         columns.append(identifier_field)
     if include_geometry:
         columns.extend(EVENT_GEOMETRY_COLUMNS)
-    return _select_event_candidate_row(
+    frame = _select_event_candidate_row(
         parquet_path, identifier_field, identifier_value,
-        columns=columns, exact_only=exact_only,
+        columns=list(dict.fromkeys(columns)), exact_only=exact_only,
     )
+    for native, public in (("source_lat", "latitude"), ("source_lon", "longitude"),
+                           ("source_end_lat", "end_latitude"), ("source_end_lon", "end_longitude")):
+        if native in frame:
+            values = frame.pop(native)
+            frame[public] = frame[public].fillna(values) if public in frame else values
+    return parquet_path, frame
 
 
 class EventRequestError(ValueError):
@@ -270,7 +277,7 @@ def _resolve_event_record(
         if len(candidates) != 1:
             raise EventRequestError(f"Event source '{normalized_source_id}' is not published in pack '{pack_id}'.")
         candidate = candidates[0]
-        df = _query_exact_event_projected(
+        event_path, df = _query_exact_event_projected(
             candidate, "event_id", normalized_identifier,
             include_geometry=include_geometry, exact_only=True,
         )
@@ -282,7 +289,7 @@ def _resolve_event_record(
             if json_safe(value) is not None
         }
         row.setdefault("event_id", normalized_identifier)
-        return candidate, row
+        return dict(candidate, parquet_path=event_path), row
     if not pack_id:
         hinted_packs, strict_hint = _classify_exact_event_identifier(normalized_identifier)
         if hinted_packs:
@@ -295,7 +302,7 @@ def _resolve_event_record(
     for candidate in candidates:
         for identifier_field in candidate.get("id_fields") or ("event_id",):
             try:
-                df = _query_exact_event_projected(
+                event_path, df = _query_exact_event_projected(
                     candidate,
                     identifier_field,
                     normalized_identifier,
@@ -317,7 +324,7 @@ def _resolve_event_record(
             }
             exact_value = str(row.get(identifier_field) or normalized_identifier).strip()
             row.setdefault("event_id", exact_value)
-            return candidate, row
+            return dict(candidate, parquet_path=event_path), row
     if failed_sources:
         raise RuntimeError(
             "Event lookup could not complete for source(s): "
@@ -456,13 +463,20 @@ def _event_affected_places(candidate: dict, event_id: str, *, limit: int, offset
         selected_paths = [source_local_path]
         if release_path is not None:
             selected_paths.append(release_path)
-        candidate_paths = list(dict.fromkeys([*selected_paths, *candidate_paths]))
+        if release_path is not None:
+            candidate_paths = selected_paths
+        else:
+            candidate_paths = list(dict.fromkeys([*selected_paths, *candidate_paths]))
     except Exception:
         pass
     effective_limit = max(1, min(int(limit or 100), EVENT_DETAIL_LIMIT))
     rows = pd.DataFrame()
     available = False
-    columns = ("affected_loc_id", "impact_type", "area_km2", "pct_affected", "distance_km")
+    columns = ("affected_loc_id", "impact_type", "area_km2", "pct_affected", "distance_km",
+               "target_family", "target_level", "area_binding_method", "region_source",
+               "qualifying_cells", "minimum_cell_cdi", "minimum_cell_responses",
+               "estimated_radius_km", "source_radius_position_count", "runup_observation_count",
+               "radius_km", "model_basis", "source_county_reference_rows")
     summary = []
     other_scopes = []
     for path in candidate_paths:
@@ -529,16 +543,46 @@ def _event_observations(candidate: dict, row: dict, *, limit: int) -> dict:
     pack_id = str(candidate.get("pack_id") or "").strip().lower()
     event_id = str(row.get("event_id") or "").strip()
     effective_limit = max(1, min(int(limit or 100), EVENT_DETAIL_LIMIT))
+    event_path, _ = _resolve_exact_event_parquet_for_candidate(candidate)
+    base = release_data(event_path, pack_id)
+    source = candidate.get("source_id")
+    empty = {"kind": "none", "rows": [], "count": 0, "truncated": False, "available": False}
     if pack_id == "hurricanes":
+        if base and source != "hurricanes":
+            return empty
         storm_id = str(row.get("storm_id") or event_id)
-        rows = load_hurricane_positions(storm_id, limit=effective_limit + 1)
-        truncated = len(rows) > effective_limit
-        rows = rows[:effective_limit]
-        return {"kind": "track_positions", "rows": rows, "count": len(rows),
-                "truncated": truncated, "available": True}
+        rows = load_hurricane_positions(storm_id, event_path=event_path, limit=effective_limit + 1)
+        return {"kind": "track_positions", "rows": rows[:effective_limit],
+                "count": min(len(rows), effective_limit), "truncated": len(rows) > effective_limit,
+                "available": bool(rows)}
+    if base and pack_id == "earthquakes":
+        # This release has no admitted mainshock/aftershock relation.
+        return dict(empty, kind="aftershocks")
+    if base and pack_id in ("tornadoes", "floods"):
+        if pack_id == "tornadoes" and source == "tornadoes":
+            frame = select_rows(base / "sources/spc_physical_tornado/source_segments.parquet",
+                columns=["event_id", "source_all_row_number", "source_physical_event_id",
+                         "source_state", "source_date", "source_time", "source_ns", "source_sn",
+                         "source_sg", "mapping_status"],
+                exact_filters={"event_id": event_id}, order_by="source_all_row_number",
+                limit=effective_limit + 1)
+            kind = "track_source_rows"
+            note = "SPC source rows may include a whole-track row and state segments. Do not add their losses."
+        elif source == "noaa_storm_events_floods" and row.get("episode_id") is not None:
+            frame = select_rows(event_path,
+                columns=["event_id", "episode_id", "event_type", "timestamp", "year",
+                         "time_precision", "loc_id", "source_state", "source_county_name"],
+                exact_filters={"episode_id": row["episode_id"]}, order_by=("timestamp", "event_id"),
+                limit=effective_limit + 1)
+            kind = "episode_members"
+            note = "NOAA flood reports sharing the episode ID. Each report has its own location and impact scope."
+        else:
+            return empty
+        rows = [json_safe(record) for record in frame.head(effective_limit).to_dict(orient="records")]
+        return dict(kind=kind, rows=rows, count=len(rows), available=bool(rows),
+                    truncated=len(frame)>effective_limit, measurement_note=note)
     elif pack_id == "tsunamis":
         try:
-            event_path, _ = _resolve_exact_event_parquet_for_candidate(candidate)
             if not tsunami_runups_available(event_path=event_path):
                 raise FileNotFoundError("Missing observation table")
             frame = load_tsunami_runup_rows(event_id, limit=effective_limit + 1, event_path=event_path)
@@ -573,7 +617,7 @@ def _event_observations(candidate: dict, row: dict, *, limit: int) -> dict:
                 "truncated": truncated, "available": True}
     elif pack_id == "wildfires":
         year = row.get("year")
-        matches = load_wildfire_progression_matches(event_id, resolved_year=int(year) if year is not None else None, include_perimeter=False, limit=effective_limit + 1)
+        matches = load_wildfire_progression_matches(event_id, event_path=event_path, resolved_year=int(year) if year is not None else None, include_perimeter=False, limit=effective_limit + 1)
         if not matches:
             return {"kind": "progression_frames", "rows": [], "count": 0,
                     "truncated": False, "available": False}
@@ -615,35 +659,72 @@ def _parse_event_geometry(value):
     return value if isinstance(value, dict) and value.get("type") else None
 
 
-def _event_geometry(candidate: dict, row: dict, *, mode: str, limit: int) -> dict:
+def _track_geometry(coords):
+    """Split dateline crossings so short track legs do not draw across the world."""
+    parts = [[coords[0]]]
+    for (x0, y0), (x1, y1) in zip(coords, coords[1:]):
+        if abs(x1 - x0) > 180:
+            edge = 180 if x0 > 0 else -180
+            dx = x1 - x0 + 2 * edge
+            lat = y0 if dx == 0 else y0 + (y1 - y0) * (edge - x0) / dx
+            if x0 != edge:
+                parts[-1].append([edge, lat])
+            parts.append([[-edge, lat]])
+        if parts[-1][-1] != [x1, y1]:
+            parts[-1].append([x1, y1])
+    lines = [p for p in parts if len(p) > 1]
+    if not lines:
+        return {"type": "Point", "coordinates": coords[0]}
+    if len(lines) == 1:
+        return {"type": "LineString", "coordinates": lines[0]}
+    return {"type": "MultiLineString", "coordinates": lines}
+
+
+def _event_geometry(candidate: dict, row: dict, *, mode: str, limit: int, observations=None, footprint_basis=None) -> dict:
     pack_id = str(candidate.get("pack_id") or "").strip().lower()
     event_id = str(row.get("event_id") or "").strip()
+    if mode in ("footprint_summary", "footprint"):
+        from mapmover.queries.disaster_footprints import footprint, map_directory, runup_points
+        if pack_id == "tsunamis":
+            points = runup_points(observations or _event_observations(candidate, row, limit=limit))
+            if mode == "footprint_summary" and points["kind"] != "none":
+                points.update(kind="runup_summary", geometry=None)
+            return points
+        event_path, _ = _resolve_exact_event_parquet_for_candidate(candidate)
+        return footprint(map_directory(event_path, pack_id), event_id, max(1, min(limit, EVENT_DETAIL_LIMIT)),
+                         summary=mode == "footprint_summary", basis=footprint_basis)
     if pack_id == "hurricanes":
-        positions = _event_observations(candidate, row, limit=limit)
+        positions = observations or _event_observations(candidate, row, limit=limit)
         coords = [
             [item["longitude"], item["latitude"]]
             for item in positions.get("rows", [])
             if item.get("longitude") is not None and item.get("latitude") is not None
         ]
-        return {"kind": "track", "geometry": {"type": "LineString", "coordinates": coords} if len(coords) >= 2 else None, "observation_count": len(coords), "truncated": positions.get("truncated", False)}
+        if coords:
+            return {"kind": "track", "geometry": _track_geometry(coords),
+                    "observation_count": len(coords), "truncated": positions.get("truncated", False)}
     if pack_id == "tornadoes":
         coords = []
         for lon_key, lat_key in (("longitude", "latitude"), ("end_longitude", "end_latitude")):
             if row.get(lon_key) is not None and row.get(lat_key) is not None:
                 coords.append([float(row[lon_key]), float(row[lat_key])])
-        geometry = {"type": "LineString", "coordinates": coords} if len(coords) == 2 else None
-        return {"kind": "path", "geometry": geometry}
+        if len(coords) == 2 and coords[0] != coords[1]:
+            return {"kind": "path", "geometry": {"type": "LineString", "coordinates": coords},
+                    "basis": "Straight line between reported endpoints."}
     progression_path: Path | None = None
     if pack_id == "wildfires":
         year = row.get("year")
         if year is None:
             match = re.search(r"(?:^|-)((?:19|20)\d{2})(?:-|$)", event_id)
             year = int(match.group(1)) if match else None
-        progression_path = GLOBAL_DIR / f"disasters/wildfires/fire_progression_{int(year)}.parquet" if year is not None else None
+        event_path, _ = _resolve_exact_event_parquet_for_candidate(candidate)
+        packaged, progression_path = wildfire_frame_file(event_path, event_id)
+        if not packaged and year is not None:
+            progression_path = GLOBAL_DIR / f"disasters/wildfires/fire_progression_{int(year)}.parquet"
     if pack_id == "wildfires" and mode == "timeline":
         if progression_path is not None and parquet_available(progression_path):
             effective_limit = max(1, min(int(limit or 100), EVENT_DETAIL_LIMIT))
-            matches = load_wildfire_progression_matches(event_id, resolved_year=int(year) if year is not None else None, limit=effective_limit + 1)
+            matches = load_wildfire_progression_matches(event_id, event_path=event_path, resolved_year=int(year) if year is not None else None, limit=effective_limit + 1)
             frames = matches[0][1] if matches else pd.DataFrame()
             features = []
             for item in frames.head(effective_limit).to_dict(orient="records"):
@@ -672,15 +753,18 @@ def _event_geometry(candidate: dict, row: dict, *, mode: str, limit: int) -> dic
             frame_filters = {"event_id": event_id}
             if latest_frame_id is not None and not pd.isna(latest_frame_id):
                 frame_filters["frame_id"] = latest_frame_id
+            elif packaged:
+                frame_filters["day_num"] = int(latest["day_num"])
+            perimeter = "derived_frame_polygon_geojson" if packaged else "perimeter"
             frame_rows = select_rows(
                 progression_path,
-                columns=["event_id", "frame_id", "frame_part_id", "date", "day_num", "area_km2", "perimeter"],
+                columns=["event_id", "frame_id", "frame_part_id", "date", "day_num", "area_km2", perimeter],
                 exact_filters=frame_filters,
                 limit=EVENT_DETAIL_LIMIT,
             )
             features = []
             for item in frame_rows.to_dict(orient="records"):
-                frame_geometry = _parse_event_geometry(item.pop("perimeter", None))
+                frame_geometry = _parse_event_geometry(item.pop(perimeter, None))
                 if frame_geometry:
                     features.append({
                         "type": "Feature",
@@ -739,6 +823,7 @@ def get_event_payload(
     include: list[str] | None = None,
     relationship_depth: int = 1,
     geometry_mode: str = "current",
+    footprint_basis: str | None = None,
     limit: int = 100,
     affected_places_offset: int = 0,
     affected_country: str | None = None,
@@ -751,7 +836,7 @@ def get_event_payload(
         event_id,
         pack_id=pack_id,
         source_id=source_id,
-        include_geometry="geometry" in requested,
+        include_geometry="geometry" in requested and geometry_mode not in ("footprint_summary", "footprint"),
     )
     if resolved is None:
         return None
@@ -761,6 +846,19 @@ def get_event_payload(
     _add_noaa_record_links(row, resolved_pack_id)
     geometry_fields = {key: row.pop(key) for key in EVENT_GEOMETRY_COLUMNS if key in row}
     geometry_row = {**row, **geometry_fields}
+    # Keep companion reads on the exact release that supplied the event.
+    event_path = candidate.get("parquet_path")
+    packaged = bool(event_path) and release_data(event_path, resolved_pack_id) is not None
+    source = candidate.get("source_id")
+    if packaged:
+        has_observations = (
+            source in ("hurricanes", "tornadoes", "tsunamis_events")
+            or (source == "noaa_storm_events_floods" and row.get("episode_id") is not None)
+            or (resolved_pack_id == "wildfires" and wildfire_frame_file(event_path, canonical_event_id)[1] is not None)
+        )
+    else:
+        has_observations = resolved_pack_id in {"earthquakes", "hurricanes", "tornadoes", "tsunamis", "wildfires"}
+    has_point = row.get("latitude") is not None and row.get("longitude") is not None
     payload = {
         "event": row,
         "event_id": canonical_event_id,
@@ -768,18 +866,21 @@ def get_event_payload(
         "source_id": candidate.get("source_id"),
         "event_type": candidate.get("event_type"),
         "schema_class": (
-            "event_track" if resolved_pack_id == "hurricanes"
+            "event_track" if resolved_pack_id == "hurricanes" and has_observations
             else "event_polygon_progression" if resolved_pack_id == "wildfires"
             else "event_point"
         ),
         "available": {
             "relationships": True,
             "affected_places": resolved_pack_id in {"earthquakes", "floods", "hurricanes", "tornadoes", "tsunamis", "volcanoes", "wildfires"},
-            "observations": resolved_pack_id in {"earthquakes", "hurricanes", "tornadoes", "tsunamis", "wildfires"},
-            "geometry": True,
+            "observations": has_observations,
+            "geometry": not packaged or has_point or (has_observations and resolved_pack_id in {"hurricanes", "wildfires"}),
         },
         "included": sorted(requested),
     }
+    if row.get("time_precision") in ("year", "month") and row.get("timestamp"):
+        payload["time_note"] = ("Timestamp is a sorting anchor. Use the reported year and time precision. "
+                                "BCE timestamps use astronomical year numbering.")
     citation = query_result_citation(
         source_material_record(candidate.get("metadata_source_id") or candidate["source_id"]),
         pack_material_record(resolved_pack_id),
@@ -809,8 +910,22 @@ def get_event_payload(
     if "geometry" in requested:
         mark_mcp_stage("event_geometry")
         payload["geometry"] = _event_geometry(
-            candidate, geometry_row, mode=geometry_mode, limit=limit,
+            candidate, geometry_row, mode=geometry_mode, limit=limit, observations=payload.get("observations"),
+            footprint_basis=footprint_basis,
         )
+    if "affected_places" in requested:
+        payload["available"]["affected_places"] = payload["affected_places"]["available"]
+    if "geometry" in requested:
+        layer = payload["geometry"]
+        payload["available"]["geometry"] = layer["kind"] != "none"
+        if layer["kind"] == "footprint_summary":
+            layer["map_hint"] = ("To map one layer, repeat this event request with include=['geometry'], "
+                                 "geometry_mode=footprint and footprint_basis copied from layers[].basis.")
+        elif layer["kind"] == "runup_summary":
+            layer["map_hint"] = "Use geometry_mode=footprint with include=['geometry'] for runup points. Omit footprint_basis."
+        elif layer["kind"] == "none" and geometry_mode in ("footprint", "footprint_summary"):
+            layer["map_hint"] = ("Check geometry_mode=footprint_summary for an available basis." if footprint_basis else
+                                 "No footprint available for this selection. Try current for a representative location.")
     payload["next_steps"] = {
         key: {
             "tool": "get_event",

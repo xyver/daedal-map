@@ -8,6 +8,7 @@ params) and owns the SQL text. Path objects go in, path_to_uri is applied here.
 from __future__ import annotations
 
 from pathlib import Path
+from dataclasses import dataclass
 from typing import Any, Iterable
 
 import pandas as pd
@@ -77,8 +78,25 @@ def source_time_bounds(parquet_path: Path, time_column: str, *, missing_stats: b
     )[0]
 
 
+@dataclass(frozen=True)
+class RegionalEvents:
+    """One row per event across all matching origin and affected regions."""
+    path: Path
+    predicate: str
+    bindings: tuple
+    columns: tuple[str, ...]
+
+
+def _event_source(path: Path | RegionalEvents):
+    if isinstance(path, RegionalEvents):
+        projection = ", ".join(quote_ident(c) for c in path.columns)
+        return (f"(SELECT DISTINCT {projection} FROM read_parquet(?) WHERE {path.predicate})",
+                [path_to_uri(path.path), *path.bindings])
+    return "read_parquet(?)", [path_to_uri(path)]
+
+
 def grouped_event_count(
-    parquet_path: Path,
+    parquet_path: Path | RegionalEvents,
     *,
     group_columns: Iterable[str],
     prefix_rollup_column: str | None = None,
@@ -128,8 +146,9 @@ def grouped_event_count(
             f"list_sort(list_distinct(flatten(list({matched_regions})))) AS matched_region_ids"
         )
 
-    sql = f"SELECT {', '.join(select_parts)} FROM read_parquet(?) AS event_rows"
-    params: list[Any] = [*case_params, *match_params, *matched_region_params, path_to_uri(parquet_path), *where_params]
+    source, source_params = _event_source(parquet_path)
+    sql = f"SELECT {', '.join(select_parts)} FROM {source} AS event_rows"
+    params: list[Any] = [*case_params, *match_params, *matched_region_params, *source_params, *where_params]
     where_parts = list(where_parts)
     having_parts = list(having_parts)
     order_parts = list(order_parts)
@@ -152,7 +171,7 @@ def grouped_event_count(
 
 
 def dataset_time_slice(
-    parquet_path: Path,
+    parquet_path: Path | RegionalEvents,
     *,
     columns: Iterable[str],
     match_reason: str | None = None,
@@ -171,8 +190,9 @@ def dataset_time_slice(
         select_expr += f", {match_reason} AS matched_via"
     if matched_regions:
         select_expr += f", {matched_regions} AS matched_region_ids"
-    sql = f"SELECT {select_expr} FROM read_parquet(?) AS event_rows"
-    params: list[Any] = [*match_params, *matched_region_params, path_to_uri(parquet_path), *where_params]
+    source, source_params = _event_source(parquet_path)
+    sql = f"SELECT {select_expr} FROM {source} AS event_rows"
+    params: list[Any] = [*match_params, *matched_region_params, *source_params, *where_params]
     where_parts = list(where_parts)
     order_parts = list(order_parts)
     if where_parts:
@@ -188,12 +208,13 @@ def dataset_time_slice(
     return run_df(sql, params)
 
 
-def filtered_row_count(parquet_path: Path, *, where_parts=(), where_params=()) -> int:
+def filtered_row_count(parquet_path: Path | RegionalEvents, *, where_parts=(), where_params=()) -> int:
     """Count rows using the dataset engine's already validated predicate."""
-    sql = "SELECT COUNT(*) AS row_count FROM read_parquet(?) AS event_rows"
+    source, source_params = _event_source(parquet_path)
+    sql = f"SELECT COUNT(*) AS row_count FROM {source} AS event_rows"
     if where_parts:
         sql += " WHERE " + " AND ".join(where_parts)
-    return int(run_df(sql, [path_to_uri(parquet_path), *where_params]).iloc[0]["row_count"])
+    return int(run_df(sql, [*source_params, *where_params]).iloc[0]["row_count"])
 
 
 def annual_region_bounds(parquet_path: Path, ids: list[str]):

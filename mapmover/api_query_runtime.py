@@ -79,6 +79,7 @@ class ApiSourceSpec:
     row_key: tuple[str, ...] = ()
     text_dimensions: tuple[str, ...] = ()
     installed_time_metadata: dict[str, Any] | None = dataclass_field(default=None, repr=False, compare=False)
+    region_lookup_path: Path | None = None
 
 
 def text_query_fields(spec: ApiSourceSpec) -> set[str]:
@@ -882,15 +883,17 @@ def _append_hierarchical_prefix_where(
     prefixes: list[str],
     delimited: bool,
     params: list[Any],
+    uppercase_storage: bool = False,
 ) -> list[str]:
     exact_or_descendant_parts: list[str] = []
     quoted_col = ".".join(quote_ident(part) for part in col.split("."))
+    normalized_col = quoted_col if uppercase_storage else f"upper({quoted_col})"
     if not delimited:
         # Preferred Admin filters can expand to many exact Global IDs.
         # One IN predicate is cheaper than one OR per place.
         values = [prefix.upper() for prefix in prefixes]
         exact_or_descendant_parts.append(
-            f"upper({quoted_col}) IN ({', '.join('?' for _ in values)})"
+            f"{normalized_col} IN ({', '.join('?' for _ in values)})"
         )
         params.extend(values)
     for prefix in prefixes:
@@ -911,7 +914,7 @@ def _append_hierarchical_prefix_where(
         elif not re.fullmatch(r"[A-Z]{3}-G[^-]+-G[^-]+", prefix_upper):
             # The selected Global land spine ends at Admin 2, so its leaf
             # identities have no descendants to test.
-            exact_or_descendant_parts.append(f"starts_with(upper({quoted_col}), ?)")
+            exact_or_descendant_parts.append(f"starts_with({normalized_col}, ?)")
             params.append(f"{prefix_upper}-")
     return exact_or_descendant_parts
 
@@ -947,10 +950,8 @@ def _build_metric_specs_from_metadata(metadata: dict[str, Any] | None) -> dict[s
 
 
 def release_affected_area_path(parquet_path: Path, pack_id: str) -> Path | None:
-    source_dir = parquet_path.parent
-    if source_dir.parent.name == "sources" and source_dir.parent.parent.name == "data":
-        return source_dir.parent.parent / "packs" / pack_id / "data" / "locations" / "event_areas.parquet"
-    return None
+    from .queries.disaster_paths import release_areas
+    return release_areas(parquet_path, pack_id)
 
 
 def _build_dynamic_source_spec(
@@ -1124,6 +1125,15 @@ def _build_dynamic_source_spec(
         from contracts.census_discovery import SF2000
         if source_id in SF2000 and "value" in metrics and "population" not in metrics:
             metrics = {**metrics, "population": replace(metrics["value"], metric_id="population")}
+
+    # A selected release opts in only after its event and area inputs have
+    # passed the membership audit. Never discover an unbound nearby index.
+    region_lookup_path = None
+    if affected_area_path is not None and metadata.get("event_region_lookup") == "region_lookup.parquet":
+        lookup = Path(parquet_path).with_name("region_lookup.parquet")
+        if parquet_available(lookup):
+            region_lookup_path = lookup
+
     row_key = _normalize_string_tuple(metadata.get("row_key"))
     # The first ACS summary releases validated this grain but omitted row_key
     # from the runtime metadata. A page can split tables for the same year.
@@ -1176,6 +1186,7 @@ def _build_dynamic_source_spec(
         metadata_source_id=metadata_source_id,
         analysis_dimensions=analysis_dimensions,
         affected_area_path=affected_area_path,
+        region_lookup_path=region_lookup_path,
     )
     if parquet_path_override is not None:
         object.__setattr__(spec, "local_parquet_path", str(parquet_path))
@@ -1279,6 +1290,9 @@ def build_installed_source_spec(
         parquet_path_override=selected_path,
     )
     if spec is not None and affected_area_path is not None:
+        if Path(affected_area_path) != spec.affected_area_path:
+            # The lookup only represents the area relation it was built with.
+            object.__setattr__(spec, "region_lookup_path", None)
         object.__setattr__(spec, "affected_area_path", Path(affected_area_path))
     return spec if spec is not None and spec.metrics else None
 
@@ -1839,6 +1853,13 @@ def api_source_ready(spec: ApiSourceSpec) -> bool:
     return parquet_available(parquet_path)
 
 
+def _indexed_membership(prefixes):
+    bindings = []
+    clauses = _append_hierarchical_prefix_where(
+        col="region", prefixes=prefixes, delimited=False, params=bindings, uppercase_storage=True)
+    return "(" + " OR ".join(clauses) + ")", bindings
+
+
 def _hierarchical_region_matches(
     spec: ApiSourceSpec, col: str, normalized_prefixes: list[str], available_cols: set[str],
 ) -> list[tuple[str, str, list[Any]]]:
@@ -1893,7 +1914,14 @@ def _hierarchical_region_matches(
         and col == spec.location_field
         and spec.affected_area_path is not None
     )
-    if affected_match:
+    if affected_match and spec.region_lookup_path is not None and col not in delimited_fields:
+        predicate, bindings = _indexed_membership(expanded_prefixes)
+        alternate_matches.insert(0, (
+            "affected_area", "event_rows.event_id IN (SELECT event_id FROM read_parquet(?) "
+            f"WHERE is_affected AND {predicate})",
+            [path_to_uri(spec.region_lookup_path), *bindings],
+        ))
+    elif affected_match:
         # Keep one physical event row. A storm can have many affected
         # places, so a join would duplicate it and inflate event_count.
         affected_params = [path_to_uri(spec.affected_area_path)]
@@ -2034,6 +2062,26 @@ def execute_dataset_query(
         conditions = _hierarchical_region_matches(spec, col, normalized_prefixes, available_cols)
         if not conditions:
             raise ValueError(f"Hierarchical filter {col!r} has no physical column in source {spec.source_id!r}")
+        # Use the narrow projection only when it contains every needed
+        # physical field and represents every possible match reason.
+        if (spec.region_lookup_path is not None and col == spec.location_field == "loc_id"
+                and len(hierarchical_prefix_filters) == 1
+                and not spec.hierarchical_filter_fields and not spec.delimited_hierarchical_filter_fields
+                and not include_match_reason and not include_matched_region_ids
+                and {reason for reason, _, _ in conditions} == {"origin", "affected_area"}
+                and (count_only or not (limit or offset) or any(k == "event_id" for k, _ in sort_items or []))):
+            required = {"event_id", *selected, *(exact_filters or {}), *(in_filters or {}),
+                        *(k for k, _, _ in compare_filters or []), *(k for k, _ in sort_items or []),
+                        *(aggregate_dimension_columns or []), *(aggregate_label_columns or []),
+                        *(require_any_non_null_columns or [])}
+            if synthetic_event_count:
+                required.discard("event_count")
+            if required <= (set(parquet_columns(spec.region_lookup_path)) - {"region", "is_origin", "is_affected"}):
+                predicate, bindings = _indexed_membership(
+                    _expand_hierarchical_prefixes_for_spec(spec, normalized_prefixes))
+                parquet_path = dataset_queries.RegionalEvents(
+                    spec.region_lookup_path, predicate, tuple(bindings), tuple(sorted(required)))
+                continue
         where_parts.append("(" + " OR ".join(condition for _, condition, _ in conditions) + ")")
         for _, _, bindings in conditions:
             params.extend(bindings)
