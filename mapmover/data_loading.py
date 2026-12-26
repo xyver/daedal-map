@@ -1187,6 +1187,9 @@ def clear_api_discovery_cache():
     _api_pack_cache = {}
     _api_pack_cache_time = {}
     _api_pack_missing_time = {}
+    # Launcher offers join these builds to independently published download controls.
+    from mapmover.runtime.install_catalog import current
+    current.cache_clear()
     logger.info("Agent Catalog cache cleared")
 
 
