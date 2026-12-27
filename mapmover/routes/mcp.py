@@ -42,6 +42,7 @@ from mapmover.mcp_execution import (
     MCPExecutionTimeoutError,
     execution_status,
     run_mcp_blocking,
+    worker_usage,
 )
 from mapmover.runtime.geometry_catalog import geometry_capability_summary, load_geometry_catalog
 from contracts.disaster_results import DISASTER_PACKS
@@ -6158,7 +6159,11 @@ def _modernize_response(request: Request, response: Response) -> Response:
 @router.post("/mcp/account/{pack_id}")
 @router.post("/mcp/x402/{pack_id}")
 async def mcp_endpoint(request: Request, pack_id: str | None = None):
-    response = await _mcp_endpoint_impl(request, pack_id)
+    def record_usage(counters):
+        request.state.analytics_metadata = {**getattr(request.state, "analytics_metadata", {}), **counters}
+
+    with worker_usage(record_usage):
+        response = await _mcp_endpoint_impl(request, pack_id)
     if getattr(request.state, "mcp_modern_version", None):
         response = _modernize_response(request, response)
     return response

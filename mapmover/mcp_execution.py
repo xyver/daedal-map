@@ -20,6 +20,7 @@ import threading
 import time
 from concurrent.futures import Future, ThreadPoolExecutor
 from contextlib import contextmanager
+from contextvars import ContextVar
 from functools import partial
 from typing import Any, Callable, TypeVar
 
@@ -28,6 +29,36 @@ from mapmover.mcp_fairness import DISCOVERY
 
 
 T = TypeVar("T")
+
+
+_USAGE_SINK = ContextVar("mcp_worker_usage", default=None)
+
+
+@contextmanager
+def worker_usage(sink: Callable[[dict[str, int]], None]):
+    """Publish bounded counters on the request loop before usage settlement."""
+    totals = {}
+    token = _USAGE_SINK.set((sink, totals))
+    try:
+        yield
+    finally:
+        _USAGE_SINK.reset(token)
+
+
+def _report_worker(trace: _ExecutionTrace) -> None:
+    target = _USAGE_SINK.get()
+    if target is None:
+        return
+    sink, totals = target
+    with trace.lock:
+        counters = {key: trace.io[key] for key in (
+            "cache_hits", "cache_misses", "hydrated_bytes", "cache_errors", "remote_uris"
+        ) if key in trace.io}
+    counters.update(worker_calls=1, capacity_wait_ms=trace.capacity_wait_ms)
+    for key, count in counters.items():
+        field = "mcp_" + key
+        totals[field] = totals.get(field, 0) + count
+    sink(dict(totals))
 
 
 class MCPExecutionCapacityError(RuntimeError):
@@ -288,6 +319,7 @@ async def run_mcp_blocking(
     except asyncio.CancelledError:
         _abandon_worker(trace, future, wrapped, cancellation_event, "caller cancellation")
         raise
+    _report_worker(trace)
     if done:
         # A dependency's TimeoutError is distinct from this worker deadline.
         return wrapped.result()

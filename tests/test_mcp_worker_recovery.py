@@ -101,3 +101,24 @@ def test_dependency_timeout_is_not_a_worker_deadline(single_worker):
         asyncio.run(execution.run_mcp_blocking("convert_reference", worker))
     assert type(caught.value) is TimeoutError
     assert str(caught.value) == str(error)
+
+
+def test_request_cache_usage_is_bounded_and_isolated(single_worker):
+    def read():
+        execution.record_mcp_artifact_io("cache_hits")
+        execution.record_mcp_artifact_io("hydrated_bytes", 123)
+        execution.record_mcp_artifact_io("unlisted_sensitive_dimension")
+
+    async def exercise():
+        first, second = [], []
+        for output, count in [(first, 2), (second, 1)]:
+            with execution.worker_usage(output.append):
+                for _ in range(count):
+                    await execution.run_mcp_blocking("get_data", read)
+        await execution.run_mcp_blocking("get_data", read)
+        assert len(first) == 2 and len(second) == 1
+        assert first[-1]["mcp_cache_hits"] == 2 and second[0]["mcp_cache_hits"] == 1
+        assert first[-1]["mcp_hydrated_bytes"] == 246
+        assert "mcp_unlisted_sensitive_dimension" not in first[-1]
+
+    asyncio.run(exercise())
