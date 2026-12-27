@@ -401,6 +401,10 @@ class _DatasetQueryRun:
 
     def _pack_resolution_error(self, pack_id: str, pack_resolution: dict[str, Any]) -> JSONResponse | None:
         resolution = str(pack_resolution.get("resolution") or "")
+        if resolution == "no_compatible_source":
+            return self.error("no_compatible_source", "No table covers this geography and time selection.",
+                              400, details={"source_ids": pack_resolution["required_sources"]},
+                              retry_hint="Check source coverage and select a compatible source_id or a shorter range.")
         if resolution == "unknown_metrics":
             return self.error(
                 "metric_not_available",
@@ -484,6 +488,24 @@ class _DatasetQueryRun:
         self.requested_granularity = requested_granularity
         self.normalized_requested_granularity = normalize_time_granularity(requested_granularity)
 
+        if source_id == "usa_census" and not pack_id:
+            pack_id, source_id = source_id, ""
+        if pack_id == "usa_census" and not source_id and requested_metrics:
+            from .runtime.census_comparisons import SUMMARY_METRICS, summary_route
+            from .data_loading import load_api_pack_detail
+            if {key.removesuffix("_moe") for key in requested_metrics} <= SUMMARY_METRICS:
+                directory = load_api_pack_detail(pack_id, hydrate_source_metadata=False) or {}
+                filters = payload.get("filters")
+                choices = summary_route(requested_metrics, filters if isinstance(filters, dict) else {},
+                                        directory.get("sources") or [])
+                if not choices:
+                    return self.error("census_source_required", "No single ACS summary covers this request.",
+                                      400, retry_hint="Choose a source_id by year and geography. For decennial "
+                                      "counts use the corresponding decennial PL table and metric value.")
+                source_id = choices[0]
+                self.usa_summary_choice = choices
+                req.state.analytics_source_id = source_id
+                self.resolved_from_pack = True
         if source_id == "can_census" and not pack_id:
             pack_id, source_id = source_id, ""
         if pack_id == "can_census" and not source_id and requested_metrics:
@@ -519,6 +541,7 @@ class _DatasetQueryRun:
             pack_resolution = resolve_pack_source_for_query(
                 pack_id,
                 requested_metrics,
+                filters=payload.get("filters") if isinstance(payload.get("filters"), dict) else None,
                 requested_granularity=requested_granularity,
             )
             rejection = self._pack_resolution_error(pack_id, pack_resolution)
@@ -1749,6 +1772,15 @@ class _DatasetQueryRun:
             if not selected_dimensions and spec.metrics[metric].column + "__symbol" in self.available_columns
         }
         select_columns.extend(col for col in self.symbol_columns.values() if col not in select_columns)
+        from contracts.observation_semantics import measure_plan
+        self.measure_plan = None if selected_dimensions else measure_plan(
+            spec.source_id, metadata, self.metrics, self.available_columns)
+        if self.measure_plan:
+            key, _, fields = self.measure_plan
+            extra = [key, *(rule["symbol"] for rule in fields.values())]
+            if spec.pack_id == "usa_census" and "moe_sentinel_code" in self.available_columns:
+                extra.append("moe_sentinel_code")
+            select_columns.extend(k for k in dict.fromkeys(extra) if k not in select_columns)
         self.select_columns = select_columns
         self.event_identity_columns = event_identity_columns
         self.event_label_columns = event_label_columns
@@ -1779,6 +1811,9 @@ class _DatasetQueryRun:
         """Allow a publisher symbol to carry an observation even without a numeric value."""
         if self.selected_dimensions or self._retain_null_event_rows():
             return None
+        if getattr(self, "measure_plan", None):
+            # Native metric filtering limits the page to the requested measures.
+            return None
         return [*self.metric_columns, *getattr(self, "symbol_columns", {}).values()]
 
     async def run_query(self) -> list[dict[str, Any]] | JSONResponse:
@@ -1804,6 +1839,17 @@ class _DatasetQueryRun:
                     except (OSError, DuckDBError):
                         return self.spec_error("archive_unavailable", "Archive index or data unavailable.", 503)
                 row_filters = self.in_filters
+                if getattr(self, "measure_plan", None):
+                    key, keys, _ = self.measure_plan
+                    if key in self.exact_filters:
+                        if self.exact_filters[key] not in keys:
+                            return []
+                    else:
+                        if key in row_filters:
+                            keys = [item for item in keys if item in row_filters[key]]
+                            if not keys:
+                                return []
+                        row_filters = {**row_filters, key: keys}
                 if self.rank_probe:
                     rank_field, rejection = self.rank_probe
                     ranked = await run_mcp_blocking(
@@ -1851,7 +1897,7 @@ class _DatasetQueryRun:
                 )
                 if spec.pack_id == "usa_census" and spec.source_id.endswith("_summary"):
                     from .runtime.census_comparisons import missing_estimates
-                    self.census_notes = await run_mcp_blocking("get_data", missing_estimates, self, rows)
+                    self.census_notes = missing_estimates(self, rows)
                 if spec.source_id == "wildfire_reviewed_annual" and self.normalized_region_ids:
                     from .runtime.observation_coverage import wildfire_bounds
                     self.regional_bounds = await run_mcp_blocking("get_data", wildfire_bounds, spec,
@@ -1974,6 +2020,9 @@ class _DatasetQueryRun:
             symbols = {metric: str(row[column]).strip()
                        for metric, column in getattr(self, "symbol_columns", {}).items()
                        if row.get(column) is not None and str(row[column]).strip()}
+            if getattr(self, "measure_plan", None):
+                from contracts.observation_semantics import measure_symbols
+                symbols.update(measure_symbols(self.measure_plan, row, shaped))
             if symbols:
                 shaped["metric_symbols"] = symbols
             if non_null_metric_count == 0 and not retain_nulls and not symbols:
@@ -2010,6 +2059,18 @@ class _DatasetQueryRun:
 
         warnings: list[dict[str, Any]] = []
         source_metadata = _query_metadata(spec.metadata_source_id or spec.source_id) or {}
+        from contracts.observation_semantics import annotate_bounds, period_warnings
+        if not self.selected_dimensions:
+            records = source_metadata.get("metrics") or {}
+            if not isinstance(records, dict):
+                records = {}
+            declared = [name for name in self.metrics if isinstance(records.get(name), dict)
+                        and records[name].get("top_code")]
+            warnings.extend(annotate_bounds(spec.source_id, response_rows, declared, records))
+            comparison = source_metadata.get("comparison_contract") or {}
+            if comparison:
+                warnings.extend(period_warnings(response_rows, comparison.get("period_years"),
+                                                comparison.get("reference_year_dollars") or []))
         if spec.pack_id in DISASTER_PACKS:
             annotate_disaster_rows(spec.source_id, response_rows, warnings,
                                    aggregate=spec.query_mode == "single_source",
@@ -2420,6 +2481,12 @@ class _DatasetQueryRun:
 
             exact = self.equals_filters.get("loc_id") or []
             ids = [*self.normalized_region_ids, *(exact if isinstance(exact, list) else [exact])]
+            if getattr(self, "usa_summary_choice", None):
+                warnings.append(dict(code="acs_summary_selected", source_id=self.spec.source_id,
+                                     candidates=self.usa_summary_choice,
+                                     message="Selected an ACS survey estimate. Five-year summaries are preferred "
+                                             "when both products cover the request. For an official decennial count "
+                                             "select the matching decennial PL source and metric value."))
             warnings.extend(getattr(self, "census_notes", []))
             payload_out["metric_availability_scope"] = "source, varies by geography"
             warnings.extend(await asyncio.to_thread(

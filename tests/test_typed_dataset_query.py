@@ -253,11 +253,15 @@ def test_census_summary_explains_only_documented_nulls(tmp_path, monkeypatch):
         return execute({"region_ids":["USA-TX-301"],"time":{"start":start,"end":2024}},
                        metrics=["median_household_income"], limit=limit)
     result = get(2021)
-    assert [r["year"] for r in result["rows"]] == [2023, 2024]
+    assert [r["year"] for r in result["rows"]] == [2021, 2022, 2023, 2024]
+    assert all(row["median_household_income"] is None and
+               row["metric_symbols"]["median_household_income"] == "-666666666"
+               for row in result["rows"][:2])
     notes = {w["code"]: w.get("years") for w in result["warnings"]}
     assert notes["estimate_not_computable"] == notes["insufficient_sample_for_margin"] == [2021, 2022]
-    for result in (get(2023), get(2021, 1)):
-        assert not any(w["code"] == "estimate_not_computable" for w in result["warnings"])
+    assert not any(w["code"] == "estimate_not_computable" for w in get(2023)["warnings"])
+    page = get(2021, 1)
+    assert next(w["years"] for w in page["warnings"] if w["code"] == "estimate_not_computable") == [2021]
 
 
 @pytest.mark.parametrize("suffix,official", [("", True), ("_2020", False)])

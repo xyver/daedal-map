@@ -1451,7 +1451,7 @@ def _get_mcp_pack_source_ids(pack_id: str) -> list[str]:
     return sorted(set(source_ids))
 
 
-def resolve_pack_sources_for_metrics(pack_id: str, metrics: list[str]) -> dict[str, Any]:
+def resolve_pack_sources_for_metrics(pack_id: str, metrics: list[str], *, filters=None) -> dict[str, Any]:
     normalized_pack_id = str(pack_id or "").strip()
     normalized_metrics = [str(metric).strip() for metric in (metrics or []) if str(metric).strip()]
     if not normalized_pack_id or not normalized_metrics:
@@ -1551,6 +1551,15 @@ def resolve_pack_sources_for_metrics(pack_id: str, metrics: list[str]) -> dict[s
             event_source_priority = 3
         source_scores.append((event_source_priority, score, source_id))
 
+    if source_scores and filters and any(per_source_metadata[sid].get("source_selection")
+                                         for _, _, sid in source_scores):
+        from contracts.observation_semantics import covers_request
+        eligible = [item for item in source_scores
+                    if covers_request(per_source_metadata[item[2]], normalized_metrics, filters)]
+        if not eligible:
+            return dict(pack_id=normalized_pack_id, resolution="no_compatible_source",
+                        required_sources=[sid for _, _, sid in source_scores])
+        source_scores = eligible
     if source_scores:
         source_scores.sort(key=lambda item: (-item[0], -item[1], item[2]))
         selected_source_id = source_scores[0][2]
@@ -1720,6 +1729,7 @@ def resolve_pack_source_for_query(
     metrics: list[str],
     *,
     requested_granularity: str | None = None,
+    filters: dict | None = None,
 ) -> dict[str, Any]:
     normalized_metrics = [str(metric).strip() for metric in (metrics or []) if str(metric).strip()]
     if not normalized_metrics:
@@ -1728,7 +1738,7 @@ def resolve_pack_source_for_query(
             requested_granularity=requested_granularity,
         )
 
-    base = resolve_pack_sources_for_metrics(pack_id, metrics)
+    base = resolve_pack_sources_for_metrics(pack_id, metrics, filters=filters)
     if base.get("resolution") != "single_source":
         base["requested_granularity"] = normalize_time_granularity(requested_granularity)
         return base

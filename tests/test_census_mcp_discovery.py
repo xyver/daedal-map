@@ -223,3 +223,21 @@ def test_statcan_search_word_boundaries_and_dated_examples():
     from contracts.mcp_discovery import mcp_full_pack_detail
     args = mcp_full_pack_detail(pack, catalog="data")["next_step"]["arguments"]
     assert args["source_id"] == sid and args["filters"]["time"]["value"] == 2021
+
+
+def test_total_population_finds_acs_population():
+    source = census_source("acs5_county_summary", "ACS 5-year", 2, [2024], {"population": {"name": "Population"}})
+    result = mcp_pack_metric_search({"pack_id": "usa_census", "sources": [source]}, query="total population")
+    assert result["metrics"][0]["metric_id"] == "population"
+
+
+def test_generic_metric_preview_and_acs_cap_discovery():
+    fields = {f"measure_{i}": {"name": str(i)} for i in range(24)}
+    result = mcp_full_pack_detail({"pack_id": "survey", "sources": [
+        {"source_id": "local", "metrics": fields}]}, catalog="data")
+    assert "20" in result["metric_preview"]
+    assert result["sources"][0]["metrics_call"]["arguments"]["source_id"] == "local"
+    source = census_source("acs5_tract_summary", "Tracts", 3, [2024], {"median_home_value": {"name": "Median home value"}})
+    pack = {"pack_id": "usa_census", "sources": [source]}
+    exact = mcp_pack_metric_detail(pack, metric_ids=["median_home_value"])
+    assert exact["metrics"][0]["occurrences"][0]["top_code"]["lower_bound_inclusive"] == 2000000

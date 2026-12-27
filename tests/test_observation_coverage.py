@@ -225,3 +225,47 @@ def test_statcan_service_keeps_explicit_source_and_routes_province(monkeypatch):
                            filters={"time": {"value": 2025}, "region_ids": ["CAN-ON"]})
         assert run.resolve_source() is None
         assert run.source_id == (explicit or "can_census_17100005_a1")
+
+
+def test_other_pack_selects_declared_geography_and_time(monkeypatch):
+    from mapmover import api_query_runtime as api
+    directory = {
+        "old": {"source_selection": {"region_depths": [1]}, "temporal_coverage": {"end": "2019"}},
+        "national": {"source_selection": {"region_depths": [0]}},
+        "province": {"source_selection": {"region_depths": [1]}, "metrics": {"amount": {"observation_years": [2021, 2024]}}},
+    }
+    monkeypatch.setattr(api, "_get_mcp_pack_source_ids", lambda pack: list(directory))
+    monkeypatch.setattr(api, "get_api_source_spec", lambda sid: SimpleNamespace(query_mode="single_source", metrics={"amount": object()}))
+    monkeypatch.setattr(api, "load_source_metadata", directory.get)
+    def choose(year):
+        return api.resolve_pack_source_for_query("other", ["amount"], filters={
+            "region_ids": ["AUS-NSW"], "time": {"value": year}})
+    assert choose(2024)["selected_source_id"] == "province"
+    assert choose(2023)["resolution"] == "no_compatible_source"
+
+
+def test_declared_cap_roundtrips_and_never_transfers_by_number():
+    from contracts.observation_semantics import annotate_bounds, period_warnings
+    from contracts.mcp_discovery import mcp_pack_metric_search
+    rule = {"value": 3501, "lower_bound_inclusive": 3500, "unit": "people"}
+    records = {"count": {"top_code": rule, "name": "Count"}, "other": {"name": "Other"}}
+    pack = {"pack_id": "other_country", "sources": [{"source_id": "survey", "metrics": records}]}
+    line, = mcp_pack_metric_search(pack, query="count")["metrics"]
+    assert line["top_code"] == rule
+    rows = [{"count": 3501, "other": 3501, "year": 2019}, {"count": 1, "year": 2021}]
+    note, = annotate_bounds("survey", rows, records, records)
+    assert note["rows_on_page"] == 1 and set(rows[0]["row_annotations"]) == {"count"}
+    assert period_warnings(rows, 3, [])[0]["period_years"] == 3
+    assert not period_warnings(rows, 2, [])
+
+
+def test_long_form_annotations_are_measure_specific():
+    from contracts.observation_semantics import measure_plan, measure_symbols
+    data = {"measure_rows": {"column": "indicator", "fields": {
+        "jobs": {"key": "J", "symbol": "flag"}, "pay": {"key": "P", "symbol": "flag"}}}}
+    plan = measure_plan("labour", data, ["jobs", "pay"], {"indicator", "flag"})
+    assert plan[1] == ["J", "P"]
+    row = {"indicator": "J", "flag": "x"}
+    assert measure_symbols(plan, row, {"pay": None, "jobs": None}) == {"jobs": "x"}
+    assert measure_symbols(plan, row, {"pay": None, "jobs": 0}) == {}
+    assert measure_plan("labour", data, ["jobs"], {"indicator"}) is None

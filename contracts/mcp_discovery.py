@@ -547,7 +547,7 @@ PACK_SEARCH_MAX_CHARS = 100
 _METRIC_SOURCE_CODE_FIELDS = ("wdi_code", "indicator_code", "source_code", "series_code")
 # Fields copied into every compact metric line; full detail adds the rest.
 _CODEBOOK_FIELDS = ("category_ranges_usd", "category_source_url", "category_unknown")
-_COMPACT_METRIC_FIELDS = ("name", "unit", "aggregation", "value_type", "role", "supported_operations",
+_COMPACT_METRIC_FIELDS = ("top_code", "name", "unit", "aggregation", "value_type", "role", "supported_operations",
                           "required_context", "subcategory", *_CODEBOOK_FIELDS)
 _QUERY_CONTRACT_FIELDS = (
     "time_field", "time_granularity", "location_field", "geographic_level",
@@ -608,6 +608,7 @@ def factbook_profile_example() -> dict[str, Any]:
 
 def source_metric_records(source: dict[str, Any], metadata: dict[str, Any]) -> dict[str, dict[str, Any]]:
     """Merge catalog metric facts with the richer source metadata record."""
+    from .observation_semantics import top_code
     records: dict[str, dict[str, Any]] = {}
     catalog_metrics = source.get("metrics") if isinstance(source.get("metrics"), dict) else {}
     metadata_metrics = metadata.get("metrics") if isinstance(metadata.get("metrics"), dict) else {}
@@ -618,6 +619,8 @@ def source_metric_records(source: dict[str, Any], metadata: dict[str, Any]) -> d
                 merged.update(layer)
             elif isinstance(layer, str) and layer.strip():
                 merged.setdefault("description", layer)
+        if rule := top_code(source.get("source_id"), metric_id, merged):
+            merged["top_code"] = rule
         if str(source.get("source_id") or "").startswith("can_census_") and merged.get("unit") == "CAD 2020":
             merged["unit"] = "constant 2020 dollars (CAD)"
         if note := scope_note(source.get("source_id") or metadata.get("source_id"), metric_id, metadata):
@@ -979,6 +982,8 @@ def mcp_full_pack_detail(payload: Any, *, catalog: str, source_metadata: SourceM
     index = _pack_metric_index(payload, source_metadata)
     if index:
         result["sources"] = [_source_summary(entry, pack_id) for entry in index]
+        if any(source.get("metric_ids_truncated") for source in result["sources"]):
+            result["metric_preview"] = "Each source lists up to 20 metric IDs. Pass source_id to get_pack for all metrics."
         if topics := _layer_topics(result["sources"]):
             result["layer_topics"] = topics
         if pack_id == census_discovery.PACK_ID:
@@ -1067,7 +1072,7 @@ def pack_roster_view(result: dict, detail: str | None = None) -> dict:
         omitted.add("location")
     view = {key: value for key, value in result.items() if key not in omitted}
     if result.get("sources"):
-        fields = ("source_id", "source_name", "metric_count", "field_counts", "profile_field_count")
+        fields = ("source_id", "source_name", "metric_count", "field_counts", "profile_field_count", "metric_ids_truncated")
         if result.get("pack_id") == census_discovery.PACK_ID:
             fields += ("geographies",)
         sources = result["sources"]
@@ -1369,7 +1374,7 @@ def mcp_pack_metric_search(payload: Any, *, query: str, source_metadata: SourceM
                 line.pop("also_in_sources", None)
                 line.pop("matched_fields", None)
                 line = _copy_present(line, ("metric_id", "source_id", "name", "years", "unit",
-                                             "geographic_level", "subcategory", "scope_note", "observation_years"))
+                                             "geographic_level", "subcategory", "scope_note", "observation_years", "top_code"))
                 years = entry["metadata"].get("available_years") or []
                 bounds = line.get("years")
                 if (isinstance(bounds, list) and len(bounds) == 2 and all(type(y) is int for y in bounds)

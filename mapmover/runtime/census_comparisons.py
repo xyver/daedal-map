@@ -6,15 +6,16 @@ from collections import defaultdict
 
 from contracts.census_discovery import ACS_GAP, SF2000
 from .reference_graph import administrative_events
+from contracts.observation_semantics import (
+    ACS_SUMMARIES, annotate_bounds, covers_request, period_warnings, region_depths, supports_metrics, year_of as _year,
+)
 
 
-def _year(value):
-    text = str(value or "")[:4]
-    return int(text) if text.isdigit() else None
+SUMMARY_METRICS = {"population", "housing_units", "median_household_income", "per_capita_income",
+                   "median_home_value", "median_gross_rent"}
 
 
 def _row_notes(source_id, rows, warnings):
-    capped = 0
     tables = set()
     for row in rows:
         dims = row.get("row_dimensions") or {}
@@ -27,18 +28,7 @@ def _row_notes(source_id, rows, warnings):
         table = dims.get("table_id")
         if table:
             tables.add(table)
-        # Only the admitted ACS B19013 median, never arbitrary dollar values or counts.
-        if (source_id.startswith("usa_census_acs") and table == "B19013"
-                and row.get("median_household_income") == 250001):
-            row.setdefault("row_annotations", {})["median_household_income"] = {
-                "code": "top_coded", "lower_bound_inclusive": 250000, "display": "$250,000 or more",
-                "unit": "USD", "exact": False,
-            }
-            capped += 1
-    if capped:
-        warnings.append({"code": "top_coded", "metric": "median_household_income", "rows_on_page": capped,
-                         "message": "B19013 uses 250001 for $250,000 or more. The exact median is unknown. "
-                                    "Do not average or rank these as exact values. A null margin of error is not zero."})
+    warnings.extend(annotate_bounds(source_id, rows, sorted(SUMMARY_METRICS), {}))
     if source_id.endswith("_summary") and tables:
         warnings.append({"code": "one_row_per_table",
                          "message": "Each ACS table has its own row. Nulls for other tables are expected. "
@@ -76,6 +66,17 @@ def comparison_warnings(source_id, rows, time, requested_ids=()):
     if source_id.startswith("usa_census_acs1_") and start and end and start <= 2020 <= end:
         warnings.append({"code": "acs1_standard_release_missing", "year": 2020, "message": ACS_GAP})
     _row_notes(source_id, rows, warnings)
+    if source_id.startswith("usa_census_acs"):
+        warnings.extend(period_warnings(rows, 5 if "_acs5_" in source_id else 1,
+                                        ("median_household_income", "per_capita_income",
+                                         "median_home_value", "median_gross_rent")))
+        if (not rows and source_id.startswith("usa_census_acs1_county") and
+                any(re.fullmatch(r"USA-[A-Z]{2}-[0-9]{3}", loc) for loc in requested_ids)
+                and not (start == end == 2020)):
+            warnings.append(dict(code="acs1_county_coverage", message=(
+                "Standard ACS 1-year estimates generally cover areas with at least 65,000 people. "
+                "Check the ACS 5-year county product and the requested dates and filters.")))
+
     editions = {}
     for row in rows:
         year = _year((row.get("row_dimensions") or {}).get("geometry_source_year"))
@@ -193,44 +194,67 @@ def comparison_warnings(source_id, rows, time, requested_ids=()):
     return warnings
 
 
-def missing_estimates(run, rows):
-    """Read source annotation columns only for a complete, single-location ACS summary series."""
-    from ..api_query_runtime import execute_dataset_query
+def summary_annotations(row, metrics):
+    metric = row.get("metric")
+    if metric == "total_population":
+        metric = "population"
+    if metric not in SUMMARY_METRICS:
+        return {}
+    result = {}
+    for field, column in ((metric, "estimate_sentinel_code"), (metric + "_moe", "moe_sentinel_code")):
+        code = str(row.get(column))
+        if field in metrics and code.startswith("-") and row.get(field) is None:
+            result[field] = code
+    return result
 
-    required = {"metric", "loc_id", "year", "estimate_sentinel_code", "moe_sentinel_code"}
-    if (not run.spec.source_id.endswith("_summary") or not required <= run.available_columns
-            or run.selected_dimensions or run.offset or len(rows) > run.limit or run.raw_compare_filters):
+
+ANNOTATIONS = {
+    "-666666666": ("estimate_not_computable", "The Bureau could not publish a usable estimate. Missing is not zero."),
+    "-222222222": ("insufficient_sample_for_margin", "The sample was insufficient to compute the margin of error."),
+    "-555555555": ("controlled_estimate", "The estimate is controlled to an independent total. The Bureau treats its sampling margin as effectively zero. The source code is preserved separately from numeric zeros."),
+    "-333333333": ("open_interval_margin", "The median falls in an open-ended interval. A numeric margin is unavailable."),
+}
+
+
+def missing_estimates(run, rows):
+    """Summarize the same bounded page as the query, including parent-area queries."""
+    reasons = defaultdict(list)
+    requested = set(run.metrics) | {key + "_moe" for key in run.metrics if not key.endswith("_moe")}
+    for row in rows[:run.limit]:
+        for field, code in summary_annotations(row, requested).items():
+            reasons[field, code].append({"loc_id": row.get("loc_id"), "year": _year(row.get("year") or row.get("timestamp"))})
+    notes = []
+    for (field, code), items in reasons.items():
+        reason, message = ANNOTATIONS.get(code, ("acs_publisher_annotation", "See the Census Bureau annotation code."))
+        notes.append(dict(code=reason, metric=field, publisher_code=code, rows_on_page=len(items),
+                          years=sorted({item["year"] for item in items if item["year"]}), examples=items[:5], message=message, source_url="https://www.census.gov/data/developers/"
+                          "data-sets/acs-1year/notes-on-acs-estimate-and-annotation-values.html"))
+    return notes
+
+
+def summary_route(metrics, filters, directory):
+    """Return compatible ACS summaries. Never substitute an unrelated product."""
+    period = filters.get("time") or {}
+    if not isinstance(period, dict):
         return []
-    ids = set(run.normalized_region_ids)
-    if run.exact_filters.get("loc_id"):
-        ids.add(run.exact_filters["loc_id"])
-    if len(ids) != 1:
+    start = _year(period.get("start", period.get("value")))
+    end = _year(period.get("end", period.get("value")))
+    depths = region_depths(filters)
+    if depths is None or any(depth > 3 for depth in depths):
         return []
-    loc = next(iter(ids))
-    pattern = r"USA-[A-Z]{2}-[0-9]{3}" + (r"-[0-9]{6}" if "_tract" in run.spec.source_id else "")
-    if not re.fullmatch(pattern, loc):
+    if 3 in depths and depths != {3}:
         return []
-    metrics = {name.removesuffix("_moe") for name in run.metrics}
-    if "metric" in run.exact_filters or "metric" in run.in_filters:
-        return []
-    annotations = execute_dataset_query(
-        run.spec, select_columns=sorted(required),
-        exact_filters={**run.exact_filters, "loc_id": loc},
-        in_filters={**run.in_filters, "metric": sorted(metrics)},
-        compare_filters=run.compare_filters or None, limit=256,
-    )
-    reasons = defaultdict(set)
-    for item in annotations:
-        metric = item["metric"]
-        if metric in run.metrics and str(item["estimate_sentinel_code"]) == "-666666666":
-            reasons[metric, "estimate_not_computable"].add(int(item["year"]))
-        if (metric in run.metrics or metric + "_moe" in run.metrics) and str(item["moe_sentinel_code"]) == "-222222222":
-            reasons[metric, "insufficient_sample_for_margin"].add(int(item["year"]))
-    messages = {
-        "estimate_not_computable": "The Census Bureau could not publish a usable estimate for these years. Missing values do not mean zero.",
-        "insufficient_sample_for_margin": "The Census Bureau reported insufficient sample observations to compute the margin of error.",
-    }
-    return [{"code": reason, "loc_id": loc, "metric": metric, "years": sorted(years),
-             "message": messages[reason], "source_url": "https://www.census.gov/data/developers/data-sets/"
-             "acs-1year/notes-on-acs-estimate-and-annotation-values.html"}
-            for (metric, reason), years in sorted(reasons.items())]
+    level = "_tract_" if depths == {3} else "_county_"
+    choices = []
+    for source in directory:
+        sid = source.get("source_id")
+        if sid not in ACS_SUMMARIES or level not in sid:
+            continue
+        if not supports_metrics(source, metrics):
+            continue
+        if not covers_request(source, metrics, filters):
+            continue
+        if "_acs1_" in sid and start == end == 2020:
+            continue
+        choices.append(sid)
+    return sorted(choices, key=lambda sid: "_acs5_" not in sid)

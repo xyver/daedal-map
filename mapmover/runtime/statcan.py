@@ -5,16 +5,13 @@ PROVINCES = set("AB BC MB NB NL NS NT NU ON PE QC SK YT".split())
 
 def choose_source(sources, metrics, filters):
     """Use the published directory. Avoid opening every table for one query."""
-    ids = filters.get("region_ids") or []
-    exact = (filters.get("equals") or {}).get("loc_id") if isinstance(filters.get("equals"), dict) else None
-    if exact:
-        ids = [exact]
-    if not isinstance(ids, list) or any(not isinstance(i, str) for i in ids):
+    from contracts.observation_semantics import covers_request, region_depths, supports_metrics
+    levels = region_depths(filters)
+    if levels is None:
         return None, []
-    levels = {i.count("-") for i in ids or ["CAN"]}
-    if not ids and any(filters.get(key) for key in ("equals", "in")):
-        levels = set()
-    candidates = [s for s in sources if set(metrics).issubset(s.get("metric_ids") or s.get("metrics") or {})]
+    if not levels and not any(filters.get(key) for key in ("equals", "in")):
+        levels = {0}
+    candidates = [s for s in sources if supports_metrics(s, metrics)]
     # Hosted compact directories may omit geographic_levels. The published
     # StatCan source suffix encodes the same level for core and detail tables.
     same_level = []
@@ -29,6 +26,11 @@ def choose_source(sources, metrics, filters):
                 matches = source.get("geographic_levels") == [level]
             if matches:
                 same_level.append(sid)
+    if len(same_level) > 1:
+        compatible = [s["source_id"] for s in candidates if s["source_id"] in same_level
+                      and covers_request(s, metrics, filters)]
+        if compatible:
+            same_level = compatible
     if len(levels) == 1 and len(same_level) == 1:
         return same_level[0], same_level
     if len(levels) == 1 and levels <= {0, 1} and "july_population_estimate" in metrics:

@@ -192,6 +192,8 @@ def search_rank(query, metric_id, record, entry):
         body += " " + " ".join(map(str, context["available_years"]))
     if context.get("product") in {"acs1", "acs5"}:
         body += " acs"
+    if metric_id == "population":
+        body += " total population"
     terms = _words(query)
     terms = re.sub(r"\bamerican community survey\b", "acs", terms)
     terms = re.sub(r"\b(?:u s|united states|census bureau)\b", " ", terms)
@@ -211,5 +213,7 @@ def search_rank(query, metric_id, record, entry):
         if metric_years is not None and any(int(year) not in metric_years for year in terms if year.isdigit() and len(year) == 4):
             return None
     is_exact_id = query.strip().lower() in {metric_id.lower(), str(record.get("source_code") or "").lower()}
+    if metric_id == "population" and terms == {"total", "population"}:
+        is_exact_id = True
     return (not is_exact_id, kind == "margin_of_error" and "moe" not in terms,
             -(len(terms & set(title.split())) + alias_hits_in_title), len(title.split()), _words(source_title))
