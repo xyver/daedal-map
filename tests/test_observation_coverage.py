@@ -199,7 +199,7 @@ def test_statcan_empty_results_and_revisions():
 def test_statcan_historical_bounds_and_mixed_reference_years():
     metadata = dict(source_id="can_census_98100017_a1", geographic_level="admin_1",
                     available_years=[1996, 2001, 2006], metrics={"growth": {"years": [1996, 2006]}})
-    notes = coverage_warnings(metadata, [{"loc_id": "CAN-NT", "year": 2001}], ["CAN-NT"],
+    notes = coverage_warnings(metadata, [{"loc_id": "CAN-NT", "timestamp": "2001-01-01T00:00:00+00:00"}], ["CAN-NT"],
                               complete=True, metrics=["growth"], time={"value": 2001})
     assert [w["code"] for w in notes] == ["territorial_boundary_change"]
     metadata.update(source_id="can_census_98100057_detail_a1", available_years=[2015, 2016, 2020, 2021],
@@ -216,6 +216,8 @@ def test_statcan_service_keeps_explicit_source_and_routes_province(monkeypatch):
                for table in ("17100152", "17100005") for level in (0, 1)]
     monkeypatch.setattr(data_loading, "load_api_pack_detail", lambda *a, **kw: {"sources": sources})
     monkeypatch.setattr(service, "get_api_source_spec", lambda sid: SimpleNamespace(pack_id="can_census"))
+    for source in sources:
+        source.pop("geographic_levels")
     for explicit in ("", "can_census_17100152_a1"):
         run = object.__new__(service._DatasetQueryRun)
         run.req = SimpleNamespace(state=SimpleNamespace())

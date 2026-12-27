@@ -1945,9 +1945,10 @@ class _DatasetQueryRun:
                             shaped["values_scope"] = "whole_event"
             if spec.time_field and not selected_dimensions:
                 shaped[spec.time_field] = json_safe(format_query_time_value(row.get(spec.time_field)))
-            if (spec.source_id.startswith("can_census_") and shaped.get("year")
-                    and "july_population_estimate" in self.metrics):
-                shaped["estimate_date"] = f"{shaped['year']}-07-01"
+            if spec.source_id.startswith("can_census_") and "july_population_estimate" in self.metrics:
+                from .runtime.statcan import row_year
+                if year := row_year(shaped):
+                    shaped["estimate_date"] = f"{year}-07-01"
             if self.row_dimension_columns:
                 shaped["row_dimensions"] = {}
                 for column in self.row_dimension_columns:

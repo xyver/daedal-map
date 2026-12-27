@@ -15,7 +15,20 @@ def choose_source(sources, metrics, filters):
     if not ids and any(filters.get(key) for key in ("equals", "in")):
         levels = set()
     candidates = [s for s in sources if set(metrics).issubset(s.get("metric_ids") or s.get("metrics") or {})]
-    same_level = [s["source_id"] for s in candidates if set(s.get("geographic_levels") or []) == levels]
+    # Hosted compact directories may omit geographic_levels. The published
+    # StatCan source suffix encodes the same level for core and detail tables.
+    same_level = []
+    if len(levels) == 1:
+        level = next(iter(levels))
+        for source in candidates:
+            sid = source["source_id"]
+            suffix = sid.rsplit("_", 1)[-1]
+            if suffix.startswith("a") and suffix[1:].isdigit():
+                matches = int(suffix[1:]) == level
+            else:
+                matches = source.get("geographic_levels") == [level]
+            if matches:
+                same_level.append(sid)
     if len(levels) == 1 and len(same_level) == 1:
         return same_level[0], same_level
     if len(levels) == 1 and levels <= {0, 1} and "july_population_estimate" in metrics:
@@ -37,6 +50,10 @@ def census_years(source_id, record, available):
     return []
 
 
+def row_year(row):
+    return str(row.get("year") or row.get("timestamp") or "")[:4]
+
+
 def coverage(metadata, rows, missing, metrics, time):
     sid = metadata["source_id"]
     warnings = []
@@ -46,16 +63,17 @@ def coverage(metadata, rows, missing, metrics, time):
             "17-10-0005 and 17-10-0152 both use 2021 boundaries. Estimates can differ by release. "
             "Use 17-10-0005 for national and provincial July estimates and 17-10-0152 for division comparisons.")))
     if sid.startswith("can_census_98100017_") and any(
-            row.get("loc_id") in {"CAN-NT", "CAN-NU"} and str(row.get("year")) == "2001" for row in rows):
+            row.get("loc_id") in {"CAN-NT", "CAN-NU"} and row_year(row) == "2001" for row in rows):
         warnings.append(dict(code="territorial_boundary_change", message=(
             "Nunavut separated from the Northwest Territories on April 1, 1999. "
             "The 1996 to 2001 change crosses this split and cannot be interpreted as population loss alone.")))
     requested = time.get("value")
     gaps = {}
+
     for field in metrics:
         years = census_years(sid, metadata.get("metrics", {}).get(field, {}), metadata.get("available_years"))
         if years and ((requested is not None and str(requested) not in map(str, years)) or
-                      any(row.get("year") is not None and str(row["year"]) not in map(str, years) for row in rows)):
+                      any(row_year(row) and row_year(row) not in map(str, years) for row in rows)):
             gaps[field] = years
     if gaps:
         warnings.append(dict(code="metric_reference_years", available_years=gaps,
