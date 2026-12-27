@@ -658,6 +658,8 @@ def _compact_metric_line(metric_id: str, record: dict[str, Any], source_id: str,
     years = _years_range(record.get("years"))
     if years:
         line["years"] = years
+    if source_id.startswith("can_census_98") and not source_id.startswith("can_census_98100017_") and years:
+        line["observation_years"] = sorted(set(record["years"]))
     if record.get("basins"):
         line["basins"] = record["basins"]
     if record.get("countries") is not None:
@@ -990,7 +992,9 @@ def mcp_full_pack_detail(payload: Any, *, catalog: str, source_metadata: SourceM
                     "july_population_estimate_age_65_plus", "share_65_plus", "annual_immigrants",
                     "annual_net_interprovincial_migration", "median_after_tax_household_income",
                 ) if any(key in entry["metrics"] for entry in index)],
-                "guidance": "Use resolve_point with as_of set to the table boundary year. Keep overlapping "
+                "guidance": "For 2021 Census points use as_of=2021-05-11 with resolve_point through Admin 3 "
+                            "or resolve_deep_point for dissemination areas. Use 17-10-0005 for provincial July estimates. "
+                            "Source metric_ids are previews. Pass source_id for all metrics. Keep overlapping "
                             "estimate editions separate. Null values with metric_symbols are publisher flags.",
                 "population_sources": [
                     {"source_id": entry["source_id"], "geographic_level": entry["source"].get("geographic_level")}
@@ -1029,6 +1033,13 @@ def mcp_full_pack_detail(payload: Any, *, catalog: str, source_metadata: SourceM
                 if isinstance(result.get("quick_start"), dict):
                     result["quick_start"]["first_query_template"] = deepcopy(arguments)
                 break
+        if pack_id == "can_census" and any(e["source_id"] == "can_census_98100015_a0"
+                                           and "population" in e["metrics"] for e in index):
+            arguments = dict(pack_id=pack_id, source_id="can_census_98100015_a0", metrics=["population"],
+                             filters={"region_ids": ["CAN"], "time": {"value": 2021}}, limit=1)
+            result["next_step"] = {"tool": "get_data", "arguments": arguments}
+            if isinstance(result.get("quick_start"), dict):
+                result["quick_start"]["first_query_template"] = deepcopy(arguments)
         result["narrowing"] = (
             "Pass the selected source_id with pack_id and its listed metric IDs to get_data. "
             "Query different sources in separate get_data calls."
@@ -1142,6 +1153,12 @@ def mcp_pack_source_detail(payload: Any, *, source_id: str, source_metadata: Sou
         if result["metrics"]:
             arguments["metrics"] = [result["metrics"][0]["metric_id"]]
         result["next_step"] = {"tool": "get_pack", "arguments": arguments}
+    if pack_id == "can_census" and metric:
+        years = entry["metrics"][metric].get("years") or entry["metadata"].get("available_years")
+        if years:
+            result["next_step"] = {"tool": "get_data", "arguments": {
+                "pack_id": pack_id, "source_id": source_id, "metrics": [metric],
+                "filters": {"time": {"value": max(years)}}, "limit": 10}}
     # A source may demonstrate a single, non-overlapping row using declared fields.
     example = entry["metadata"].get("example_equals") or entry["source"].get("example_equals")
     step = result.get("next_step") or {}
@@ -1319,7 +1336,17 @@ def mcp_pack_metric_search(payload: Any, *, query: str, source_metadata: SourceM
                 if rank is None:
                     continue
             else:
-                matched = _metric_match(tokens, metric_id, record)
+                total_population = canada and sorted(tokens) == ["population", "total"] and metric_id == "population"
+                if total_population:
+                    matched = ((-1, False, False), ["metric_id"])
+                else:
+                    matched = _metric_match(tokens, metric_id, record)
+                if canada and matched and not total_population:
+                    # Prefixes include renter and rental, but never the end of parent.
+                    words = _search_tokens(" ".join([metric_id, str(record.get("name") or ""),
+                        str(record.get("keywords") or ""), str(record.get("description") or "")]))
+                    if not all(any(word.startswith(token) for word in words) for token in tokens):
+                        continue
                 if matched is None:
                     continue
                 rank, fields = matched
@@ -1342,7 +1369,7 @@ def mcp_pack_metric_search(payload: Any, *, query: str, source_metadata: SourceM
                 line.pop("also_in_sources", None)
                 line.pop("matched_fields", None)
                 line = _copy_present(line, ("metric_id", "source_id", "name", "years", "unit",
-                                             "geographic_level", "subcategory", "scope_note"))
+                                             "geographic_level", "subcategory", "scope_note", "observation_years"))
                 years = entry["metadata"].get("available_years") or []
                 bounds = line.get("years")
                 if (isinstance(bounds, list) and len(bounds) == 2 and all(type(y) is int for y in bounds)

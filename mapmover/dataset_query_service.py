@@ -484,6 +484,25 @@ class _DatasetQueryRun:
         self.requested_granularity = requested_granularity
         self.normalized_requested_granularity = normalize_time_granularity(requested_granularity)
 
+        if source_id == "can_census" and not pack_id:
+            pack_id, source_id = source_id, ""
+        if pack_id == "can_census" and not source_id and requested_metrics:
+            from .data_loading import load_api_pack_detail
+            from .runtime.statcan import choose_source
+            directory = load_api_pack_detail(pack_id, hydrate_source_metadata=False) or {}
+            if not directory.get("sources"):
+                return self.error("census_directory_unavailable", "Cannot verify the requested geography.",
+                                  503, retry_hint="Retry or pass an explicit Census source_id.")
+            filters = payload.get("filters")
+            source_id, choices = choose_source(directory.get("sources", []), requested_metrics,
+                                               filters if isinstance(filters, dict) else {})
+            if source_id:
+                req.state.analytics_source_id = source_id
+                self.resolved_from_pack = True
+            if not source_id and choices:
+                return self.error("ambiguous_census_source", "Choose a table for the requested geography and years.",
+                                  400, details={"source_ids": choices},
+                                  retry_hint="Pass source_id from the matching geography and reference period.")
         if source_id and not pack_id and get_api_source_spec(source_id) is None:
             source_as_pack = resolve_pack_source_for_query(
                 source_id,
@@ -1926,6 +1945,9 @@ class _DatasetQueryRun:
                             shaped["values_scope"] = "whole_event"
             if spec.time_field and not selected_dimensions:
                 shaped[spec.time_field] = json_safe(format_query_time_value(row.get(spec.time_field)))
+            if (spec.source_id.startswith("can_census_") and shaped.get("year")
+                    and "july_population_estimate" in self.metrics):
+                shaped["estimate_date"] = f"{shaped['year']}-07-01"
             if self.row_dimension_columns:
                 shaped["row_dimensions"] = {}
                 for column in self.row_dimension_columns:
@@ -2047,6 +2069,7 @@ class _DatasetQueryRun:
         from .runtime.observation_coverage import coverage_warnings
         warnings.extend(coverage_warnings(
             {**source_metadata, "source_id": spec.source_id}, response_rows, self.normalized_region_ids,
+            metrics=self.metrics, time=self.normalized_time,
             complete=not (self.truncated or self.offset or self.selected_dimensions or event_total),
         ))
         if null_only_rows_omitted:

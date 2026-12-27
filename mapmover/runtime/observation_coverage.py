@@ -15,7 +15,7 @@ def boundary_year(metadata):
     return None
 
 
-def coverage_warnings(metadata, rows, regions, *, complete):
+def coverage_warnings(metadata, rows, regions, *, complete, metrics=(), time=None):
     warnings = []
     symbols = sorted({symbol for row in rows for symbol in row.get("metric_symbols", {}).values()})
     if symbols:
@@ -48,6 +48,19 @@ def coverage_warnings(metadata, rows, regions, *, complete):
                                  max_admin_level=depth, country=country,
                                  message=f"This source covers {country} only through Admin {depth}. "
                                          "Finer counts are unavailable. Do not interpret missing areas as zero."))
+    if str(source).startswith("can_census_"):
+        from .statcan import coverage
+        covered = set()
+        for row in rows:
+            loc = row.get("loc_id")
+            while loc:
+                covered.add(loc)
+                loc = loc.rpartition("-")[0]
+        missing = sorted(set(regions) - covered) if complete else []
+        warnings.extend(coverage(metadata, rows, missing, metrics, time or {}))
+        if metadata.get("geographic_level") in ("admin_0", "admin_1") or "july_population_estimate" not in metadata.get("metrics", {}):
+            return warnings
+        complete = False
     year = boundary_year(metadata)
     if year:
         if metadata.get("overlapping_editions") or (metadata.get("pack_id") == "can_census"

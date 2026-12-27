@@ -162,3 +162,64 @@ def test_busy_preparation_returns_retry_after_for_concurrent_requests(monkeypatc
         assert await service.run_mcp_blocking("get_data", lambda: "ready") == "ready"
 
     asyncio.run(batch())
+
+
+def test_statcan_directory_routes_without_source_order():
+    from mapmover.runtime.statcan import choose_source
+    sources = [dict(source_id=f"can_census_{table}_a{level}", geographic_levels=[level],
+                    metric_ids=[metric])
+               for level in (0, 1, 2) for table, metric in (
+                   ("98100022", "median_age"), ("98100015", "population"),
+                   ("17100152", "july_population_estimate"), ("17100005", "july_population_estimate"))]
+    ontario = {"region_ids": ["CAN-ON"]}
+    assert choose_source(sources, ["median_age"], ontario)[0] == "can_census_98100022_a1"
+    assert choose_source(sources, ["population"], {})[0] == "can_census_98100015_a0"
+    assert choose_source(sources, ["july_population_estimate"], ontario)[0] == "can_census_17100005_a1"
+    assert choose_source(sources, ["median_age"], {"region_ids": ["CAN", "CAN-ON"]})[0] is None
+
+
+def test_statcan_empty_results_and_revisions():
+    source = dict(pack_id="can_census", source_id="can_census_98100015_a4", geographic_level="admin_4",
+                  geometry_source_year=2021, metrics={"population": {"years": [2021, 2021]}})
+    def warning(loc, year):
+        result, = coverage_warnings(source, [], [loc], complete=True, metrics=["population"], time={"value": year})
+        return result
+    da = "CAN-ON-3520-005-5072"
+    assert warning(da, 2021)["tool"] == "resolve_deep_point"
+    assert warning(da, 2021)["as_of"] == "2021-05-11"
+    assert warning(da, 2018)["code"] == "metric_reference_years"
+    assert warning("CAN-XX", 2021)["code"] == "unrecognized_canadian_region"
+    assert warning("CAN-ON", 2021)["code"] == "geography_level_mismatch"
+    for table in ("17100152", "17100005"):
+        source.update(source_id=f"can_census_{table}_a1", geographic_level="admin_1")
+        notes = coverage_warnings(source, [{"loc_id": "CAN-ON"}], ["CAN-ON"], complete=True)
+        assert [w["code"] for w in notes] == ["estimate_series_revision"]
+
+
+def test_statcan_historical_bounds_and_mixed_reference_years():
+    metadata = dict(source_id="can_census_98100017_a1", geographic_level="admin_1",
+                    available_years=[1996, 2001, 2006], metrics={"growth": {"years": [1996, 2006]}})
+    notes = coverage_warnings(metadata, [{"loc_id": "CAN-NT", "year": 2001}], ["CAN-NT"],
+                              complete=True, metrics=["growth"], time={"value": 2001})
+    assert [w["code"] for w in notes] == ["territorial_boundary_change"]
+    metadata.update(source_id="can_census_98100057_detail_a1", available_years=[2015, 2016, 2020, 2021],
+                    metrics={"income": {"years": [2015, 2020]}, "count": {"years": [2016, 2021]}})
+    notes = coverage_warnings(metadata, [{"loc_id": "CAN-ON", "year": 2016}], ["CAN-ON"],
+                              complete=True, metrics=["count", "income"], time={"value": 2016})
+    assert notes[0]["available_years"] == {"income": [2015, 2020]}
+
+
+def test_statcan_service_keeps_explicit_source_and_routes_province(monkeypatch):
+    from mapmover import data_loading
+    sources = [dict(source_id=f"can_census_{table}_a{level}", geographic_levels=[level],
+                    metric_ids=["july_population_estimate"])
+               for table in ("17100152", "17100005") for level in (0, 1)]
+    monkeypatch.setattr(data_loading, "load_api_pack_detail", lambda *a, **kw: {"sources": sources})
+    monkeypatch.setattr(service, "get_api_source_spec", lambda sid: SimpleNamespace(pack_id="can_census"))
+    for explicit in ("", "can_census_17100152_a1"):
+        run = object.__new__(service._DatasetQueryRun)
+        run.req = SimpleNamespace(state=SimpleNamespace())
+        run.payload = dict(pack_id="can_census", source_id=explicit, metrics=["july_population_estimate"],
+                           filters={"time": {"value": 2025}, "region_ids": ["CAN-ON"]})
+        assert run.resolve_source() is None
+        assert run.source_id == (explicit or "can_census_17100005_a1")

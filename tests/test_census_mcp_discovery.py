@@ -207,3 +207,19 @@ def test_statcan_search_exposes_disjoint_source_periods():
         "available_years": [*range(1972, 2002), 2026]})
     assert result["metrics"][0]["source_periods"] == [[1972, 2001], [2026, 2026]]
     assert "2002-2025" in result["series_hint"]
+
+
+def test_statcan_search_word_boundaries_and_dated_examples():
+    sid = "can_census_98100015_a0"
+    pack = dict(pack_id="can_census", sources=[dict(source_id=sid, metrics={
+        "population": {"name": "Population", "years": [2021, 2021]},
+        "one_parent": {"name": "One-parent families"},
+        "renter_households": {"name": "Renter households", "years": [2016, 2021]},
+        "median_income": {"name": "Median total income", "keywords": ["population"]}})])
+    rent, = mcp_pack_metric_search(pack, query="rent")["metrics"]
+    assert rent["metric_id"] == "renter_households"
+    assert rent["observation_years"] == [2016, 2021]
+    assert mcp_pack_metric_search(pack, query="population total")["metrics"][0]["metric_id"] == "population"
+    from contracts.mcp_discovery import mcp_full_pack_detail
+    args = mcp_full_pack_detail(pack, catalog="data")["next_step"]["arguments"]
+    assert args["source_id"] == sid and args["filters"]["time"]["value"] == 2021
