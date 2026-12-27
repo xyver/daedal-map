@@ -1,11 +1,17 @@
 """Shared interpretation rules for disaster source fields and geographic summaries."""
 
+import math
+
 # NRCan NFDB point shapefile metadata, CAUSE, p. 22.
 # https://cwfis.cfs.nrcan.gc.ca/downloads/nfdb/fire_pnt/current_version/NFDB_point_shapefile_metadata.pdf
 FIRE_CAUSES = {"U": "Unknown", "N": "Natural (lightning)", "L": "Lightning", "H": "Human",
                "H-PB": "Prescribed burn (human)", "RE": "Reburn (check original cause)"}
 
-DISASTER_PACKS = {"earthquakes", "floods", "hurricanes", "tornadoes", "tsunamis", "volcanoes", "wildfires"}
+EVENT_TYPES = {
+    "earthquakes": "earthquake", "floods": "flood", "hurricanes": "hurricane",
+    "tornadoes": "tornado", "tsunamis": "tsunami", "volcanoes": "volcano", "wildfires": "wildfire",
+}
+DISASTER_PACKS = set(EVENT_TYPES)
 
 # NOAA NCEI Global Historical Tsunami Database, event field definitions.
 # https://www.ngdc.noaa.gov/hazel/view/hazards/tsunami/event-data
@@ -74,16 +80,39 @@ AGGREGATE_ROLES = {"aggregate", "aggregates", "reviewed_count_projection"}
 EVENT_ROLES = {"events", "reviewed_event_projection", "scoped_impact_observations"}
 
 # Ordered source labels and missing-value sentinels for legacy 1.2.2 releases.
-ORDINALS = {("hurricanes", "max_category"): ("TS", "Cat1", "Cat2", "Cat3", "Cat4", "Cat5")}
-UNKNOWN_RATINGS = {(source, "max_scale"): -9 for source in ("tornadoes", "tornado_aggregates")}
+LEGACY_MEASURES = {
+    "hurricanes": {"max_category": {
+        "order": ["TS", "Cat1", "Cat2", "Cat3", "Cat4", "Cat5"],
+        "note": "Category uses USA_SSHS. Peak wind can come from another agency. Rank wind by max_wind_kt.",
+    }},
+    "tornadoes": {"max_scale": {"missing": -9}},
+    "tornado_aggregates": {"max_scale": {"missing": -9}},
+}
 
 
-def ordered_measure(source, field, quoted):
-    labels = ORDINALS.get((source, field))
-    if labels:
-        return f"list_position({list(labels)!r}, {quoted})"
-    missing = UNKNOWN_RATINGS.get((source, field))
-    return quoted if missing is None else f"nullif({quoted}, {missing})"
+def measure_rules(source, metadata=None):
+    stored = (metadata or {}).get("disaster_results")
+    rules = result_contract(source, metadata) if stored is not None else {}
+    measures = rules.get("measures", LEGACY_MEASURES.get(source, {}))
+    if not isinstance(measures, dict):
+        raise ValueError(f"{source}: invalid measures")
+    for field, rule in measures.items():
+        if not isinstance(field, str) or not field or not isinstance(rule, dict):
+            raise ValueError(f"{source}: invalid measure")
+        labels, missing = rule.get("order"), rule.get("missing")
+        if ("order" in rule) == ("missing" in rule) or set(rule) - {"order", "missing", "note"}:
+            raise ValueError(f"{source}: expected one order or missing value for {field}")
+        if "order" in rule and not (
+            isinstance(labels, list) and labels
+            and all(isinstance(v, str) and v.strip() and "\x00" not in v for v in labels)
+            and len(set(labels)) == len(labels)
+        ):
+            raise ValueError(f"{source}: invalid order for {field}")
+        if "missing" in rule and not (type(missing) is int or type(missing) is float and math.isfinite(missing)):
+            raise ValueError(f"{source}: invalid missing value for {field}")
+        if "note" in rule and not isinstance(rule["note"], str):
+            raise ValueError(f"{source}: invalid note for {field}")
+    return measures
 
 
 def result_contract(source, metadata=None):
@@ -94,6 +123,7 @@ def result_contract(source, metadata=None):
             raise ValueError(f"{source}: incompatible disaster result contract")
         return stored
     return {"version": 1, "source_id": source, "scopes": SCOPES.get(source, {}),
+            "measures": LEGACY_MEASURES.get(source, {}),
             "codes": CODES.get(source, {}), "evidence": EVIDENCE.get(source, {})}
 
 
@@ -101,7 +131,13 @@ def scope_note(source, field, metadata=None):
     rules = result_contract(source, metadata)
     if field in rules["codes"]:
         return "Source code. Read " + rules["codes"][field]["label"] + " alongside the original value."
-    return SCOPE_NOTES.get(rules["scopes"].get(field))
+    measure = measure_rules(source, metadata).get(field, {})
+    notes = [SCOPE_NOTES.get(rules["scopes"].get(field)), measure.get("note")]
+    if "order" in measure:
+        notes.append("Ascending order is " + " < ".join(measure["order"]) + ".")
+    if "missing" in measure:
+        notes.append(f"{measure['missing']} means unknown and is unranked.")
+    return " ".join(filter(None, notes)) or None
 
 
 def validate_source(meta, columns):
@@ -121,6 +157,11 @@ def validate_source(meta, columns):
         if (field.endswith("_code") or info.get("unit") == "code") and field not in rules["codes"]:
             raise ValueError(f"{source}: missing codebook for {field}")
     reserved = set(columns) | set(metrics)
+    for field, rule in measure_rules(source, meta).items():
+        if field not in columns or ("missing" in rule and "source_" + field in reserved):
+            raise ValueError(f"{source}: missing column or conflicting raw field for {field}")
+        if "missing" in rule:
+            reserved.add("source_" + field)
     for field, code in rules["codes"].items():
         if (field not in columns or not isinstance(code.get("values"), dict) or not code["values"]
                 or not code.get("label") or code["label"] in reserved
@@ -147,16 +188,18 @@ def annotate_disaster_rows(source_id, rows, warnings, *, aggregate=False, metric
         if not any(isinstance(w, dict) and w.get("code") == code for w in warnings):
             warnings.append({"code": code, "message": message})
 
-    for field in fields:
-        if (source_id, field) in ORDINALS:
-            note("disaster_ordinal", "Reported category and peak wind can differ. Rank by max_wind_kt for wind speed.")
-        sentinel = UNKNOWN_RATINGS.get((source_id, field))
+    measures = measure_rules(source_id, metadata)
+    for field in sorted(fields & measures.keys()):
+        measure = measures[field]
+        if measure.get("note"):
+            note("disaster_ordinal", measure["note"])
+        sentinel = measure.get("missing")
         if sentinel is not None:
             for row in rows:
                 if row.get(field) == sentinel:
                     row.setdefault("source_" + field, sentinel)
                     row[field] = None
-                    note("unknown_disaster_rating", "The source uses -9 for unknown strength. It is unranked.")
+                    note("unknown_disaster_rating", f"{field} uses {sentinel} for unknown values. They are unranked.")
     if aggregate or (metadata or {}).get("source_role") in AGGREGATE_ROLES:
         unknown = fields - rules["scopes"].keys()
         if unknown:

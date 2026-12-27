@@ -972,7 +972,8 @@ class _DatasetQueryRun:
                 available_columns=self.available_columns,
             )
             resolved_field_name = comparable_metrics.get(resolved_field_name, resolved_field_name)
-            if resolved_field_name in text_query_fields(spec):
+            labels = spec.measures.get(resolved_field_name, {}).get("order")
+            if not labels and resolved_field_name in text_query_fields(spec):
                 return self.spec_error(
                     "field_not_filterable", f"Comparison is unavailable for text field '{field_name}'.", 400,
                     retry_hint=("Use filters.equals with an exact value." if resolved_field_name in spec.filterable_fields
@@ -991,11 +992,9 @@ class _DatasetQueryRun:
                     400,
                     retry_hint="Use one of =, !=, >, >=, <, <=.",
                 )
-            from contracts.disaster_results import ORDINALS
-            labels = ORDINALS.get((spec.source_id, resolved_field_name))
             if labels and value not in labels:
                 return self.spec_error("invalid_filter_value", "Expected one of " + ", ".join(labels), 400,
-                                       retry_hint="Use a published category label or compare wind speed.")
+                                       retry_hint="Use a label from the published order.")
             self.compare_filters.append((resolved_field_name, op, value))
         return None
 
@@ -1471,8 +1470,9 @@ class _DatasetQueryRun:
                 and not self.hierarchical_prefix_filters and not has_lookup_filter
                 and all(col in {spec.time_field, "year"} for col, _, _ in self.compare_filters)
                 and set(self.exact_filters).union(self.in_filters) <= {spec.time_field, "year"}
-                and any(m.column == rank_field and m.value_type in {"number", "integer", "float"}
-                        and m.role == "measure" for m in spec.metrics.values())
+                and any(m.column == rank_field and m.role == "measure"
+                        and (m.value_type in {"number", "integer", "float"} or "order" in spec.measures.get(rank_field, {}))
+                        for m in spec.metrics.values())
             )
             can_probe = (
                 spec.query_mode == "single_source_events" and spec.pack_id in DISASTER_PACKS
@@ -2011,7 +2011,7 @@ class _DatasetQueryRun:
 
         warnings: list[dict[str, Any]] = []
         source_metadata = _query_metadata(spec.metadata_source_id or spec.source_id) or {}
-        if spec.pack_id in DISASTER_PACKS:
+        if spec.pack_id in DISASTER_PACKS or source_metadata.get("disaster_results"):
             annotate_disaster_rows(spec.source_id, response_rows, warnings,
                                    aggregate=spec.query_mode == "single_source",
                                    metrics=self.metrics, ranked=bool(self.requested_sort_count), metadata=source_metadata)

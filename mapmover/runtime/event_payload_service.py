@@ -234,6 +234,7 @@ def _query_exact_event_projected(
     columns = list(EVENT_SUMMARY_COLUMNS)
     columns.append("event_anchor_method")
     rules = result_contract(candidate.get("source_id"), _metadata or candidate)
+    columns.extend(rules.get("measures", {}))
     columns.extend(rules["codes"])
     columns.extend(rules["evidence"])
     columns.extend(supporting_columns(rules, rules["evidence"]))
@@ -902,7 +903,7 @@ def get_event_payload(
         payload["citation"] = citation
     add_metric_scopes(payload, candidate.get("source_id"), row, candidate)
     annotate_disaster_rows([row])
-    if resolved_pack_id in DISASTER_PACKS:
+    if resolved_pack_id in DISASTER_PACKS or (candidate.get("disaster_results") or {}).get("measures"):
         notices = []
         explain_disaster_rows(candidate.get("source_id") or "", [row], notices, metadata=candidate,
                               metrics=candidate.get("projected_fields", ()))

@@ -183,3 +183,43 @@ def test_release_rankings_and_aggregate_inventory(monkeypatch):
             validate_source(meta, set(pq.ParquetFile(path.parent/meta["runtime_primary_file"]).schema_arrow.names))
             checked.add(meta["pack_id"])
     assert checked == DISASTER_PACKS
+
+
+def test_declared_measures_without_known_source(tmp_path, monkeypatch):
+    from contracts.disaster_results import scope_note
+    measures = {"stage": {"order": ["Green", "O'Brien", "Amber"]}, "level": {"missing": -99}}
+    rules = dict(version=1, source_id="future", scopes={}, codes={}, evidence={}, measures=measures)
+    meta = dict(source_id="future", source_role="events", metrics={}, disaster_results=rules)
+    columns = {"stage", "level"}
+    validate_source(meta, columns)
+    assert "Green < O'Brien < Amber" in scope_note("future", "stage", meta)
+    path = tmp_path / "events.parquet"
+    with duckdb.connect() as db:
+        db.execute("""COPY (SELECT * FROM (VALUES ('Green', 0), ('Amber', -99),
+                   ('O''Brien', 1), ('Unclassified', 3)) t(stage, level)) TO ? (FORMAT PARQUET)""", [str(path)])
+    monkeypatch.setattr(api, "get_source_parquet_path", lambda spec: path)
+    spec = api.ApiSourceSpec("future", "unseen", path.name, "single_source_events", "loc_id",
+                             None, None, {}, columns, columns, disaster_results=rules)
+
+    def query(field, filters=None):
+        return api.execute_dataset_query(spec, select_columns=["stage", "level"],
+                                         sort_items=[(field, "asc")], compare_filters=filters)
+
+    assert [r["stage"] for r in query("stage", [("stage", ">=", "O'Brien")])] == ["O'Brien", "Amber"]
+    assert [r["level"] for r in query("level", [("level", "<", 1)])] == [0]
+    for field in ("stage", "level"):
+        ranked = api.execute_dataset_query(spec, select_columns=[field], sort_items=[(field, "desc")],
+                                           require_any_non_null_columns=[field])
+        assert len(ranked) == 3
+        assert ranked[0][field] == ("Amber" if field == "stage" else 3)
+    rows = query("level")
+    assert [r["level"] for r in rows] == [0, 1, 3, -99]
+    annotate_disaster_rows("future", rows, [], metadata=meta)
+    assert rows[-1]["level"] is None and rows[-1]["source_level"] == -99
+    with pytest.raises(ValueError, match="conflicting"):
+        validate_source(meta, columns | {"source_level"})
+    for bad in ({"order": ["A", "A"]}, {"order": []}, {"missing": "0"}, {"missing": float("nan")},
+                {"order": ["A"], "missing": 0}, {"order": ["A\x00"]}):
+        measures["stage"] = bad
+        with pytest.raises(ValueError):
+            validate_source(meta, columns)

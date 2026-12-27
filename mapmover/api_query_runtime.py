@@ -80,6 +80,12 @@ class ApiSourceSpec:
     text_dimensions: tuple[str, ...] = ()
     installed_time_metadata: dict[str, Any] | None = dataclass_field(default=None, repr=False, compare=False)
     region_lookup_path: Path | None = None
+    disaster_results: dict | None = dataclass_field(default=None, repr=False, compare=False)
+
+    @property
+    def measures(self):
+        from contracts.disaster_results import measure_rules
+        return measure_rules(self.source_id, {"disaster_results": self.disaster_results})
 
 
 def text_query_fields(spec: ApiSourceSpec) -> set[str]:
@@ -1148,6 +1154,7 @@ def _build_dynamic_source_spec(
 
     spec = ApiSourceSpec(
         source_id=source_id,
+        disaster_results=metadata.get("disaster_results"),
         pack_id=str(metadata.get("pack_id") or source_defaults["pack_id"]),
         parquet_name=parquet_name,
         query_mode="single_source_static" if static_source else str(source_defaults["query_mode"]),
@@ -2106,7 +2113,18 @@ def execute_dataset_query(
                 matched_region_params.append(prefix)
             matched_regions = "list_filter([" + ", ".join(branches) + "], lambda region: region IS NOT NULL)"
 
-    from contracts.disaster_results import ORDINALS, ordered_measure
+    measures = spec.measures
+
+    def ordered_measure(field):
+        quoted = quote_ident(field)
+        rule = measures.get(field, {})
+        if "order" in rule:
+            labels = ", ".join("'" + label.replace("'", "''") + "'" for label in rule["order"])
+            return f"list_position([{labels}], {quoted})"
+        if "missing" in rule:
+            return f"nullif({quoted}, {rule['missing']})"
+        return quoted
+
     for col, op, value in (compare_filters or []):
         if value is None:
             continue
@@ -2122,8 +2140,8 @@ def execute_dataset_query(
             where_parts.append(f"lower({quote_ident(col)}) {op} lower(?)")
             params.append(value)
         elif col in available_cols:
-            expression = ordered_measure(spec.source_id, col, quote_ident(col))
-            labels = ORDINALS.get((spec.source_id, col))
+            expression = ordered_measure(col)
+            labels = measures.get(col, {}).get("order")
             where_parts.append(f"{expression} {op} ?")
             params.append(labels.index(value) + 1 if labels else value)
         else:
@@ -2135,7 +2153,7 @@ def execute_dataset_query(
         if sort_field == "event_count":
             order_parts.append(f"event_count {direction} NULLS LAST")
         elif sort_field and sort_field in available_cols:
-            expression = ordered_measure(spec.source_id, sort_field, quote_ident(sort_field))
+            expression = ordered_measure(sort_field)
             order_parts.append(f"{expression} {direction} NULLS LAST")
 
     if count_only:
@@ -2206,7 +2224,7 @@ def execute_dataset_query(
     ]
     if required_non_null:
         normal_where_parts.append(
-            "(" + " OR ".join(f"{quote_ident(col)} IS NOT NULL" for col in dict.fromkeys(required_non_null)) + ")"
+            "(" + " OR ".join(f"{ordered_measure(col)} IS NOT NULL" for col in dict.fromkeys(required_non_null)) + ")"
         )
 
     df = dataset_queries.dataset_time_slice(

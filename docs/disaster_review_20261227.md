@@ -6,11 +6,11 @@ The numbers follow the external review. Checks use the local 1.2.2 release. Live
 2. **Offsets — tested.** Turkey 04:00–05:00 +03:00 and 01:00–02:00 UTC return the same mainshock. Compare instants after conversion, including across New Year.
 3. **Long searches — changed.** Return the stored timestamp even when filtering on year. Never invent a timestamp for a row missing one.
 4. **Approximate dates — tested.** Krakatau on 17 March 1930 carries day precision. Midnight is a sorting anchor.
-5. **Storm time and place — clarified.** The first track time and geographic anchor may differ. Use timed observations for location-specific questions.
-6. **Missing tolls — open.** Both reported death fields are null for ComCat iscgem912687, iscgem911526, iscgem16958009 and iscgem796163. Check original reports and event links before adding values. Distinguish direct and combined tolls.
-7. **Category order — tested.** Sort TS below Cat1 through Cat5. A Cat5 lower bound excludes TS.
-8. **Category versus wind — open.** The pack contains TS records with maximum winds up to 115 knots. Audit agency, averaging period, storm phase and observation time before deriving a new category. Use max_wind_kt for wind ranking.
-9. **Historical tolls — open.** Syria 1157 has 8,000 direct and 80,000 combined. NOAA 10630 and 1129 each show 60,000 in January 1693. Verify whether the source reports a shared sequence total. Do not sum automatically.
+5. **Storm time and place - audited.** In 5,949 of 13,251 storms the representative location differs from the start point. Milton began October 4 at 18:00 UTC. Its first track point on land at the displayed location was October 10 at 03:00 UTC. Keep start, geographic anchor and timed observations separate. Expose anchor time only when supported.
+6. **Missing tolls - linkage gap confirmed.** The four ComCat records lack the corresponding NOAA IDs. NOAA reports Haiyuan (3165) 235,502, Kantō (3227) 105,385, Messina (2846) 78,000 direct and 80,000 combined, and Peru (4531) 66,794. Direct and combined estimates agree for the other three. The importer requires matching coordinates and magnitude and times within 0.1 seconds. These events differ by 0.55-3.42 seconds and 9-34.3 km. See the reconciliation checks below.
+7. **Category order - tested.** Source metadata defines ascending labels for comparisons, sorting and discovery. TS ranks below Cat1 through Cat5. Unknown labels retain their original values and sort last.
+8. **Category versus wind - explained in packaged tracks.** All 13,251 summaries match track start, peak selected wind and peak nonnegative USA_SSHS. Of 2,834 TS labels, 72 reach at least 64 knots. In 56 cases U.S. winds stayed below 64 knots. In 16 the peak U.S. winds were extratropical. Preserve category, agency and phase separately. The original IBTrACS CSV was not independently checked.
+9. **Historical tolls - uncertainty and source revision.** [NOAA 415](https://www.ngdc.noaa.gov/hazel/hazard-service/api/v1/earthquakes/415) gives 8,000 or 80,000 as alternatives for Syria. For Sicily, [January 9](https://www.ngdc.noaa.gov/hazel/hazard-service/api/v1/earthquakes/1129) retains 60,000. [January 11](https://www.ngdc.noaa.gov/hazel/hazard-service/api/v1/earthquakes/10630) now lists 54,000, down from 60,000 in the snapshot. Both reference an account covering the sequence. Keep separate events and flag overlapping estimates. Source refresh pending.
 10. **Unknown tornado strengths — changed.** 1,546 event ratings use −9. Keep the raw sentinel separate and sort unknowns last.
 11. **Shaking maps — local test passed.** Northridge has seven bands. An uncached hosted path must query storage. Test with the deployed runtime before closing.
 12. **Availability — changed.** Check the requested footprint separately from general geometry. Verify Chile 1960 after deployment.
@@ -20,3 +20,10 @@ The numbers follow the external review. Checks use the local 1.2.2 release. Live
 16. **Global wildfire ranking — passed locally.** A worldwide descending top ten on reported_area_ha from 2000 through 2026 succeeded. The original rejected request is unavailable. Confirm the same call after deployment.
 
 Run the event tests with DISASTER_RELEASE_QA=1 and DATA_ROOT pointing to the assembled release. Use tests/test_disaster_review_time.py and tests/test_disaster_result_contract.py. The cloud-path fixture in tests/test_disaster_indexed_queries.py uses local Parquet files behind the URI resolver.
+
+## Reconciliation checks for the next data build
+
+- Account for each source record by stable ID. Of 6,627 NOAA earthquakes, 2,583 are represented directly, 2,305 linked and 1,739 unrepresented. The last group includes 559 with direct deaths and 494 with combined deaths. These sets overlap.
+- Screen candidates using time precision, distance, magnitude and uniqueness in both directions. A diagnostic screen within 10 seconds, approximately 50 km and 0.5 magnitude found 499 candidate links including 214 with direct deaths. All four examples passed. Review candidates before merging. These thresholds are exploratory.
+- Keep source IDs, revisions, narrative evidence and impact scope. Of 583 linked earthquake and tsunami pairs with both totals, 572 agree and 11 disagree. Never add linked combined totals automatically.
+- For new sources, declare disaster_results.measures by physical column with either an ascending order of labels or a numeric missing sentinel. Preserve raw unknowns and test discovery, comparisons and ranking against the same declaration.
