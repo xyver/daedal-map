@@ -245,13 +245,18 @@ def _error(code, message):
 def compare_tracts(loc_id: str, from_year: int, to_year: int, *, min_share: float = 0.0,
                    offset: int = 0, limit: int = 100) -> dict:
     """Research-only whole-area groupings. Does not redistribute observations."""
+    from mapmover.resource_policy import current_policy
+
+    maximum = current_policy().ceiling(100)
     loc_id = loc_id.strip().upper() if isinstance(loc_id, str) else ""
     if (not (COUNTY.fullmatch(loc_id) or TRACT.fullmatch(loc_id))
             or any(type(y) is not int or y not in YEARS for y in (from_year, to_year))
             or from_year == to_year or type(min_share) not in (float, int) or not 0 <= min_share <= 1
-            or type(offset) is not int or offset < 0 or type(limit) is not int or not 1 <= limit <= 100):
+            or type(offset) is not int or offset < 0 or type(limit) is not int or limit < 1
+            or (maximum is not None and limit > maximum)):
         return _error("invalid_tract_query", "Use a USA county or tract, distinct boundary years 2000, 2010 or 2020, "
-                      "min_share between 0 and 1, nonnegative offset and limit 1 through 100.")
+                      "min_share between 0 and 1, nonnegative offset and "
+                      + (f"limit 1 through {maximum}." if maximum else "a positive limit."))
     try:
         bank = _bank()
         if not bank:

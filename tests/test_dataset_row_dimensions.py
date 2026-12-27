@@ -56,6 +56,7 @@ def test_ordinary_source_response_is_unchanged(monkeypatch):
 def test_hurricane_impact_rows_publish_storm_and_observation_identity(monkeypatch, source_id, scope_field):
     run = _query_run(monkeypatch, {"dimensions": {scope_field: {"return_in_rows": True}}})
     run.spec.source_id = source_id
+    run.spec.pack_id = "hurricanes"
     run.spec.filterable_fields.add(scope_field)
     run.available_columns.update({"event_id", "source_event_id", "parent_event_id", "name", scope_field})
     run.plan_select_columns()
@@ -79,6 +80,7 @@ def test_hurricane_impact_rows_publish_storm_and_observation_identity(monkeypatc
 def test_volcano_name_and_conditional_eez_annotation_are_returned(monkeypatch):
     run = _query_run(monkeypatch, {"row_annotations": {"eez_attribution": "VLIZ", "other": "Source note"}})
     run.spec.source_id = "volcanoes_events"
+    run.spec.pack_id = "volcanoes"
     run.spec.query_mode = "single_source_events"
     run.available_columns.update({"event_id", "volcano_name"})
     run.plan_select_columns()
@@ -124,6 +126,7 @@ def test_affected_place_query_labels_whole_event_values(monkeypatch):
 def test_disaster_aggregate_uses_requested_admin_grain_unless_explicitly_overridden(monkeypatch):
     run = _query_run(monkeypatch, {})
     run.spec.source_id = "earthquake_aggregates"
+    run.spec.pack_id = "earthquakes"
     run.available_columns.add("admin_level")
     run.normalized_region_ids = ["JPN", "TON"]
     run.exact_filters = {}
@@ -160,6 +163,7 @@ def test_matched_region_ids_keep_single_matches_as_lists(monkeypatch):
 def test_event_rows_with_no_requested_measurements_keep_their_identity(monkeypatch):
     run = _query_run(monkeypatch, {})
     run.spec.source_id = "volcanoes_events"
+    run.spec.pack_id = "volcanoes"
     run.spec.query_mode = "single_source_events"
     run.available_columns.update({"event_id", "volcano_name"})
     run.plan_select_columns()
@@ -180,6 +184,7 @@ def test_tsunami_country_attribution_keeps_unknown_geometry(monkeypatch):
                         lambda: {"Indonesia": "IDN", "Korea": "KOR"})
     run = _query_run(monkeypatch, {})
     run.spec.source_id = "tsunamis_events"
+    run.spec.pack_id = "tsunamis"
     run.spec.query_mode = "single_source_events"
     run.available_columns.update({"event_id", "source_country"})
     run.plan_select_columns()

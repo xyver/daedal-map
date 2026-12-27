@@ -65,9 +65,23 @@ An empty `query_bridge` result includes coverage and release-filter guidance.
 A country partition can cover only some identifiers. Only identity bindings
 establish equivalence. Overlap and containment describe separate relationships.
 
-## Choosing a capability
+## Choose a connector
 
-- **Geography** resolves coordinates and converts identifiers on `/mcp/geography`.
+| Goal | Hosted | Download |
+| --- | --- | --- |
+| Find what is known about a place, compare observations, or restrict a study to specific sources | `/mcp/free/research` or `/mcp/research` | [Research MCP](tools/research-mcp/README.md) |
+| Identify geographic columns, convert codes, inspect overlaps or extract shapes | `/mcp/geometry` or `/mcp/free/geography` | [Geometry MCP](tools/geometry-mcp/README.md) |
+
+Research resolves names and coordinates itself. For example, find Vancouver,
+check which geography the source covers, and retrieve evidence for that
+geography. Choose Geometry to prepare a table of location identifiers or
+inspect boundaries before joining a dataset. Both use the same `loc_id` system.
+Free routes reject operations that require payment. Check `get_tool_help` for
+current limits and check the source license before reusing data.
+
+### Other supported routes
+
+- **Geography** remains available on `/mcp/geography` for existing integrations.
 - **Data Packs** contain maintained observations. On `/mcp/data`, try
   `get_catalog(catalog='data', country='USA', geographic_level=3, topic='population', start=2020, end=2020)`.
   Add a known `loc_id` to inspect candidate join methods. Check the selected source for actual coverage.
@@ -79,6 +93,31 @@ establish equivalence. Overlap and containment describe separate relationships.
 The combined endpoints are `/mcp`, `/mcp/free` for strictly free execution, and
 `/mcp/account` for clients using account credit. The HTTP catalog accepts the
 same data filters, for example `/api/v1/catalog?country=USA&geographic_level=3&delivery=stored`.
+
+### Research by place
+
+Use `/mcp/free/research` to work with eligible free data or `/mcp/research`
+for standard hosted access. Both use the same geographic IDs and data queries
+as the combined connector. Start with `convert_reference` or `resolve_point`,
+then inspect the place with `get_catalog(catalog="data", loc_id=...)` and
+use `get_pack` to confirm sources, dates, geography and measures.
+
+For a restricted study, choose source IDs from `get_pack`, then call
+`prepare_research_corpus` with exact pairs. For example, the following
+selection checks a World Bank source against the active catalog.
+
+```json
+{"sources":[{"pack_id":"world_bank_wdi","source_id":"wb_economy"}]}
+```
+
+To restrict one Research `get_data` query, include the returned `allowed_source_ids` and
+an explicit `source_id`. For example, when studying GDP using only World Bank
+economic indicators, include `"allowed_source_ids": ["wb_economy"]` and
+`"source_id": "wb_economy"` with the usual pack, metrics and filters.
+The list must contain 1 to 100 distinct source IDs. Repeat it on every
+restricted data query. Other calls, including linked event detail, are
+independent. Publication rules, usage limits and licenses still apply.
+Omit the list for exploratory queries.
 
 ## Tools
 

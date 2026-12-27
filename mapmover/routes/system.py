@@ -1441,7 +1441,7 @@ def _mcp_pricing_payload(pack_id: str | None = None) -> dict:
         "notes": "Downloads and discovery are free. A metered hosted call returns its exact price before payment; pay with account credit through an X-API-Key on /mcp/account.",
         **hosted_commercial_policy(),
     }
-    if normalized in {"geography", "reverse-geocoding", "boundaries"}:
+    if normalized in {"geometry", "geography", "reverse-geocoding", "boundaries"}:
         from mapmover.mcp_facade_catalog import _facade_tools
 
         rows = []
@@ -1473,9 +1473,11 @@ def _mcp_server_card_auth_notes(pack_id: str | None) -> str:
     normalized = _normalize_mcp_facade_pack_id(pack_id)
     if normalized in FREE_MCP_FACADES:
         return "No account or payment required. Calls above the free ceiling and paid data material are rejected."
+    if normalized == "research":
+        return "Discovery is free. Check hosted_access for each pack and the tool limits for bulk calls."
     if normalized == "data":
         return "Check hosted_access for each pack. Use an X-API-Key on /mcp/account/data for metered retrieval."
-    if normalized in {"geography", "reverse-geocoding", "boundaries"}:
+    if normalized in {"geometry", "geography", "reverse-geocoding", "boundaries"}:
         return (
             "No API key required. Discovery and included calls are free; "
             "metered hosted throughput returns its price before payment and is paid from account credit on /mcp/account."
@@ -1525,8 +1527,8 @@ def _build_mcp_server_card_payload(pack_id: str | None = None) -> dict:
     pack_ids = _current_agent_pack_ids()
     normalized = _normalize_mcp_facade_pack_id(pack_id)
     tools = _mcp_server_card_tools(normalized)
-    is_geometry_family = normalized in {"geography", "reverse-geocoding", "boundaries"}
-    if normalized in FREE_MCP_SCOPES:
+    is_geometry_family = normalized in {"geometry", "geography", "reverse-geocoding", "boundaries"}
+    if normalized in FREE_MCP_SCOPES or normalized in {"research", "geometry"}:
         from mapmover.routes.mcp import _facade_resources
         resources = _facade_resources(normalized)
     elif is_geometry_family:
@@ -1561,7 +1563,7 @@ def _build_mcp_server_card_payload(pack_id: str | None = None) -> dict:
         "tool_count": len(tools),
     }
     if normalized:
-        metadata.update({"facade_id": normalized, "facade_kind": "product" if normalized in FREE_MCP_FACADES or normalized in {"data", "bridges"} else pack_kind(normalized)})
+        metadata.update({"facade_id": normalized, "facade_kind": "product" if normalized in FREE_MCP_FACADES or normalized in {"data", "bridges", "research", "geometry"} else pack_kind(normalized)})
     else:
         metadata["live_pack_ids"] = pack_ids
 

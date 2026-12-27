@@ -41,6 +41,19 @@ OUTCOME_ERROR = "error"
 OUTCOME_CONFIRMATION = "confirmation_needed"
 
 RESEARCH_TOOL_GUIDANCE: dict[str, dict[str, Any]] = {
+    "prepare_research_corpus": {
+        "use_when": ["Validate exact pack and source pairs in the active library before restricted queries."],
+        "example": {"sources": [{"pack_id": "world_bank_wdi", "source_id": "wb_economy"}]},
+        "important_output_fields": ["sources", "allowed_source_ids", "error"],
+        "next_calls": ["get_data"],
+    },
+    "get_data": {
+        "use_when": ["Read observations for an exact installed pack and source. Optional allowed_source_ids restricts this call."],
+        "do_not_use_for": ["Choosing a source from ambiguous names."],
+        "example": {"pack_id": "earthquakes", "source_id": "earthquakes_events", "metrics": ["magnitude"],
+                    "filters": {"region_ids": ["JPN"], "time": {"value": 2011}}, "limit": 5},
+        "important_output_fields": ["rows", "source_id", "has_more", "next_offset", "error"],
+    },
     "compare_tracts": {
         "use_when": ["You need comparable groups of U.S. census tracts across decennial boundary editions."],
         "do_not_use_for": ["Allocating population, households, or other observations by land area."],
@@ -223,6 +236,16 @@ def set_downloaded_data_source(source) -> None:
 
 def call_tool(name: str, arguments: dict[str, Any] | None = None) -> dict[str, Any]:
     arguments = dict(arguments or {})
+    if name == "prepare_research_corpus":
+        from contracts.research import prepare_corpus
+
+        result = prepare_corpus(arguments, _load_catalog(), installed=True, local_files=not _query_policy().hosted)
+        if error := result.get("error"):
+            return _error_result(name, error["code"], error["message"],
+                                 {"index": error["index"]} if "index" in error else None)
+        return {**result, "tool_name": name, "outcome": OUTCOME_OK}
+    if name == "get_data":
+        return _read_installed_data(arguments)
     funcs = {
         "how_research_mcp_works": how_research_mcp_works,
         "where_is_research_data": where_is_research_data,
@@ -246,7 +269,7 @@ def call_tool(name: str, arguments: dict[str, Any] | None = None) -> dict[str, A
 
 async def call_tool_async(name: str, arguments: dict[str, Any] | None = None) -> dict[str, Any]:
     arguments = dict(arguments or {})
-    if name == "compare_tracts":
+    if name in {"compare_tracts", "get_data", "prepare_research_corpus"}:
         return await asyncio.to_thread(call_tool, name, arguments)
     funcs = {
         "ask_research_sources": ask_research_sources_async,
@@ -293,6 +316,9 @@ def research_tool_help_payload(tool_name: str, tool_definition: dict[str, Any]) 
 
 
 def how_research_mcp_works(question: str | None = None) -> dict[str, Any]:
+    # Read the running adapter roster after module initialization.
+    from research_bundle import _research_tool_definitions
+
     return {
         "tool_name": "how_research_mcp_works",
         "outcome": OUTCOME_OK,
@@ -302,7 +328,7 @@ def how_research_mcp_works(question: str | None = None) -> dict[str, Any]:
             "the client model that called the MCP should reason from returned "
             "source and data results."
         ),
-        "core_rule": "Choose sources first, retrieve deterministic evidence, then answer in the calling client LLM.",
+        "core_rule": "Read an installed source directly or restrict each request to an explicit source list.",
         "interaction_contract": {
             "natural_language_owner": "calling_client_llm",
             "execution_input": "strict_json_schema",
@@ -325,10 +351,19 @@ def how_research_mcp_works(question: str | None = None) -> dict[str, Any]:
         },
         "binding_rule": (
             "resolve_research_corpus_intent and search_research_sources are discovery tools. "
-            "ask_research_sources is the corpus-binding tool; call it before querying source data "
-            "and copy its full source_ids list into every query_research_source_data call."
+            "Use get_data for exploration. For a restricted study, copy the full source_ids from "
+            "ask_research_sources into allowed_source_ids on each get_data call or into source_ids "
+            "on each query_research_source_data call."
         ),
         "workflows": [
+            {"name": "Restrict evidence to exact sources", "steps": [
+                "Choose exact pack and source pairs from get_research_pack.",
+                "Validate the pairs with prepare_research_corpus.",
+                "Repeat allowed_source_ids with each get_data request. No session is saved."]},
+            {"name": "Explore one installed source", "steps": [
+                "Find a pack with get_catalog or search_research_sources.",
+                "Read get_research_pack for source IDs, available metrics and filters.",
+                "Use get_data with the published pack_id, source_id and selected metrics."]},
             {
                 "name": "I know the sources or packs",
                 "steps": [
@@ -363,49 +398,8 @@ def how_research_mcp_works(question: str | None = None) -> dict[str, Any]:
             },
         ],
         "available_tools": [
-            {
-                "name": "get_tool_help",
-                "use_for": "Get the strict schema, example, refusals, outputs, and next calls for one exact Research tool.",
-            },
-            {
-                "name": "how_research_mcp_works",
-                "use_for": "Get startup instructions and example flows.",
-            },
-            {
-                "name": "where_is_research_data",
-                "use_for": (
-                    "See the local or cloud folder selected by the server and "
-                    "which Research packs it contains."
-                ),
-            },
-            {
-                "name": "get_catalog",
-                "use_for": "List available Research packs in the installed data catalog.",
-            },
-            {
-                "name": "search_research_sources",
-                "use_for": "Find source candidates from a topic or question.",
-            },
-            {
-                "name": "resolve_research_corpus_intent",
-                "use_for": "Map natural-language source intent to pack_ids and source_ids.",
-            },
-            {
-                "name": "get_research_pack",
-                "use_for": "Load the existing Agent/API pack query contract before querying a selected pack.",
-            },
-            {
-                "name": "ask_research_sources",
-                "use_for": "Ask a question against explicit pack_ids and/or source_ids.",
-            },
-            {
-                "name": "compare_tracts",
-                "use_for": "Find comparable U.S. census tract groups across the 2000, 2010, and 2020 boundaries.",
-            },
-            {
-                "name": "query_research_source_data",
-                "use_for": "Run a deterministic data query against one source inside the explicit source boundary.",
-            },
+            {"name": tool["name"], "use_for": tool["description"]}
+            for tool in _research_tool_definitions()
         ],
         "notes": [
             "Compare census tract boundaries directly with compare_tracts when the USA geometry is installed.",
@@ -434,7 +428,10 @@ def compare_tracts(
 ) -> dict[str, Any]:
     from mapmover.runtime.tract_comparisons import compare_tracts as compare
 
-    return compare(loc_id, from_year, to_year, min_share=min_share, offset=offset, limit=limit)
+    from mapmover.resource_policy import request_resources
+
+    with request_resources(local=not _query_policy().hosted):
+        return compare(loc_id, from_year, to_year, min_share=min_share, offset=offset, limit=limit)
 
 
 def where_is_research_data(
@@ -570,7 +567,7 @@ def resolve_research_geography(
         return _error_result(
             "resolve_research_geography",
             "geography_unavailable",
-            f"Shared geography resolver is unavailable: {type(exc).__name__}: {exc}",
+            "The shared geography resolver is unavailable. Check reference coverage before retrying.",
         )
 
     resolutions = [
@@ -719,7 +716,7 @@ def get_research_pack(
             {"pack_id": normalized_pack_id},
         )
     requested_source_ids = _normalize_id_list(source_ids)
-    available_source_ids = _source_ids_for_pack(normalized_pack_id)
+    available_source_ids = _source_ids_for_pack(normalized_pack_id, detail=detail)
     unknown_source_ids = [
         source_id for source_id in requested_source_ids if source_id not in available_source_ids
     ]
@@ -734,24 +731,9 @@ def get_research_pack(
             },
         )
     if search is not None:
-        from contracts.mcp_discovery import mcp_pack_metric_search
+        from contracts.research import search_pack_fields
 
-        if not isinstance(search, str) or not search.strip():
-            return _error_result("get_research_pack", "invalid_search", "Pass a nonempty search term.")
-        selected = {source["source_id"]: source for source in detail.get("sources", [])
-                    if not requested_source_ids or source["source_id"] in requested_source_ids}
-        result = mcp_pack_metric_search(
-            {**detail, "sources": list(selected.values())},
-            query=search.strip(), source_metadata=selected.get,
-        )
-        return {
-            "tool_name": "get_research_pack", "outcome": OUTCOME_OK,
-            "pack_id": normalized_pack_id, "selected_source_ids": list(selected),
-            **{key: result[key] for key in ("search", "match_count", "metrics", "profile_matches",
-                                            "profile_match_count", "truncated") if key in result},
-            "next_tool_step": "Use get_research_pack with matching source_ids for the query contract. "
-                              "Use exact profile headings in filters.equals.field.",
-        }
+        return search_pack_fields(detail, normalized_pack_id, requested_source_ids, search, _error_result)
     full_source_ids = (
         requested_source_ids
         if requested_source_ids
@@ -978,6 +960,30 @@ def ask_research_sources(
     return prepared
 
 
+def _read_installed_data(arguments: dict[str, Any]) -> dict[str, Any]:
+    from contracts.research import boundary_error
+
+    fields = {"pack_id", "source_id", "metrics", "filters", "sort", "aggregation", "offset",
+              "limit", "request_id", "allowed_source_ids"}
+    if set(arguments) - fields:
+        return _error_result("get_data", "invalid_query", "Check the allowed fields in get_tool_help.")
+    query = dict(arguments)
+    pack_id = query.pop("pack_id", None)
+    source = query.get("source_id")
+    if not isinstance(pack_id, str) or not pack_id.strip() or not isinstance(source, str) or not source.strip():
+        return _error_result("get_data", "invalid_query", "Choose exact pack_id and source_id values from get_research_pack.")
+    allowed = query.pop("allowed_source_ids", [source])
+    if error := boundary_error(source, allowed, installed=not _query_policy().hosted):
+        return _error_result("get_data", error["code"], error["message"])
+    # Only the installed library may supply a pack. No cloud lookup on a miss.
+    if not _local_override_active() or pack_id not in _catalog_pack_index():
+        return _error_result("get_data", "unknown_pack", "Choose a pack from the active library with get_catalog.")
+    if source not in _source_ids_for_pack(pack_id):
+        return _error_result("get_data", "source_outside_pack", "Check the exact source_id in get_research_pack.")
+    result = query_research_source_data(source_ids=allowed, query=query)
+    return {**result, "tool_name": "get_data", "pack_id": pack_id}
+
+
 def query_research_source_data(
     source_ids: list[str] | str | None = None,
     pack_ids: list[str] | str | None = None,
@@ -1001,7 +1007,7 @@ def query_research_source_data(
         return _error_result(
             "query_research_source_data",
             "data_query_failed",
-            f"Data query failed: {type(exc).__name__}: {exc}",
+            "The data query failed. Check the source and filters in get_research_pack before retrying.",
             {"source_id": str(payload.get("source_id") or "").strip()},
         )
 
@@ -1038,7 +1044,7 @@ async def query_research_source_data_async(
         return _error_result(
             "query_research_source_data",
             "data_query_failed",
-            f"Data query failed: {type(exc).__name__}: {exc}",
+            "The data query failed. Check the source and filters in get_research_pack before retrying.",
             {"source_id": str(payload.get("source_id") or "").strip()},
         )
 
@@ -1062,53 +1068,12 @@ def _prepare_source_data_query(
     query: dict[str, Any] | None,
     limit: int | None,
 ) -> dict[str, Any]:
-    boundary_pack_ids = _normalize_id_list(pack_ids)
-    boundary_source_ids = _normalize_id_list(source_ids)
-    for pack_id in boundary_pack_ids:
-        for pack_source_id in _source_ids_for_pack(pack_id):
-            _append_unique(boundary_source_ids, pack_source_id)
-    if not boundary_source_ids:
-        return _error_result(
-            "query_research_source_data",
-            "missing_source_boundary",
-            "Provide source_ids or pack_ids from ask_research_sources before querying data.",
-        )
-    if not isinstance(query, dict):
-        return _error_result(
-            "query_research_source_data",
-            "invalid_query",
-            "query must be a query_dataset-style object.",
-        )
+    from contracts.research import prepare_source_data_query
 
-    payload = deepcopy(query)
-    query_source_id = str(payload.get("source_id") or "").strip()
-    if not query_source_id:
-        return _error_result(
-            "query_research_source_data",
-            "missing_query_source",
-            "query.source_id is required. Use one of the allowed source_ids.",
-            {"allowed_source_ids": boundary_source_ids},
-        )
-    if query_source_id not in boundary_source_ids:
-        return _error_result(
-            "query_research_source_data",
-            "source_outside_boundary",
-            f"Source '{query_source_id}' is not inside the active Research source boundary.",
-            {"allowed_source_ids": boundary_source_ids, "requested_source_id": query_source_id},
-        )
-    if payload.get("pack_id"):
-        return _error_result(
-            "query_research_source_data",
-            "pack_query_not_supported",
-            "Use a concrete query.source_id inside the Research boundary, not query.pack_id.",
-        )
-    if limit is not None and "limit" not in payload:
-        payload["limit"] = limit
-    return {
-        "outcome": OUTCOME_OK,
-        "payload": payload,
-        "boundary_source_ids": boundary_source_ids,
-    }
+    return prepare_source_data_query(
+        source_ids=source_ids, pack_ids=pack_ids, query=query, limit=limit,
+        normalize_ids=_normalize_id_list, sources_for_pack=_source_ids_for_pack, error_result=_error_result,
+    )
 
 
 async def _execute_shared_source_data_query(
@@ -1125,7 +1090,7 @@ async def _execute_shared_source_data_query(
             "shared_query_runtime_unavailable",
             "The shared DaedalMap dataset-query runtime is not installed. "
             "The local Research MCP cannot query until it is installed.",
-            {"exception_type": type(exc).__name__, "message": str(exc)},
+            {"exception_type": type(exc).__name__},
         )
 
     headers = [
@@ -1212,11 +1177,13 @@ def _prepare_source_bound_request(
             _append_unique(expanded_source_ids, source_id)
         pack_payloads.append({"pack_id": pack_id, "source_ids": pack_sources})
 
-    source_index = _source_detail_index()
+    from contracts.research import selected_source_details
+
+    source_index = selected_source_details(pack_index, expanded_source_ids, normalized_pack_ids, _load_pack_detail)
     unknown_source_ids = [
         source_id
         for source_id in normalized_source_ids
-        if source_index and source_id not in source_index
+        if source_id not in source_index
     ]
     if unknown_source_ids:
         return _error_result(
@@ -1240,7 +1207,7 @@ def _prepare_source_bound_request(
         "pack_ids": normalized_pack_ids,
         "source_ids": expanded_source_ids,
         "packs": pack_payloads,
-        "source_versions": _source_versions(expanded_source_ids),
+        "source_versions": _source_versions(expanded_source_ids, source_index),
         "manifest": _build_manifest(normalized_pack_ids, expanded_source_ids),
         "message": (
             "The source-bound request is normalized and ready. This dry-run "
@@ -2257,8 +2224,9 @@ def _catalog_pack_index(catalog: dict[str, Any] | None = None) -> dict[str, dict
     return index
 
 
-def _source_ids_for_pack(pack_id: str) -> list[str]:
-    detail = _load_pack_detail(pack_id) or {}
+def _source_ids_for_pack(pack_id: str, *, detail=None) -> list[str]:
+    if detail is None:
+        detail = _load_pack_detail(pack_id) or {}
     source_ids = _normalize_id_list(detail.get("source_ids"))
     if source_ids:
         return source_ids
@@ -2276,21 +2244,7 @@ def _source_ids_for_pack(pack_id: str) -> list[str]:
     return source_ids
 
 
-def _source_detail_index() -> dict[str, dict[str, Any]]:
-    index: dict[str, dict[str, Any]] = {}
-    for pack_id in _catalog_pack_index().keys():
-        detail = _load_pack_detail(pack_id) or {}
-        for source in detail.get("sources") or []:
-            if not isinstance(source, dict):
-                continue
-            source_id = str(source.get("source_id") or "").strip()
-            if source_id and source_id not in index:
-                index[source_id] = source
-    return index
-
-
-def _source_versions(source_ids: list[str]) -> list[dict[str, Any]]:
-    source_index = _source_detail_index()
+def _source_versions(source_ids: list[str], source_index: dict) -> list[dict[str, Any]]:
     versions: list[dict[str, Any]] = []
     for source_id in source_ids:
         source = source_index.get(source_id) or {}
@@ -2311,63 +2265,10 @@ def _source_versions(source_ids: list[str]) -> list[dict[str, Any]]:
 
 
 def _score_packs(query_text: str) -> list[dict[str, Any]]:
-    tokens = set(_tokens(query_text))
-    alias_pack_ids = set(_ordered_alias_matches(query_text, set(_catalog_pack_index().keys())))
-    matches: list[dict[str, Any]] = []
-    for pack_id, pack in _catalog_pack_index().items():
-        detail = _load_pack_detail(pack_id) or {}
-        haystack = _pack_search_text(pack, detail)
-        haystack_tokens = set(_tokens(haystack))
-        matched_terms = sorted(tokens & haystack_tokens)
-        score = 0.0
-        if pack_id in alias_pack_ids:
-            score += 0.7
-        if pack_id in query_text:
-            score += 0.5
-        title = _clean_text(pack.get("title") or pack.get("pack_name") or "")
-        if title and title in query_text:
-            score += 0.4
-        score += min(0.4, len(matched_terms) * 0.04)
-        if score <= 0:
-            continue
-        matches.append(
-            {
-                "kind": "pack",
-                "pack_id": pack_id,
-                "title": pack.get("title") or pack.get("pack_name") or pack_id,
-                "score": round(score, 3),
-                "matched_terms": matched_terms[:12],
-                "source_ids": _source_ids_for_pack(pack_id),
-                "summary": detail.get("description") or pack.get("short_description") or "",
-                "category": pack.get("category"),
-                "data_types": pack.get("data_types") or [],
-                "temporal_start": pack.get("temporal_start"),
-                "temporal_end": pack.get("temporal_end"),
-            }
-        )
-    matches.sort(key=lambda item: (-float(item.get("score") or 0), str(item.get("pack_id") or "")))
-    return matches
+    from contracts.research import rank_catalog_packs
 
-
-def _pack_search_text(pack: dict[str, Any], detail: dict[str, Any]) -> str:
-    values: list[str] = []
-    for source in (pack, detail):
-        for key in (
-            "pack_id",
-            "pack_name",
-            "title",
-            "short_description",
-            "catalog_short_description",
-            "description",
-            "category",
-        ):
-            values.append(str(source.get(key) or ""))
-        values.extend(str(item) for item in source.get("data_types") or [])
-        values.extend(str(item) for item in source.get("source_ids") or [])
-        for upstream in source.get("upstream_sources") or []:
-            if isinstance(upstream, dict):
-                values.extend(str(upstream.get(key) or "") for key in ("source_id", "agency", "agency_short", "notes"))
-    return _clean_text(" ".join(values))
+    index = _catalog_pack_index()
+    return rank_catalog_packs(query_text, index, set(_ordered_alias_matches(query_text, set(index))))
 
 
 def _ordered_alias_matches(query_text: str, known_pack_ids: set[str]) -> list[str]:
@@ -2453,10 +2354,6 @@ def _append_unique(values: list[str], value: str) -> None:
 
 def _clean_text(value: str) -> str:
     return re.sub(r"\s+", " ", str(value or "").strip().lower())
-
-
-def _tokens(value: str) -> list[str]:
-    return [token for token in re.findall(r"[a-z0-9_]+", _clean_text(value)) if len(token) > 2]
 
 
 def _bounded_int(value: Any, *, default: int, minimum: int, maximum: int | None) -> int:

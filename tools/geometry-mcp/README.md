@@ -1,5 +1,16 @@
 # Geometry MCP
 
+Running against installed files uses your own compute. No DaedalMap account
+or credits are required. Choose a page size appropriate for your machine.
+Source licenses and input validation still apply. Calls to remote providers
+use their own quotas. See the [local runtime guide](../mcp-runtime/README.md).
+
+Choose Geometry to prepare geographic data. Identify geographic columns,
+convert external identifiers, inspect relationships and extract shapes when
+the installed packages support them. Use [Research MCP](../research-mcp/README.md)
+to discover evidence and query installed datasets by place. The two programs
+can use the same Launcher library independently.
+
 Geometry MCP is a standalone headless program for local geometry packages in
 the launcher's shared `DATA_ROOT`. Its downloaded-package backend and selected
 requirements now live here. Full-data-root Geometry tools use the public

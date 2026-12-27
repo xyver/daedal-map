@@ -345,8 +345,11 @@ def agent_ai_plugin_description_for_model(*, app_origin: str, docs_origin: str, 
 
 
 HOSTED_MCP_CONNECTIONS = (
-    ("/mcp/free", "Free assistant tools", "Official ChatGPT and Claude connections and custom clients using the same bounded tools."),
+    ("/mcp/free/research", "DaedalMap Research (free)", "Start with a place, discover data, prepare an optional corpus and retrieve evidence."),
+    ("/mcp/research", "DaedalMap Research", "Use the same research workflow with standard hosted access."),
+    ("/mcp/geometry", "DaedalMap Geometry", "Prepare geographic columns, convert codes, inspect crosswalks and retrieve boundaries."),
     ("/mcp/free/geography", "Free Geography & Boundaries", "Resolve places and coordinates, convert codes and inspect eligible boundaries."),
+    ("/mcp/free", "Free assistant tools", "Official ChatGPT and Claude connections and custom clients using the same bounded tools."),
     ("/mcp/free/data", "Free Data Explorer", "Discover free data packs and retrieve bounded observations or event details."),
     ("/mcp/geography", "Geography", "Resolve coordinates and reference codes, inspect identities, and retrieve shapes."),
     ("/mcp/data", "Data Packs", "Discover packs and query rows or exact disaster events."),

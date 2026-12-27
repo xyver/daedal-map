@@ -1,5 +1,25 @@
 # Research MCP
 
+Running against installed files uses your own compute. No DaedalMap account
+or credits are required. Choose a page size appropriate for your machine.
+Source licenses and input validation still apply. Calls to remote providers
+use their own quotas. See the [local runtime guide](../mcp-runtime/README.md).
+
+For a study with known sources, pass exact `pack_id` and `source_id` pairs
+to `prepare_research_corpus`. Copy its `allowed_source_ids` into each
+`get_data` query. This checks the current library without saving a session.
+For the question-based workflow, pass the returned `source_ids` alone to
+`query_research_source_data`. Use `pack_ids` alone only for a whole pack.
+Combining both boundaries in one evidence query returns `mixed_source_boundary`.
+
+Choose Research to find evidence about a place. Resolve names with
+`resolve_research_geography`, search installed packs with `get_research_pack`,
+then call `get_data` with one exact `pack_id`, `source_id`, metrics and filters.
+For a restricted study, use `ask_research_sources` and copy the full returned
+`source_ids` to `allowed_source_ids` on each `get_data` call. The existing
+`query_research_source_data` workflow still requires an explicit source list.
+Use [Geometry MCP](../geometry-mcp/README.md) for preparing tables and shapes.
+
 Research MCP is a standalone headless program that reads the launcher's shared
 `DATA_ROOT` and its catalog. Its local facade, module, setup resources, and
 requirements now live here. The shared local server and post-install smoke

@@ -21,10 +21,12 @@ from typing import Any
 from fastapi import APIRouter, Request
 from fastapi.responses import JSONResponse, Response
 
+from contracts.research import CORPUS_TOOL, RESEARCH_FACADES, RESEARCH_WORKFLOW, boundary_error, prepare_corpus
 from contracts.access_policy import FREE_MCP_FACADES, FREE_MCP_SCOPES, MODE_LAUNCH_FREE, bulk_payment_waived, free_facade_data_row_limit, resolve_effective_access, load_access_policy
 from contracts.mcp_surface import MARINE_POINT_FAMILIES
 from contracts.mcp_data_contract import apply_metric_choices, normalize_data_tool_error
 from contracts.mcp_retry import rate_limit_fields, wait_message
+from mapmover.resource_policy import current_policy, request_resources
 from contracts.mcp_tool_help import topic_help_payload, tool_help_payload
 from contracts.mcp_discovery import (CATALOG_DOWNLOADS, mcp_full_pack_detail, pack_roster_view, mcp_pack_source_detail,
                                      mcp_pack_metric_detail, mcp_pack_metric_search, metric_suggestions)
@@ -101,7 +103,7 @@ from mapmover.paths import public_app_url, public_site_url
 
 router = APIRouter()
 
-MCP_PACK_READ_TOOLS = {"get_tool_help", "get_catalog", "get_pack", "get_geography", "list_bridges", "get_bridge"}
+MCP_PACK_READ_TOOLS = {CORPUS_TOOL, "get_tool_help", "get_catalog", "get_pack", "get_geography", "list_bridges", "get_bridge"}
 MCP_GEOMETRY_READ_TOOLS = {
     "resolve_point", "resolve_bbox", "resolve_deep_bbox", "resolve_deep_point", "query_bridge",
     "get_loc_id_info", "identify_dataset_geography", "identify_reference_system",
@@ -427,6 +429,7 @@ ANALYTICS_PACK_DISCOVERY = "agent_api_discovery"
 DATA_HELPER_CAPABILITIES: dict[str, str] = {
     name: tool_capability_id(name)
     for name in (
+        CORPUS_TOOL,
         "get_tool_help",
         "get_catalog",
         "get_pack",
@@ -515,7 +518,7 @@ def _prompt_facade(pack_id: str | None) -> str | None:
         return "__utility__"
     if normalized in FREE_MCP_FACADES:
         return "__free__"
-    if normalized == "data":
+    if normalized in {"data", "research"}:
         return None
     return normalized
 
@@ -545,9 +548,11 @@ def _resource_allowed_for_facade(uri: str, pack_id: str | None) -> bool:
     normalized = _normalize_pack_id(pack_id)
     if not normalized:
         return True
-    if normalized == "free/geography":
+    if normalized in {"geometry", "free/geography"}:
         return uri == "daedalmap://docs/loc-id"
     if normalized in FREE_MCP_FACADES:
+        return uri in {"daedalmap://catalog", "daedalmap://docs/loc-id"}
+    if normalized == "research":
         return uri in {"daedalmap://catalog", "daedalmap://docs/loc-id"}
     if normalized == "data":
         return uri in PACK_RESOURCE_COMMON_URIS
@@ -615,7 +620,7 @@ def _get_data_targets_facade(arguments: dict[str, Any], pack_id: str | None) -> 
 def _free_facade_gate(request: Request, tool_name: str, arguments: dict[str, Any]) -> tuple[str, str] | None:
     """Fail closed before any paid tool or pack can enter settlement."""
     facade = getattr(getattr(request, "state", None), "mcp_facade_pack_id", None) or "free"
-    if facade == "free/data" and tool_name == "get_pack":
+    if facade in {"free/data", "free/research"} and tool_name == "get_pack":
         if str(arguments.get("pack_id") or "").strip().lower() not in _free_pack_ids():
             return "free_pack_required", "Choose an eligible data pack from get_catalog."
     if tool_name in {"resolve_point", "resolve_deep_point", "convert_reference"}:
@@ -1636,7 +1641,7 @@ def _tool_result(payload: Any, *, is_error: bool = False, structured_only: bool 
     return result
 
 
-def _geography_tool_result(payload: dict[str, Any], *, is_error: bool = False) -> dict[str, Any]:
+def _geography_tool_result(payload: dict[str, Any], *, is_error: bool = False, facade: str | None = None) -> dict[str, Any]:
     from mapmover.runtime.geography_source_credits import (
         geography_source_citations, geography_source_license_summaries,
     )
@@ -1663,6 +1668,7 @@ def _geography_tool_result(payload: dict[str, Any], *, is_error: bool = False) -
                     **{key: summary[key] for key in ("scope_id", "release_id", "release_version", "citation_scope")
                        if key in summary},
                     "full_terms": {"tool": "get_geography",
+                                   **({"mcp_endpoint": "/mcp/free/geography"} if facade in RESEARCH_FACADES else {}),
                                    "arguments": {"scope_id": "GLOBAL", "detail": "full"}},
                 } if summary.get("scope_id") == "GLOBAL" else summary
                 for summary in summaries
@@ -2219,7 +2225,8 @@ async def _execute_resolve_point_tool(request: Request, arguments: dict[str, Any
     if not scope:
         return _point_tool_contract_error(
             request_id, rpc_request_id, code="point_scope_required",
-            message="Select exactly one scope_id: GLOBAL, MARINE, or a published ISO3 country. Use get_catalog(catalog='geometry') to discover available scopes.",
+            message="Select exactly one scope_id: GLOBAL, MARINE, or a published ISO3 country. "
+                    "Use get_tool_help(tool_name='resolve_point') for available scopes.",
         )
     if scope not in {"GLOBAL", "MARINE"} and not (len(scope) == 3 and scope.isalpha()):
         return _point_tool_contract_error(
@@ -2242,7 +2249,8 @@ async def _execute_resolve_point_tool(request: Request, arguments: dict[str, Any
             request_id, rpc_request_id, code="invalid_point_family",
             message=("Use scope_id='MARINE' with family='water_body' for named waters or 'maritime_zone' for legal zones."
                      if scope == "MARINE" or family.lower() == "marine" else
-                     f"family {family} has no direct point route in {scope}. Use get_geography with scope_id={scope} and check point_route_available."),
+                     f"family {family} has no direct point route in {scope}. Check country_family_routes "
+                     "in get_tool_help(tool_name='resolve_point')."),
         )
     if family == "water_body" and scope == "MARINE" and not marine_unified_spine and water_kind not in {"named", "zone"}:
         return _point_tool_contract_error(
@@ -3307,7 +3315,7 @@ async def _execute_point_lookup_batch(
         artifact_token_id=trusted_token_id,
     )
     await _add_point_country_ids(results)
-    response = _jsonrpc_response(_geography_tool_result(result_payload), rpc_request_id)
+    response = _jsonrpc_response(_geography_tool_result(result_payload, facade=getattr(request.state, "mcp_facade_pack_id", None)), rpc_request_id)
     if settlement_id:
         for key, value in settlement_headers(settlement_payload).items():
             response.headers[key] = value
@@ -3547,7 +3555,7 @@ async def _execute_point_lookup_tool(
         },
     )
     await _add_point_country_ids([result])
-    return _jsonrpc_response(_geography_tool_result(result), rpc_request_id)
+    return _jsonrpc_response(_geography_tool_result(result, facade=getattr(request.state, "mcp_facade_pack_id", None)), rpc_request_id)
 
 
 def _published_country_scopes() -> list[str]:
@@ -4247,6 +4255,12 @@ async def _execute_identify_dataset_geography_tool(request: Request, arguments: 
     return _jsonrpc_response(_tool_result(result_payload, is_error=not allowed), rpc_request_id)
 
 
+def _run_conversion(local_files, function, *args):
+    # The MCP worker pool does not inherit the request's context variables.
+    with request_resources(local=local_files):
+        return function(*args)
+
+
 @_guard_mcp_execution("convert_reference")
 async def _execute_convert_reference_tool(request: Request, arguments: dict[str, Any], rpc_request_id: Any) -> Response:
     started_at = time.perf_counter()
@@ -4284,7 +4298,7 @@ async def _execute_convert_reference_tool(request: Request, arguments: dict[str,
             item_count=len(items),
             request_id=request_id or batch_id or "",
         )
-        limit = paid_limit
+        limit = current_policy().ceiling(paid_limit)
         if access_error is not None:
             access_error["batch_id"] = batch_id
             return _jsonrpc_response(_tool_result(access_error, is_error=True), rpc_request_id)
@@ -4292,7 +4306,7 @@ async def _execute_convert_reference_tool(request: Request, arguments: dict[str,
         base_payload = {key: value for key, value in payload.items() if key not in {"items", "request_id", "batch_id"}}
         results = await run_mcp_blocking(
             "convert_reference",
-            _convert_reference_items,
+            _run_conversion, not current_policy().hosted, _convert_reference_items,
             items,
             base_payload,
         )
@@ -4361,7 +4375,9 @@ async def _execute_convert_reference_tool(request: Request, arguments: dict[str,
                 response.headers[key] = value
         return response
     runtime_started = time.perf_counter()
-    item = await run_mcp_blocking("convert_reference", _convert_reference_item, payload)
+    item = await run_mcp_blocking(
+        "convert_reference", _run_conversion, not current_policy().hosted, _convert_reference_item, payload
+    )
     result = {"request_id": request_id, **item}
     stages = {"conversion_lookup_ms": _elapsed_ms(runtime_started)}
     if not result.get("ok"):
@@ -4443,14 +4459,19 @@ def _convert_reference_scope_error(payload: dict[str, Any]) -> dict[str, str] | 
             selected_pair = pair
         elif pair != selected_pair:
             return {"code": "mixed_conversion_route", "message": "A convert_reference batch must use one from_system, to_system, and crosswalk_id; split mixed routes."}
-        try:
-            item_limit = int(row.get("limit") or payload.get("limit") or 10)
-        except (TypeError, ValueError):
-            return {"code": "invalid_convert_request", "message": "limit must be an integer."}
-        if item_limit < 1 or item_limit > 100:
-            return {"code": "invalid_convert_request", "message": "limit must be between 1 and 100."}
+        if current_policy().hosted:
+            try:
+                item_limit = int(row.get("limit") or payload.get("limit") or 10)
+            except (TypeError, ValueError):
+                return {"code": "invalid_convert_request", "message": "limit must be an integer."}
+            if item_limit < 1 or item_limit > 100:
+                return {"code": "invalid_convert_request", "message": "limit must be between 1 and 100."}
+        else:
+            item_limit = row.get("limit", payload.get("limit", 10))
+            if type(item_limit) is not int or item_limit < 1:
+                return {"code": "invalid_convert_request", "message": "limit must be a positive integer."}
         maximum_rows += item_limit
-        if maximum_rows > 25000:
+        if current_policy().hosted and maximum_rows > 25000:
             return {"code": "conversion_plan_too_large", "message": "Requested batch could return more than 25000 references; lower limit or split the call."}
         value = str(row.get("value") or "").strip().upper()
         loc_id_sources = {"loc_id", "locid", "daedalmap.loc_id", "daedalmap_loc_id", "admin_local", "admin_geometry"}
@@ -5563,7 +5584,7 @@ def _normalize_crosswalk_limit(value: Any) -> int | None:
         limit = int(value)
     except (TypeError, ValueError):
         return None
-    return max(1, min(limit, 100))
+    return max(1, min(limit, 100) if current_policy().hosted else limit)
 
 
 def _normalize_crosswalk_share(value: Any) -> float | None:
@@ -5906,6 +5927,8 @@ async def mcp_endpoint_info(pack_id: str | None = None):
             "Use identify_reference_system and convert_reference to reach loc_id, then get_loc_id_info or convert_reference to a destination system.",
             "Use get_data for free packs only; this endpoint never charges account credit.",
         ]
+    elif normalized_pack_id in RESEARCH_FACADES:
+        how_to_start = [RESEARCH_WORKFLOW]
     elif normalized_pack_id in {"data", "free/data"}:
         how_to_start = [
             "Call get_catalog with catalog='data', then get_pack for the selected pack.",
@@ -5916,7 +5939,7 @@ async def mcp_endpoint_info(pack_id: str | None = None):
             "Use list_bridges to discover Identity Bridges and Remote Data Bridges.",
             "Use query_bridge for identities and get_data on /mcp/data for remote observations.",
         ]
-    elif normalized_pack_id in {"free/geography", "geography", "reverse-geocoding", "boundaries"}:
+    elif normalized_pack_id in {"geometry", "free/geography", "geography", "reverse-geocoding", "boundaries"}:
         how_to_start = [
             "Call get_tool_help with topic='geometry' for the family workflow.",
             "Call get_catalog with catalog='geometry', then get_geography for one family or scope.",
@@ -6194,7 +6217,7 @@ def _read_pack_detail(pack_id, arguments, normalized_pack_id):
 
 
 @_guard_mcp_execution("get_pack")
-async def _execute_pack_detail(request, arguments, request_id, pack_id, normalized_pack_id, helper_started_at):
+async def _execute_pack_detail(request, arguments, request_id, pack_id, normalized_pack_id, helper_started_at, geometry_pack_hint):
     tool_name = "get_pack"
     payload, listed, family = await run_mcp_blocking(tool_name, _read_pack_detail, pack_id, arguments, normalized_pack_id)
     if not payload:
@@ -6206,7 +6229,7 @@ async def _execute_pack_detail(request, arguments, request_id, pack_id, normaliz
                          "message": "The catalog lists this pack, but this server could not load its details. "
                                     "Check the installed release or retry later. Pricing and row availability are unchanged by this lookup."}})
         if family:
-            return _jsonrpc_error(request_id, -32602, "Geometry families use get_geography(family_id=...) instead of get_pack")
+            return _jsonrpc_error(request_id, -32602, geometry_pack_hint)
         return _finish_data_helper(request, tool_name=tool_name, started_at=helper_started_at,
                                    payload={"error": {"code": "pack_not_found", "message": f"No matching pack '{pack_id}' in this connector's current catalog."}, "pack_id": pack_id},
                                    rpc_request_id=request_id, is_error=True, error_code="pack_not_found")
@@ -6222,12 +6245,12 @@ def _bridge_tool_payload(tool_name, arguments, request_id, normalized_pack_id):
     if tool_name == "list_bridges":
         from mapmover.runtime.catalog_directory import remote_bridges
         kind = arguments.get("type")
-        if normalized_pack_id == "free/geography" and kind == "remote_data":
+        if normalized_pack_id in {"geometry", "free/geography"} and kind == "remote_data":
             return _jsonrpc_error(request_id, -32602, "Only identity bridges are available here")
         if set(arguments) - {"type"} or ("type" in arguments and kind not in ("identity", "remote_data")):
             return _jsonrpc_error(request_id, -32602, "Use type='identity' or 'remote_data', or omit it for both.")
         payload = bridge_mcp.list_bridges() if kind != "remote_data" else {"ok": True, "bridges": []}
-        if kind != "identity" and normalized_pack_id != "free/geography":
+        if kind != "identity" and normalized_pack_id not in {"geometry", "free/geography"}:
             listing = _filter_catalog_payload_for_facade(load_api_catalog() or {}, "free" if normalized_pack_id == "free" else None)
             payload["bridges"].extend(remote_bridges(listing.get("packs", []),
                 has_data_tools=_tool_allowed_for_facade("get_data", normalized_pack_id), facade=normalized_pack_id))
@@ -6309,6 +6332,25 @@ def _tool_usage_scope(tool: str, arguments: Any) -> dict[str, Any]:
     return {}
 
 
+def _request_tools(pack_id):
+    tools = _facade_tools(pack_id)
+    if pack_id != "geography" or current_policy().hosted:
+        return tools
+    from copy import deepcopy
+
+    # Never edit a cached hosted schema in place.
+    result = deepcopy(tools)
+    for tool in result:
+        if tool["name"] == "convert_reference":
+            props = tool["inputSchema"]["properties"]
+            props["items"].pop("maxItems", None)
+            props["items"]["description"] = "Conversions sharing one scope and route."
+            for fields in (props, props["items"]["items"].get("properties", {})):
+                fields.get("limit", {}).pop("maximum", None)
+            tool["description"] = "Convert references within one declared scope and route using installed files."
+    return result
+
+
 async def _mcp_endpoint_impl(request: Request, pack_id: str | None = None):
     if pack_id in {"account", "x402"}:
         pack_id = None
@@ -6320,6 +6362,8 @@ async def _mcp_endpoint_impl(request: Request, pack_id: str | None = None):
            if k in {"mcp_openai_subject_hash", "mcp_openai_session_hash", "mcp_fairness_source", "mcp_queue_ms"}},
         "surface": "agent_api_mcp",
         "mcp_facade_pack_id": normalized_pack_id or "umbrella",
+        **({"mcp_product": normalized_pack_id, "mcp_free_only": False}
+           if normalized_pack_id in {"research", "geometry"} else {}),
         **({"mcp_product": FREE_MCP_SCOPES.get(normalized_pack_id, "combined"),
             "mcp_free_only": True} if normalized_pack_id in FREE_MCP_FACADES else {}),
         **({"mcp_entry": entry} if entry in {"api", "code", "directory"} else {}),
@@ -6419,7 +6463,7 @@ async def _mcp_endpoint_impl(request: Request, pack_id: str | None = None):
         return _jsonrpc_response({}, request_id)
 
     if method == "tools/list":
-        return _jsonrpc_response({"tools": _facade_tools(normalized_pack_id)}, request_id)
+        return _jsonrpc_response({"tools": _request_tools(normalized_pack_id)}, request_id)
 
     if method == "resources/list":
         return _jsonrpc_response({"resources": _facade_resources(normalized_pack_id)}, request_id)
@@ -6478,7 +6522,7 @@ async def _mcp_endpoint_impl(request: Request, pack_id: str | None = None):
         return _jsonrpc_error(request_id, -32602, "Tool name is required")
     if arguments and not isinstance(arguments, dict):
         return _jsonrpc_error(request_id, -32602, "Tool arguments must be an object")
-    if _tool_definition(tool_name) is None:
+    if _tool_definition(tool_name) is None and not (tool_name == CORPUS_TOOL and normalized_pack_id in RESEARCH_FACADES):
         replacement = RETIRED_DATA_TOOL_REPLACEMENTS.get(tool_name)
         if replacement:
             replacement_tool = str(replacement["tool"])
@@ -6526,6 +6570,15 @@ async def _mcp_endpoint_impl(request: Request, pack_id: str | None = None):
                     "next_step": {"tool": "resolve_point"},
                 },
             )
+    if normalized_pack_id in RESEARCH_FACADES and tool_name == "get_data":
+        bounded = "allowed_source_ids" in arguments
+        request.state.analytics_metadata["research_source_bounded"] = bounded
+        if bounded:
+            arguments = dict(arguments)
+            allowed_sources = arguments.pop("allowed_source_ids")
+            error = boundary_error(arguments.get("source_id"), allowed_sources)
+            if error:
+                return _jsonrpc_error(request_id, -32602, error["message"], data={"error": error})
     if tool_name in {"get_data", "get_event"}:
         schema = (_tool_definition(tool_name) or {}).get("inputSchema") or {}
         unexpected = sorted(set(arguments) - set(schema.get("properties") or {}))
@@ -6589,12 +6642,32 @@ async def _mcp_endpoint_impl(request: Request, pack_id: str | None = None):
 
     helper_started_at = time.perf_counter()
 
+    if tool_name == CORPUS_TOOL:
+        # Only a Research adapter can admit this metadata operation. Keep the
+        # general discovery contract and data query charging path unchanged.
+        def check_corpus():
+            catalog = load_api_catalog() or {}
+            visible = {**catalog, "packs": [row for row in catalog.get("packs", []) if supports_mcp(row)]}
+            return prepare_corpus(arguments, visible, hosted_pack_access,
+                                  free_only=normalized_pack_id in FREE_MCP_FACADES)
+
+        try:
+            payload = await run_mcp_blocking(tool_name, check_corpus)
+        except (MCPExecutionCapacityError, MCPExecutionTimeoutError):
+            return _jsonrpc_error(request_id, -32000, "Catalog busy. Retry this selection shortly.")
+        error = payload.get("error") or {}
+        return _finish_data_helper(
+            request, tool_name=tool_name, started_at=helper_started_at, payload=payload,
+            rpc_request_id=request_id, row_count=payload.get("source_count", 0),
+            is_error=bool(error), error_code=error.get("code"),
+        )
+
     if tool_name == "get_tool_help":
         target_name = str(arguments.get("tool_name") or "").strip()
         topic = str(arguments.get("topic") or "").strip().lower()
         if "tool_name" in arguments and "topic" in arguments:
             return _jsonrpc_error(request_id, -32602, "Provide tool_name or topic, or omit both for the overview")
-        facade_tools = _facade_tools(normalized_pack_id)
+        facade_tools = _request_tools(normalized_pack_id)
         available_help_tools = {item["name"] for item in facade_tools}
         if not target_name:
             topic = topic or "overview"
@@ -6614,6 +6687,8 @@ async def _mcp_endpoint_impl(request: Request, pack_id: str | None = None):
                 )
             except ValueError as exc:
                 return _jsonrpc_error(request_id, -32602, str(exc))
+            if normalized_pack_id in RESEARCH_FACADES:
+                payload["research_workflow"] = RESEARCH_WORKFLOW
             if normalized_pack_id in FREE_MCP_FACADES and "get_data" in available_help_tools:
                 payload["facade_scope"] = (
                     "get_data accepts packs eligible for free access under the current policy. "
@@ -6668,12 +6743,17 @@ async def _mcp_endpoint_impl(request: Request, pack_id: str | None = None):
         payload = tool_help_payload(
             target_name,
             tool_definition=target_definition,
-            available_on_facades=[f"/mcp/{normalized_pack_id}"] if normalized_pack_id in FREE_MCP_FACADES else _tool_facade_urls(target_name),
+            available_on_facades=[f"/mcp/{normalized_pack_id}"] if normalized_pack_id in FREE_MCP_FACADES or normalized_pack_id in RESEARCH_FACADES else _tool_facade_urls(target_name),
             effective_limits=effective_limits,
             local_installed=is_local_loopback_request(request),
         )
         if target_name == "get_catalog":
             payload["examples"] = target_definition["inputSchema"].get("examples", [])
+        if target_name == "get_shape":
+            payload["map_guidance"] = (
+                "Request include_polygon=true for confirmed IDs. Use items[].geometry as GeoJSON feature "
+                "geometry and keep loc_id and edition in properties. Report missing or denied items separately."
+            )
         if target_name in {"resolve_point", "resolve_bbox"}:
             from mapmover.runtime.selected_family_query import selected_country_family_routes
 
@@ -6708,7 +6788,7 @@ async def _mcp_endpoint_impl(request: Request, pack_id: str | None = None):
                 "families": sorted(marine_families),
                 "water_body_requires_water_kind": not unified,
             }
-        if normalized_pack_id in FREE_MCP_SCOPES and target_name in {"get_catalog", "list_bridges", "get_tool_help"}:
+        if (normalized_pack_id in FREE_MCP_SCOPES or normalized_pack_id in {"geometry", "research"}) and target_name in {"get_catalog", "list_bridges", "get_tool_help"} and target_definition["inputSchema"].get("examples"):
             payload["examples"] = target_definition["inputSchema"]["examples"]
         if normalized_pack_id in FREE_MCP_FACADES:
             payload["access"].update({
@@ -6733,6 +6813,10 @@ async def _mcp_endpoint_impl(request: Request, pack_id: str | None = None):
                     "limit": free_facade_data_row_limit(),
                 }]
                 payload["access"]["material_policy"] = "published free packs only"
+        if normalized_pack_id in RESEARCH_FACADES and target_name in {"get_data", "get_pack", CORPUS_TOOL}:
+            payload["research_workflow"] = RESEARCH_WORKFLOW
+            if target_name == "get_pack":
+                payload["recommended_next_calls"] = [*payload.get("recommended_next_calls", []), CORPUS_TOOL]
         payload["recommended_next_calls"] = [
             name for name in payload.get("recommended_next_calls") or []
             if name in available_help_tools
@@ -6756,9 +6840,9 @@ async def _mcp_endpoint_impl(request: Request, pack_id: str | None = None):
         except ValueError as exc:
             return _jsonrpc_error(request_id, -32602, str(exc))
         catalog = arguments["catalog"]
-        if normalized_pack_id == "free/geography" and catalog != "geometry":
+        if normalized_pack_id in {"geometry", "free/geography"} and catalog != "geometry":
             return _jsonrpc_error(request_id, -32602, "Only the geometry catalog is available here")
-        if normalized_pack_id in {"data", "free/data"} and catalog != "data":
+        if normalized_pack_id in {"data", "free/data", *RESEARCH_FACADES} and catalog != "data":
             return _jsonrpc_error(request_id, -32602, "This MCP facade exposes catalog='data' only")
         if catalog == "geometry":
             from mapmover.runtime.reference_exchange import geography_directory
@@ -6884,8 +6968,14 @@ async def _mcp_endpoint_impl(request: Request, pack_id: str | None = None):
                 or any(not isinstance(metric, str) or not metric.strip() for metric in arguments["metrics"])):
             return _jsonrpc_error(request_id, -32602, "metrics must be 1 to 10 nonempty metric ids")
         pack_id = arguments["pack_id"].strip()
+        geometry_pack_hint = (
+            "A geometry family is not a data pack. Use convert_reference for a place, then get_catalog "
+            "with catalog='data' and its loc_id to select a pack."
+            if normalized_pack_id in RESEARCH_FACADES else
+            "Geometry families use get_geography(family_id=...) instead of get_pack"
+        )
         if pack_id.lower() in set(tool_family_ids()) | set(tool_family_alias_ids()):
-            return _jsonrpc_error(request_id, -32602, "Geometry families use get_geography(family_id=...) instead of get_pack")
+            return _jsonrpc_error(request_id, -32602, geometry_pack_hint)
         if normalized_pack_id and normalized_pack_id not in PRODUCT_FACADE_PROFILES and normalized_pack_id not in set(tool_family_ids()) | set(tool_family_alias_ids()) and pack_id.lower() != normalized_pack_id:
             return _jsonrpc_error(request_id, -32602, f"Pack '{pack_id}' is not available on this MCP facade")
         if pack_id.lower() == "era5_land_temperature":
@@ -6936,7 +7026,7 @@ async def _mcp_endpoint_impl(request: Request, pack_id: str | None = None):
             payload.update(catalog="data", detail="indexed_admin1", hosted_access=hosted_pack_access(_api_catalog_pack(pack_id), facade=normalized_pack_id))
             return _finish_data_helper(request, tool_name=tool_name, started_at=helper_started_at,
                                        payload=payload, rpc_request_id=request_id, row_count=len(payload["regions"]))
-        return await _execute_pack_detail(request, arguments, request_id, pack_id, normalized_pack_id, helper_started_at)
+        return await _execute_pack_detail(request, arguments, request_id, pack_id, normalized_pack_id, helper_started_at, geometry_pack_hint)
 
     if tool_name == "get_live_earthquake_events":
         return _log_passthrough_data_helper(
@@ -7027,6 +7117,8 @@ async def _mcp_endpoint_impl(request: Request, pack_id: str | None = None):
             return _jsonrpc_error(
                 request_id,
                 -32602,
+                "Choose a data pack with get_catalog(catalog='data', loc_id=...) before querying rows."
+                if normalized_pack_id in RESEARCH_FACADES else
                 "Geometry families are not row-query packs. Call get_geography with a family_id or scope_id.",
             )
 

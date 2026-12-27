@@ -840,6 +840,13 @@ def _direct_crosswalk_route(
     return record, forward, None
 
 
+def _conversion_limit(limit):
+    from mapmover.resource_policy import current_policy
+
+    size = max(1, int(limit or 10))
+    return min(size, 100) if current_policy().hosted else size
+
+
 def _direct_crosswalk_matches(
     *, from_system: str, value: str, to_system: str | None, iso3: str, limit: int,
 ) -> tuple[dict[str, Any] | None, list[dict[str, Any]]]:
@@ -872,14 +879,14 @@ def _direct_crosswalk_matches(
             path,
             exact_filters={f"{input_prefix}_loc_id": normalized},
             order_by=f"rank_by_{input_prefix}_area",
-            limit=max(1, min(int(limit or 10), 100)),
+            limit=_conversion_limit(limit),
         )
         if frame.empty:
             frame = select_rows(
                 path,
                 exact_filters={f"{input_prefix}_id": text},
                 order_by=f"rank_by_{input_prefix}_area",
-                limit=max(1, min(int(limit or 10), 100)),
+                limit=_conversion_limit(limit),
             )
         if frame.empty:
             continue
@@ -941,7 +948,7 @@ def _direct_crosswalk_matches_batch(
     target_system = _normalize_system(to_system)
     requested = list(dict.fromkeys(str(value or "").strip() for value in values if str(value or "").strip()))
     matches: dict[str, tuple[dict[str, Any], list[dict[str, Any]]]] = {}
-    maximum = max(1, min(int(limit or 10), 100))
+    maximum = _conversion_limit(limit)
     record, forward, route_error = _direct_crosswalk_route(
         catalog_records if catalog_records is not None else _catalog_crosswalks(country_scope=iso3),
         source_system=source_system, target_system=target_system, crosswalk_id=crosswalk_id,
@@ -3949,7 +3956,7 @@ def loc_id_references(
                 "source_system": alias.get("source_system"),
                 "source_vintage": alias.get("source_vintage"),
             })
-        graph_limit = max(1, min(int(limit_per_system or 10) * 10, 100))
+        graph_limit = _conversion_limit(int(limit_per_system or 10) * 10)
         ranked_read = {}
         if selected_postal_system or electoral_edition:
             graph_limit = max(1, int(limit_per_system or 10))

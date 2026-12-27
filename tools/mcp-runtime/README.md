@@ -1,5 +1,12 @@
 # DaedalMap Local MCP Runtime
 
+Both services can run from the public source checkout without a DaedalMap
+account. On installed files, hosted rate and billing policies do not govern
+local work. Defaults keep responses manageable. Increase the page size or
+follow pagination for larger studies. Check source coverage and licensing
+before publishing results. A configured cloud source or remote service can
+still impose its own access and resource limits.
+
 This headless package runs the Geometry MCP, Research MCP, or both against a
 DaedalMap data folder. It does not install the map UI, launcher, or every data
 pack.

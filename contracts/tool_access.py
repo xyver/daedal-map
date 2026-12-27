@@ -357,6 +357,11 @@ TOOL_ACCESS_REGISTRY: dict[str, dict] = {
     },
     # ---- discovery helpers: always free. Gating these would make the catalog
     # undiscoverable and break the funnel. ----
+    "prepare_research_corpus": {
+        "family": FAMILY_DISCOVERY,
+        "capability_id": "research_corpus_discovery",
+        "pricing": PRICING_FREE,
+    },
     "get_catalog": {
         "family": FAMILY_DISCOVERY,
         "capability_id": "catalog_discovery",
