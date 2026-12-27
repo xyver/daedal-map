@@ -276,3 +276,26 @@ def test_cejst_rows_disclose_basis(tmp_path, monkeypatch, suffix, official):
     result = execute({"time":{"value":2022}}, metrics=["disadvantaged"])
     assert result["rows"][0]["disadvantaged"] == 1
     assert any(w.get("official") is official for w in result["warnings"])
+
+
+def test_comparison_context_in_installed_results(tmp_path, monkeypatch):
+    path = tmp_path / "example.parquet"
+    with duckdb.connect() as db:
+        db.execute("""COPY (SELECT * FROM (VALUES
+            ('CAN', 2021, 'ALLAREA', 12), ('CAN', 2024, 'ALLAREA', 14),
+            ('USA', 2024, 'URBAN', 15)) t(loc_id, year, dim_location, rate))
+            TO ? (FORMAT PARQUET)""", [str(path)])
+    metadata = dict(pack_id="example", geographic_level="admin_0",
+                    temporal_coverage=dict(field="year", granularity="yearly"),
+                    dimensions={"dim_location":{"return_in_rows":True}},
+                    metrics={"rate":{"estimate_projection":{"estimate_through":2023,"first_projected_year":2024}}})
+    execute = installed_query(monkeypatch, "series", metadata, path)
+    result = execute({"time":{"start":2021,"end":2024}}, metrics=["rate"],
+                     sort=[{"field":"rate","direction":"desc"}])
+    notes = {n["code"]:n for n in result["warnings"]}
+    assert notes["mixed_ranking_dimensions"]["suggested_equals"] == {"dim_location":"ALLAREA"}
+    assert notes["observation_year_gaps"]["examples"][0]["loc_id"] == "CAN"
+    assert result["rows"][0]["metric_status"]["rate"] == "projection"
+    assert result["rows"][-1]["metric_status"]["rate"] == "estimate"
+    assert result["metric_availability"]["rate"]["estimate_projection"]["first_projected_year"] == 2024
+    assert result["source_time_bounds"]["end"] == 2024

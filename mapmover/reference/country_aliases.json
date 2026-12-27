@@ -7,6 +7,7 @@
     "england": "England is a constituent country. Search England with iso3 GBR and admin_level_hint 1.",
     "great britain": "Great Britain excludes Northern Ireland. Specify a constituent country or use GBR for the entire United Kingdom.",
     "britain": "Specify Great Britain or the United Kingdom. Use GBR only for the entire United Kingdom.",
+    "congo": "Specify Republic of the Congo (COG) or Democratic Republic of the Congo (COD).",
     "korea": "Specify North Korea (PRK) or South Korea (KOR)."
   },
   "aliases": {
@@ -36,6 +37,8 @@
     "turkiye": "turkey"
   },
   "name_aliases": {
+    "dr congo": "Democratic Republic of the Congo",
+    "turkey": "Turkiye",
     "Islas Malvinas": "Falkland Islands",
     "naoero": "Nauru",
     "republic of naoero": "Nauru",

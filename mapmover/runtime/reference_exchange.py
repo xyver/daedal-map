@@ -2928,6 +2928,26 @@ def _retired_geoid(system, value, loc_id, level, valid_to):
                 "suggested_as_of": f"{years[-1]}-01-01" if years else None}]}})
 
 
+def _edition_alias_matches(country, selected, name, when, levels, owner):
+    """Use indexed spelling variants only as search terms for the selected edition."""
+    from .detail_temporal_release import find_admin_name
+    from .graph_name_lookup import spine_candidates
+
+    hits = spine_candidates(country, name, levels=list(levels), parent_loc_id=owner,
+                            include_all_levels=len(levels) > 1)
+    candidates = [hits["match"]] if hits.get("status") == "matched" else hits.get("candidates", [])
+    terms = {(row["name"], row["admin_level"]) for row in candidates if row.get("name") and row["name"] != name}
+    # Never select one arbitrary subset of ambiguous spellings.
+    if len(terms) > 8:
+        return []
+    found = {}
+    for label, level in sorted(terms):
+        for row in find_admin_name(selected, label, as_of=when, levels=(level,)):
+            if not owner or row["loc_id"].startswith(owner + "-"):
+                found[row["loc_id"]] = row
+    return list(found.values())
+
+
 def resolve_reference(
     *,
     from_system: str,
@@ -3142,6 +3162,8 @@ def resolve_reference(
                     matches = find_admin_name(detail[0], name[:-7].rstrip(), as_of=when, levels=(2,))
                     if owner:
                         matches = [row for row in matches if row["loc_id"].startswith(owner + "-")]
+                if not matches:
+                    matches = _edition_alias_matches(country, detail[0], name, when, levels, owner)
                 if len(matches) == 1:
                     match = matches[0]
                     return _clean_json({"ok": True, "from_system": system, "input": value,

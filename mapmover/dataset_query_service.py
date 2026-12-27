@@ -137,6 +137,14 @@ def _source_access_facts(metadata: dict[str, Any]) -> tuple[set[str], bool]:
     return ({permission} if permission else set()), bool(facts.get("publication_cleared"))
 
 
+def acs_count_guidance(metrics):
+    if "housing_units" in metrics:
+        return "The decennial PL population count cannot answer a housing-unit query. Use the ACS housing estimate."
+    if "population" in metrics:
+        return "For an official population count select the matching decennial PL source and metric value."
+    return ""
+
+
 def _get_request_ip(request: Request) -> str | None:
     return get_client_ip(request)
 
@@ -269,6 +277,7 @@ class _DatasetQueryRun:
         self.available_end: Any = None
         self.output_format = "rows"
         self.include_provenance = False
+        self.exact_region_selection = False
         self.climate_aliases: dict[str, str] | None = {}
         self.settlement_id: str | None = None
         self.settlement_payload: Any = None
@@ -521,8 +530,7 @@ class _DatasetQueryRun:
                                         directory.get("sources") or [])
                 if not choices:
                     return self.error("census_source_required", "No single ACS summary covers this request.",
-                                      400, retry_hint="Choose a source_id by year and geography. For decennial "
-                                      "counts use the corresponding decennial PL table and metric value.")
+                                      400, retry_hint="Choose a source_id by year and geography. " + acs_count_guidance(requested_metrics))
                 source_id = choices[0]
                 self.usa_summary_choice = choices
                 req.state.analytics_source_id = source_id
@@ -2224,18 +2232,23 @@ class _DatasetQueryRun:
                 ) + " " + _HOSTED_SAMPLE_OPTIONS
             warnings.append({"code": "result_limit_reached", "message": page_message,
                              "next_offset": self.next_offset})
-        if (self.normalized_region_ids and not self.selected_dimensions and not event_total
-                and len(response_rows) < self.limit and not self.truncated and not self.offset
-                and source_metadata.get("geographic_level") in {"country", "admin_0", 0}):
-            returned = {str(row.get("loc_id")) for row in response_rows}
-            missing = sorted(set(self.normalized_region_ids) - returned)
-            if missing:
-                warnings.append({
-                    "code": "requested_regions_without_rows",
-                    "message": "Some requested regions have no rows for this metric and filter; absence does not mean zero.",
-                    "region_ids": missing,
-                    "outside_admin0_scope": [region for region in missing if "-" in region],
-                })
+        from .runtime.observation_coverage import exact_region_warning, observation_notes
+        complete = not (self.truncated or self.offset or self.selected_dimensions or event_total)
+        if getattr(self, "exact_region_selection", False):
+            warnings.extend(exact_region_warning(self.normalized_region_ids, response_rows,
+                                                 self.climate_aliases, complete=complete))
+        elif source_metadata.get("geographic_level") in {"country", "admin_0", 0}:
+            for note in exact_region_warning(self.normalized_region_ids, response_rows, {}, complete=complete):
+                note["outside_admin0_scope"] = [loc for loc in note["region_ids"] if "-" in loc]
+                warnings.append(note)
+        if spec.query_mode != "single_source_events" and not self.selected_dimensions:
+            warnings.extend(observation_notes(
+                source_metadata, response_rows, self.metrics,
+                ranked=bool(getattr(self, "requested_sort_count", 0) and self.sort_items
+                            and self.sort_items[0][0] in self.metric_columns),
+                annual=(getattr(spec, "time_granularity", None) == "yearly" and not self.in_filters.get("year")
+                        and not self.raw_compare_filters), complete=complete,
+            ))
         from .runtime.observation_coverage import coverage_warnings
         warnings.extend(coverage_warnings(
             {**source_metadata, "source_id": spec.source_id}, response_rows, self.normalized_region_ids,
@@ -2297,6 +2310,13 @@ class _DatasetQueryRun:
                 }
                 if self.next_offset is not None:
                     payload_out["next_step"].update(tool="get_data", offset=self.next_offset)
+        if getattr(self, "available_end", None) is not None and spec.time_field:
+            payload_out["source_time_bounds"] = {
+                "field": spec.time_field, "start": json_safe(self.available_start),
+                "end": json_safe(self.available_end),
+                "basis": "event_interval" if self.normalized_time.get("match") == "overlap" else "source_column",
+                "scope": "Whole source. Coverage can vary by place and metric and may contain gaps.",
+            }
         if spec.query_mode == "single_source_events" and spec.pack_id in DISASTER_PACKS:
             payload_out["time_note"] = ("Timestamps and date filters use UTC. Check time_precision before "
                                         "interpreting midnight. Time searches omit events without timestamps.")
@@ -2484,6 +2504,7 @@ class _DatasetQueryRun:
         ids = [*self.normalized_region_ids, exact, *listed]
         requested = sorted({loc for loc in ids if isinstance(loc, str) and "-" in loc
                             and not re.match(r"^[A-Z]{3}-G[12][0-9]", loc)})
+        self.exact_region_selection = True
         self.climate_aliases = {}
         if not requested:
             self._exact_climate_regions()
@@ -2623,12 +2644,19 @@ class _DatasetQueryRun:
                 warnings.append(dict(code="acs_summary_selected", source_id=self.spec.source_id,
                                      candidates=self.usa_summary_choice,
                                      message="Selected an ACS survey estimate. Five-year summaries are preferred "
-                                             "when both products cover the request. For an official decennial count "
-                                             "select the matching decennial PL source and metric value."))
+                                             "when both products cover the request. " + acs_count_guidance(self.metrics)))
             warnings.extend(getattr(self, "census_notes", []))
             payload_out["metric_availability_scope"] = "source, varies by geography"
             warnings.extend(await asyncio.to_thread(
                 comparison_warnings, self.spec.source_id, response_rows, self.normalized_time or {}, ids,
+            ))
+        if (self.spec.pack_id != "usa_census" and self.spec.query_mode != "single_source_events"
+                and (self.spec.pack_id == "usa_cbp" or (
+                    "geometry_source_year" in self.row_dimension_columns
+                    and any(re.fullmatch(r"USA-[A-Z]{2}-\d{3}", row.get("loc_id") or "") for row in response_rows)))):
+            from .runtime.census_comparisons import county_warnings
+            warnings.extend(await asyncio.to_thread(
+                county_warnings, self.spec.source_id, response_rows, self.normalized_time or {}, self.normalized_region_ids,
             ))
         if self.archive_plan:
             from .runtime.nws_archive import annotate

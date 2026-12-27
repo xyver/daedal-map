@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from import_kit.time import year_of
 from contracts.metric_availability import metric_coverage_record
+from contracts.observation_semantics import estimate_periods
 
 
 def collect_metric_caveats(items: list[dict], *, load_source_metadata_func) -> list[str]:
@@ -125,6 +126,14 @@ def collect_metric_availability(
             continue
         metric = metric_coverage_record(metric_key, metric, metadata)
         entry: dict = {}
+        if periods := estimate_periods(metadata, metric_key, metric):
+            entry["estimate_projection"] = periods
+        observed = metric.get("observed_availability")
+        if isinstance(observed, dict):
+            bounds = {k: observed[k] for k in ("first_non_null_year", "last_non_null_year",
+                      "first_non_null_timestamp", "last_non_null_timestamp") if observed.get(k) is not None}
+            if bounds:
+                entry["observed_availability"] = bounds
         years = metric.get("years")
         if isinstance(years, list) and years and None not in years[:2]:
             entry["years"] = years[:2]

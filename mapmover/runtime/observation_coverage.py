@@ -98,3 +98,92 @@ def wildfire_bounds(spec, regions):
              observed_year_count=int(count), last_year_completeness="unverified")
         for loc, lo, hi, count in annual_region_bounds(get_source_parquet_path(spec), ids)
     ]
+
+
+def exact_region_warning(regions, rows, aliases, *, complete):
+    """Compare requested IDs to stored keys only for exact, fully read queries."""
+    if not complete or not regions:
+        return []
+    returned = {row.get("loc_id") for row in rows}
+    missing = sorted({loc for loc in regions if (aliases or {}).get(loc, loc) not in returned})
+    if not missing:
+        return []
+    return [dict(code="requested_regions_without_rows", region_ids=missing,
+                 message="These requested places have no matching rows for this selection. Absence does not mean zero.")]
+
+
+def observation_notes(metadata, rows, metrics, *, ranked=False, annual=False, complete=False):
+    """Report comparability using the source contract and the actual returned observations."""
+    from contracts.observation_semantics import estimate_periods, year_of
+    notes = []
+    records = metadata.get("metrics") or {}
+    if not isinstance(records, dict):
+        return notes
+    dimensions = metadata.get("dimensions") or {}
+    if ranked and isinstance(dimensions, dict):
+        mixed = {}
+        totals = {}
+        for key, definition in dimensions.items():
+            if not isinstance(definition, dict) or not definition.get("return_in_rows"):
+                continue
+            values = {(row.get("row_dimensions") or {}).get(key) for row in rows
+                      if isinstance((row.get("row_dimensions") or {}).get(key), (str, int, float, type(None)))}
+            if len(values) < 2:
+                continue
+            mixed[key] = sorted(str(v) for v in values if v is not None)[:8]
+            total = definition.get("total_value")
+            if total is None and len(metrics) == 1:
+                metric_info = records.get(metrics[0])
+                if isinstance(metric_info, dict):
+                    total = (metric_info.get("headline_filter") or {}).get(key)
+            if total is not None:
+                totals[key] = total
+            elif key in ("dim_location", "dim_sex"):
+                code = "ALLAREA" if key == "dim_location" else "BOTHSEX"
+                if code in values:
+                    totals[key] = code
+        if mixed:
+            notes.append(dict(code="mixed_ranking_dimensions", dimensions=mixed, suggested_equals=totals,
+                              message="This ranks rows across different groups. A place can appear more than once. "
+                                      "Filter each varying dimension to one comparable group with filters.equals. "
+                                      "A subgroup is not a substitute for a missing total."))
+    projected = set()
+    gaps = []
+    for metric in metrics:
+        record = records.get(metric)
+        if not isinstance(record, dict):
+            continue
+        periods = estimate_periods(metadata, metric, record)
+        if not periods and not (annual and complete):
+            continue
+        years = {}
+        for row in rows:
+            year = year_of(row.get("year") or row.get("timestamp"))
+            if year is None or row.get(metric) is None:
+                continue
+            if periods:
+                kind = None
+                estimate_end = periods.get("estimate_through")
+                first = periods.get("first_projected_year")
+                last = periods.get("last_projected_year") or 9999
+                if isinstance(estimate_end, int) and year <= estimate_end:
+                    kind = "estimate"
+                elif isinstance(first, int) and isinstance(last, int) and first <= year <= last:
+                    kind = "projection"
+                    projected.add(metric)
+                if kind:
+                    row.setdefault("metric_status", {})[metric] = kind
+            if annual and complete and row.get("loc_id"):
+                years.setdefault(row["loc_id"], set()).add(year)
+        for loc, observed in years.items():
+            ordered = sorted(observed)
+            for left, right in zip(ordered, ordered[1:]):
+                if right > left + 1 and len(gaps) < 10:
+                    gaps.append(dict(metric=metric, loc_id=loc, first_missing_year=left+1, last_missing_year=right-1))
+    if projected:
+        notes.append(dict(code="projected_values", metrics=sorted(projected),
+                          message="Some values are projections. Check metric_status for each year and metric."))
+    if gaps:
+        notes.append(dict(code="observation_year_gaps", examples=gaps,
+                          message="Some years between returned observations have no value for these filters. Do not assume zero or interpolate silently."))
+    return notes

@@ -548,7 +548,8 @@ _METRIC_SOURCE_CODE_FIELDS = ("wdi_code", "indicator_code", "source_code", "seri
 # Fields copied into every compact metric line; full detail adds the rest.
 _CODEBOOK_FIELDS = ("category_ranges_usd", "category_source_url", "category_unknown")
 _COMPACT_METRIC_FIELDS = ("top_code", "name", "unit", "aggregation", "value_type", "role", "supported_operations",
-                          "required_context", "subcategory", *_CODEBOOK_FIELDS)
+                          "required_context", "subcategory", "estimate_projection", "headline_filter",
+                          "applicable_dimensions", *_CODEBOOK_FIELDS)
 _QUERY_CONTRACT_FIELDS = (
     "time_field", "time_granularity", "location_field", "geographic_level",
     "filterable_fields", "sortable_fields", "default_limit", "row_key",
@@ -608,7 +609,7 @@ def factbook_profile_example() -> dict[str, Any]:
 
 def source_metric_records(source: dict[str, Any], metadata: dict[str, Any]) -> dict[str, dict[str, Any]]:
     """Merge catalog metric facts with the richer source metadata record."""
-    from .observation_semantics import top_code
+    from .observation_semantics import estimate_periods, top_code
     records: dict[str, dict[str, Any]] = {}
     catalog_metrics = source.get("metrics") if isinstance(source.get("metrics"), dict) else {}
     metadata_metrics = metadata.get("metrics") if isinstance(metadata.get("metrics"), dict) else {}
@@ -619,6 +620,8 @@ def source_metric_records(source: dict[str, Any], metadata: dict[str, Any]) -> d
                 merged.update(layer)
             elif isinstance(layer, str) and layer.strip():
                 merged.setdefault("description", layer)
+        if periods := estimate_periods(metadata, metric_id, merged):
+            merged["estimate_projection"] = periods
         if rule := top_code(source.get("source_id"), metric_id, merged):
             merged["top_code"] = rule
         if str(source.get("source_id") or "").startswith("can_census_") and merged.get("unit") == "CAD 2020":
@@ -661,6 +664,12 @@ def _compact_metric_line(metric_id: str, record: dict[str, Any], source_id: str,
                          also_in: list[str]) -> dict[str, Any]:
     line: dict[str, Any] = {"metric_id": metric_id, "source_id": source_id}
     line.update(_copy_present(record, _COMPACT_METRIC_FIELDS))
+    availability = record.get("observed_availability")
+    if isinstance(availability, dict):
+        bounds = _copy_present(availability, ("first_non_null_year", "last_non_null_year",
+                                              "first_non_null_timestamp", "last_non_null_timestamp"))
+        if bounds:
+            line["observed_availability"] = bounds
     if note := record.get("scope_note") or metric_scope(source_id, metric_id, record.get("unit")):
         line["scope_note"] = note
     years = _years_range(record.get("years"))
@@ -1272,6 +1281,8 @@ def _metric_match(tokens, metric_id, record):
     fields = {"metric_id": metric_id.lower(), "name": str(record.get("name") or "").lower()}
     keywords = record.get("keywords")
     fields["keywords"] = " ".join(map(str, keywords)).lower() if isinstance(keywords, list) else ""
+    if "under-five mortality" in fields["name"] or "under-5 mortality" in fields["name"]:
+        fields["keywords"] += " child mortality"
     fields["description"] = str(record.get("description") or "").lower()
     if not tokens or not all(any(t in value for value in fields.values()) for t in tokens):
         return None

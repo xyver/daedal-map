@@ -269,3 +269,66 @@ def test_long_form_annotations_are_measure_specific():
     assert measure_symbols(plan, row, {"pay": None, "jobs": None}) == {"jobs": "x"}
     assert measure_symbols(plan, row, {"pay": None, "jobs": 0}) == {}
     assert measure_plan("labour", data, ["jobs"], {"indicator"}) is None
+
+
+def test_complete_exact_region_coverage_preserves_shared_aliases():
+    from mapmover.runtime.observation_coverage import exact_region_warning
+    args = (["old", "current", "missing", "direct"], [{"loc_id":"stored"}, {"loc_id":"direct"}],
+            {"current":"stored", "old":"stored"})
+    assert exact_region_warning(*args, complete=True)[0]["region_ids"] == ["missing"]
+    assert not exact_region_warning(*args, complete=False)
+
+
+def test_mixed_ranking_uses_declared_groups():
+    from mapmover.runtime.observation_coverage import observation_notes
+    metadata = {"metrics":{"rate":{"headline_filter":{"group":"all"}}},
+                "dimensions":{"group":{"return_in_rows":True}}}
+    rows = [{"row_dimensions":{"group":value}} for value in ("urban", "rural")]
+    note, = observation_notes(metadata, rows, ["rate"], ranked=True)
+    assert note["suggested_equals"] == {"group":"all"}
+    assert not observation_notes(metadata, rows[:1], ["rate"], ranked=True)
+    assert not observation_notes(metadata, rows, ["rate"])
+
+
+def test_per_metric_projection_and_actual_availability():
+    from mapmover.runtime.observation_coverage import observation_notes
+    from mapmover.runtime.source_response_semantics import collect_metric_availability
+    from contracts.mcp_discovery import _compact_metric_line, _metric_match
+    records = {"stock":{"estimate_projection":{"estimate_through":2024, "first_projected_year":2025}},
+               "flow":{"estimate_projection":{"estimate_through":2023, "first_projected_year":2024},
+                       "observed_availability":{"last_non_null_year":2025}}}
+    metadata = {"metrics":records}
+    rows = [dict(year=2024, stock=0, flow=20),dict(year=2025, stock=None, flow=30)]
+    note, = observation_notes(metadata, rows, list(records))
+    assert rows[0]["metric_status"] == {"stock":"estimate","flow":"projection"}
+    assert rows[1]["metric_status"] == {"flow":"projection"}
+    assert note["metrics"] == ["flow"]
+    availability = collect_metric_availability("example", ["flow"], load_source_metadata_func=lambda _:metadata)
+    compact = _compact_metric_line("flow", records["flow"], "example", [])
+    assert availability["flow"]["observed_availability"] == compact["observed_availability"]
+    assert availability["flow"]["estimate_projection"] == compact["estimate_projection"]
+    assert _metric_match(["child","mortality"], "rate", {"name":"Under-five mortality rate"}) is not None
+
+
+def test_year_gaps_are_per_place_and_only_on_complete_annual_results():
+    from mapmover.runtime.observation_coverage import observation_notes
+    rows = [dict(loc_id="A", year=2007, x=0),dict(loc_id="B", year=2010, x=5),dict(loc_id="A", year=2018, x=1)]
+    args = ({"metrics":{"x":{}}},rows,["x"])
+    assert not observation_notes(*args, annual=True, complete=False)
+    assert not observation_notes(*args, annual=False, complete=True)
+    note, = observation_notes(*args, annual=True, complete=True)
+    assert note["examples"] == [dict(loc_id="A", metric="x", first_missing_year=2008,last_missing_year=2017)]
+
+
+def test_us_county_history_outside_census(monkeypatch):
+    from mapmover.runtime import census_comparisons as c
+    from mapmover.dataset_query_service import acs_count_guidance
+    event = dict(source_loc_id="USA-CT-001", target_loc_id="USA-CT-110", last_observed=2021,
+                 relationship_type="statistical_crosswalk", relationship_subtype="replacement",
+                 source_name="County", target_name="Region", date_kind="statistical", valid_from=None,
+                 source_release="publisher")
+    monkeypatch.setattr(c, "administrative_events", lambda _: [event])
+    note, = c.county_warnings("cbp", [{"loc_id":"USA-CT-001","year":2021}], {"start":2021,"end":2023})
+    assert note["last_boundary_year"] == 2021
+    assert "metric value" not in acs_count_guidance(["housing_units"])
+    assert "metric value" in acs_count_guidance(["population"])

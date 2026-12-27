@@ -23,7 +23,17 @@ def test_peer_ambiguity_and_parallel_names(monkeypatch):
     monkeypatch.setattr(g, "get_parent_loc_id", lambda key: key.rpartition("-")[0])
     monkeypatch.setattr(res, "place_candidates", lambda *a, **kw: {"status": "not_found"})
     monkeypatch.setattr(res, "polygon_candidates", lambda *a, **kw: None)
+    from mapmover.runtime import reference_exchange as exchange, detail_temporal_release as release
+    def find(selected, label, *, as_of, levels):
+        return [dict(loc_id=loc, name=n, admin_level=l, source_year=int(as_of[:4]))
+                for loc, l, n in values if l in levels and n == label]
+    monkeypatch.setattr(release, "find_admin_name", find)
+    for name in ("Greater Sudbury", "Lloydminster", "The Nation", "St Johns"):
+        matches = exchange._edition_alias_matches("CAN", {}, name, "2021-05-11", (0,1,2,3), None)
+        assert len(matches) == (2 if name == "Lloydminster" else 1)
     for st, state, name, county, city in pairs:
+        dated = exchange._edition_alias_matches("USA", {}, name, "2020-04-01", (2,), "USA-"+st)
+        assert {r["loc_id"] for r in dated} == {f"USA-{st}-{county}", f"USA-{st}-{city}"}
         def lookup(text):
             return res.resolve_admin_text_to_loc_id(text + ", " + state, country_hint="USA", admin_level_hint=2)
         result = lookup(name)
@@ -127,3 +137,31 @@ def test_owner_bank_requires_unique_published_edition_and_provenance():
     assert not select(source_edition={"source_release_id": "stale"})
     catalog["geometry_banks"].append(dict(bank, bank_id="duplicate"))
     assert not select()
+
+
+def test_dated_alias_requires_historical_label_and_uses_historical_id(monkeypatch):
+    from mapmover.runtime import reference_exchange as exchange, detail_temporal_release as release
+    monkeypatch.setattr(g, "spine_candidates", lambda *a, **kw: dict(
+        status="matched", match=dict(name="The Nation / La Nation", admin_level=3, loc_id="CAN-ON-current")))
+    def find(selected, name, *, as_of, levels):
+        assert levels == (3,) and name == "The Nation / La Nation"
+        return [dict(loc_id="CAN-ON-old")] if as_of=="2021-05-11" else []
+    monkeypatch.setattr(release, "find_admin_name", find)
+    def lookup(when, owner):
+        return exchange._edition_alias_matches("CAN", {}, "The Nation", when, (3,), owner)
+    assert lookup("2021-05-11", "CAN-ON") == [{"loc_id":"CAN-ON-old"}]
+    assert not lookup("2001-05-11", "CAN-ON")
+    assert not lookup("2021-05-11", "CAN-QC")
+
+
+def test_global_congo_and_turkey(monkeypatch):
+    from mapmover.runtime import reference_exchange as exchange
+    monkeypatch.setattr("mapmover.runtime.geometry_catalog.load_geometry_catalog", lambda: {
+        "global_admin_baseline": [dict(country_code=k, label=v, geometry_status="available") for k,v in
+                                  [("COD","Democratic Republic of the Congo"),("COG","Congo"),("TUR","Turkiye")]]})
+    def lookup(name):
+        return exchange.resolve_reference(from_system="admin_boundary", iso3="GLOBAL", value=name)
+    assert lookup("Congo")["error"]["code"] == "reference_ambiguous"
+    assert lookup("Republic of the Congo")["resolved_loc_id"] == "COG"
+    assert lookup("DR Congo")["resolved_loc_id"] == "COD"
+    assert lookup("Turkey")["resolved_loc_id"] == "TUR"

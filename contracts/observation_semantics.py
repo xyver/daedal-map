@@ -158,3 +158,17 @@ def measure_symbols(plan, row, shaped):
                 and str(code).strip() and str(code).strip() not in rule.get("ignore", [])):
             result[metric] = str(code).strip()
     return result
+
+
+def estimate_periods(metadata, metric, record):
+    """Prefer publisher metadata. Restrict legacy rules to a verified release."""
+    periods = record.get("estimate_projection")
+    if isinstance(periods, dict) and periods:
+        return periods
+    # UN WPP 2024 methodology p.10. January 1 is the base stock.
+    if metadata.get("source_archive_sha256") == "286ac36bb1415e2e1ade03acfef0a29f0e4c087e2f78e38c48f50c5df89082bc":
+        stock = metric == "TPopulation1Jan"
+        return dict(estimate_through=2024 if stock else 2023,
+                    first_projected_year=2025 if stock else 2024,
+                    last_projected_year=2101 if stock else 2100)
+    return {}

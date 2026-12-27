@@ -147,6 +147,25 @@ def comparison_warnings(source_id, rows, time, requested_ids=()):
         return warnings
     if "_county" not in source_id:
         return warnings
+    return warnings + county_warnings(source_id, rows, time, requested_ids, editions=editions)
+
+
+def county_warnings(source_id, rows, time, requested_ids=(), *, editions=None):
+    """Use the same dated transfer graph for all US county series."""
+    warnings = []
+    start = _year(time.get("start", time.get("value")))
+    end = _year(time.get("end", time.get("value")))
+    if editions is None:
+        editions = {}
+        for row in rows:
+            loc = row.get("loc_id") or ""
+            if not re.fullmatch(r"USA-[A-Z]{2}-\d{3}", loc):
+                continue
+            year = _year((row.get("row_dimensions") or {}).get("geometry_source_year"))
+            # Membership is enough for retirement checks. Never invent a boundary year.
+            editions.setdefault(loc, set())
+            if year:
+                editions[loc].add(year)
     exact = {loc for loc in requested_ids if isinstance(loc, str) and re.fullmatch(r"USA-[A-Z]{2}-\d{3}", loc)}
     if not editions and not exact:
         return warnings
@@ -189,7 +208,7 @@ def comparison_warnings(source_id, rows, time, requested_ids=()):
                 "boundary_years_on_page": sorted(years),
                 "message": f"{date_label} {event['valid_from']}, part of {event['source_name']} "
                            f"became part of {event['target_name']}. Comparing counts across this change "
-                           "can mix population change with a change in area. Use common boundaries for trends.",
+                           "can mix changes in the measure with a change in area. Use common boundaries for trends.",
             })
     return warnings
 
