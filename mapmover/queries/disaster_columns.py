@@ -268,6 +268,7 @@ LINK_COLUMNS = [
 
 
 EVENT_SUMMARY_COLUMNS = [
+    "reported_fire_name", "reported_area_ha", "reviewed_alias_event_id", "max_wind_source",
     "time_precision", "source_country", "source_location_name", "binding_status", "binding_method",
     "origin_location_basis", "reported_runups", "max_water_height_m", "shakemap_atlas_event_id",
     "reported_deaths", "reported_total_deaths", "reported_injuries", "noaa_reported_max_intensity",

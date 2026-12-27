@@ -11,6 +11,7 @@ import json
 import logging
 import os
 import re
+import math
 import time
 from typing import Any
 
@@ -92,9 +93,11 @@ from mapmover.security import get_client_ip, is_local_loopback_request, rate_lim
 
 EXACT_ID_ALIAS_FIELDS = {"event_id", "storm_id", "fire_id", "id"}
 EVENT_LABEL_FIELDS = {
-    "hurricanes": ("name", "event_anchor_method"),
+    "floods": ("end_timestamp",),
+    "noaa_storm_events_floods": ("end_timestamp",),
+    "hurricanes": ("name", "event_anchor_method", "max_wind_source", "end_timestamp"),
     "tsunamis_events": ("source_country",),
-    "volcanoes_events": ("volcano_name",),
+    "volcanoes_events": ("volcano_name", "end_timestamp", "end_year"),
     "tornadoes": ("origin_county_basis",),
     "usgs_postfire_impacts": ("fire_name", "flow_window_start", "flow_window_end", "location_basis"),
     "wildfires_events": ("reported_fire_name", "time_precision"),
@@ -703,6 +706,14 @@ class _DatasetQueryRun:
                         for k in ("start", "end", "value"))):
             # A historic day must never broaden to a full year when timestamps are sparse.
             spec = replace(spec, time_field="timestamp", time_granularity="timestamp")
+        self.interval_capable = (
+            spec.query_mode == "single_source_events" and spec.pack_id in DISASTER_PACKS
+            and spec.time_field in {"year", "timestamp"}
+            and {"timestamp", "end_timestamp"}.issubset(self.available_columns)
+        )
+        if isinstance(self.raw_time_filter, dict) and "match" in self.raw_time_filter:
+            if not self.interval_capable or self.raw_time_filter["match"] not in ("start", "overlap"):
+                return self.spec_error("invalid_time_range", "Use match='start' or 'overlap' on events with start and end timestamps.", 400)
         self.spec = spec
 
         normalized_requested = self.normalized_requested_granularity
@@ -884,6 +895,20 @@ class _DatasetQueryRun:
         time_filter = self.time_filter
         try:
             parsed_time, parsed_exact_filters, parsed_compare_filters = parse_time_filter(spec, time_filter)
+            # Explicit equality on the stored year remains a start-year predicate.
+            if (getattr(self, "interval_capable", False) and parsed_time
+                    and not (isinstance(self.filters.get("equals"), dict) and "year" in self.filters["equals"])):
+                mode = time_filter.get("match", "overlap")
+                if mode == "overlap":
+                    lower = parsed_time.get("start", parsed_time.get("value"))
+                    upper = parsed_time.get("end", parsed_time.get("value"))
+                    parsed_exact_filters.pop(spec.time_field, None)
+                    parsed_compare_filters = []
+                    if upper is not None:
+                        parsed_compare_filters.append((spec.time_field, "<=", upper))
+                    if lower is not None:
+                        parsed_compare_filters.append((spec.time_field, "event_end_gte", lower))
+                parsed_time["match"] = mode
             self.normalized_time.update(parsed_time)
             normalized_granularity = normalize_time_granularity(time_filter.get("granularity"))
             if normalized_granularity:
@@ -891,6 +916,9 @@ class _DatasetQueryRun:
             self.exact_filters.update(parsed_exact_filters)
             self.compare_filters.extend(parsed_compare_filters)
         except ValueError as exc:
+            if str(exc) == "invalid_calendar_date":
+                return self.spec_error("invalid_time_range", "That date does not exist in the calendar.", 400,
+                                       retry_hint="Check the month, day and leap year. Use YYYY-MM-DD.")
             if str(exc) == "start_after_end":
                 return self.spec_error(
                     "invalid_time_range",
@@ -987,6 +1015,9 @@ class _DatasetQueryRun:
                     field_name, spec.filterable_fields,
                     qualifier="Filterable fields", label="filterable fields",
                 )
+            rejection = self._invalid_numeric_filter(resolved_field_name, value)
+            if rejection is not None:
+                return rejection
             if isinstance(value, list):
                 if not value or any(type(item) not in (str, bool, int, float) or not str(item).strip() for item in value):
                     return self.spec_error(
@@ -996,6 +1027,22 @@ class _DatasetQueryRun:
                 self.in_filters[resolved_field_name] = value
             else:
                 self.exact_filters[resolved_field_name] = value
+        return None
+
+    def _invalid_numeric_filter(self, column, value):
+        if column in text_query_fields(self.spec) or self.spec.measures.get(column, {}).get("order"):
+            return None
+        if not any(m.column == column and getattr(m, "value_type", "number") in
+                   {"number", "integer", "float", "double", "numeric"} for m in self.spec.metrics.values()):
+            return None
+        for item in value if isinstance(value, list) else [value]:
+            try:
+                if type(item) in (int, float, str) and math.isfinite(float(item)) and "_" not in str(item):
+                    continue
+            except (ValueError, OverflowError):
+                pass
+            return self.spec_error("invalid_filter_value", f"Field '{column}' requires a finite number.", 400,
+                                   retry_hint="Use a number such as 7, without units or words.")
         return None
 
     def _apply_compare_filters(self) -> JSONResponse | None:
@@ -1055,6 +1102,11 @@ class _DatasetQueryRun:
             if labels and value not in labels:
                 return self.spec_error("invalid_filter_value", "Expected one of " + ", ".join(labels), 400,
                                        retry_hint="Use a label from the published order.")
+            if type(value) not in (int, float, str, bool):
+                return self.spec_error("invalid_filter_value", "Each comparison requires one scalar value.", 400)
+            rejection = self._invalid_numeric_filter(resolved_field_name, value)
+            if rejection is not None:
+                return rejection
             self.compare_filters.append((resolved_field_name, op, value))
         return None
 
@@ -1380,7 +1432,10 @@ class _DatasetQueryRun:
         self.available_columns = get_api_source_columns(spec)
         if spec.time_field not in self.available_columns:
             return None
-        available_start, available_end = get_api_source_time_bounds(spec)
+        if self.normalized_time.get("match") == "overlap":
+            available_start, available_end = get_api_source_time_bounds(spec, overlap=True)
+        else:
+            available_start, available_end = get_api_source_time_bounds(spec)
         self.available_start = available_start
         self.available_end = available_end
         if available_start is None or available_end is None:
@@ -1494,6 +1549,7 @@ class _DatasetQueryRun:
             spec,
             normalized_region_ids=self.normalized_region_ids,
             normalized_time=self.normalized_time,
+            selected_years=self.in_filters.get("year") if spec.time_field == "year" else None,
             raw_compare_filters=self.raw_compare_filters,
             normalized_sort=self.normalized_sort,
             requested_sort_count=self.requested_sort_count,
@@ -2244,8 +2300,20 @@ class _DatasetQueryRun:
         if spec.query_mode == "single_source_events" and spec.pack_id in DISASTER_PACKS:
             payload_out["time_note"] = ("Timestamps and date filters use UTC. Check time_precision before "
                                         "interpreting midnight. Time searches omit events without timestamps.")
-            if "event_anchor_method" in self.event_label_columns:
-                payload_out["time_note"] += " Track start can precede impact at the listed place."
+            if self.normalized_time and self.normalized_time.get("match") == "overlap":
+                payload_out["time_note"] = (
+                    "Events overlap the requested UTC window, including those already underway. "
+                    "Missing ends match only at the recorded start. Regional matches do not date a local impact. "
+                    "Use filters.time.match='start' for events starting in the window. "
+                    "Do not sum overlapping annual event counts."
+                )
+            elif getattr(self, "interval_capable", False):
+                payload_out["time_note"] += " Filtering on the event start only."
+            if spec.time_field == "timestamp":
+                payload_out["time_note"] += (" Year-only and month-only dates use sorting anchors and can fall outside a narrower search.")
+            if any(str(row.get("year", "")).startswith("-") or str(row.get("timestamp", "")).startswith("-")
+                   for row in response_rows):
+                payload_out["time_note"] += " Signed year -480 means 480 BCE. Its astronomical timestamp year is -479 because 1 BCE is year 0."
         if spec.time_field == "year" and any("-" in str(getattr(self, "time_filter", {}).get(k, ""))[1:]
                                              for k in ("start", "end", "value")):
             warnings.append({"code":"annual_time_resolution",

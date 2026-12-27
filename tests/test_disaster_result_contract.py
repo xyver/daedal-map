@@ -157,8 +157,11 @@ def test_release_rankings_and_aggregate_inventory(monkeypatch):
                         sort=[{"field":metric,"direction":"desc"}])
             response = client.post("/api/v1/query/dataset", json=body)
             assert response.status_code == 200, source
+            window = "year BETWEEN 2000 AND 2025"
+            if source in {"volcanoes_events", "hurricanes", "floods"}:
+                window = "year <= 2025 AND (year >= 2000 OR end_timestamp >= TIMESTAMPTZ '2000-01-01 00:00:00+00')"
             expected = db.execute(f"""SELECT event_id, "{metric}" FROM read_parquet(?)
-                WHERE year BETWEEN 2000 AND 2025 ORDER BY "{metric}" DESC NULLS LAST, event_id LIMIT 10""",
+                WHERE {window} ORDER BY "{metric}" DESC NULLS LAST, event_id LIMIT 10""",
                 [str(root/source/"events.parquet")]).fetchall()
             assert expected and [(r["event_id"],r[metric]) for r in response.json()["rows"]] == expected, source
         for source, metric, year, value, warning in [

@@ -1084,6 +1084,8 @@ def _build_dynamic_source_spec(
     # Stable event identity is part of every event-row contract.  Agents need
     # it to move from broad get_data discovery into exact get_event traversal.
     if str(source_defaults.get("query_mode") or "").strip() == "single_source_events":
+        if "timestamp" in available_cols:
+            sortable_fields.add("timestamp")
         for identity_field in ("event_id", "source_event_id"):
             if identity_field in available_cols:
                 filterable_fields.add(identity_field)
@@ -1840,7 +1842,7 @@ def get_api_source_columns(spec: ApiSourceSpec) -> set[str]:
     return parquet_columns(parquet_path)
 
 
-def get_api_source_time_bounds(spec: ApiSourceSpec) -> tuple[Any | None, Any | None]:
+def get_api_source_time_bounds(spec: ApiSourceSpec, *, overlap: bool = False) -> tuple[Any | None, Any | None]:
     if not spec.time_field:
         return None, None
     parquet_path = get_source_parquet_path(spec)
@@ -1852,6 +1854,14 @@ def get_api_source_time_bounds(spec: ApiSourceSpec) -> tuple[Any | None, Any | N
         min_value, max_value = dataset_queries.monthly_timestamp_bounds(parquet_path)
     else:
         min_value, max_value = dataset_queries.source_time_bounds(parquet_path, spec.time_field)
+        if overlap and "end_timestamp" in available_cols:
+            use_year = spec.time_field == "year" and "end_year" in available_cols
+            _, last_end = dataset_queries.source_time_bounds(parquet_path, "end_year" if use_year else "end_timestamp")
+            if spec.time_field == "year" and not use_year:
+                last_end = getattr(last_end, "year", None)
+            if last_end is not None and (max_value is None or
+                    (not isinstance(last_end, str) and (isinstance(max_value, str) or last_end > max_value))):
+                max_value = last_end
     if is_temporal_time_field(spec):
         return tuple(
             # DuckDB returns BCE timestamps as strings. Request dates use Python's CE range.
@@ -2082,6 +2092,7 @@ def execute_dataset_query(
         # Use the narrow projection only when it contains every needed
         # physical field and represents every possible match reason.
         if (spec.region_lookup_path is not None and col == spec.location_field == "loc_id"
+                and not any(op == "event_end_gte" for _, op, _ in compare_filters or [])
                 and len(hierarchical_prefix_filters) == 1
                 and not spec.hierarchical_filter_fields and not spec.delimited_hierarchical_filter_fields
                 and not include_match_reason and not include_matched_region_ids
@@ -2137,6 +2148,16 @@ def execute_dataset_query(
 
     for col, op, value in (compare_filters or []):
         if value is None:
+            continue
+        if op == "event_end_gte":
+            # Internal only. Unknown duration is a point, never an open-ended event.
+            if col == "year":
+                end = "end_year" if "end_year" in available_cols else "year(end_timestamp AT TIME ZONE 'UTC')"
+                where_parts.append(f'COALESCE({end}, "year") >= ?')
+                params.append(value)
+            else:
+                where_parts.append('CAST(COALESCE(end_timestamp, "timestamp") AS TIMESTAMP) >= CAST(? AS TIMESTAMP)')
+                params.append(_normalize_ts_for_duckdb(str(value)))
             continue
         if op not in {"=", "!=", ">", ">=", "<", "<="}:
             continue

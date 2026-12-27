@@ -49,6 +49,7 @@ from .catalog_cache_policy import (
 )
 from .pack_state import build_active_catalog
 from contracts.catalog_products import tool_names, prompt_names, server_profile, product_policy
+from contracts.catalog_coverage import reconcile_signed_years, temporal_bound_key
 from contracts.catalog_products import routing_hints as catalog_routing_hints, is_paid as catalog_is_paid
 from .paths import CATALOG_PATH, DATA_ROOT, WIP_CATALOG_PATH
 from .request_risk_gate import block_gate, safe_gate
@@ -988,12 +989,12 @@ def _build_catalog_packs_from_sources(catalog: dict) -> list[dict]:
         temporal_starts = [
             str(src.get("temporal_coverage", {}).get("start"))
             for src in pack_sources
-            if src.get("temporal_coverage", {}).get("start")
+            if src.get("temporal_coverage", {}).get("start") not in (None, "")
         ]
         temporal_ends = [
             str(src.get("temporal_coverage", {}).get("end"))
             for src in pack_sources
-            if src.get("temporal_coverage", {}).get("end")
+            if src.get("temporal_coverage", {}).get("end") not in (None, "")
         ]
         default_pack_name = _humanize_pack_id(pack_id)
         pack_name = representative.get("source_name") if len(source_ids) == 1 else default_pack_name
@@ -1012,8 +1013,8 @@ def _build_catalog_packs_from_sources(catalog: dict) -> list[dict]:
             "row_count_total": row_count_total,
             "file_size_mb_total": file_size_mb_total,
             "temporal_coverage": {
-                "start": min(temporal_starts) if temporal_starts else None,
-                "end": max(temporal_ends) if temporal_ends else None,
+                "start": min(temporal_starts, key=temporal_bound_key) if temporal_starts else None,
+                "end": max(temporal_ends, key=temporal_bound_key) if temporal_ends else None,
             },
             "load_policy": load_policy,
         })
@@ -1026,6 +1027,12 @@ def get_catalog_packs(catalog: dict | None = None) -> list[dict]:
     packs = payload.get("packs")
     from mapmover.resource_policy import current_policy
     result = deepcopy(packs) if isinstance(packs, list) and packs else _build_catalog_packs_from_sources(payload)
+    if isinstance(packs, list) and packs:
+        grouped = {}
+        for source in payload.get("sources") or []:
+            grouped.setdefault(source.get("pack_id"), []).append(source)
+        for pack in result:
+            reconcile_signed_years(pack, grouped.get(pack.get("pack_id"), []))
     if not current_policy().hosted:
         for pack in result:
             policy = pack.get("load_policy")

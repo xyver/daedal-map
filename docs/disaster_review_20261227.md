@@ -43,3 +43,11 @@ Run the event tests with DISASTER_RELEASE_QA=1 and DATA_ROOT pointing to the ass
 3. Read the field's _status (single, agreed, conflicting, unknown or missing) and _source_count (distinct sources giving a number). Display conflicting bounds as a range of published estimates. A range is neither a confidence interval nor evidence that intermediate values were reported.
 4. Use get_event with include=["estimates"] for source values, citations and approximation flags. Preserve zero, unknown and missing independently of agreement. Never average reports or add combined and direct impacts.
 5. Builders use declare_estimates and summarize only after confirming event identity, scope, units, source revisions and comparability. Different storm phases, measurement methods and overlapping casualty definitions must remain separate. Haiyuan is pending scope review.
+
+## December 27 follow-up on event dates
+
+For event sources with start and end timestamps, filters.time now matches any recorded overlap with the UTC window by default. For example, {"time":{"year":2022}} includes eruptions already underway and those continuing into 2023. To count new events use {"time":{"year":2022,"match":"start"}}. A literal filters.equals.year selects stored years. Annual aggregate tables retain their published definitions. An event can match multiple years, so deduplicate by event ID before adding annual results.
+
+A missing end falls back to the start. A regional association applies to the whole event and does not establish when a storm passed a place or peaked. Check timed observations for that. Year-only and month-only anchors cannot establish precise days.
+
+Local checks against the seven assembled packs returned 90 eruption records overlapping 2022 and 39 starting that year. The overlap includes Hunga Tonga and finds Milton during October 9–10, 2024. Comparing reported storm wind across agencies requires compatible averaging periods and methods. Relationship lists are incomplete and casualty totals must stay with their reported event and scope.

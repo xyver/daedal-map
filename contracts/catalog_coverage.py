@@ -12,7 +12,7 @@ from typing import Any, Iterable
 
 
 ISO3 = re.compile(r"^[A-Z]{3}$")
-_BARE_YEAR = re.compile(r"-?\d{1,4}")
+_BARE_YEAR = re.compile(r"(?:-\d{1,6}|\d{1,4})")
 RESERVED_SCOPES = {"global", "marine", "unknown"}
 
 
@@ -172,7 +172,7 @@ def normalize_time_range(value: Any) -> dict[str, str | None] | None:
     end = _time_value(value.get("end"))
     if start is None and end is None:
         raise ValueError("time_range requires start and/or end")
-    if start is not None and end is not None and _time_key(start) > _time_key(end):
+    if start is not None and end is not None and temporal_bound_key(start) > temporal_bound_key(end):
         raise ValueError("time_range.start must not be after time_range.end")
     return {"start": start, "end": end}
 
@@ -202,8 +202,8 @@ def _time_before(left: str, right: str) -> bool:
     starting 2024-06-01.
     """
     if _BARE_YEAR.fullmatch(left) or _BARE_YEAR.fullmatch(right):
-        return _time_key(left)[0] < _time_key(right)[0]
-    return _time_key(left) < _time_key(right)
+        return temporal_bound_key(left)[0] < temporal_bound_key(right)[0]
+    return temporal_bound_key(left) < temporal_bound_key(right)
 
 
 def source_coverage_window(entry: dict[str, Any]) -> dict[str, Any]:
@@ -268,7 +268,7 @@ def _time_value(value: Any) -> str | None:
     if isinstance(value, (int, float)) and not isinstance(value, bool):
         return str(int(value)) if float(value).is_integer() else str(value)
     text = str(value).strip()
-    if re.fullmatch(r"-?\d{1,4}", text):
+    if _BARE_YEAR.fullmatch(text):
         return text
     candidate = text[:-1] + "+00:00" if text.endswith("Z") else text
     try:
@@ -278,8 +278,28 @@ def _time_value(value: Any) -> str | None:
     return text
 
 
-def _time_key(value: str) -> tuple[int, str]:
-    if re.fullmatch(r"-?\d{1,4}", value):
+def temporal_bound_key(value: str) -> tuple[int, str]:
+    if _BARE_YEAR.fullmatch(value):
         return (int(value), "")
     year = int(value[:4]) if re.fullmatch(r"\d{4}.*", value) else 0
     return (year, value)
+
+
+def reconcile_signed_years(pack: dict, sources: list[dict]) -> None:
+    """Widen stale signed-year bounds without narrowing a partially loaded catalog."""
+    temporal = pack.get("temporal_coverage")
+    if not isinstance(temporal, dict):
+        return
+    for edge, choose in (("start", min), ("end", max)):
+        current = str(temporal.get(edge))
+        if not _BARE_YEAR.fullmatch(current):
+            continue
+        years = [current]
+        for source in sources:
+            value = str((source.get("temporal_coverage") or {}).get(edge))
+            if _BARE_YEAR.fullmatch(value):
+                years.append(value)
+        if any(year.startswith("-") for year in years):
+            bound = choose(years, key=temporal_bound_key)
+            if bound != current:
+                temporal = pack["temporal_coverage"] = {**temporal, edge: bound}

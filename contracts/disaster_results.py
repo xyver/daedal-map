@@ -80,10 +80,15 @@ AGGREGATE_ROLES = {"aggregate", "aggregates", "reviewed_count_projection"}
 EVENT_ROLES = {"events", "reviewed_event_projection", "scoped_impact_observations"}
 
 # Ordered source labels and missing-value sentinels for legacy 1.2.2 releases.
+WIND_NOTE = ("Peak wind uses the reported max_wind_source. Agency methods and averaging periods can differ. "
+             "Do not rank storms across sources without verifying comparable measurements. "
+             "Category comes from USA_SSHS and may differ from the reported peak wind.")
+
+
 LEGACY_MEASURES = {
     "hurricanes": {"max_category": {
         "order": ["TS", "Cat1", "Cat2", "Cat3", "Cat4", "Cat5"],
-        "note": "Category uses USA_SSHS. Peak wind can come from another agency. Rank wind by max_wind_kt.",
+        "note": WIND_NOTE,
     }},
     "tornadoes": {"max_scale": {"missing": -9}},
     "tornado_aggregates": {"max_scale": {"missing": -9}},
@@ -112,6 +117,8 @@ def measure_rules(source, metadata=None):
             raise ValueError(f"{source}: invalid missing value for {field}")
         if "note" in rule and not isinstance(rule["note"], str):
             raise ValueError(f"{source}: invalid note for {field}")
+    if source == "hurricanes" and "max_category" in measures:
+        measures = {**measures, "max_category": {**measures["max_category"], "note": WIND_NOTE}}
     return measures
 
 
@@ -128,6 +135,8 @@ def result_contract(source, metadata=None):
 
 
 def scope_note(source, field, metadata=None):
+    if source == "hurricanes" and field == "max_wind_kt":
+        return WIND_NOTE
     rules = result_contract(source, metadata)
     if field in rules["codes"]:
         return "Source code. Read " + rules["codes"][field]["label"] + " alongside the original value."
@@ -197,6 +206,12 @@ def annotate_disaster_rows(source_id, rows, warnings, *, aggregate=False, metric
         if not any(isinstance(w, dict) and w.get("code") == code for w in warnings):
             warnings.append({"code": code, "message": message})
 
+    if source_id == "hurricanes" and "max_wind_kt" in fields and "max_category" not in fields:
+        note("wind_comparability", WIND_NOTE)
+    if source_id == "tornadoes" and any(str(r.get("event_id", ""))[:3] != str(r.get("loc_id", ""))[:3]
+                                       for r in rows if r.get("event_id") and r.get("loc_id")
+                                       and str(r["event_id"])[3:4] == "-"):
+        note("event_identifier_geography", "Event ID prefixes can differ from the assigned country. Use loc_id and source_state for geography.")
     measures = measure_rules(source_id, metadata)
     state_columns = rules.get("value_state_columns", {})
     state_fields = sorted(fields - set(state_columns.values()))

@@ -892,6 +892,8 @@ def _pack_base(payload: dict[str, Any], catalog: str, source_metadata: SourceMet
         and (source.get("temporal_coverage") or {}).get("frequency") != "static"
         and source.get("time_granularity") != "static"
     ]
+    from .catalog_coverage import reconcile_signed_years
+    reconcile_signed_years(result, timed_sources)
     if timed_sources and all(
         (source.get("temporal_coverage") or {}).get("granularity") == "yearly"
         or source.get("time_granularity") == "yearly"

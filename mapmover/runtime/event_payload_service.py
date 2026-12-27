@@ -929,6 +929,8 @@ def get_event_payload(
     if resolved_pack_id == "hurricanes":
         annotate_hurricane_matches(payload)
     if "relationships" in requested:
+        payload["relationship_note"] = ("Links cover recorded associations only. Missing links do not rule out related events. "
+                                        "Search companion sources independently. Do not transfer or add tolls across linked hazards.")
         mark_mcp_stage("event_relationships")
         payload["relationships"] = _event_relationship_rows(
             canonical_event_id, depth=relationship_depth, limit=limit,

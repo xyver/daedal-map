@@ -64,6 +64,8 @@ def parse_temporal_filter_value(raw_value: Any) -> str:
         if parsed.tzinfo is not None:
             return parsed.astimezone(timezone.utc).replace(tzinfo=None).isoformat()
     except (ValueError, OverflowError) as exc:
+        if re.fullmatch(r"[0-9]{4}-[0-9]{2}-[0-9]{2}", normalized):
+            raise ValueError("invalid_calendar_date") from exc
         raise ValueError("invalid_temporal_value") from exc
     return normalized
 
@@ -142,12 +144,16 @@ def build_query_scope(
     output_format: str,
     available_start: Any = None,
     available_end: Any = None,
+    selected_years=None,
 ) -> dict[str, Any]:
     time_span_years, time_start, time_end, time_span_estimated = scope_time_span_years(
         normalized_time,
         available_start=available_start,
         available_end=available_end,
     )
+    # Count only years constrained by the validated SQL IN predicate.
+    if selected_years and time_span_years is not None:
+        time_span_years = min(time_span_years, len(set(map(str, selected_years))))
     compare_filter_count = len(raw_compare_filters) if isinstance(raw_compare_filters, list) else 0
     is_event_count = metrics == ["event_count"]
     has_region_filter = bool(normalized_region_ids)

@@ -91,6 +91,8 @@ def annotate_hurricane_matches(payload: dict) -> None:
     if not rows:
         return
     notes = ["loc_id is the storm's event anchor. It does not establish where the storm formed."]
+    if payload.get("event") and payload.get("schema_class") == "event_track":
+        notes.append("Latitude and longitude describe the track start. The anchor can be a later position on land.")
     if any(row.get("matched_via") == "origin" for row in rows):
         notes.append("An origin match means the event anchor matched the region.")
         for row in rows:
