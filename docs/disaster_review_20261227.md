@@ -35,3 +35,11 @@ Run the event tests with DISASTER_RELEASE_QA=1 and DATA_ROOT pointing to the ass
 - Numeric unknown markers remain available as source_<field>. Declare value_state_columns in disaster_results to carry reported, unknown or missing alongside normalized measures. Reported requires a value. The other two require null. Preserve this distinction before converting source strings to numbers.
 - The reproducible 10-second, 50-km, 0.5-magnitude screen accounts for 6,627 NOAA records. Of these, 4,888 are represented, 507 lack sufficient evidence, 732 have no match under these limits, two are ambiguous and 498 need review. This supersedes the approximate 499 count above. Of the 498, 214 report direct deaths. NOAA 3095 reports six direct and three combined and is blocked.
 - The review queue includes all four cases from item 6. NOAA clocks are unzoned. Require separate evidence, clock review and matching input hashes before proposing a link. Proposals only fill missing values in the same scope. No data has been promoted.
+
+## Comparing estimates across disaster types
+
+1. Use get_pack to check estimate_fields and the primary selection policy. The primary metric remains numeric and is the default for ranking. A source without reviewed comparable estimates may have no range fields.
+2. For a field such as reported_deaths, filter reported_deaths_max > 220000 if any numeric estimate must exceed 220,000. Use reported_deaths_min > 220000 if every numeric estimate must exceed it. Use >= for inclusive thresholds.
+3. Read the field's _status (single, agreed, conflicting, unknown or missing) and _source_count (distinct sources giving a number). Display conflicting bounds as a range of published estimates. A range is neither a confidence interval nor evidence that intermediate values were reported.
+4. Use get_event with include=["estimates"] for source values, citations and approximation flags. Preserve zero, unknown and missing independently of agreement. Never average reports or add combined and direct impacts.
+5. Builders use declare_estimates and summarize only after confirming event identity, scope, units, source revisions and comparability. Different storm phases, measurement methods and overlapping casualty definitions must remain separate. Haiyuan is pending scope review.

@@ -203,7 +203,7 @@ TOOL_GUIDANCE: dict[str, dict[str, Any]] = {
             {"pack_id": "earthquakes", "source_id": "earthquakes_events", "event_id": "usgs_comcat:ci3144585",
              "include": ["geometry"], "geometry_mode": "footprint", "footprint_basis": "modeled_mmi_floor_6"},
         ],
-        ["event", "available", "relationships", "affected_places", "observations", "geometry"],
+        ["event", "available", "relationships", "affected_places", "observations", "geometry", "estimates"],
         ["get_data"], ["source event id", "relationship source/method", "companion-layer provenance"]
     ),
     "get_data": _g(

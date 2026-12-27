@@ -142,6 +142,8 @@ def scope_note(source, field, metadata=None):
 
 def validate_source(meta, columns):
     """Reject new ambiguous aggregates, missing evidence and undocumented code metrics."""
+    from .disaster_estimates import validate_estimates
+    validate_estimates(meta, columns)
     source = meta["source_id"]
     rules = result_contract(source, meta)
     metrics = meta["metrics"]

@@ -631,6 +631,11 @@ def source_metric_records(source: dict[str, Any], metadata: dict[str, Any]) -> d
             if merged["value_type"] in ("number", "integer"):
                 operations.append("compare")
             merged.setdefault("supported_operations", operations)
+        policy = (metadata.get("disaster_results") or {}).get("estimates", {}).get(metric_id)
+        if policy:
+            from .disaster_estimates import estimate_columns
+            merged["estimate_fields"] = {k: v for k, v in estimate_columns(metric_id).items() if k != "estimates_json"}
+            merged["estimate_policy"] = policy
         records[str(metric_id)] = metric_coverage_record(str(metric_id), merged, metadata or source)
     return records
 

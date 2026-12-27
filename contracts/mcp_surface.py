@@ -305,7 +305,7 @@ def build_tool_definitions(*, include_paused: bool = False) -> list[dict]:
         {
             "name": "get_event",
             "title": "Get Event",
-            "description": "Retrieve one exact disaster event. Pass the same pack_id used for get_data, its result's source_id, and one exact event_id from its row. The default returns event identity and core attributes without heavy shape columns. Add relationships, affected_places, observations, or geometry only when needed. Invalid routing inputs return an error; the tool queries one declared event source once. Use get_pack to inspect published relationship families. Check event.value_states for explicit unknowns and missing fields. Never substitute zero.",
+            "description": "Retrieve one exact disaster event. Pass the same pack_id used for get_data, its result's source_id, and one exact event_id from its row. The default returns event identity and core attributes without heavy shape columns. Request estimates for cited source values when available. Add relationships, affected_places, observations, or geometry only when needed. Invalid routing inputs return an error; the tool queries one declared event source once. Use get_pack to inspect published relationship families. Check event.value_states for explicit unknowns and missing fields. Never substitute zero.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
@@ -315,7 +315,7 @@ def build_tool_definitions(*, include_paused: bool = False) -> list[dict]:
                     "include": {
                         "type": "array",
                         "uniqueItems": True,
-                        "items": {"type": "string", "enum": ["relationships", "affected_places", "observations", "geometry"]},
+                        "items": {"type": "string", "enum": ["relationships", "affected_places", "observations", "geometry", "estimates"]},
                         "description": "Optional companion layers. Omit for the lightweight event summary. Geometry is never returned implicitly.",
                     },
                     "relationship_depth": {"type": "integer", "minimum": 1, "maximum": 2, "default": 1, "description": "Bounded cross-hazard traversal depth when relationships is included."},
@@ -963,7 +963,7 @@ def build_tool_definitions(*, include_paused: bool = False) -> list[dict]:
         {
             "name": "get_data",
             "title": "Get Data",
-            "description": "The single workhorse for published data-pack rows inside the loc_id universe. After get_pack, pass its pack_id, exact metric ids, structured filters, sort, and row limit. For a multi-source pack, source_id may select one source returned by get_pack; it must belong to the supplied pack_id. filters.region_ids accepts canonical loc_ids; an administrative parent such as USA-TX matches descendant rows at the pack's published geography grain. Disaster event rows report which requested region_ids matched while keeping the original loc_id. Disaster measurements preserve numeric zero. Check value_states for unknown (explicit source marker) or missing (no supplied value). Both can have null values. Source codes keep their original meaning. Compare filters may reference other published metrics in the selected source. For disaster event rows, pass the same pack_id, result's source_id, and one row's exact event_id to get_event. Use resolution/onboarding tools before get_data when the input is coordinates, outside codes, names, or an unidentified user column. Geometry tool families use their focused next_step tools instead of this row-query contract.",
+            "description": "The single workhorse for published data-pack rows inside the loc_id universe. After get_pack, pass its pack_id, exact metric ids, structured filters, sort, and row limit. For a multi-source pack, source_id may select one source returned by get_pack; it must belong to the supplied pack_id. filters.region_ids accepts canonical loc_ids; an administrative parent such as USA-TX matches descendant rows at the pack's published geography grain. Disaster event rows report which requested region_ids matched while keeping the original loc_id. Disaster measurements preserve numeric zero. Check value_states for unknown (explicit source marker) or missing (no supplied value). Both can have null values. Source codes keep their original meaning. Where get_pack lists estimate_fields, rank by the primary metric. Filter _max for any reported estimate above a threshold or _min for all reported estimates above it. These are published estimates, not confidence limits. Compare filters may reference other published metrics in the selected source. For disaster event rows, pass the same pack_id, result's source_id, and one row's exact event_id to get_event. Use resolution/onboarding tools before get_data when the input is coordinates, outside codes, names, or an unidentified user column. Geometry tool families use their focused next_step tools instead of this row-query contract.",
             "inputSchema": {
                 "type": "object",
                 "properties": {

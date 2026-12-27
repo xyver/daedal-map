@@ -223,6 +223,7 @@ def _query_exact_event_projected(
     identifier_value: str,
     *,
     include_geometry: bool = False,
+    include_estimates: bool = False,
     exact_only: bool = False,
 ) -> tuple[Path, pd.DataFrame]:
     """Resolve an event without loading shape fields unless requested."""
@@ -234,6 +235,9 @@ def _query_exact_event_projected(
     columns = list(EVENT_SUMMARY_COLUMNS)
     columns.append("event_anchor_method")
     rules = result_contract(candidate.get("source_id"), _metadata or candidate)
+    from contracts.disaster_estimates import estimate_columns
+    for field in rules.get("estimates", {}):
+        columns.extend(v for k, v in estimate_columns(field).items() if k != "estimates_json" or include_estimates)
     columns.extend(rules.get("value_state_columns", {}))
     columns.extend(rules.get("value_state_columns", {}).values())
     columns.extend(rules.get("measures", {}))
@@ -268,6 +272,7 @@ def _resolve_event_record(
     pack_id: str | None = None,
     source_id: str | None = None,
     include_geometry: bool = False,
+    include_estimates: bool = False,
 ) -> tuple[dict, dict] | None:
     from mapmover.mcp_execution import mark_mcp_stage
 
@@ -289,7 +294,7 @@ def _resolve_event_record(
         candidate = candidates[0]
         event_path, df = _query_exact_event_projected(
             candidate, "event_id", normalized_identifier,
-            include_geometry=include_geometry, exact_only=True,
+            include_geometry=include_geometry, include_estimates=include_estimates, exact_only=True,
         )
         if df.empty:
             return None
@@ -317,7 +322,7 @@ def _resolve_event_record(
                     candidate,
                     identifier_field,
                     normalized_identifier,
-                    include_geometry=include_geometry,
+                    include_geometry=include_geometry, include_estimates=include_estimates,
                 )
             except Exception as exc:
                 failed_sources.add(str(candidate.get("source_id") or "unknown"))
@@ -848,6 +853,7 @@ def get_event_payload(
         event_id,
         pack_id=pack_id,
         source_id=source_id,
+        include_estimates="estimates" in requested,
         include_geometry="geometry" in requested and geometry_mode not in ("footprint_summary", "footprint"),
     )
     if resolved is None:
@@ -890,6 +896,15 @@ def get_event_payload(
         },
         "included": sorted(requested),
     }
+    estimate_fields = (candidate.get("disaster_results") or {}).get("estimates", {})
+    if estimate_fields or "estimates" in requested:
+        payload["available"]["estimates"] = bool(estimate_fields)
+    if "estimates" in requested:
+        payload["estimates"] = {}
+        for field in estimate_fields:
+            raw = row.pop(field + "_estimates_json", None)
+            if raw:
+                payload["estimates"][field] = json.loads(raw)
     if row.get("time_precision") in ("year", "month", "day") and row.get("timestamp"):
         payload["time_note"] = ("Timestamp is a sorting anchor. Use the reported year and time precision. "
                                 "BCE timestamps use astronomical year numbering.")
@@ -908,7 +923,7 @@ def get_event_payload(
     if resolved_pack_id in DISASTER_PACKS or (candidate.get("disaster_results") or {}).get("measures"):
         notices = []
         explain_disaster_rows(candidate.get("source_id") or "", [row], notices, metadata=candidate,
-                              metrics=candidate.get("projected_fields", ()))
+                              metrics=tuple(f for f in candidate.get("projected_fields", ()) if not f.endswith("_estimates_json")))
         if notices:
             payload.setdefault("warnings", []).extend(notices)
     if resolved_pack_id == "hurricanes":

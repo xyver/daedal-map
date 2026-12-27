@@ -6,7 +6,7 @@ from mapmover.msgpack_transport import msgpack_error, msgpack_response
 from mapmover.runtime.event_payload_service import EventRequestError, get_event_payload
 
 router = APIRouter()
-_COMPANIONS = {"relationships", "affected_places", "observations", "geometry"}
+_COMPANIONS = {"relationships", "affected_places", "observations", "geometry", "estimates"}
 
 
 @router.get("/api/mapping/events/{event_id:path}")
