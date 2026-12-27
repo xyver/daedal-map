@@ -432,6 +432,20 @@ def normalize_data_tool_error(
             "tool": "get_pack",
             "arguments": {"pack_id": pack_id, "detail": "full"},
         }
+    elif tool_name == "get_geography" and code in {"scope_not_found", "family_not_found", "family_not_available_in_scope"}:
+        info = details if isinstance(details, dict) else {}
+        next_step = {"action": "inspect_geometry_catalog", "tool": "get_catalog",
+                     "arguments": {"catalog": "geometry"}}
+        if code == "scope_not_found" and info.get("global_baseline"):
+            args = {"scope_id": "GLOBAL", "family_id": "administrative"}
+            if info.get("requested_year") is not None:
+                args["year"] = info["requested_year"]
+            next_step = {"action": "inspect_global_baseline", "tool": "get_geography", "arguments": args}
+        elif code == "family_not_available_in_scope" and info.get("requested_scope"):
+            next_step = {"action": "inspect_scope", "tool": "get_geography",
+                         "arguments": {"scope_id": info["requested_scope"]}}
+            if info.get("requested_year") is not None:
+                next_step["arguments"]["year"] = info["requested_year"]
     elif code in {"unknown_source", "pack_not_found", "pack_detail_unavailable"}:
         next_step = {
             "action": "refresh_catalog",

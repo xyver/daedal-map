@@ -1897,21 +1897,42 @@ def geography_detail(*, family_id: str | None = None, scope_id: str | None = Non
     scope = str(scope_id or "").strip().upper()
     family = str(family_id or "").strip().lower()
     if family and family not in index:
-        return {"ok": False, "error": {"code": "family_not_found", "message": f"Family '{family}' is not published."}}
-    valid_scopes = {item["country_code"] for entry in index.values() for item in entry["countries"]}
-    valid_scopes.update(unit for entry in index.values() for unit in entry.get("scopes") or [])
-    if scope and scope not in valid_scopes:
-        choices = sorted(valid_scopes)
-        hint = "Choose a published scope from get_catalog(catalog='geometry')."
-        if "GLOBAL" in valid_scopes and (
-            not family or (family == "administrative" and "GLOBAL" in index[family].get("scopes", []))
-        ):
-            hint += " For worldwide Admin 0-2 coverage, use get_geography(scope_id='GLOBAL')."
         return {"ok": False, "error": {
-            "code": "scope_not_found",
-            "message": f"Scope '{scope}' is not published.",
-            "details": {"available_scopes": choices},
-            "retry_hint": hint,
+            "code": "family_not_found", "message": f"Family '{family}' is not published.",
+            "details": {"available_families": sorted(index)},
+            "retry_hint": "Choose a family_id from get_catalog(catalog='geometry').",
+        }}
+    by_family = {fid: {row["country_code"] for row in entry["countries"]} | set(entry.get("scopes") or [])
+                 for fid, entry in index.items()}
+    valid_scopes = set().union(*by_family.values())
+    if scope and scope not in valid_scopes:
+        details = {"available_scopes": sorted(by_family[family] if family else valid_scopes)}
+        hint = "Choose a published scope from get_catalog(catalog='geometry')."
+        message = f"Scope '{scope}' is not published."
+        if family in {"", "administrative"} and "GLOBAL" in by_family.get("administrative", set()):
+            baseline = next((row for row in catalog.get("global_admin_baseline") or []
+                             if isinstance(row, dict) and row.get("country_code") == scope
+                             and row.get("geometry_status") == "available"), None)
+            if baseline:
+                message = f"{scope} has GLOBAL administrative coverage but no separately published country scope."
+                details["global_baseline"] = {key: baseline[key] for key in (
+                    "country_code", "label", "max_admin_level", "feature_counts_by_level"
+                ) if key in baseline}
+                hint = "Inspect get_geography(scope_id='GLOBAL', family_id='administrative')."
+                if year is not None:
+                    details["requested_year"] = year
+                    hint += " Baseline counts describe the catalog snapshot. Check the selected edition for the requested year."
+            else:
+                hint += " For worldwide Admin 0-2 coverage, use get_geography(scope_id='GLOBAL')."
+        return {"ok": False, "error": {"code": "scope_not_found", "message": message,
+                                       "details": details, "retry_hint": hint}}
+    if scope and family and scope not in by_family[family]:
+        return {"ok": False, "error": {
+            "code": "family_not_available_in_scope",
+            "message": f"Family '{family}' is not published for {scope}.",
+            "details": {"available_scopes": sorted(by_family[family]), "requested_scope": scope,
+                        **({"requested_year": year} if year is not None else {})},
+            "retry_hint": "Inspect the selected scope without a family filter to see its published families.",
         }}
 
     public_banks = _public_catalog_records(catalog, "geometry_banks")

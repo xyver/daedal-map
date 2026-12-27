@@ -63,3 +63,35 @@ def test_bbox_envelope_and_no_duplicate_on_capacity(calls, tool):
         run.side_effect = MCPExecutionCapacityError("busy")
         body, event = calls(tool, args, "/mcp/geometry")
         assert event["error_code"] == "mcp_execution_capacity"
+
+
+@pytest.mark.parametrize("path", ["/mcp/free", "/mcp/geometry"])
+def test_discovery_distinguishes_baseline_country_from_unknown_scope(calls, path):
+    from mapmover.runtime import reference_exchange as rx
+
+    catalog = {"schema_version": 1, "global_admin_baseline": [
+        {"country_code": "TST", "geometry_status": "available", "max_admin_level": 2,
+         "feature_counts_by_level": {"0": 1, "1": 3}},
+        {"country_code": "OFF", "geometry_status": "missing"}]}
+    index = {"administrative": {"countries": [], "scopes": ["GLOBAL"]},
+             "weather_zone": {"countries": [{"country_code": "ZZZ"}], "scopes": []}}
+    with (patch.object(rx, "load_geometry_catalog", return_value=catalog),
+          patch.object(rx, "_published_geometry_family_index", return_value=index)):
+        def discover(**args):
+            body, event = calls("get_geography", args, path)
+            assert body["result"]["isError"]
+            result = body["result"]["structuredContent"]
+            assert event["metadata"]["mcp_geography_recovery"] == result["next_step"]["action"]
+            return result
+
+        result = discover(scope_id="tst", year=2011)
+        assert result["error"]["details"]["global_baseline"]["max_admin_level"] == 2
+        assert result["next_step"]["arguments"] == {"scope_id": "GLOBAL", "family_id": "administrative", "year": 2011}
+        for args in [{"scope_id": "OFF"}, {"scope_id": "FAKE"}, {"family_id": "missing"},
+                     {"scope_id": "TST", "family_id": "weather_zone"}]:
+            result = discover(**args)
+            assert "global_baseline" not in result["error"]["details"]
+            assert result["next_step"]["arguments"] == {"catalog": "geometry"}
+        result = discover(scope_id="GLOBAL", family_id="weather_zone", year=2011)
+        assert result["error"]["code"] == "family_not_available_in_scope"
+        assert result["next_step"]["arguments"] == {"scope_id": "GLOBAL", "year": 2011}

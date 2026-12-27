@@ -1382,6 +1382,8 @@ def _finish_data_helper(
         metadata={
             "event": capability_id,
             "mcp_envelope": "tool_error" if result.get("isError") else "result",
+            **({"mcp_geography_recovery": (payload.get("next_step") or {}).get("action")}
+               if tool_name == "get_geography" and is_error else {}),
             "mcp_rpc_bytes": len(response.body),
             "tool_mode": "single",
             "quantity": row_count,
