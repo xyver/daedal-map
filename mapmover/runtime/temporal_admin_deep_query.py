@@ -18,7 +18,7 @@ from ..duckdb_helpers import is_cloud_mode
 from ..mcp_execution import mark_mcp_stage
 from ..paths import DATA_ROOT
 from .admin_spine_query import temporal_point_review
-from .bbox_geometry import _AREA_TRANSFORM, MAX_BBOX_CANDIDATES, overlap_percentages, rectangle_bounds
+from .bbox_geometry import _AREA_TRANSFORM, MAX_BBOX_CANDIDATES, exact_overlap_percentages, rank_admin_matches, rectangle_bounds
 from .detail_temporal_mcp import selected
 from .detail_temporal_release import AsOfBeforeCoverage, read_shape, read_bbox_shapes, select_edition
 from .geometry_catalog import load_geometry_catalog
@@ -208,7 +208,7 @@ def resolve_bbox(country: str, owner: str, corners: list[dict[str, Any]], *, as_
         mark_mcp_stage(f"temporal_deep_bbox_admin_{level}")
         for shape in read_bbox_shapes(release, level, list(candidates.loc_id), as_of=as_of):
             geometry = from_wkb(shape["geometry"])
-            percentages = overlap_percentages(geometry, viewport)
+            percentages = exact_overlap_percentages(geometry, viewport)
             if percentages is None:
                 continue
             geometries[shape["loc_id"]] = geometry
@@ -216,8 +216,7 @@ def resolve_bbox(country: str, owner: str, corners: list[dict[str, Any]], *, as_
                             "admin_level": level, "parent_loc_id": shape["parent_loc_id"],
                             "source_year": shape["source_year"], "source_edition": shape["source_edition"],
                             "geometry_hash": shape["geometry_hash"], **percentages})
-    matches.sort(key=lambda row: (-row["intersection_over_union_pct"],
-                                  -row["view_coverage_pct"], row["loc_id"]))
+    rank_admin_matches(matches)
     by_level = {str(level): [row for row in matches if row["admin_level"] == level][:5]
                 for level in range(1, 6)}
     source_years = {**shallow["selected_source_years"],

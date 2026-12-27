@@ -355,3 +355,37 @@ def test_place_scope_uses_reviewed_anchor_for_national_ids(tmp_path, monkeypatch
         assert hit["loc_id"] == "TST-LOC-1"
         assert hit["anchor_loc_id"] == "TST-01-02"
     assert lookup("TST", "Town", parent_loc_id="TST-03")["status"] == "not_found"
+
+
+
+def test_place_batch_one_read_and_same_answers(tmp_path, monkeypatch):
+    names = ["Toronto", "Iqaluit", "Quebec", "Montreal", "Vancouver"]
+    aliases = tmp_path / "names.parquet"
+    pq.write_table(pa.Table.from_pylist([
+        dict(loc_id=f"CAN-LOC-{i}", external_id=name, source_vintage="2021",
+             alias_type="official_name", anchor_loc_id="CAN-ON") for i, name in enumerate(names)
+    ]), aliases)
+    monkeypatch.setattr(reference_graph, "reference_graph_roots", lambda: {"CAN": tmp_path})
+    monkeypatch.setattr(graph_name_lookup, "_place_alias_partitions", lambda _: ((aliases, "place_or_municipality"),))
+    monkeypatch.setattr(graph_name_lookup, "spine_name_table", lambda _: None)
+    monkeypatch.setattr(reference_graph, "load_geometry_catalog", lambda: {})
+    expected = [graph_name_lookup.place_candidates("CAN", name) for name in names]
+    with patch.object(reference, "place_alias_batch", wraps=reference.place_alias_batch) as fn:
+        with graph_name_lookup.name_batch(("CAN", name) for name in names):
+            assert [graph_name_lookup.place_candidates("CAN", name) for name in names] == expected
+        assert fn.call_count == 1
+
+
+def test_split_municipality_preserves_both_parts(monkeypatch):
+    table = reference._spine_name_table(
+        "SELECT * FROM (VALUES (\'CAN-AB-1-1\',3,\'Lloydminster (Part)\'),"
+        "(\'CAN-SK-2-2\',3,\'Lloydminster (Part)\'),(\'CAN-ON-3-3\',3,\'Akwesasne (Part) 59\')) "
+        "AS t(loc_id,admin_level,name)", [])
+    monkeypatch.setattr(graph_name_lookup, "_spine_source", lambda _: ("split-test", lambda: table, 3))
+    monkeypatch.setattr(reference_graph, "load_geometry_catalog", lambda: {})
+    monkeypatch.setattr(graph_name_lookup, "translate_geometry_id_to_local_id", lambda key: key)
+    monkeypatch.setattr(graph_name_lookup, "get_parent_loc_id", lambda key: None)
+    result = graph_name_lookup.spine_candidates("CAN", "Lloydminster")
+    assert result["status"] == "ambiguous" and len(result["candidates"]) == 2
+    assert graph_name_lookup.spine_candidates("CAN", "Akwesasne")["match"]["name"] == "Akwesasne (Part) 59"
+    assert graph_name_lookup.spine_candidates("CAN", "Lloydminster", levels=[2])["status"] != "matched"

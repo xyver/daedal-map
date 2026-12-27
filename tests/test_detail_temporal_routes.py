@@ -23,6 +23,31 @@ def sha(path):
 
 
 class CountryRouteTests(unittest.TestCase):
+    def test_reconstructed_edition_preserves_warning_and_observed_default(self):
+        from mapmover.runtime.detail_temporal_release import select_edition
+        note = dict(status="provisional", reference_date="2002-01-01", anchor_year=2006,
+                    method="backcast", open_subdivision_reviews=188, evidence_url="https://example.org/list")
+        members = {}
+        for field in ("source_package_manifest", "identity", "geometry_index"):
+            members[field] = "geometry/" + field
+            members[field + "_sha256"] = "a" * 64
+        release = dict(contract="geometry_redo_detail_temporal_release_v1", profile="country_temporal_detail",
+                       unit="TST", release_id="trial", route_count=2, years_by_level={"0":[2002, 2006]},
+                       routes=[dict(members, admin_level=0, source_year=2002, reconstruction=note),
+                               dict(members, admin_level=0, source_year=2006, source_selection_start="2006-09-01")])
+        with tempfile.TemporaryDirectory() as folder, patch.object(routes, "selected_admin_provenance", return_value={}), patch.object(routes, "DATA_ROOT", Path(folder)):
+            (Path(folder) / "geometry").mkdir()
+            for field in ("source_package_manifest", "identity", "geometry_index"):
+                (Path(folder) / members[field]).touch()
+            selected = routes.load_routes(release)
+            self.assertEqual(select_edition(selected, 0, as_of="2002-06-01")["reconstruction"], note)
+            self.assertNotIn("reconstruction", select_edition(selected, 0))
+            self.assertEqual(select_edition(selected, 0, as_of="2006-08-31")["reconstruction"], note)
+            self.assertNotIn("reconstruction", select_edition(selected, 0, as_of="2006-09-01"))
+            note["status"] = "observed"
+            with self.assertRaisesRegex(ValueError, "reconstruction evidence"):
+                routes.load_routes(release)
+
     def test_tract_owner_coverage_and_national_bank_binding(self):
         from mapmover.runtime.detail_temporal_mcp import _route_banks
         with tempfile.TemporaryDirectory() as temp:

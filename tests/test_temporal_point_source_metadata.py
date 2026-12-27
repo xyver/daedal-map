@@ -119,3 +119,27 @@ def test_four_corners_note_requires_proximity_to_the_surveyed_monument():
             {**raw, "country": "CAN", "point": {"lon": -109.0452, "lat": 36.999}}, "test"
         )
         assert "warnings" not in result
+
+
+def test_named_water_check_keeps_country_scope_and_current_marine_date():
+    from mapmover.routes.mcp import _country_water_lookup
+
+    hit = {"point": {"lat": 60, "lon": -85}, "matched": {"loc_id": "CAN-NU-6204-030"}, "as_of": "2021"}
+    miss = {"point": {"lat": 43.6, "lon": -77.9}, "error": {"code": "no_point_overlap"}}
+    with patch("mapmover.routes.mcp._marine_point_routes", return_value=({"water_body"}, True)):
+        for country in ("CAN", "USA", "AUS"):
+            for result in (hit, miss):
+                follow = _country_water_lookup(country, [result])["water_lookup"]
+                assert follow["status"] == "not_checked"
+                assert follow["arguments"] == {"scope_id": "MARINE", "family": "water_body", **result["point"]}
+        assert hit["matched"]["loc_id"] == "CAN-NU-6204-030"
+        assert miss["error"]["code"] == "no_point_overlap"
+        bulk = _country_water_lookup("CAN", [hit, miss], batch=True)["water_lookup"]
+        assert bulk["arguments_template"] == {"scope_id": "MARINE", "family": "water_body"}
+        assert not _country_water_lookup("GLOBAL", [hit])
+        assert not _country_water_lookup("MARINE", [hit])
+        assert not _country_water_lookup("CAN", [{**miss, "error": {"code": "as_of_before_coverage"}}])
+    with patch("mapmover.routes.mcp._marine_point_routes", return_value=({"water_body"}, False)):
+        assert _country_water_lookup("CAN", [miss])["water_lookup"]["arguments"]["water_kind"] == "named"
+    with patch("mapmover.routes.mcp._marine_point_routes", return_value=(set(), True)):
+        assert not _country_water_lookup("CAN", [hit])

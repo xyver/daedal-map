@@ -12,7 +12,7 @@ from ..mcp_execution import mark_mcp_stage, record_mcp_file
 from .geometry_predicate_query import read_rows_by_ids
 from .global_admin_shallow_query import GLOBAL_ADMIN2_SYSTEMS, _selected_layout
 from .global_admin_spine_policy import admitted_admin_match, global_admin_display_name
-from .bbox_geometry import MAX_BBOX_CANDIDATES, _AREA_TRANSFORM, rectangle_bounds, overlap_percentages
+from .bbox_geometry import MAX_BBOX_CANDIDATES, _AREA_TRANSFORM, rectangle_bounds, exact_overlap_percentages, rank_admin_matches
 
 _MAX_CANDIDATES = MAX_BBOX_CANDIDATES
 
@@ -58,7 +58,7 @@ def resolve_global_admin_bbox(corners: list[dict[str, Any]]) -> dict[str, Any]:
         for row in rows.to_dict("records"):
             if row.get("geometry_wkb") is None:
                 continue
-            percentages = overlap_percentages(load_wkb(bytes(row["geometry_wkb"])), viewport)
+            percentages = exact_overlap_percentages(load_wkb(bytes(row["geometry_wkb"])), viewport)
             if percentages is None:
                 continue
             matched.append({"baseline_loc_id": str(row["loc_id"]),
@@ -68,8 +68,7 @@ def resolve_global_admin_bbox(corners: list[dict[str, Any]]) -> dict[str, Any]:
                             **percentages})
     for row in matched:
         row["loc_id"] = row["baseline_loc_id"]
-    matched.sort(key=lambda row: (-row["intersection_over_union_pct"],
-                                  -row["view_coverage_pct"], row["loc_id"]))
+    rank_admin_matches(matched)
     by_level = {str(level): [row for row in matched if row["admin_level"] == level][:5]
                 for level in range(3)}
     best = matched[0] if matched else None
@@ -87,7 +86,7 @@ def _country_bbox_match_rows(rows: Any, viewport: Any, area: float) -> list[dict
     for row in rows.to_dict("records"):
         if row.get("geometry_wkb") is None:
             continue
-        percentages = overlap_percentages(load_wkb(bytes(row["geometry_wkb"])), viewport)
+        percentages = exact_overlap_percentages(load_wkb(bytes(row["geometry_wkb"])), viewport)
         if percentages is None:
             continue
         country = str(row["loc_id"]).split("-", 1)[0].upper()
@@ -145,8 +144,7 @@ def resolve_country_shallow_bbox(corners: list[dict[str, Any]], country: str) ->
         year = years.get(str(match["admin_level"]))
         if type(year) is int:
             match["source_year"] = year
-    matches.sort(key=lambda row: (-row["intersection_over_union_pct"],
-                                  -row["view_coverage_pct"], row["loc_id"]))
+    rank_admin_matches(matches)
     return {"bbox": {"west": west, "south": south, "east": east, "north": north},
             "scope_id": country, "best_match": matches[0] if matches else None,
             "matches_by_admin_level": {str(level): [row for row in matches
@@ -202,8 +200,7 @@ def resolve_country_admin_bbox(corners: list[dict[str, Any]], shallow_loc_id: st
                                   "message": "Viewport intersects too many country admin candidates; zoom in"},
                         "candidate_limit": _MAX_CANDIDATES}
             matches.extend(_country_bbox_match_rows(rows, viewport, area))
-    matches.sort(key=lambda row: (-row["intersection_over_union_pct"],
-                                  -row["view_coverage_pct"], row["loc_id"]))
+    rank_admin_matches(matches)
     return {"bbox": {"west": west, "south": south, "east": east, "north": north},
             "shallow_loc_id": shallow_loc_id, "admin_1_scope": owner,
             "best_match": matches[0] if matches else None,

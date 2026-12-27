@@ -1663,6 +1663,23 @@ def _tool_result(payload: Any, *, is_error: bool = False, structured_only: bool 
     return result
 
 
+def _public_geography_metadata(value, key=""):
+    """Keep build repair tags out of display provenance. Never rewrite join or request identifiers."""
+    if isinstance(value, dict):
+        return {k: cleaned for k, v in value.items()
+                if (cleaned := _public_geography_metadata(v, k)) is not _PRIVATE_TAG}
+    if isinstance(value, list):
+        return [cleaned for v in value if (cleaned := _public_geography_metadata(v, key)) is not _PRIVATE_TAG]
+    if (key in {"bank_id", "bank_ids", "geometry_bank", "source_vintage", "source_vintages",
+                "release_id", "release_ids", "source_release_id", "namespace_release", "artifact_id", "artifacts"}
+            and isinstance(value, str) and re.search(r"_source_repair_\d{8}(?:_|$)", value)):
+        return _PRIVATE_TAG
+    return value
+
+
+_PRIVATE_TAG = object()
+
+
 def _geography_tool_result(payload: dict[str, Any], *, is_error: bool = False, facade: str | None = None) -> dict[str, Any]:
     from mapmover.runtime.geography_source_credits import (
         geography_source_citations, geography_source_license_summaries,
@@ -1697,7 +1714,7 @@ def _geography_tool_result(payload: dict[str, Any], *, is_error: bool = False, f
             ]
         if summaries:
             payload = {**payload, "source_license_summaries": summaries}
-    return _tool_result(payload, is_error=is_error)
+    return _tool_result(_public_geography_metadata(payload), is_error=is_error)
 
 
 def _resource_text_result(uri: str, text: str, *, mime_type: str = "text/markdown") -> dict[str, Any]:
@@ -2404,6 +2421,32 @@ async def _execute_resolve_deep_point_tool(request: Request, arguments: dict[str
     )
 
 
+def _country_water_lookup(scope, results, *, batch=False):
+    """Describe a separate named-water query without searching another scope."""
+    if not scope or scope in {"GLOBAL", "MARINE"}:
+        return {}
+    eligible = [row for row in results
+                if isinstance(row.get("point"), dict) and {"lat", "lon"} <= row["point"].keys()
+                and (not row.get("error") or row["error"].get("code") == "no_point_overlap")]
+    if not eligible:
+        return {}
+    families, unified = _marine_point_routes()
+    if "water_body" not in families:
+        return {}
+    args = {"scope_id": "MARINE", "family": "water_body"}
+    if not unified:
+        args["water_kind"] = "named"
+    if not batch:
+        point = eligible[0]["point"]
+        args.update(lat=point["lat"], lon=point["lon"])
+    return {"water_lookup": {
+        "status": "not_checked", "tool": "resolve_point",
+        "message": "Administrative boundaries can include water. A missing polygon does not prove water. "
+                   "For named water, check the same coordinates separately using current MARINE coverage.",
+        **({"arguments_template": args, "reuse": "original valid points"} if batch else {"arguments": args}),
+    }}
+
+
 def _shape_resolve_point_payload(raw: Any, request_id: str) -> dict[str, Any]:
     from mapmover.runtime.geometry_catalog import administrative_level_label
 
@@ -2425,8 +2468,7 @@ def _shape_resolve_point_payload(raw: Any, request_id: str) -> dict[str, Any]:
             country_id = country.get("loc_id") if isinstance(country, dict) else country
             if error["code"] == "no_point_overlap" and country_id not in {None, "", "GLOBAL", "MARINE"}:
                 error["message"] += (
-                    ". For an offshore point, try scope_id=MARINE with family=water_body "
-                    "or family=maritime_zone."
+                    ". Check MARINE water_body for named waters or maritime_zone for jurisdiction."
                 )
         else:
             error = {"code": "resolve_failed", "message": str(raw_error)}
@@ -3251,6 +3293,8 @@ async def _execute_point_lookup_batch(
     }
     if requested_family == "administrative":
         result_payload["target_admin_level"] = target_depth
+        if not deep_lookup:
+            result_payload.update(_country_water_lookup(point_scope_id, results, batch=True))
     if deep_lookup:
         result_payload["shallow_loc_id"] = shallow_loc_id
         result_payload["family"] = requested_family
@@ -3535,6 +3579,8 @@ async def _execute_point_lookup_tool(
         )
     if requested_family == "administrative":
         result = _shape_resolve_point_payload(raw, request_id)
+        if not deep_lookup:
+            result.update(_country_water_lookup(point_scope_id, [result]))
         if deep_lookup:
             result["shallow_loc_id"] = shallow_loc_id
             result["family"] = requested_family

@@ -25,7 +25,7 @@ from .detail_temporal_mcp import selected
 from .geometry_catalog import load_geometry_catalog
 from .published_artifacts import read_artifact_bytes, relative_data_path
 from .admin_spine_query import temporal_point_review
-from .bbox_geometry import _AREA_TRANSFORM, MAX_BBOX_CANDIDATES, overlap_percentages, rectangle_bounds
+from .bbox_geometry import _AREA_TRANSFORM, MAX_BBOX_CANDIDATES, exact_overlap_percentages, rank_admin_matches, rectangle_bounds
 
 
 def _catalog_index(country: str) -> tuple[str, str] | None:
@@ -255,7 +255,7 @@ def resolve_bbox(country: str, corners: list[dict[str, Any]], *, as_of: str,
             shapes = read_bbox_shapes(release, level, list(candidates.loc_id), as_of=as_of)
         for shape in shapes:
             geometry = from_wkb(shape["geometry"])
-            percentages = overlap_percentages(geometry, viewport)
+            percentages = exact_overlap_percentages(geometry, viewport)
             if percentages is None:
                 continue
             geometries[shape["loc_id"]] = geometry
@@ -263,8 +263,7 @@ def resolve_bbox(country: str, corners: list[dict[str, Any]], *, as_of: str,
                             "admin_level": level, "parent_loc_id": shape["parent_loc_id"] or None,
                             "source_year": shape["source_year"], "source_edition": shape["source_edition"],
                             "geometry_hash": shape["geometry_hash"], **percentages})
-    matches.sort(key=lambda row: (-row["intersection_over_union_pct"],
-                                  -row["view_coverage_pct"], row["loc_id"]))
+    rank_admin_matches(matches, final=matched_geometries is None)
     by_level = {str(level): [row for row in matches if row["admin_level"] == level][:5]
                 for level in editions}
     years = {str(level): edition["source_year"] for level, edition in editions.items()}

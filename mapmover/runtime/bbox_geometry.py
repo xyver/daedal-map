@@ -42,7 +42,7 @@ def projected_viewport(bounds):
     return viewport
 
 
-def overlap_percentages(geometry, viewport):
+def exact_overlap_percentages(geometry, viewport):
     """Return the shared ranking metrics, or None for no positive-area overlap."""
     projected = transform(geometry, _AREA_TRANSFORM, interleaved=False)
     area = projected.area
@@ -52,7 +52,22 @@ def overlap_percentages(geometry, viewport):
     if overlap <= 0:
         return None
     return {
-        "view_coverage_pct": round(100 * overlap / viewport.area, 4),
-        "loc_id_coverage_pct": round(100 * overlap / area, 4),
-        "intersection_over_union_pct": round(100 * overlap / (viewport.area + area - overlap), 4),
+        "view_coverage_pct": 100 * overlap / viewport.area,
+        "loc_id_coverage_pct": 100 * overlap / area,
+        "intersection_over_union_pct": 100 * overlap / (viewport.area + area - overlap),
     }
+
+def overlap_percentages(geometry, viewport):
+    """Public percentages for consumers that do not rank by area overlap."""
+    scores = exact_overlap_percentages(geometry, viewport)
+    return None if scores is None else {key: round(value, 4) for key, value in scores.items()}
+
+
+def rank_admin_matches(matches, *, final=True):
+    """Rank before rounding. A deep query still needs the unrounded shallow rows."""
+    matches.sort(key=lambda row: (-row["intersection_over_union_pct"],
+                                  -row["view_coverage_pct"], row["loc_id"]))
+    if final:
+        for row in matches:
+            for key in ("intersection_over_union_pct", "view_coverage_pct", "loc_id_coverage_pct"):
+                row[key] = round(row[key], 4)

@@ -683,6 +683,41 @@ def global_spine_names(identity_paths: list[Path], country: str, max_level: int)
     )
 
 
+def place_alias_batch(paths, key_groups, name_forms):
+    """Normalize one selected family once for a batch of unscoped names."""
+    wanted = sorted({k for group in key_groups for k in group})
+    columns = ", ".join(
+        f"[{name_key_sql(name)}, {name_key_sql(name, transliterate=True)}] AS k{i}"
+        for i, name in enumerate(("external_id", "short_name", "qualified_name"))
+    )
+    with lease_query_connection() as connection:
+        rows = connection.execute(f"""
+            WITH aliases AS (
+                SELECT DISTINCT loc_id, external_id, source_vintage, anchor_loc_id FROM (
+                    SELECT * FROM read_parquet({_path_list(paths)}, union_by_name=True)
+                    UNION ALL BY NAME SELECT NULL::VARCHAR AS anchor_loc_id WHERE false
+                ) WHERE lower(alias_type) LIKE '%name%' AND lower(alias_type) NOT LIKE '%\\_id' ESCAPE '\\'
+            ), shortened AS (
+                SELECT *, regexp_replace(regexp_replace(regexp_replace(trim(external_id), ?, '\\1', 'i'),
+                    ?, '', 'i'), ?, '', 'i') AS short_name FROM aliases
+            ), keyed AS (
+                SELECT loc_id, external_id, source_vintage, anchor_loc_id, {columns}
+                FROM (SELECT *, regexp_extract(short_name, ?, 1, 'i') AS qualified_name FROM shortened)
+            )
+            SELECT * FROM keyed WHERE list_has_any(list_concat(k0,k1,k2), ?)
+        """, [*(name_forms[key] for key in ("compound", "qualifier", "suffix", "prefix")), wanted]).fetchall()
+    result = {}
+    for group in key_groups:
+        matches = []
+        for loc, name, vintage, anchor, *forms in rows:
+            for rank, keys in enumerate(forms):
+                if not set(group).isdisjoint(keys):
+                    matches.append((loc, name, rank, vintage, anchor))
+                    break
+        result[group] = [row for row in matches if row[2] == 0] or matches
+    return result
+
+
 def place_name_alias_rows(
     paths: list[Path], keys: list[str], *, parent_loc_id: str | None = None,
     name_forms: dict[str, str], allow_short_forms: bool = True,

@@ -145,6 +145,7 @@ def geometry_tool_output_schema(tool_name: str) -> dict[str, Any] | None:
             ],
             properties={
                 "point": _POINT,
+                "water_lookup": {"type": "object", "description": "Optional separate named-water lookup. No surface classification was performed."},
                 "point_count": {"type": "integer", "minimum": 0},
                 "resolved_count": {"type": "integer", "minimum": 0},
                 "unresolved_count": {"type": "integer", "minimum": 0},

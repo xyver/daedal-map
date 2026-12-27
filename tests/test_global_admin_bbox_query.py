@@ -232,3 +232,21 @@ class GlobalAdminBBoxTests(unittest.TestCase):
                                return_value=("", None, invalid)):
             result = bbox_query.resolve_country_admin_bbox(corners, "GBR-G-NOTREAL")
         self.assertEqual(result["error"]["code"], "invalid_shallow_loc_id")
+
+
+def test_small_viewport_ranks_before_rounding_across_passes():
+    from mapmover.runtime.bbox_geometry import (
+        exact_overlap_percentages, projected_viewport, rank_admin_matches,
+    )
+
+    view = projected_viewport((0, 0, 0.0001, 0.0001))
+    rows = [dict(loc_id=key, **exact_overlap_percentages(box(-n, -n, n, n), view))
+            for key, n in [("TST", 10), ("TST-01", 2)]]
+    rank_admin_matches(rows, final=False)
+    assert rows[0]["loc_id"] == "TST-01"
+    assert rows[0]["intersection_over_union_pct"] > 0
+    rows.append(dict(loc_id="TST-01-02", **exact_overlap_percentages(box(-1, -1, 1, 1), view)))
+    rank_admin_matches(rows)
+    assert [r["loc_id"] for r in rows] == ["TST-01-02", "TST-01", "TST"]
+    assert all(r["intersection_over_union_pct"] == 0 for r in rows)
+    assert all(r["view_coverage_pct"] == 100 for r in rows)

@@ -25,7 +25,7 @@ from contracts.mcp_surface import (MARINE_JURISDICTION_FAMILIES, MARINE_POINT_FA
                                 build_tool_definitions, public_geometry_family_id)
 from bridge_tools_shared import bridge_query_result
 from mapmover.runtime.bbox_geometry import (
-    overlap_percentages, projected_viewport, rectangle_bounds,
+    exact_overlap_percentages, rank_admin_matches, projected_viewport, rectangle_bounds,
 )
 from mapmover.runtime.global_admin_spine_policy import GLOBAL_ADMIN2_SYSTEMS, admitted_admin_match
 
@@ -936,7 +936,7 @@ class DownloadedGeometryBackend:
                 geometry = row.get("geometry") if row.get("geometry") is not None else row.get("geometry_wkb")
                 if geometry is None:
                     continue
-                percentages = overlap_percentages(_shape(geometry), viewport)
+                percentages = exact_overlap_percentages(_shape(geometry), viewport)
                 if percentages is None:
                     continue
                 reference = identities.get(loc_id) or {}
@@ -958,7 +958,7 @@ class DownloadedGeometryBackend:
                 matches.append(match)
             if found != set(candidates):
                 return error("selected_scope_unavailable", "The installed bbox index refers to missing shapes")
-        matches.sort(key=lambda row: (-row["intersection_over_union_pct"], -row["view_coverage_pct"], row["loc_id"]))
+        rank_admin_matches(matches)
         levels = range(1, 7) if deep else range(3 if scope == "GLOBAL" else 4)
         result = {"request_id": request_id, "bbox": dict(zip(("west", "south", "east", "north"), bounds)),
                   "best_match": matches[0] if matches else None,

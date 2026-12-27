@@ -20,6 +20,8 @@ from __future__ import annotations
 
 import threading
 import re
+from contextlib import contextmanager
+from contextvars import ContextVar
 from functools import lru_cache
 from pathlib import Path
 from typing import Any, Callable
@@ -157,7 +159,7 @@ def _parallel_keys(table, country):
             for part in parts:
                 short = part.strip()
                 if qualifiers:
-                    short = re.sub(rf"\s*\((?:{qualifiers})\)\s*$", "", short, flags=re.I)
+                    short = re.sub(rf"\s*\((?:{qualifiers})\)(?:\s+\d+[A-Za-z]?)?\s*$", "", short, flags=re.I)
                 short = re.sub(r"['\u2019]", "", short)
                 if short and short != name:
                     variants.append(short)
@@ -437,6 +439,39 @@ def polygon_candidates(country: str, query: str, parent: str | None, *, alternat
             for loc_id, name in rows if _in_scope(loc_id, parent)]
 
 
+_NAME_BATCH = ContextVar("place_lookup_batch", default=None)
+
+
+@contextmanager
+def name_batch(requests):
+    """Keep shared reads within this request and this catalog selection."""
+    names = {}
+    for country, query in requests:
+        if country and query:
+            names.setdefault(country, set()).add(query)
+    token = _NAME_BATCH.set((names, {}))
+    try:
+        yield
+    finally:
+        _NAME_BATCH.reset(token)
+
+
+def _place_rows(country, query, paths, keys, parent, forms):
+    batch = _NAME_BATCH.get()
+    allow_short = not re.fullmatch(r"[A-Z]{3}", query.strip())
+    if batch and not parent:
+        names, memo = batch
+        group = names.get(country, ())
+        if query in group and 2 <= len(group) <= 50:
+            cache_key = (country, tuple(paths))
+            if cache_key not in memo:
+                memo[cache_key] = queries.place_alias_batch(paths, {name_keys(n)["exact"] for n in group}, forms)
+            rows = memo[cache_key][keys]
+            return rows if allow_short else [row for row in rows if row[2] == 0]
+    return queries.place_name_alias_rows(paths, list(keys), parent_loc_id=parent, name_forms=forms,
+                                         allow_short_forms=allow_short)
+
+
 def place_candidates(country: str, query: str, *, parent_loc_id: str | None = None) -> dict[str, Any]:
     """Match a name against one country graph's city and urban-area names.
 
@@ -462,10 +497,7 @@ def place_candidates(country: str, query: str, *, parent_loc_id: str | None = No
             continue
         alias_rows.extend(
             (int(rank), str(loc_id), str(name), family, vintage, anchor)
-            for loc_id, name, rank, vintage, anchor in queries.place_name_alias_rows(
-                paths, list(keys), parent_loc_id=parent, name_forms=name_forms,
-                allow_short_forms=not re.fullmatch(r"[A-Z]{3}", query.strip()),
-            )
+            for loc_id, name, rank, vintage, anchor in _place_rows(country, query, paths, keys, parent, name_forms)
         )
     if not alias_rows:
         return {"status": "not_found"}

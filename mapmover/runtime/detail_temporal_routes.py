@@ -110,6 +110,8 @@ def load_routes(release: dict) -> dict:
         raise ValueError("temporal route roster differs")
     root = Path(DATA_ROOT).resolve(strict=not is_cloud_mode())
     by_key, years, owners, series = {}, {}, {}, {}
+    reconstruction = {}
+    starts = {}
     for route in routes:
         level, year, owner = route.get("admin_level"), route.get("source_year"), route.get("owner") or ""
         backend = route.get("storage_backend", "direct")
@@ -121,6 +123,22 @@ def load_routes(release: dict) -> dict:
                 or ((level >= 4 or owner) and (not isinstance(owner, str) or not owner.startswith(unit + "-")))):
             raise ValueError("temporal route level, year, or owner differs")
         key = level, year, owner
+        note = route.get("reconstruction")
+        if "reconstruction" in route and not (
+                isinstance(note, dict) and note.get("status") == "provisional"
+                and note.get("reference_date") == f"{year}-01-01"
+                and type(note.get("anchor_year")) is int and 1800 <= note["anchor_year"] <= 2200
+                and note["anchor_year"] != year and str(note.get("evidence_url", "")).startswith("https://")
+                and isinstance(note.get("method"), str) and note["method"].strip()
+                and type(note.get("open_subdivision_reviews")) is int and note["open_subdivision_reviews"] >= 0):
+            raise ValueError("invalid temporal reconstruction evidence")
+        if reconstruction.setdefault((level, year), note) != note:
+            raise ValueError("inconsistent reconstruction evidence across owners")
+        start = route.get("source_selection_start", date(year, 1, 1).isoformat())
+        if (not isinstance(start, str) or not re.fullmatch(fr"{year}-(0[1-9]|1[0-2])-01", start)
+                or (note and note["reference_date"] != start)
+                or starts.setdefault((level, year), start) != start):
+            raise ValueError("invalid temporal edition start")
         if key in by_key:
             raise ValueError("duplicate temporal owner route")
         for name, pin in (("source_package_manifest", "source_package_manifest_sha256"),
@@ -164,14 +182,16 @@ def load_routes(release: dict) -> dict:
     for level, editions in years.items():
         ordered = sorted(editions)
         records[level] = [{"admin_level": level, "source_year": year,
+                           **({"reconstruction": reconstruction[level, year]}
+                              if reconstruction[level, year] is not None else {}),
                            "source_release_id": release["release_id"],
                            "source_product": provenance.get((level, year), (None, None))[0],
                            "source_evidence_url": provenance.get((level, year), (None, None))[1],
-                           "selection_start": date(year, 1, 1).isoformat(),
+                           "selection_start": starts[level, year],
                            "selection_end_exclusive": (
-                               date(ordered[index + 1], 1, 1).isoformat()
+                               starts[level, ordered[index + 1]]
                                if index + 1 < len(ordered) else None),
-                           "source_date_precision": "year"}
+                           "source_date_precision": "year" if starts[level, year].endswith("-01-01") else "month"}
                           for index, year in enumerate(ordered)]
     return {"route_based": True, "root": root, "release": release,
             "records": records, "routes": by_key}
@@ -192,6 +212,8 @@ def members(selected: dict, route: dict) -> tuple[Path, Path, dict]:
     package = selected_package(manifest, route["source_package_manifest_sha256"])
     pins = package.get("output_hashes") or {}
     if (pins.get(route["identity"]) != route["identity_sha256"]
+            or package.get("reconstruction") != route.get("reconstruction")
+            or package.get("source_selection_start") != route.get("source_selection_start")
             or package.get("storage_backend", "direct") != route.get("storage_backend", "direct")
             or pins.get(route["geometry_index"]) != route["geometry_index_sha256"]
             or package.get("admin_level") != route["admin_level"]

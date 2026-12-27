@@ -122,6 +122,24 @@ SYSTEM_ALIASES = {
 }
 
 
+def _postal_input(system, value, country):
+    """Only shorten a syntactically complete Canadian postcode in a Canadian route."""
+    key = str(system or "").strip().lower().replace("-", "_").replace(" ", "_")
+    if key == "can.statcan.fsa.code" or (
+        key in {"postal_area", "postal_code", "fsa"} and str(country or "").strip().upper() == "CAN"
+    ):
+        text = str(value or "").strip().upper()
+        match = re.fullmatch(r"([ABCEGHJ-NPRSTVXY][0-9][ABCEGHJ-NPRSTVWXYZ])(?: ?[0-9][ABCEGHJ-NPRSTVWXYZ][0-9])?", text)
+        return "can.statcan.fsa.code", match[1] if match else value
+    return system, value
+
+
+def _postal_request(request):
+    system, value = _postal_input(request.get("from_system"), request.get("value"),
+                                  request.get("iso3") or request.get("country_hint"))
+    return {**request, "from_system": system, "value": value} if system != request.get("from_system") or value != request.get("value") else request
+
+
 def _normalize_system(system: str | None) -> str:
     value = str(system or "").strip().lower().replace("-", "_").replace(" ", "_")
     return SYSTEM_ALIASES.get(value, value)
@@ -2926,6 +2944,7 @@ def resolve_reference(
     internal_release: str | None = None,
 ) -> dict[str, Any]:
     """Resolve a reference-system value into one or more ``loc_id`` matches."""
+    from_system, value = _postal_input(from_system, value, iso3 or country_hint)
     system = _normalize_system(from_system)
     text = str(value or "").strip()
     if not text:
@@ -3368,7 +3387,16 @@ def resolve_references_batch(requests: list[dict[str, Any]]) -> list[dict[str, A
     alias, historical, and family-to-family requests retain their established
     single-request paths.
     """
+    from .graph_name_lookup import name_batch
+    with name_batch((str(req.get("country_hint") or req.get("iso3") or "").strip().upper(),
+                     str(req.get("value") or "").strip())
+                    for req in requests if _normalize_system(req.get("from_system")) == ADMIN_SYSTEM):
+        return _resolve_reference_rows(requests)
+
+
+def _resolve_reference_rows(requests):
     results: list[dict[str, Any] | None] = [None] * len(requests)
+    requests = [_postal_request(request) for request in requests]
     groups: dict[tuple[Any, ...], list[tuple[int, dict[str, Any]]]] = {}
     census_candidates: list[tuple[int, dict[str, Any], str, str | None, str | None]] = []
     global_admin0_candidates: list[tuple[int, dict[str, Any], str]] = []
@@ -3392,6 +3420,9 @@ def resolve_references_batch(requests: list[dict[str, Any]]) -> list[dict[str, A
                 direct_ids.append((index, system, text))
             else:
                 results[index] = resolve_reference(**request)
+            continue
+        if system == ADMIN_SYSTEM:
+            results[index] = resolve_reference(**request)
             continue
         if system == "us_census_geoid":
             from .reference_identification import census_geoid_level, census_geoid_to_loc_id, invalid_census_geoid_message
@@ -4056,7 +4087,7 @@ def loc_id_references(
 
 def reference_source_admission_error(from_system: str, iso3: str) -> dict[str, str] | None:
     """Share selected source admission between conversion and its discovery handoff."""
-    source = _normalize_system(from_system)
+    source = _normalize_system(_postal_input(from_system, "", iso3)[0])
     known_sources = {
         LOC_ID_SYSTEM, "admin_local", "admin_geometry", "admin.native_id",
         ADMIN_SYSTEM, "us_census_geoid", "geoboundaries.code", "un.m49",
@@ -4134,6 +4165,7 @@ def convert_reference(
     crosswalk_id: str | None = None,
 ) -> dict[str, Any]:
     """Convert a value from one reference system to another through ``loc_id``."""
+    from_system, value = _postal_input(from_system, value, iso3)
     source = _normalize_system(from_system)
     target = _conversion_target(to_system, iso3)
     requested_source = str(from_system or "").strip().lower().replace("-", "_").replace(" ", "_")
@@ -4354,6 +4386,7 @@ def convert_reference(
 def convert_references_batch(requests: list[dict[str, Any]]) -> list[dict[str, Any]]:
     """Convert many references with grouped source and target crosswalk scans."""
     results: list[dict[str, Any] | None] = [None] * len(requests)
+    requests = [_postal_request(request) for request in requests]
     source_requests: list[dict[str, Any]] = []
     source_indexes: list[int] = []
     external_reverse_groups: dict[tuple[Any, ...], list[tuple[int, dict[str, Any], dict[str, Any], str]]] = {}

@@ -4,8 +4,6 @@ from __future__ import annotations
 
 from typing import Any
 
-from .geometry_catalog import load_geometry_catalog
-
 
 MANIFEST_FAMILY_ALIASES = {
     "map_grid": "reference_grid",
@@ -17,7 +15,11 @@ MANIFEST_FAMILY_ALIASES = {
 def family_artifacts(country: str, *, catalog: dict[str, Any] | None = None) -> dict[str, dict[str, Any]]:
     """Return published bank paths grouped by canonical family."""
     grouped: dict[str, dict[str, Any]] = {}
-    catalog = catalog if catalog is not None else load_geometry_catalog()
+    # Intake reads the family vocabulary before binding its isolated candidate.
+    # Importing the catalog sooner would cache the desktop data root.
+    if catalog is None:
+        from .geometry_catalog import load_geometry_catalog
+        catalog = load_geometry_catalog()
     for bank in catalog.get("geometry_banks") or []:
         if not isinstance(bank, dict):
             continue
