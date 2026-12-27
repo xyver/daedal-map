@@ -1759,53 +1759,60 @@ def resolve_public_loc_id(loc_id: str) -> dict[str, Any]:
     if identity(requested):
         return {"ok": True, "status": "canonical", **base}
 
-    roots = graph_roots_for_loc_id(requested)
-    marine_root = marine_reference_graph_root()
-    if marine_root is not None and marine_root not in roots:
-        roots.append(marine_root)
-    source = _table_source_for_roots("aliases", roots)
-    if not source:
-        return {"ok": True, "status": "unchanged", **base}
-    connection = _connection()
-    try:
-        cursor = connection.execute(
-            f"""SELECT * FROM read_parquet({source}, union_by_name=True)
-                WHERE upper(external_id) = ?
-                  AND lower(alias_type) = ?
-                  AND (lower(reference_system) LIKE ? OR lower(reference_system) LIKE ?)
-                ORDER BY reference_system, loc_id""",
-            [
-                requested,
-                PUBLIC_ALIAS_TYPE,
-                f"{PUBLIC_REFERENCE_PREFIX}%",
-                f"{LEGACY_PUBLIC_REFERENCE_PREFIX}%",
-            ],
-        )
-        columns = [item[0] for item in cursor.description]
-        rows = [dict(zip(columns, row)) for row in cursor.fetchall()]
-    finally:
-        connection.close()
-    if not rows:
-        # ZCTA public IDs originally used ``USA-Z-12345``. Current releases
-        # publish opaque preferred-public IDs, but the exact Census reference
-        # remains durable. Resolve the retired namespace through that official
-        # identifier rather than fabricating a canonical loc_id from the code.
-        legacy_zcta = re.fullmatch(r"USA-Z-(\d{5})", requested)
-        if legacy_zcta:
-            rows = resolve_alias(
-                "usa.census.2020.zcta5.geoid",
-                legacy_zcta.group(1),
-                iso3="USA",
-                limit=25,
+    indexed = indexed_public_alias_candidates([requested])
+    if indexed is not None:
+        # A verified miss needs no scan of unrelated alias partitions.
+        rows = indexed.get(requested, [])
+        if not rows:
+            return {"ok": True, "status": "unchanged", "indexed_identity_miss": True, **base}
+    else:
+        roots = graph_roots_for_loc_id(requested)
+        marine_root = marine_reference_graph_root()
+        if marine_root is not None and marine_root not in roots:
+            roots.append(marine_root)
+        source = _table_source_for_roots("aliases", roots)
+        if not source:
+            return {"ok": True, "status": "unchanged", **base}
+        connection = _connection()
+        try:
+            cursor = connection.execute(
+                f"""SELECT * FROM read_parquet({source}, union_by_name=True)
+                    WHERE upper(external_id) = ?
+                      AND lower(alias_type) = ?
+                      AND (lower(reference_system) LIKE ? OR lower(reference_system) LIKE ?)
+                    ORDER BY reference_system, loc_id""",
+                [
+                    requested,
+                    PUBLIC_ALIAS_TYPE,
+                    f"{PUBLIC_REFERENCE_PREFIX}%",
+                    f"{LEGACY_PUBLIC_REFERENCE_PREFIX}%",
+                ],
             )
-        legacy_tribal = re.fullmatch(r"USA-TRIBAL-(\d{4})", requested)
-        if legacy_tribal:
-            rows = resolve_alias(
-                "usa.census.2025.aiannhce",
-                legacy_tribal.group(1),
-                iso3="USA",
-                limit=25,
-            )
+            columns = [item[0] for item in cursor.description]
+            rows = [dict(zip(columns, row)) for row in cursor.fetchall()]
+        finally:
+            connection.close()
+        if not rows:
+            # ZCTA public IDs originally used ``USA-Z-12345``. Current releases
+            # publish opaque preferred-public IDs, but the exact Census reference
+            # remains durable. Resolve the retired namespace through that official
+            # identifier rather than fabricating a canonical loc_id from the code.
+            legacy_zcta = re.fullmatch(r"USA-Z-(\d{5})", requested)
+            if legacy_zcta:
+                rows = resolve_alias(
+                    "usa.census.2020.zcta5.geoid",
+                    legacy_zcta.group(1),
+                    iso3="USA",
+                    limit=25,
+                )
+            legacy_tribal = re.fullmatch(r"USA-TRIBAL-(\d{4})", requested)
+            if legacy_tribal:
+                rows = resolve_alias(
+                    "usa.census.2025.aiannhce",
+                    legacy_tribal.group(1),
+                    iso3="USA",
+                    limit=25,
+                )
     if not rows:
         return {"ok": True, "status": "unchanged", **base}
 

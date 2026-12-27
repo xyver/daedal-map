@@ -178,17 +178,36 @@ def _route_banks(catalog: dict) -> dict[tuple, str]:
     return {key: next(iter(ids)) for key, ids in matches.items() if len(ids) == 1}
 
 
-def _selected_spine_bank(catalog: dict, loc_id: str, spec: dict, metadata: dict, bank_id: str) -> str | None:
+def _selected_spine_bank(catalog: dict, loc_id: str, spec: dict, metadata: dict, bank_id: str | None) -> str | None:
     """Bind a release-owned temporal package to its selected spine by source ID."""
     scope = loc_id.split("-", 1)[0].upper()
     profile = next((p for p in catalog.get("country_profiles", []) if p.get("country_code") == scope), {})
     source = metadata.get("source_release")
     level, year = metadata["admin_level"], metadata["source_year"]
-    if (not source or not bank_id or profile.get("detail_temporal_release") != spec
+    if (not source or profile.get("detail_temporal_release") != spec
             or profile.get("release_status") not in {"published", "approved_for_publication"}
             or not profile.get("release_id")
             or (metadata.get("source_edition") or {}).get("source_release_id") != profile["release_id"]):
         return None
+    owner = metadata.get("source_owner")
+    owner_path = None
+    if not bank_id:
+        # Some selected releases publish one deep bank per owner, with no
+        # single bank for an entire level/year. Bind only a verified route.
+        prefix = f"geometry/units/{scope}/releases/{profile['release_id']}/selected/"
+        if (not owner or not loc_id.startswith(owner + "-") or not owner.startswith(scope + "-")
+                or not all(part.isalnum() for part in owner.split("-"))
+                or spec.get("path") != prefix + "temporal"
+                or not metadata.get("source_package_manifest_sha256")
+                or not str(metadata.get("source_package_manifest") or "").startswith(prefix + "temporal/")):
+            return None
+        owner_path = prefix + f"serving_layout/deep/{owner}.parquet"
+        owner_banks = [b for b in catalog["geometry_banks"] if b.get("geometry_path") == owner_path
+                       and b.get("publication_status") in {"published", "approved_for_publication"}
+                       and b.get("geometry_sha256") and b.get("bank_id")]
+        if len(owner_banks) != 1:
+            return None
+        bank_id = owner_banks[0]["bank_id"]
     matches = [b for b in catalog["geometry_banks"] if b.get("bank_id") == bank_id]
     if len(matches) != 1:
         return None
@@ -201,7 +220,8 @@ def _selected_spine_bank(catalog: dict, loc_id: str, spec: dict, metadata: dict,
     editions = [e for e in catalog.get("family_edition_index", [])
                 if e.get("scope_id") == scope and e.get("family_id") == "administrative"
                 and e.get("admin_level") == level and e.get("edition_year") == year
-                and e.get("source_release_id") == source]
+                and e.get("source_release_id") == source
+                and (not owner_path or e.get("bank_id") == bank_id)]
     if (len(editions) != 1 or editions[0].get("bank_id") != bank_id
             or editions[0].get("source_package_manifest_sha256")
             or editions[0].get("publication_status") not in {"published", "approved_for_publication"}):
@@ -229,7 +249,7 @@ def access_rows(loc_ids: list[str], *, source_year=None, as_of=None, legacy_read
                     pinned = route_banks.get(key)
                     if pinned:
                         bank_id = pinned if bank_id in (None, pinned) else None
-                    elif bank_id:
+                    elif bank_id or metadata.get("source_owner"):
                         bank_id = _selected_spine_bank(load_geometry_catalog(), loc_id, spec, metadata, bank_id)
                 rows.append({**metadata, "bank_id": bank_id})
         except Exception as exc:

@@ -737,6 +737,7 @@ def identify_reference_system(
     census_matches: dict[str, list[str]] = {}
     census_levels: dict[str, str] = {}
     county_normalizations: dict[str, str] = {}
+    historical_counties = {}
     if (not country or country == "USA") and (not expected_system or expected_system == US_CENSUS_GEOID_SYSTEM):
         county_codes = {
             value: value.zfill(5) for value in values
@@ -746,12 +747,27 @@ def identify_reference_system(
         }
         county_loc_ids = {value: census_geoid_to_loc_id(code) for value, code in county_codes.items()}
         county_identities = _admin_route_metadata_for_loc_ids(list(county_loc_ids.values()))
+        missing_counties = set(county_loc_ids.values()) - set(county_identities)
+        if missing_counties and len(county_codes) == len(values):
+            from .reference_graph import administrative_events, ReferenceRouteUnavailable
+            try:
+                events = administrative_events("USA")
+            except (OSError, ReferenceRouteUnavailable):
+                events = []
+            for event in events:
+                former = event.get("source_loc_id")
+                last = event.get("last_observed")
+                if (former in missing_counties and last and event.get("relationship_type") in
+                        {"superseded_by", "statistical_crosswalk"}):
+                    historical_counties[former] = int(last)
         for value in values:
             level = census_geoid_level(value)
             loc_id = census_geoid_to_loc_id(value)
             if value in county_codes:
                 if county_loc_ids[value] not in county_identities:
-                    continue
+                    last = historical_counties.get(county_loc_ids[value])
+                    if not last or (expected_vintage and str(expected_vintage).removeprefix("census_") != "2020"):
+                        continue
                 if county_codes[value] != value:
                     county_normalizations[value] = county_codes[value]
                     continue
@@ -1340,6 +1356,15 @@ def identify_reference_system(
             }},
         }
 
+    if historical_counties:
+        warnings.append({"code": "historical_county_identifiers",
+                         "message": "Former county codes occur in the selected administrative history. "
+                                    "Confirm the source year before joining. Successor areas may overlap.",
+                         "last_observed": historical_counties})
+        if recommended_binding and recommended_binding.get("system") == US_CENSUS_GEOID_SYSTEM:
+            recommended_binding = None
+            selected = None
+            guidance = {"action": "confirm_vintage", "message": "Check the original county edition before conversion."}
     if county_normalizations:
         examples = ", ".join(f"{original} -> {normalized}"
                              for original, normalized in list(county_normalizations.items())[:5])

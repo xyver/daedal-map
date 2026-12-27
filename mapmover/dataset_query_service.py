@@ -493,7 +493,18 @@ class _DatasetQueryRun:
         if pack_id == "usa_census" and not source_id and requested_metrics:
             from .runtime.census_comparisons import SUMMARY_METRICS, summary_route
             from .data_loading import load_api_pack_detail
-            if {key.removesuffix("_moe") for key in requested_metrics} <= SUMMARY_METRICS:
+            if requested_metrics == ["value"]:
+                from .runtime.census_comparisons import count_route
+                directory = load_api_pack_detail(pack_id, hydrate_source_metadata=False) or {}
+                filters = payload.get("filters")
+                source_id = count_route(filters if isinstance(filters, dict) else {}, directory.get("sources") or [])
+                if not source_id:
+                    return self.error("census_source_required", "The field value occurs in multiple Census products.",
+                                      400, retry_hint="Select source_id or request one decennial count year. "
+                                      "Use population for ACS estimates.")
+                req.state.analytics_source_id = source_id
+                self.resolved_from_pack = True
+            elif {key.removesuffix("_moe") for key in requested_metrics} <= SUMMARY_METRICS:
                 directory = load_api_pack_detail(pack_id, hydrate_source_metadata=False) or {}
                 filters = payload.get("filters")
                 choices = summary_route(requested_metrics, filters if isinstance(filters, dict) else {},

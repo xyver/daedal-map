@@ -855,7 +855,7 @@ def resolve_admin_text_to_loc_id(
             "Multiple places match. Choose the intended geography using admin_level_hint "
             "or narrow the search with a parent region in the name or country_hint."
         )
-        if isinstance(matched_alias, dict) and matched_alias.get("include_literal"):
+        if (admin_level_hint is not None or (isinstance(matched_alias, dict) and matched_alias.get("include_literal"))):
             result["error"] = "Several places share this name and level. Choose a candidate loc_id explicitly."
     return result
 

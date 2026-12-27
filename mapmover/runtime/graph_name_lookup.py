@@ -141,6 +141,34 @@ def _spine_source(country: str) -> tuple[str, Callable[[], pa.Table], int] | Non
     return str(global_root), load_global, SPINE_MAX_LEVEL_GLOBAL
 
 
+def _parallel_keys(table, country):
+    """Build compact alternatives once for the selected name table. Keep official labels."""
+    policy = _admin_vocabulary().get("_admin_parallel_names", {}).get(country)
+    if not policy:
+        return table
+    levels = policy["levels"]
+    separator = policy["separator"]
+    qualifiers = "|".join(re.escape(q) for q in policy.get("qualifiers", []))
+    forms = []
+    for level, name in zip(table["admin_level"].to_pylist(), table["name"].to_pylist()):
+        variants = []
+        if level in levels and name:
+            parts = name.split(separator)
+            for part in parts:
+                short = part.strip()
+                if qualifiers:
+                    short = re.sub(rf"\s*\((?:{qualifiers})\)\s*$", "", short, flags=re.I)
+                short = re.sub(r"['\u2019]", "", short)
+                if short and short != name:
+                    variants.append(short)
+        forms.append(variants)
+    keys = queries.plain_name_keys(name for variants in forms for name in variants)
+    for i in range(max(map(len, forms), default=0)):
+        table = table.append_column(f"k_parallel_{i}", pa.array(
+            [keys.get(names[i]) if i < len(names) else None for names in forms], type=pa.string()))
+    return table
+
+
 def spine_name_table(country: str) -> tuple[pa.Table, int, frozenset[int]] | None:
     """Keyed Admin 1+ names for one country, cached per selected source.
 
@@ -182,6 +210,7 @@ def spine_name_table(country: str) -> tuple[pa.Table, int, frozenset[int]] | Non
         alternate = queries.plain_name_keys(new for old,new in zip(raw,forms) if new and old != new)
         table = table.append_column("k_recovered", pa.array(
             [alternate.get(new) if new != old else None for old,new in zip(raw,forms)], type=pa.string()))
+    table = _parallel_keys(table, country)
     named = pc.fill_null(pc.not_equal(table["k_plain"], ""), False)
     levels = set(table["admin_level"].to_pylist())
     named_levels = set(table.filter(named)["admin_level"].to_pylist())
@@ -211,7 +240,11 @@ def _label_candidate(candidate: dict[str, Any], country: str, table: pa.Table | 
     types = (vocabulary.get("_geography_area_types") or {}).get(country) or {}
     family_label = str(candidate.get("family") or "").replace("_", " ")
     area_label = labels[0] if labels else family_label
-    area_type = types.get(candidate["loc_id"]) or (vocabulary.get("_area_type_labels") or {}).get(area_label, area_label)
+    peers = vocabulary.get("_admin_peer_suffixes", {}).get(country, {}).get(str(level), {})
+    name = str(candidate.get("name") or "").casefold()
+    peer_type = next((label for suffix, label in peers.items() if name.endswith(" " + suffix)), None)
+    area_type = (types.get(candidate["loc_id"]) or peer_type
+                 or (vocabulary.get("_area_type_labels") or {}).get(area_label, area_label))
     if area_type:
         candidate["area_type"] = area_type
     parent_id = candidate.get("anchor_loc_id") if level is None else get_parent_loc_id(candidate["loc_id"])
@@ -252,6 +285,9 @@ def spine_candidates(
         return {"status": "level_not_served", "max_level": max_level}
     level_mask = pc.is_in(table["admin_level"], value_set=pa.array(wanted_levels, type=table["admin_level"].type))
     attempts = [("exact", ("k_plain", "k_translit", "k_code"), keys["exact"], level_mask)]
+    alternate = tuple(col for col in table.column_names if col.startswith("k_parallel_"))
+    if alternate:
+        attempts.append(("alternate", alternate, keys["exact"], level_mask))
     attempts.append(("stripped", ("k_plain_stripped", "k_translit_stripped"), keys["stripped"], level_mask))
     if "k_recovered" in table.column_names:
         attempts.append(("stripped", ("k_recovered",), keys["exact"], level_mask))
@@ -268,6 +304,14 @@ def spine_candidates(
         for column in columns:
             hit = pc.fill_null(pc.is_in(table[column], value_set=value_set), False)
             mask = hit if mask is None else pc.or_(mask, hit)
+        # At a requested level, peer types are equally valid interpretations
+        # of a bare name. Explicit qualifiers and unrestricted place lookup retain priority.
+        if strength == "stripped" and levels and len(levels) == 1 and not include_all_levels:
+            suffixes = _admin_vocabulary().get("_admin_peer_suffixes", {}).get(country, {}).get(str(levels[0]), ())
+            peers = [f"{key} {suffix}" for key in keys["exact"] for suffix in suffixes
+                     if not any(key.endswith(" " + item) for item in suffixes)]
+            if peers:
+                mask = pc.or_(mask, pc.fill_null(pc.is_in(table["k_plain"], value_set=pa.array(peers)), False))
         rows = []
         for row in table.filter(pc.and_(mask, selected_levels)).select(["loc_id", "admin_level", "name"]).to_pylist():
             row["loc_id"] = translate_geometry_id_to_local_id(str(row["loc_id"]))

@@ -258,3 +258,21 @@ def summary_route(metrics, filters, directory):
             continue
         choices.append(sid)
     return sorted(choices, key=lambda sid: "_acs5_" not in sid)
+
+
+def count_route(filters, directory):
+    """Only a dated, unambiguous official count may use the generic value field."""
+    period = filters.get("time")
+    if not isinstance(period, dict):
+        return None
+    year = _year(period.get("value", period.get("start")))
+    if not year or _year(period.get("value", period.get("end"))) != year:
+        return None
+    depths = region_depths(filters)
+    if depths is None or any(depth > 3 for depth in depths) or (3 in depths and depths != {3}):
+        return None
+    level = "tract" if depths == {3} else "county"
+    selected = (f"usa_census_2000_sf1_{level}" if year == 2000
+                else f"usa_census_decennial_pl_{level}_{year}")
+    return next((s["source_id"] for s in directory if s.get("source_id") == selected
+                 and supports_metrics(s, ["value"]) and covers_request(s, ["value"], filters)), None)

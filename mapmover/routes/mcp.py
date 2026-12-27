@@ -350,7 +350,14 @@ def _guard_mcp_execution(tool_name: str):
                     message=message,
                     retry_after=retry_after,
                 )
-                if timeout and tool_name == "get_data":
+                if not timeout:
+                    payload["guidance"] = {
+                        "action": "wait_then_retry",
+                        "message": f"Wait at least {retry_after} seconds. Capacity may still be busy. "
+                                   "Retry one request at a time, doubling the delay up to 60 seconds. "
+                                   "Stop after repeated failures.",
+                    }
+                elif tool_name == "get_data":
                     payload["guidance"] = {
                         "action": "reduce_query_scope",
                         "message": ("Retry one region, one metric and one year at a time. "
@@ -5026,6 +5033,14 @@ async def _execute_get_geometry_tool(request: Request, arguments: dict[str, Any]
             if loc_id.strip().upper() in missing_ids:
                 return {"loc_id": loc_id, "ok": False, "has_shape": False, "error": {
                     "code": "not_found", "message": "No geometry was found for this loc_id in the selected edition.",
+                }}
+            if loc_id.strip().upper() in unresolved_ids:
+                row = next((r for r in access_rows if str(r.get("loc_id") or "").strip().upper()
+                            == loc_id.strip().upper()), {})
+                code = row.get("shape_access_error_code") or "shape_provenance_unavailable"
+                return {"loc_id": loc_id, "ok": False, "has_shape": False, "error": {
+                    "code": code, "message": "Could not verify the shape and its source for the selected edition. "
+                                              "Check the ID and observation date. No geometry was released.",
                 }}
             return {"loc_id": loc_id, "ok": False, "has_shape": False, "error": {
                 "code": "free_material_required", "message": "This shape is not cleared for free testing.",

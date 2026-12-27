@@ -254,7 +254,8 @@ def _identity_state(loc_id: str, when: date | None, *, include_successors: bool 
     from .reference_graph import identity_at, lifecycle_info
 
     graph_identity = identity_at(canonical, when, include_scope=True)
-    lifecycle = lifecycle_info(canonical, as_of=when, report_absence=True) if include_successors else {}
+    lifecycle = (lifecycle_info(canonical, as_of=when, report_absence=True)
+                 if include_successors and (graph_identity or when is not None) else {})
     if lifecycle.get("observed_period_absent"):
         return {"loc_id": canonical, "as_of": when.isoformat(), "valid_at_requested_time": False,
                 "lifecycle_status": "absent_from_selected_source_edition", "direct_successors": [],
@@ -735,6 +736,14 @@ def compare_geographies(
     common_when = _parse_date(as_of, field="as_of")
     left_when = _parse_date(left_as_of, field="left_as_of") or common_when
     right_when = _parse_date(right_as_of, field="right_as_of") or common_when
+    # A current identity and its public aliases were already checked. Keep
+    # dated and historical routes eligible even when current identities miss.
+    for side, key, resolution, when in (
+        ("left", left_id, left_resolution, left_when), ("right", right_id, right_resolution, right_when),
+    ):
+        if when is None and resolution.get("indexed_identity_miss") and key not in HISTORICAL_ENTITIES:
+            return {"ok": False, "error": {"code": "loc_id_not_found",
+                    "message": f"No selected graph or admitted historical identity for {side} ({key})."}}
     left_identity = dict(identity_fetcher(left_id, left_when))
     right_identity = dict(identity_fetcher(right_id, right_when))
     admin_relationship = _admin_spine_relationship(left_id, right_id, left_identity, right_identity)
@@ -783,6 +792,15 @@ def compare_geographies(
                     "spatial_relation": "not_evaluated", "relationship_basis": "tract_edition_link",
                     "tract_relationship": evidence,
                     "reason": "This link compares source editions. It does not establish same-date containment."}
+    if include_successors and left_id != right_id:
+        for earlier, later, side in ((left_identity, right_id, "left"), (right_identity, left_id, "right")):
+            for edge in earlier.get("direct_successors") or []:
+                if edge.get("loc_id") == later and edge.get("relationship_type") == "superseded_by":
+                    return dict(ok=True, left=left_response, right=right_response,
+                                temporal_relation="superseded_by" if side == "left" else "succeeds",
+                                relationship_basis="administrative_lifecycle", lifecycle_event=edge,
+                                geometry_loaded=False, spatial_relation="not_evaluated",
+                                reason="A documented successor link does not establish identical boundaries.")
     if left_valid is False or right_valid is False:
         return {
             "ok": True, "left": left_response, "right": right_response,

@@ -131,6 +131,10 @@
     }
   },
 
+  "_admin_parallel_names": {
+    "CAN": {"levels": [2, 3], "separator": "/", "qualifiers": ["Part", "Partie"]}
+  },
+  "_admin_peer_suffixes": {"USA": {"2": {"city": "independent city", "county": "county"}}},
   "_geography_name_aliases": {
     "SGP": {"Northeast Region": {"name": "NORTH-EAST REGION", "admin_level": 1}},
     "IND": {"Bombay": {"name": "Mumbai", "admin_level": 2}},
@@ -177,7 +181,7 @@
     "BRA": {"Sampa": {"name": "São Paulo", "admin_level": 2}, "BH": {"name": "Belo Horizonte", "admin_level": 2}, "Salvador da Bahia": {"name": "Salvador", "admin_level": 2}, "Rio": "Rio de Janeiro", "Manaos": "Manaus", "Floripa": {"name": "Florianópolis", "admin_level": 2}},
     "ITA": {"Rome": {"name": "Roma", "admin_only": true}, "Bozen": {"name": "Bolzano/Bozen", "admin_level": 3, "admin_only": true}, "Aoste": {"name": "Aosta", "admin_level": 3, "admin_only": true}, "Milan": "Milano", "Turin": "Torino", "Naples": "Napoli", "Florence": "Firenze", "Venice": "Venezia", "Leghorn": "Livorno", "Genoa": "Genova", "Padua": "Padova", "Mantua": "Mantova", "Syracuse": "Siracusa", "Tuscany": {"name": "Toscana", "admin_level": 1}, "Lombardy": {"name": "Lombardia", "admin_level": 1}, "Sicily": {"name": "Sicilia", "admin_level": 1}, "Sardinia": {"name": "Sardegna", "admin_level": 1}, "Piedmont": {"name": "Piemonte", "admin_level": 1}, "Apulia": {"name": "Puglia", "admin_level": 1}},
     "MEX": {"Mexico City": "Ciudad de México", "CDMX": "Ciudad de México", "Edomex": {"name": "México", "admin_level": 1}},
-    "CAN": {"Quebec City": {"name": "Québec", "admin_level": 3}, "Newfoundland": "Newfoundland and Labrador", "PEI": {"name": "Prince Edward Island", "admin_level": 1}, "Metro Vancouver": {"name": "Greater Vancouver", "admin_level": 2}},
+    "CAN": {"Sudbury": {"also_admin": [["Greater Sudbury", 3, "CAN-ON"]]}, "Quebec City": {"name": "Québec", "admin_level": 3}, "Newfoundland": "Newfoundland and Labrador", "PEI": {"name": "Prince Edward Island", "admin_level": 1}, "Metro Vancouver": {"name": "Greater Vancouver", "admin_level": 2}},
     "GBR": {"Derry": {"name": "Londonderry", "parent_loc_id": "GBR-N92000002"}, "London": {"also_admin": [["City of London", 2]]}, "Hull": "Kingston upon Hull"}
   },
 
