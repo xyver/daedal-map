@@ -234,6 +234,8 @@ def _query_exact_event_projected(
     columns = list(EVENT_SUMMARY_COLUMNS)
     columns.append("event_anchor_method")
     rules = result_contract(candidate.get("source_id"), _metadata or candidate)
+    columns.extend(rules.get("value_state_columns", {}))
+    columns.extend(rules.get("value_state_columns", {}).values())
     columns.extend(rules.get("measures", {}))
     columns.extend(rules["codes"])
     columns.extend(rules["evidence"])

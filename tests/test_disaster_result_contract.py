@@ -83,7 +83,7 @@ def test_scope_and_missing_impact_are_shared(pack):
     rows = [{"reported_deaths":None}, {"reported_deaths":0}]
     annotate_disaster_rows(CASES[pack][0], rows, warnings, metrics=["reported_deaths"])
     assert warnings[-1]["code"] == "disaster_impact_reporting"
-    assert rows == [{"reported_deaths":None}, {"reported_deaths":0}]
+    assert rows == [{"reported_deaths": None, "value_states": {"reported_deaths": "missing"}}, {"reported_deaths": 0}]
     annotate_disaster_rows(pack+"_aggregates", [{"new_loss":0}], warnings, aggregate=True)
     assert any(w["code"] == "unverified_disaster_rollup" for w in warnings)
 
@@ -223,3 +223,41 @@ def test_declared_measures_without_known_source(tmp_path, monkeypatch):
         measures["stage"] = bad
         with pytest.raises(ValueError):
             validate_source(meta, columns)
+
+
+@pytest.mark.parametrize("pack", sorted(CASES))
+def test_zero_and_absence_are_distinct_across_packs(pack):
+    source, metric = CASES[pack]
+    rows = [{metric: 0}, {metric: None}, {}]
+    annotate_disaster_rows(source, rows, [], metrics=[metric])
+    assert rows[0] == {metric: 0}
+    assert [r["value_states"][metric] for r in rows[1:]] == ["missing", "missing"]
+
+
+def test_unknown_and_missing_never_become_zero():
+    rows = [{"max_scale": n} for n in (0, -9, None)]
+    annotate_disaster_rows("tornadoes", rows, [], metrics=["max_scale"])
+    assert rows == [{"max_scale": 0},
+                    {"max_scale": None, "source_max_scale": -9, "value_states": {"max_scale": "unknown"}},
+                    {"max_scale": None, "value_states": {"max_scale": "missing"}}]
+    row = {"cause_code": 0, "reported_deaths": 0}
+    annotate_disaster_rows("tsunamis_events", [row], [])
+    assert row["value_states"] == {"cause_code": "unknown"}
+    assert row["cause_code"] == row["reported_deaths"] == 0
+
+
+def test_normalized_source_state_survives_null_conversion():
+    from contracts.disaster_results import supporting_columns
+    rules = dict(version=1, source_id="future", scopes={}, codes={}, evidence={},
+                 value_state_columns={"loss": "loss_status"})
+    meta = dict(source_id="future", source_role="events", metrics={"loss": {}}, disaster_results=rules)
+    validate_source(meta, {"loss", "loss_status"})
+    assert supporting_columns(rules, ["loss"]) == ["loss_status"]
+    rows = [{"loss": n, "loss_status": s} for n, s in [(0, "reported"), (None, "unknown"), (None, "missing")]]
+    annotate_disaster_rows("future", rows, [], metrics=["loss"], metadata=meta)
+    assert rows == [{"loss": 0}, {"loss": None, "value_states": {"loss": "unknown"}},
+                    {"loss": None, "value_states": {"loss": "missing"}}]
+    with pytest.raises(ValueError, match="inconsistent"):
+        annotate_disaster_rows("future", [{"loss": 0, "loss_status": "missing"}], [], metadata=meta)
+    with pytest.raises(ValueError, match="state columns"):
+        validate_source(meta, {"loss"})

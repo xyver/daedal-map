@@ -27,3 +27,11 @@ Run the event tests with DISASTER_RELEASE_QA=1 and DATA_ROOT pointing to the ass
 - Screen candidates using time precision, distance, magnitude and uniqueness in both directions. A diagnostic screen within 10 seconds, approximately 50 km and 0.5 magnitude found 499 candidate links including 214 with direct deaths. All four examples passed. Review candidates before merging. These thresholds are exploratory.
 - Keep source IDs, revisions, narrative evidence and impact scope. Of 583 linked earthquake and tsunami pairs with both totals, 572 agree and 11 disagree. Never add linked combined totals automatically.
 - For new sources, declare disaster_results.measures by physical column with either an ascending order of labels or a numeric missing sentinel. Preserve raw unknowns and test discovery, comparisons and ranking against the same declaration.
+
+## Value states and reconciliation
+
+- Numeric zero is a value within the stated scope. A codebook can define code 0 as unknown, as it does for tsunami cause.
+- Read value_states on each row for unknown (explicit source marker) or missing (no supplied value in this projection). Unrequested fields have no implied state. An old null without evidence of a marker remains missing.
+- Numeric unknown markers remain available as source_<field>. Declare value_state_columns in disaster_results to carry reported, unknown or missing alongside normalized measures. Reported requires a value. The other two require null. Preserve this distinction before converting source strings to numbers.
+- The reproducible 10-second, 50-km, 0.5-magnitude screen accounts for 6,627 NOAA records. Of these, 4,888 are represented, 507 lack sufficient evidence, 732 have no match under these limits, two are ambiguous and 498 need review. This supersedes the approximate 499 count above. Of the 498, 214 report direct deaths. NOAA 3095 reports six direct and three combined and is blocked.
+- The review queue includes all four cases from item 6. NOAA clocks are unzoned. Require separate evidence, clock review and matching input hashes before proposing a link. Proposals only fill missing values in the same scope. No data has been promoted.

@@ -157,6 +157,12 @@ def validate_source(meta, columns):
         if (field.endswith("_code") or info.get("unit") == "code") and field not in rules["codes"]:
             raise ValueError(f"{source}: missing codebook for {field}")
     reserved = set(columns) | set(metrics)
+    states = rules.get("value_state_columns", {})
+    if not isinstance(states, dict) or any(
+        field not in columns or not isinstance(column, str) or column not in columns
+        or column == field or column in metrics for field, column in states.items()
+    ) or len(set(states.values())) != len(states):
+        raise ValueError(f"{source}: invalid value state columns")
     for field, rule in measure_rules(source, meta).items():
         if field not in columns or ("missing" in rule and "source_" + field in reserved):
             raise ValueError(f"{source}: missing column or conflicting raw field for {field}")
@@ -175,7 +181,8 @@ def validate_source(meta, columns):
 
 
 def supporting_columns(rules, metrics):
-    return [rule["count"] for field, rule in rules["evidence"].items() if field in metrics]
+    return ([rule["count"] for field, rule in rules["evidence"].items() if field in metrics]
+            + [col for field, col in rules.get("value_state_columns", {}).items() if field in metrics])
 
 
 def annotate_disaster_rows(source_id, rows, warnings, *, aggregate=False, metrics=(), ranked=False, metadata=None):
@@ -189,6 +196,18 @@ def annotate_disaster_rows(source_id, rows, warnings, *, aggregate=False, metric
             warnings.append({"code": code, "message": message})
 
     measures = measure_rules(source_id, metadata)
+    state_columns = rules.get("value_state_columns", {})
+    state_fields = sorted(fields - set(state_columns.values()))
+    for row in rows:
+        for field in state_fields:
+            state = row.pop(state_columns[field], None) if field in state_columns else None
+            if state is not None:
+                if state not in ("reported", "unknown", "missing") or (state == "reported") != (row.get(field) is not None):
+                    raise ValueError(f"{source_id}: inconsistent value state for {field}")
+                if state != "reported":
+                    row.setdefault("value_states", {})[field] = state
+            elif row.get(field) is None and (field in row or metrics):
+                row.setdefault("value_states", {}).setdefault(field, "missing")
     for field in sorted(fields & measures.keys()):
         measure = measures[field]
         if measure.get("note"):
@@ -199,6 +218,7 @@ def annotate_disaster_rows(source_id, rows, warnings, *, aggregate=False, metric
                 if row.get(field) == sentinel:
                     row.setdefault("source_" + field, sentinel)
                     row[field] = None
+                    row.setdefault("value_states", {})[field] = "unknown"
                     note("unknown_disaster_rating", f"{field} uses {sentinel} for unknown values. They are unranked.")
     if aggregate or (metadata or {}).get("source_role") in AGGREGATE_ROLES:
         unknown = fields - rules["scopes"].keys()
@@ -217,7 +237,10 @@ def annotate_disaster_rows(source_id, rows, warnings, *, aggregate=False, metric
                 continue
             key = str(int(value) if isinstance(value, float) and value.is_integer() else value).strip().upper()
             if key in code["values"]:
-                row.setdefault(code["label"], code["values"][key])
+                label = code["values"][key]
+                row.setdefault(code["label"], label)
+                if label.strip().casefold() == "unknown":
+                    row.setdefault("value_states", {})[field] = "unknown"
             else:
                 note("unmapped_disaster_code", f"Unrecognized {field}. The original source code is retained.")
     for field in metrics:
@@ -231,7 +254,7 @@ def annotate_disaster_rows(source_id, rows, warnings, *, aggregate=False, metric
                      if any(term in f.split("_") for term in ("deaths", "injuries", "fatalities", "damage"))
                      and not f.endswith(("_category", "_count"))}
     if impact_fields and (ranked or any(r.get(f) is None for r in rows for f in impact_fields)):
-        note("disaster_impact_reporting", "Missing impacts are unknown. Rankings reflect reported values. "
+        note("disaster_impact_reporting", "Zero is a recorded value. Unknown is explicit. Missing means no value was supplied here. Rankings reflect reported values. "
              "Linked events can share losses. Do not add their totals.")
     elif ranked and any(r.get(f) is None for r in rows for f in metrics):
         note("incomplete_disaster_ranking", "Rows with missing measurements are unranked. Missing does not mean zero.")
