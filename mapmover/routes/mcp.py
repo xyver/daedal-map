@@ -327,6 +327,7 @@ def _guard_mcp_execution(tool_name: str):
                     "quantity": quantity,
                     "execution_layer": "worker_pool",
                     "execution_failure_kind": "timeout" if timeout else "capacity",
+                    "mcp_envelope": "tool_error",
                     **(exc.diagnostics if timeout else {}),
                     "execution_active_workers": status["active_workers"],
                     "execution_active_discovery_workers": status["active_discovery_workers"],
@@ -1306,6 +1307,7 @@ def _log_mcp_tool_usage_event(
         ),
         **(metadata or {}),
     }
+    request.state.mcp_tool_usage_logged = tool_name
     merged_metadata["access_lane"] = payment_rail
     request.state.analytics_pack_id = analytics_pack_id
     request.state.analytics_source_id = tool_name
@@ -1361,6 +1363,9 @@ def _finish_data_helper(
     """
     if is_error:
         payload = normalize_data_tool_error(tool_name, payload)
+    result = _tool_result(payload, is_error=is_error,
+                          structured_only=tool_name in {"get_catalog", "get_geography", "get_pack"})
+    response = _jsonrpc_response(result, rpc_request_id)
     capability_id = DATA_HELPER_CAPABILITIES.get(tool_name, tool_name)
     _log_mcp_tool_usage_event(
         request,
@@ -1376,18 +1381,14 @@ def _finish_data_helper(
         analytics_pack_id=ANALYTICS_PACK_DISCOVERY,
         metadata={
             "event": capability_id,
+            "mcp_envelope": "tool_error" if result.get("isError") else "result",
+            "mcp_rpc_bytes": len(response.body),
             "tool_mode": "single",
             "quantity": row_count,
             **(analytics_metadata or {}),
         },
     )
-    return _jsonrpc_response(
-        _tool_result(
-            payload, is_error=is_error,
-            structured_only=tool_name in {"get_catalog", "get_geography", "get_pack"},
-        ),
-        rpc_request_id,
-    )
+    return response
 
 
 def _log_passthrough_data_helper(
@@ -1406,15 +1407,20 @@ def _log_passthrough_data_helper(
     if getattr(request.state, "mcp_tool_usage_logged", None) == tool_name:
         return response
     payload: Any = None
-    is_error = False
+    envelope = "unclassified"
+    rpc_code = None
     try:
         body = json.loads((getattr(response, "body", b"") or b"").decode("utf-8"))
         result = body.get("result") if isinstance(body, dict) else None
         if isinstance(result, dict):
             payload = result.get("structuredContent")
-            is_error = bool(result.get("isError"))
-    except Exception:
-        payload = None
+            envelope = "tool_error" if result.get("isError") else "result"
+        elif isinstance(body, dict) and isinstance(body.get("error"), dict):
+            envelope = "protocol_error"
+            rpc_code = body["error"].get("code")
+    except (ValueError, UnicodeError, RecursionError):
+        pass
+    is_error = envelope != "result"
     if (
         analytics_pack_id == ANALYTICS_PACK_DISCOVERY
         and isinstance(payload, dict)
@@ -1423,22 +1429,35 @@ def _log_passthrough_data_helper(
         analytics_pack_id = str(payload["pack_id"]).strip().lower()
     error = payload.get("error") if isinstance(payload, dict) else None
     typed_error_code = str(error.get("code") or "").strip() if isinstance(error, dict) else ""
+    if type(rpc_code) is int:
+        typed_error_code = f"jsonrpc_{rpc_code}"
+    quantity = 0 if is_error else _payload_row_count(payload)
+    bbox_metadata = {}
+    if not is_error and tool_name in {"resolve_bbox", "resolve_deep_bbox"} and isinstance(payload, dict):
+        levels = payload.get("matches_by_admin_level")
+        if isinstance(levels, dict) and all(isinstance(rows, list) for rows in levels.values()):
+            quantity = sum(len(rows) for rows in levels.values())
+            bbox_metadata["mcp_empty_bbox"] = not quantity and not payload.get("best_match")
+    capability = DATA_HELPER_CAPABILITIES.get(tool_name) or tool_capability_id(tool_name)
     _log_mcp_tool_usage_event(
         request,
         request_id="",
         tool_name=tool_name,
-        capability_id=DATA_HELPER_CAPABILITIES.get(tool_name, tool_name),
+        capability_id=capability,
         decision="deny" if is_error else "allow",
         started_at=started_at,
-        row_count=_payload_row_count(payload),
+        row_count=quantity,
         query_granularity="single",
         response_payload=payload,
         error_code=(typed_error_code or "tool_error") if is_error else None,
         analytics_pack_id=analytics_pack_id,
         metadata={
-            "event": DATA_HELPER_CAPABILITIES.get(tool_name, tool_name),
+            "event": capability,
+            **bbox_metadata,
             "tool_mode": "single",
-            "quantity": _payload_row_count(payload),
+            "quantity": quantity,
+            "mcp_envelope": envelope,
+            "mcp_rpc_bytes": len(response.body),
         },
     )
     return response
@@ -6162,8 +6181,21 @@ async def mcp_endpoint(request: Request, pack_id: str | None = None):
     def record_usage(counters):
         request.state.analytics_metadata = {**getattr(request.state, "analytics_metadata", {}), **counters}
 
+    started = time.perf_counter()
     with worker_usage(record_usage):
         response = await _mcp_endpoint_impl(request, pack_id)
+    # These routes can return directly before the normal usage writer (e.g.
+    # invalid arguments). Keep transport denials on the existing route ledger.
+    meta = getattr(request.state, "analytics_metadata", {}) or {}
+    tool = meta.get("mcp_tool_name")
+    if (response.status_code == 200 and meta.get("mcp_method") == "tools/call"
+            and tool in {"get_tool_help", "get_geography", "resolve_bbox", "resolve_deep_bbox"}
+            and getattr(request.state, "mcp_tool_usage_logged", None) != tool):
+        _log_passthrough_data_helper(
+            request, tool_name=tool, started_at=started, response=response,
+            analytics_pack_id=(ANALYTICS_PACK_GEOGRAPHY if tool in {"resolve_bbox", "resolve_deep_bbox"}
+                               else ANALYTICS_PACK_DISCOVERY),
+        )
     if getattr(request.state, "mcp_modern_version", None):
         response = _modernize_response(request, response)
     return response
@@ -6326,6 +6358,14 @@ def _tool_usage_scope(tool: str, arguments: Any) -> dict[str, Any]:
     """Record only coarse declared scope and paging stage. No input samples."""
     if not isinstance(arguments, dict):
         return {}
+    if tool == "get_tool_help":
+        mode = "tool" if arguments.get("tool_name") else "topic" if arguments.get("topic") else "overview"
+        if "tool_name" in arguments and "topic" in arguments:
+            mode = "conflict"
+        return {"mcp_help_mode": mode, "mcp_help_conflict": mode == "conflict"}
+    if tool in {"resolve_bbox", "resolve_deep_bbox"}:
+        return {"mcp_bbox_dated": arguments.get("as_of") is not None,
+                "mcp_bbox_family": arguments.get("family", "administrative") != "administrative"}
     if tool in {"convert_reference", "get_loc_id_info", "identify_reference_system"}:
         scope = arguments.get("iso3") or arguments.get("country_hint")
         if isinstance(scope, str) and re.fullmatch(r"[A-Za-z]{3}", scope.strip()):
