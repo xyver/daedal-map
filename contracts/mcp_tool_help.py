@@ -11,6 +11,7 @@ from copy import deepcopy
 from typing import Any
 
 from contracts.mcp_discovery import data_access_workflow, factbook_profile_example
+from contracts.research import CORPUS_TOOL, RESEARCH_FACADES, corpus_tool_definition
 
 from contracts.tool_access import (
     tool_account_item_limit,
@@ -107,8 +108,8 @@ TOOL_GUIDANCE: dict[str, dict[str, Any]] = {
     "resolve_deep_bbox": _g(
         ["A country-scoped rectangle lookup returned deep_scope_loc_id and you want deeper overlap within that country. Pass that value as shallow_loc_id. Global baseline IDs are not valid deep scopes."],
         ["First-pass country discovery", "Multiple Admin 1 partitions", "Non-rectangular screenshots", "Returning full polygons"],
-        {"corners": [{"lat": 0, "lon": 0}, {"lat": 0, "lon": 1},
-                     {"lat": 1, "lon": 0}, {"lat": 1, "lon": 1}], "shallow_loc_id": "USA-TX"},
+        {"corners": [{"lat": 30.25, "lon": -97.76}, {"lat": 30.25, "lon": -97.73},
+                     {"lat": 30.28, "lon": -97.76}, {"lat": 30.28, "lon": -97.73}], "shallow_loc_id": "USA-TX"},
         ["admin_1_scope", "best_match", "matches_by_admin_level", "view_coverage_pct", "loc_id_coverage_pct"],
         ["get_loc_id_info", "get_shape"],
         ["selected country Admin 1 partition", "equal-area intersection method"],
@@ -182,8 +183,10 @@ TOOL_GUIDANCE: dict[str, dict[str, Any]] = {
          "Use source_year or as_of for a published historical administrative edition.",
          "For the free facade, check free_shape_access in get_geography. It describes the selected banks. get_shape checks the exact loc_id and edition for an admitted shape and its bank policy."],
         ["Disaster event IDs (use get_event on the data endpoint)", "Identifying unknown geography", "Resolving names", "Inferring independent families from admin ancestry", "Bulk export packaging"],
-        {"loc_id": "USA-ZCTA-00601", "include_polygon": False},
-        ["selection", "requested", "available", "missing", "items", "geometry_bank_citations"],
+        [{"loc_id": "USA-CA-075", "include_polygon": False},
+         {"loc_id": "USA-CA-075", "include_polygon": True}],
+        ["selection", "requested", "available", "missing", "items", "items.loc_id", "items.geometry",
+         "items.source_edition", "items.error", "geometry_bank_citations"],
         ["get_loc_id_info"],
         ["bank_id", "geometry_vintage", "source", "license", "release_id"]
     ),
@@ -287,6 +290,9 @@ def blind_caller_publication_guidance(tool_name: str) -> dict[str, Any]:
     }
 
 TOPIC_SUMMARIES = {
+    "place": "Resolve a place, check its direct and related coverage, then verify observations.",
+    "comparison": "Compare the same measure across places and years using one source.",
+    "study": "Limit a data query to selected sources. Each call carries its own source list.",
     "overview": "Choose the task that matches the information you have. Use exact tool help for inputs, limits, and examples.",
     "geometry": "Geography resolves places to loc_id and exposes recorded relationships and admitted boundaries.",
     "data": "Data Packs provide published observations. Inspect the selected source for coverage, metrics, and filters.",
@@ -313,6 +319,60 @@ HOSTED_CONCURRENCY = (
 )
 
 
+def _research_example(topic):
+    if topic == "place":
+        return [
+            _step("convert_reference", {"iso3": "USA", "from_system": "admin_text",
+                                         "value": "Fairfax County, Virginia", "country_hint": "USA-VA"},
+                  "Use the supplied name and country. Resolve ambiguity before continuing. "
+                  "For coordinates start with resolve_point instead."),
+            _step("get_catalog", {"catalog": "data", "loc_id": "USA-VA-059"},
+                  "Use the confirmed loc_id. A catalog candidate alone does not prove observations exist."),
+            _step("get_loc_id_info", {"loc_id": "USA-VA-059", "connection_group": "overlaps"},
+                  "Optional for related areas. Follow the catalog's geographic level choices. "
+                  "Keep each overlapping area's observations separate from the requested place."),
+        ]
+    pair = corpus_tool_definition()["inputSchema"]["examples"][0]["sources"][0]
+    args = {**pair, "metrics": ["gdp_current_usd"], "filters": {"region_ids": ["CAN"],
+            "time": {"start": "2020-01-01", "end": "2020-12-31"}}, "limit": 1}
+    query = _step("get_data", args, "")
+    steps = [_step("get_pack", {"pack_id": pair["pack_id"], "search": "GDP"},
+                   "Check source, metric and coverage for the requested measure.")]
+    if topic == "study":
+        steps.append(_step(CORPUS_TOOL, {"sources": [pair]}, "Validate the selected pack and source pairs."))
+        args["allowed_source_ids"] = [pair["source_id"]]
+        query["purpose"] = ("Repeat the returned allowed_source_ids and one exact source_id on each get_data "
+                            "call. No session is saved. Separate get_event lookups are outside this selection.")
+    else:
+        args["filters"]["region_ids"] = ["CAN", "BRA"]
+        args["filters"]["time"] = {"start": "2019-01-01", "end": "2020-12-31"}
+        args["limit"] = 4
+        query["purpose"] = ("Compare values only for matching years, units and geographic levels. Check has_more "
+                            "and follow next_offset. Missing observations are not zero.")
+    return [*steps, query]
+
+
+def _table_example():
+    codes = ["06075", "51059"]
+    return [
+        _step("identify_dataset_geography", {"columns": [{"name": "county_code", "values": codes},
+                                                         {"name": "sales", "values": ["42", "37"]}],
+                                             "country_scope": "USA"},
+              "Use a small sample and preserve leading zeros. Confirm the geography column."),
+        _step("identify_reference_system", {"identifiers": codes, "country_scope": "USA",
+                                             "expected": {"system": "us_census_geoid", "geo_level": "county"}},
+              "Check the expected county identifiers. Clarify competing interpretations before converting."),
+        _step("convert_reference", {"iso3": "USA", "from_system": "us_census_geoid",
+                                    "items": [{"row_index": i, "value": v} for i, v in enumerate(codes)]},
+              "Join by row_index. Check from.match_type and from.resolved_loc_id. Keep ambiguous and unmatched "
+              "rows separate. A postal area mapped to a county is not the county itself."),
+        _step("get_shape", {"loc_id": "USA-CA-075", "include_polygon": True},
+              "Example for the first confirmed county. Repeat for the other verified IDs within access limits. "
+              "Use each returned geometry in a GeoJSON Feature with loc_id and edition in properties. "
+              "Collect features in a FeatureCollection. Report missing or denied shapes separately."),
+    ]
+
+
 def topic_help_payload(
     topic: str = "overview",
     *,
@@ -323,19 +383,23 @@ def topic_help_payload(
 ) -> dict[str, Any]:
     """Return task-oriented help with executable first calls on the current facade."""
     selected = str(topic or "overview").strip().lower()
-    if selected == "overview" and any(term in str(question or "").lower() for term in ("identity bridge", "gers", "overture")):
+    if (selected == "overview" and facade_id not in {*RESEARCH_FACADES, "geometry", "free/geography"}
+            and any(term in str(question or "").lower() for term in ("identity bridge", "gers", "overture"))):
         selected = "bridges"
+    research_topics = {"place", "comparison", "study"}
+    if selected in research_topics and facade_id not in RESEARCH_FACADES:
+        raise ValueError("Choose a Research connector for this workflow.")
     if selected not in TOPIC_SUMMARIES:
         raise ValueError(f"topic must be {', '.join(TOPIC_SUMMARIES)}")
     available = set(available_tool_names) or set(TOOL_GUIDANCE)
     data_calls = data_access_workflow()["steps"]
-    scoped_pack = facade_id not in {None, "free", "data", "free/data"} and "get_data" in available
+    scoped_pack = facade_id not in {None, "free", "data", "free/data", "research", "free/research"} and "get_data" in available
     if scoped_pack:
         data_calls = data_calls[1:]
         for call in data_calls:
             call["arguments"]["pack_id"] = facade_id
     data_calls = [call for call in data_calls if call["tool"] in available]
-    if facade_id not in {None, "free", "data", "free/data"} and not scoped_pack:
+    if facade_id not in {None, "free", "data", "free/data", "research", "free/research"} and not scoped_pack:
         data_calls = []
 
     catalog_data = _step("get_catalog", {"catalog": "data"}, "Browse published Data Packs and their hosted access.")
@@ -350,13 +414,10 @@ def topic_help_payload(
     location = _example("resolve_point", "Resolve coordinates to canonical loc_ids.")
     conversion = _example("convert_reference", "Resolve a place name or convert a confirmed external code through loc_id.")
     boundary = _example("get_shape", "Check shape availability or obtain a boundary for an exact loc_id.")
-    viewport = _example("resolve_bbox", "Find geographies overlapping the supplied viewport.")
-    geography = _example("get_geography", "Inspect a scope or family for coverage and boundary editions.")
-    identify = _example("identify_dataset_geography", "Find geography fields in a representative dataset sample.")
 
     if scoped_pack and data_calls:
         catalog_data = data_calls[0]
-    if not data_calls and "list_bridges" in available and facade_id != "free/geography":
+    if not data_calls and "list_bridges" in available and facade_id not in {"geometry", "free/geography"}:
         remote = _step("list_bridges", {"type": "remote_data"}, "List published Index Bridges.")
 
     tasks = [
@@ -369,6 +430,27 @@ def topic_help_payload(
         ("Query remote climate data", remote),
         ("Find disaster events", disasters),
     ]
+    geometry_catalog = _step("get_catalog", {"catalog": "geometry"}, "Discover families and countries.")
+    if facade_id in RESEARCH_FACADES:
+        tasks = [
+            ("Explore a place", _step("get_tool_help", {"topic": "place"}, "Start from a name or point.")),
+            ("Find datasets", catalog_data),
+            ("Compare places over time", _step("get_tool_help", {"topic": "comparison"}, "Compare observations.")),
+            ("Investigate disasters", disasters),
+            ("Explore climate and remote sources", remote),
+            ("Limit queries to selected sources", _step("get_tool_help", {"topic": "study"}, "Prepare a corpus.")),
+        ]
+    elif "identify_dataset_geography" in available and not data_calls:
+        tasks = [
+            ("Prepare a spreadsheet", _step("get_tool_help", {"topic": "custom_data"}, "Follow a table through to shapes.")),
+            ("Identify codes", _table_example()[1]),
+            ("Convert identifiers", conversion),
+            ("Explore boundaries", _step("get_tool_help", {"topic": "geometry"}, "Start with country and family coverage.")),
+            ("Compare recorded overlap", _example("compare_geographies", "Check recorded evidence. Unknown does not mean disjoint.")),
+            ("Retrieve map geometry", _step("get_shape", deepcopy(TOOL_GUIDANCE["get_shape"]["examples"][1]),
+                                             "Request an eligible polygon for a confirmed loc_id.")),
+            ("Look up an external identity", identity),
+        ]
     proposed = []
     workflows = []
     if selected == "overview":
@@ -378,14 +460,20 @@ def topic_help_payload(
                     continue
                 proposed.append(call)
                 workflows.append({"name": task, "next_call": call})
+    elif selected in research_topics:
+        proposed = _research_example(selected)
     elif selected == "geometry":
-        proposed = [geography, location, viewport, conversion, boundary]
-    elif selected == "custom_data":
+        point = location["arguments"]
         proposed = [
-            identify,
-            _example("identify_reference_system", "Check the selected sample against the source system."),
-            conversion,
+            geometry_catalog,
+            _step("resolve_point", {**point, "scope_id": "GLOBAL"}, "Identify the country at the coordinates."),
+            _step("get_geography", {"scope_id": point["scope_id"]}, "Check the returned country and available families."),
+            location,
+            _step("resolve_deep_point", {"lat": point["lat"], "lon": point["lon"], "shallow_loc_id": "CAN-BC"},
+                  "Only if a deep_scope_loc_id was returned. Use that ID with the original coordinates."),
         ]
+    elif selected == "custom_data":
+        proposed = _table_example()
     elif selected == "bridges":
         proposed = [
             identity,
@@ -439,10 +527,28 @@ def topic_help_payload(
         payload["available_tools"] = sorted(available)
         payload["tool_count"] = len(available)
         payload["workflows"] = workflows
+        if facade_id in RESEARCH_FACADES:
+            payload["summary"] = ("Start with convert_reference for names and codes or resolve_point for coordinates. "
+                                  "Use get_catalog with the confirmed loc_id to explore data coverage.")
+        if question:
+            # No free-text resolver runs in the help endpoint.
+            payload["next_step"] = None
+            payload["summary"] += (" The calls below are examples. Help has not looked up the place or data "
+                                   "in your question. Replace example values with confirmed inputs.")
     else:
         payload["workflow"] = {"goal": TOPIC_SUMMARIES[selected], "steps": steps}
+        if selected in research_topics or selected in {"custom_data", "geometry"}:
+            payload["example_workflow"] = True
+            payload["next_step"] = None
         if steps and "mcp_endpoint" in steps[0]:
             payload["start_here"] = [steps[0]]
+    if selected == "place":
+        payload["notes"] = [
+            "Choose a pack from the area's get_catalog result. Inspect get_pack, then query "
+            "get_data with the confirmed source, metrics and filters.region_ids. Check source, year and units.",
+            "When a name has multiple matches, ask which geography is intended. Never replace a city "
+            "with a county or allocate observations by overlap percentage.",
+        ]
     if selected == "geometry" and tools:
         payload["coverage"] = dict(catalog_capabilities or {})
         payload["notes"] = [
@@ -482,6 +588,23 @@ def tool_help_payload(
 ) -> dict[str, Any]:
     name = str(tool_name or "").strip()
     guidance = deepcopy(TOOL_GUIDANCE.get(name) or {})
+    if name == CORPUS_TOOL:
+        guidance = _g(
+            ["Check the exact pack and source pairs for a study limited to selected evidence."],
+            ["Searching for likely sources or storing a session."],
+            corpus_tool_definition()["inputSchema"]["examples"],
+            ["sources", "allowed_source_ids", "source_count"], ["get_data"], ["catalog_generated_at"],
+        )
+    if name == "list_bridges" and tool_definition.get("inputSchema", {}).get("properties", {}).get("type", {}).get("enum") == ["identity"]:
+        guidance["use_when"] = ["Discover external geographic identifiers and their recorded relationships."]
+        guidance["examples"] = [{"type": "identity"}]
+    if name == "get_catalog":
+        catalogs = tool_definition.get("inputSchema", {}).get("properties", {}).get("catalog", {}).get("enum", [])
+        if len(catalogs) == 1:
+            geometry_only = catalogs == ["geometry"]
+            guidance["use_when"] = [tool_definition["description"]]
+            guidance["important_output_fields"] = (["families", "scopes", "download_url"] if geometry_only
+                                                   else ["packs", "related_coverage", "next_step"])
     profile = tool_profile(name)
     limits = {
         "free_item_limit": tool_free_item_limit(name),
@@ -504,7 +627,7 @@ def tool_help_payload(
     access = {
         "pricing": tool_public_pricing(name),
         "pricing_scope": "authored_policy; active operator policy can waive settlement",
-        "free_discovery": name in {"get_tool_help", "get_catalog", "get_pack", "get_geography", "identify_dataset_geography", "identify_reference_system"},
+        "free_discovery": name in {"prepare_research_corpus", "get_tool_help", "get_catalog", "get_pack", "get_geography", "identify_dataset_geography", "identify_reference_system"},
         "limits": limits,
         "above_free_limit": "payment_required" if pricing.startswith("paid") else (
             "bounded_inline_limit_error" if name in {"create_geometry_export", "create_conversion_job"} else "typed_cap_error"

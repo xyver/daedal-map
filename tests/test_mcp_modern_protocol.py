@@ -68,7 +68,7 @@ def test_connector_pricing_and_routes_are_reviewed_together():
         "get_job_status", "get_live_earthquake_events", "get_live_volcano_events",
     }
     expected = {
-        "free": shared | bridges | geography | unpublished,
+        "free": shared | bridges | geography | unpublished | {"prepare_research_corpus"},
         "paid_bulk_x402_base_usdc": bulk | {"create_geometry_export", "create_conversion_job"},
         "by_material": material,
         "by_pack": packs,
@@ -83,7 +83,9 @@ def test_connector_pricing_and_routes_are_reviewed_together():
     }
     routes["free"] = routes["geography"] | routes["data"]
     routes["free/data"] = routes["data"]
-    routes["free/geography"] = routes["geography"] - {"get_pack"}
+    routes["research"] = routes["data"] | {"prepare_research_corpus", "get_loc_id_info", "resolve_point", "resolve_deep_point", "convert_reference", "compare_geographies"}
+    routes["free/research"] = routes["research"]
+    routes["geometry"] = routes["free/geography"] = routes["geography"] - {"get_pack"}
     for route, names in routes.items():
         assert _facade_tool_names(route) == names, route
         assert {tool["name"] for tool in _facade_tools(route)} == names, route
@@ -110,9 +112,10 @@ def test_public_tool_examples_validate_on_each_facade():
     from jsonschema import Draft202012Validator
     from mapmover.mcp_facade_catalog import _facade_tools
 
-    for facade in (None, "data", "free", "geography", "bridges", "free/data", "free/geography"):
+    for facade in (None, "data", "free", "geometry", "geography", "bridges", "free/data", "free/geography", "research", "free/research"):
         for tool in _facade_tools(facade):
             schema = tool["inputSchema"]
+            assert tool["title"] and tool["annotations"]["title"] == tool["title"]
             assert schema["examples"], tool["name"]
             for example in schema["examples"]:
                 Draft202012Validator(schema).validate(example)
@@ -241,7 +244,7 @@ class ModernProtocolTests(unittest.TestCase):
         app.include_router(system_router)
         app.include_router(mcp_router)
         client = TestClient(app)
-        for scope, catalog, count in (("data", "data", 5), ("geography", "geometry", 16)):
+        for scope, catalog, count in (("data", "data", 5), ("research", "data", 11), ("geography", "geometry", 16)):
             path = f"/mcp/free/{scope}"
             info = client.get(path).json()
             self.assertEqual(info["serverInfo"]["name"], f"com.daedalmap/free-{scope}")
@@ -270,13 +273,162 @@ class ModernProtocolTests(unittest.TestCase):
             resources = self._modern("resources/list", path=path).json()["result"]["resources"]
             uris = {r["uri"] for r in resources}
             self.assertIn("daedalmap://docs/loc-id", uris)
-            self.assertEqual("daedalmap://catalog" in uris, scope == "data")
+            self.assertEqual("daedalmap://catalog" in uris, scope != "geography")
             if scope == "geography":
                 self.assertEqual(self._modern("prompts/list", path=path).json()["result"]["prompts"], [])
                 denied = self._modern("resources/read", {"uri": "daedalmap://catalog"}, path=path)
                 self.assertIn("error", denied.json())
         self.assertEqual(client.get("/mcp/free/unknown").status_code, 404)
         self.assertEqual(client.get("/mcp/free/server.json").json()["name"], "com.daedalmap/free")
+
+    def test_research_corpus_is_explicit_and_endpoint_scoped(self):
+        from mapmover.routes import mcp
+
+        def call(path, pairs):
+            return self._modern("tools/call", {"name": name, "arguments": {"sources": pairs}},
+                                path=path, name=name).json()
+
+        name = "prepare_research_corpus"
+        pairs = [{"pack_id": "first", "source_id": "alpha"}, {"pack_id": "second", "source_id": "beta"}]
+        catalog = {"generated_at": "2026-12-01", "packs": [
+            {"pack_id": "first", "sources": [{"source_id": "alpha"}]},
+            {"pack_id": "second", "source_ids": ["beta"]}]}
+        with mock.patch.object(mcp, "load_api_catalog", return_value=catalog), \
+             mock.patch.object(mcp, "supports_mcp", return_value=True), \
+             mock.patch.object(mcp, "hosted_pack_access", side_effect=lambda row:
+                               {"get_data": "free" if row["pack_id"] == "first" else "metered"}):
+            for path in ("/mcp", "/mcp/free", "/mcp/data", "/mcp/free/data", "/mcp/geometry"):
+                self.assertEqual(call(path, pairs)["error"]["code"], -32601)
+            free = "/mcp/free/research"
+            result = call(free, pairs[:1])["result"]["structuredContent"]
+            self.assertEqual(result["allowed_source_ids"], ["alpha"])
+            self.assertEqual(call("/mcp/research", pairs)["result"]["structuredContent"]["allowed_source_ids"],
+                             ["alpha", "beta"])
+            for rows, code in [(pairs, "pack_unavailable"), ([], "invalid_corpus"),
+                               (pairs[:1]*2, "duplicate_source"), ([{"pack_id": "first", "source_id": "beta"}],
+                                                                "source_not_verified")]:
+                result = call(free, rows)["result"]
+                self.assertTrue(result["isError"])
+                self.assertEqual(result["structuredContent"]["error"]["code"], code)
+                self.assertNotIn("allowed_source_ids", result["structuredContent"])
+            help_result = self._modern("tools/call", {"name": "get_tool_help", "arguments": {"tool_name": name}},
+                                       path=free, name="get_tool_help").json()["result"]["structuredContent"]
+            self.assertEqual(help_result["tool_name"], name)
+            self.assertTrue(help_result["examples"])
+
+    def test_geometry_product_keeps_preparation_separate(self):
+        path = "/mcp/geometry"
+        tools = {t["name"]: t for t in self._modern("tools/list", path=path).json()["result"]["tools"]}
+        self.assertEqual(self.captured["mcp_product"], "geometry")
+        self.assertEqual(self.client.get(path).json()["serverInfo"]["title"], "DaedalMap Geometry")
+        self.assertTrue({"identify_dataset_geography", "get_shape", "resolve_bbox", "query_bridge"} <= set(tools))
+        self.assertFalse({"get_data", "get_pack", "prepare_research_corpus"} & set(tools))
+        self.assertEqual(tools["get_catalog"]["inputSchema"]["properties"]["catalog"]["enum"], ["geometry"])
+        for name, args in [("get_catalog", {"catalog": "data"}), ("list_bridges", {"type": "remote_data"})]:
+            self.assertIn("error", self._modern("tools/call", {"name": name, "arguments": args},
+                                                path=path, name=name).json())
+
+    def test_research_place_to_cited_data_stays_on_one_connection(self):
+        from contracts.access_policy import DEFAULT_POLICY
+        from starlette.responses import JSONResponse
+
+        row = {"pack_id": "sample", "source_ids": ["observed"], "paid_data_calls": True, "data_types": ["events"],
+               "material_policy": {"permission": "paid", "hosted_access": {"publication_ready": True}}}
+        catalog = {"packs": [row]}
+        detail = {**row, "catalog": "data", "detail": "sources", "citation": "Example survey",
+                  "sources": [{"source_id": "observed", "metric_ids": ["value"]}]}
+        for path in ("/mcp/research", "/mcp/free/research"):
+            def call(name, **arguments):
+                reply = self._modern("tools/call", {"name": name, "arguments": arguments},
+                                     path=path, name=name).json()
+                self.assertNotIn("error", reply)
+                self.assertFalse(reply["result"].get("isError"), str(reply["result"])[:450])
+                return reply["result"]["structuredContent"]
+
+            with (
+                mock.patch("mapmover.runtime.reference_exchange.convert_reference",
+                           return_value={"ok": True, "results": [{"loc_id": "CAN"}]}),
+                mock.patch("mapmover.routes.mcp.load_api_catalog", return_value=catalog),
+                mock.patch("mapmover.mcp_facade_catalog.load_api_catalog", return_value=catalog),
+                mock.patch("mapmover.routes.mcp.load_api_pack_detail", return_value=row),
+                mock.patch("mapmover.routes.mcp.mcp_full_pack_detail", return_value=detail),
+                mock.patch("mapmover.routes.mcp._pack_material_effective_access",
+                           return_value={"allow": True, "publication_cleared": True}),
+                mock.patch("mapmover.routes.mcp._free_pack_ids", return_value={"sample"}),
+                mock.patch("contracts.access_policy.load_access_policy", return_value={**DEFAULT_POLICY, "mode": "launch_free"}),
+                mock.patch("mapmover.routes.mcp.execute_query_dataset_payload",
+                           return_value=JSONResponse({"rows": [{"value": 9}], "citation": "Example survey"})) as read,
+            ):
+                place = call("convert_reference", iso3="GLOBAL", from_system="admin_text", value="Canada")
+                loc_id = place["results"][0]["loc_id"]
+                directory = call("get_catalog", catalog="data")
+                self.assertTrue(directory["packs"], (path, directory))
+                pack = directory["packs"][0]
+                self.assertEqual(pack["hosted_access"]["get_event_endpoint"], path)
+                sources = call("get_pack", pack_id=pack["pack_id"])
+                pair = {"pack_id": pack["pack_id"], "source_id": sources["sources"][0]["source_id"]}
+                corpus = call("prepare_research_corpus", sources=[pair])
+                result = call("get_data", **pair, allowed_source_ids=corpus["allowed_source_ids"],
+                              metrics=["value"], filters={"region_ids": [loc_id]})
+                self.assertEqual(result["citation"], sources["citation"])
+                self.assertEqual(result["rows"], [{"value": 9}])
+                read.assert_awaited_once()
+                self.assertEqual(read.await_args.args[1]["filters"]["region_ids"], ["CAN"])
+
+    def test_research_restriction_and_policy(self):
+        from mapmover.mcp_facade_catalog import _facade_tools
+
+        for path in ("/mcp/free/research", "/mcp/research"):
+            def call(name, args):
+                return self._modern("tools/call", {"name": name, "arguments": args},
+                                    path=path, name=name).json()
+            tools = {t["name"]: t for t in self._modern("tools/list", path=path).json()["result"]["tools"]}
+            self.assertIn("allowed_source_ids", tools["get_data"]["inputSchema"]["properties"])
+            self.assertEqual(tools["get_catalog"]["inputSchema"]["properties"]["catalog"]["enum"], ["data"])
+            overview = call("get_tool_help", {})["result"]["structuredContent"]
+            self.assertIn("allowed_source_ids", overview["research_workflow"])
+            for name in tools:
+                help_row = call("get_tool_help", {"tool_name": name})["result"]["structuredContent"]
+                self.assertEqual(help_row["available_on_facades"], [path])
+                self.assertEqual(help_row["input_schema"], tools[name]["inputSchema"])
+                self.assertTrue(set(help_row["recommended_next_calls"]) <= set(tools))
+                if name == "get_pack":
+                    self.assertIn("prepare_research_corpus", help_row["recommended_next_calls"])
+            self.assertEqual(set(overview["available_tools"]), set(tools))
+            self.assertEqual(call("get_catalog", {"catalog": "geometry"})["error"]["code"], -32602)
+            for scope, source, code in [
+                ([], "a", "invalid_source_boundary"), (None, "a", "invalid_source_boundary"),
+                ("a", "a", "invalid_source_boundary"), (["a", "a"], "a", "invalid_source_boundary"),
+                (["a", {}], "a", "invalid_source_boundary"), (["abc"], None, "missing_query_source"),
+                (["abc"], "ab", "source_outside_boundary"), (["abc"], "ABC", "source_outside_boundary")
+            ]:
+                result = call("get_data", {"pack_id": "demo", "source_id": source, "allowed_source_ids": scope})
+                self.assertEqual(result["error"]["data"]["error"]["code"], code)
+            with mock.patch("mapmover.routes.mcp._execute_paid_tool", return_value=JSONResponse({"ok": True})) as execute:
+                args = {"pack_id": "demo", "source_id": "a", "allowed_source_ids": ["a", "b"]}
+                if path == "/mcp/free/research":
+                    with mock.patch("mapmover.routes.mcp._pack_material_effective_access",
+                                    return_value={"settlement_required": True}):
+                        self.assertIn("free_pack_required", str(call("get_data", args)))
+                        self.assertIn("free_pack_required", str(call("get_data", {"pack_id": "demo"})))
+                    execute.assert_not_called()
+                    with mock.patch("mapmover.routes.mcp._pack_material_effective_access",
+                                    return_value={"allow": True, "publication_cleared": True}), \
+                         mock.patch("mapmover.routes.mcp._free_pack_ids", return_value={"demo"}), \
+                         mock.patch("mapmover.routes.mcp.free_facade_data_row_limit", return_value=20):
+                        self.assertIn("free_facade_limit_exceeded", str(call("get_data", dict(args, limit=21))))
+                        execute.assert_not_called()
+                        call("get_data", args)
+                        self.assertEqual(execute.await_args.args[2], {"pack_id": "demo", "source_id": "a", "limit": 20})
+                else:
+                    call("get_data", args)
+                    self.assertEqual(execute.await_args.args[2], {"pack_id": "demo", "source_id": "a"})
+                    self.assertTrue(self.captured["research_source_bounded"])
+                    call("get_data", {"pack_id": "demo"})
+                    self.assertFalse(self.captured["research_source_bounded"])
+        for surface in ("free", "free/data", "data"):
+            self.assertNotIn("allowed_source_ids", next(t for t in _facade_tools(surface)
+                             if t["name"] == "get_data")["inputSchema"]["properties"])
 
     def test_split_free_scope_and_charges(self):
         def call(scope, name, args):
@@ -593,6 +745,36 @@ class ModernProtocolTests(unittest.TestCase):
             )
         self.assertEqual(response.status_code, 200, response.text)
 
+    def test_installed_conversion_limits_do_not_leak_to_hosted_tools(self):
+        from mapmover.routes import mcp
+        from mapmover.resource_policy import request_resources
+        from mapmover.runtime.reference_exchange import _conversion_limit
+
+        def schema():
+            tool = next(t for t in mcp._request_tools("geography") if t["name"] == "convert_reference")
+            return tool["inputSchema"]["properties"]
+
+        original = json.dumps(schema(), sort_keys=True)
+        args = {"iso3": "USA", "from_system": "zip", "value": "80202", "limit": 201}
+        batch = {"iso3": "USA", "items": [dict(args, limit=100)] * 251}
+        for local in (False, True, False):
+            with request_resources(local=local):
+                if local:
+                    self.assertNotIn("maximum", schema()["limit"])
+                    self.assertNotIn("maxItems", schema()["items"])
+                    self.assertIsNone(mcp._convert_reference_scope_error(args))
+                    self.assertIsNone(mcp._convert_reference_scope_error(batch))
+                    for bad in [0, -1, True, 1.5]:
+                        self.assertIsNotNone(mcp._convert_reference_scope_error(dict(args, limit=bad)))
+                else:
+                    self.assertEqual(json.dumps(schema(), sort_keys=True), original)
+                    self.assertIsNotNone(mcp._convert_reference_scope_error(dict(args, local_files=True)))
+                    self.assertEqual(mcp._convert_reference_scope_error(batch)["code"], "conversion_plan_too_large")
+                self.assertEqual(mcp._run_conversion(local, _conversion_limit, 201), 201 if local else 100)
+                self.assertEqual(mcp._normalize_crosswalk_limit(201), 201 if local else 100)
+                self.assertIsNotNone(mcp._convert_reference_scope_error(dict(args, iso3="GLOBAL")))
+        self.assertEqual(_conversion_limit(201), 100)
+
     def test_conversion_preserves_supported_targets_on_error(self) -> None:
         with mock.patch("mapmover.runtime.reference_exchange.convert_reference", return_value={
             "ok": False, "results": [],
@@ -656,10 +838,73 @@ class ModernProtocolTests(unittest.TestCase):
             details.assert_called_with(scope_id="CAN", family_id="electoral_district", year=None)
             self.assertEqual(response.json()["result"]["structuredContent"]["coverage"][0]["source_editions"], [source])
 
+    def test_split_guides_keep_every_example_on_the_selected_connector(self):
+        from jsonschema import Draft202012Validator
+        from contracts.mcp_catalog_directory import validate_filters
+        from mapmover.mcp_facade_catalog import _facade_tools
+
+        for scope in ("research", "free/research", "geometry", "free/geography"):
+            path = "/mcp/" + scope
+            tools = {tool["name"]: tool for tool in _facade_tools(scope)}
+            schemas = {name: tool["inputSchema"] for name, tool in tools.items()}
+
+            def help_for(**args):
+                response = self._modern("tools/call", {"name": "get_tool_help", "arguments": args},
+                                        path=path, name="get_tool_help").json()
+                self.assertNotIn("error", response)
+                self.assertFalse(response["result"].get("isError"))
+                return response["result"]["structuredContent"]
+
+            topics = schemas["get_tool_help"]["properties"]["topic"]["enum"]
+            for topic in topics:
+                guide = help_for(topic=topic)
+                steps = guide.get("workflow", {}).get("steps", [])
+                steps += [entry["next_call"] for entry in guide.get("workflows", [])]
+                self.assertTrue(steps, (scope, topic))
+                for step in steps:
+                    self.assertNotIn("mcp_endpoint", step)
+                    Draft202012Validator(schemas[step["tool"]]).validate(step["arguments"])
+                    if step["tool"] == "get_catalog":
+                        validate_filters(step["arguments"])
+            for question in ("What do you know about Aurora, Colorado?", "Springfield", "GERS in Brazil"):
+                guide = help_for(question=question)
+                if guide["help_topic"] == "overview":
+                    self.assertIsNone(guide["next_step"])
+            if scope.endswith("research"):
+                self.assertNotIn("get_geography", json.dumps(tools))
+                self.assertNotIn("catalog='geometry'", json.dumps(tools))
+                self.assertIn("place", topics)
+                self.assertEqual(help_for(question="Overture")["help_topic"], "overview")
+                study = help_for(topic="study")["workflow"]["steps"]
+                pair = study[-2]["arguments"]["sources"][0]
+                query = study[-1]["arguments"]
+                self.assertEqual(query["allowed_source_ids"], [pair["source_id"]])
+                self.assertEqual({k: query[k] for k in pair}, pair)
+                self.assertGreater(len(help_for(topic="comparison")["workflow"]["steps"][-1]
+                                       ["arguments"]["filters"]["region_ids"]), 1)
+                continue
+
+            self.assertEqual(set(schemas["get_catalog"]["properties"]), {"catalog"})
+            self.assertTrue(any(x["next_call"]["arguments"].get("topic") == "custom_data"
+                                for x in help_for()["workflows"]))
+            steps = help_for(topic="custom_data")["workflow"]["steps"]
+            sample, check, batch, shape = [step["arguments"] for step in steps]
+            codes = sample["columns"][0]["values"]
+            self.assertEqual(codes, check["identifiers"])
+            self.assertEqual([item["value"] for item in batch["items"]], codes)
+            self.assertEqual([item["row_index"] for item in batch["items"]], list(range(len(codes))))
+            self.assertTrue(codes[0].startswith("0"))
+            self.assertTrue(shape["include_polygon"])
+            self.assertEqual(shape["loc_id"], "USA-CA-075")
+            self.assertTrue(any(e["include_polygon"] for e in schemas["get_shape"]["examples"]))
+            box = schemas["resolve_deep_bbox"]["examples"][0]
+            self.assertEqual(box["shallow_loc_id"], "USA-TX")
+            self.assertTrue(all(30 < p["lat"] < 31 and -98 < p["lon"] < -97 for p in box["corners"]))
+
     def test_empty_help_lists_executable_tasks_for_each_facade(self) -> None:
         from jsonschema import Draft202012Validator
 
-        for scope in ("free", "data", "bridges", "geography"):
+        for scope in ("free", "data", "bridges", "geography", "research", "free/research", "geometry", "free/geography"):
             with self.subTest(scope=scope):
                 path = f"/mcp/{scope}"
                 tools = {item["name"]: item["inputSchema"]

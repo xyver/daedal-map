@@ -29,20 +29,11 @@ SERVER_INFO = {
     "version": json.loads(_PROGRAM.read_bytes())["version"] if _PROGRAM.is_file() else "0.1.0",
 }
 INSTRUCTIONS = (
-    "Local source-bound Research MCP. This server prepares explicit "
-    "pack/source boundaries and deterministic evidence access; it does not "
-    "run a hidden Research LLM. If the user asks how this MCP works, call "
-    "how_research_mcp_works. Use get_tool_help with an exact name from tools/list for one tool's strict contract. Call where_is_research_data to identify the installed data source, then get_catalog with catalog='data' to scan available packs and sources. "
-    "source is active. The calling client LLM owns natural-language interpretation: translate the user's request into each tool's strict JSON schema, except where a schema explicitly accepts a question or query string. On errors, inspect error, guidance, and clarification; ask the user only when clarification.required is true, otherwise repair the call directly. "
-    "The local server reads the selected data folder. For "
-    "source selection, start with "
-    "resolve_research_corpus_intent or search_research_sources when the user "
-    "does not know ids. Always call ask_research_sources with pack_ids or "
-    "source_ids plus the question before querying source data, even when "
-    "resolve_research_corpus_intent has needs_confirmation=false; "
-    "ask_research_sources is the binding step that returns the active "
-    "source_ids corpus. Copy that exact full source_ids list into every "
-    "query_research_source_data call and query one source_id inside it. Call "
+    "Explore the selected local library with get_catalog, search_research_sources and get_research_pack. "
+    "Use get_data for one installed pack and source. For exact pack and source pairs, use "
+    "prepare_research_corpus and repeat allowed_source_ids on each get_data call. For a question, use ask_research_sources "
+    "to select the corpus. Pass its full source_ids as allowed_source_ids to each get_data call or "
+    "use query_research_source_data with the same source_ids. No selection persists between calls. Use "
     "resolve_research_geography before setting filters.region_ids from a human "
     "place name, regional group, or alias; copy its returned canonical loc_ids "
     "unchanged rather than guessing ids. Call "
@@ -66,7 +57,12 @@ RESOURCE_SETUP_URI = "daedalmap://research/setup"
 
 
 def _research_tool_definitions() -> list[dict[str, Any]]:
-    return [
+    from copy import deepcopy
+    from contracts.research import corpus_tool_definition, source_boundary_schema
+
+    local_files = not research_mcp_module._query_policy().hosted
+
+    tools = [
         {
             "name": "get_tool_help",
             "title": "Get Research Tool Help",
@@ -252,7 +248,7 @@ def _research_tool_definitions() -> list[dict[str, Any]]:
         {
             "name": "query_research_source_data",
             "title": "Query Research Source Data",
-            "description": "Run a deterministic query_dataset-style row query against one source_id inside an explicit Research source boundary. This returns evidence rows and never calls a server-side LLM.",
+            "description": "Read evidence rows from one source. Supply either source_ids for an exact selection or pack_ids for whole packs. Choose one query.source_id within that selection.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
@@ -262,7 +258,7 @@ def _research_tool_definitions() -> list[dict[str, Any]]:
                     },
                     "pack_ids": {
                         "anyOf": [{"type": "array", "items": {"type": "string"}}, {"type": "string"}],
-                        "description": "Optional pack boundary to expand to allowed source_ids.",
+                        "description": "Use pack_ids alone only when the whole pack is selected. Never combine with source_ids on a query.",
                     },
                     "query": {
                         "type": "object",
@@ -379,7 +375,7 @@ def _research_tool_definitions() -> list[dict[str, Any]]:
                             "limit": {
                                 "type": "integer",
                                 "minimum": 1,
-                                "description": "Must not exceed the source max_limit returned by get_research_pack.",
+                                "description": "Positive page size. A null max_limit in get_research_pack means no hosted row ceiling.",
                             },
                         },
                         "required": ["source_id", "metrics"],
@@ -391,12 +387,27 @@ def _research_tool_definitions() -> list[dict[str, Any]]:
                         "description": "Optional limit applied when query.limit is absent.",
                     },
                 },
-                "required": ["source_ids", "query"],
+                "required": ["query"],
+                # Some clients hide tools with top-level oneOf. Dispatch checks the boundary.
                 "additionalProperties": False,
             },
             "annotations": {"readOnlyHint": True},
         },
     ]
+    if local_files:
+        for tool in tools:
+            tool["inputSchema"]["properties"].get("limit", {}).pop("maximum", None)
+    tools.append(corpus_tool_definition(installed=local_files))
+    query = next(t for t in tools if t["name"] == "query_research_source_data")
+    schema = deepcopy(query["inputSchema"]["properties"]["query"])
+    schema["description"] = "Read one source in an installed pack, optionally within a selected corpus."
+    schema["properties"]["pack_id"] = {"type": "string", "minLength": 1}
+    schema["properties"]["source_id"]["description"] = "Exact source ID in this pack."
+    schema["properties"]["allowed_source_ids"] = source_boundary_schema(installed=local_files)
+    schema["required"].append("pack_id")
+    tools.append({"name": "get_data", "title": "Read installed observations",
+                  "description": schema["description"], "inputSchema": schema, "annotations": {"readOnlyHint": True}})
+    return tools
 
 
 def _research_resource_definitions() -> list[dict[str, Any]]:
@@ -430,7 +441,7 @@ def _research_prompt_definitions() -> list[dict[str, Any]]:
         {
             "name": "daedalmap_research_assistant",
             "title": "DaedalMap Research Assistant",
-            "description": "Start a source-bound DaedalMap Research workflow.",
+            "description": "Explore installed sources or prepare a restricted study.",
             "arguments": [],
             "messages": [
                 {
@@ -438,7 +449,10 @@ def _research_prompt_definitions() -> list[dict[str, Any]]:
                     "content": {
                         "type": "text",
                         "text": (
-                            "Use DaedalMap Research as a source-bound workflow. "
+                            "Use get_research_pack and get_data for direct exploration. "
+                            "For a bounded study, validate exact pairs with prepare_research_corpus "
+                            "and send allowed_source_ids with every get_data call. "
+                            "For question-based selection, follow the source discovery workflow. "
                             "If the user asks how this MCP works, call "
                             "how_research_mcp_works. "
                             "If the user names packs or topics, first call "
@@ -483,7 +497,9 @@ def _jsonrpc_error(
 
 
 def _tool_result(payload: Any, *, is_error: bool = False) -> dict[str, Any]:
-    text = json.dumps(payload, ensure_ascii=False, indent=2) if isinstance(payload, (dict, list)) else str(payload)
+    from contracts.research import research_result_text
+
+    text = research_result_text(payload)
     result: dict[str, Any] = {
         "content": [{"type": "text", "text": text}],
         "structuredContent": payload if isinstance(payload, (dict, list)) else {"value": payload},
@@ -534,11 +550,13 @@ def info_payload() -> dict[str, Any]:
         "protocolVersion": MCP_PROTOCOL_VERSION,
         "transport": "streamable-http",
         "auth": "none (loopback local runtime)",
-        "summary": "Local source-bound Research MCP for deterministic source discovery and source-list preparation.",
+        "summary": "Explore installed data directly or restrict queries to selected sources.",
         "howToStart": [
             "Call how_research_mcp_works for startup instructions.",
             "Call resolve_research_corpus_intent or search_research_sources.",
-            "Call ask_research_sources with explicit pack_ids or source_ids plus the question.",
+            "Use get_research_pack and get_data for one installed source.",
+            "Optionally validate exact pairs with prepare_research_corpus and repeat allowed_source_ids on each get_data call.",
+            "For a question-bound study, call ask_research_sources with explicit pack_ids or source_ids.",
             "Call get_research_pack for selected packs and follow their published query rules.",
             "Inspect source_ids and source_versions before making claims.",
             "Use query_research_source_data for deterministic rows and let the calling client LLM do the reasoning.",
@@ -655,7 +673,7 @@ async def handle_jsonrpc_dict(body: dict[str, Any]) -> JSONResponse:
             request_id,
             -32603,
             "Internal Research MCP tool error",
-            data={"tool_name": tool_name, "exception_type": type(exc).__name__, "message": str(exc)},
+            data={"tool_name": tool_name, "exception_type": type(exc).__name__},
             status_code=500,
         )
 

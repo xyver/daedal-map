@@ -334,7 +334,7 @@ def build_tool_definitions(*, include_paused: bool = False) -> list[dict]:
         {
             "name": "resolve_point",
             "title": "Resolve Point(s) in One Scope",
-            "description": "Resolve WGS84 coordinates with scope_id and either lat/lon or points. Example: scope_id='GLOBAL', lat=49.28, lon=-123.12. Family defaults to administrative except for scope_id='MARINE'. Use family='water_body' for named waters or family='maritime_zone' for maritime jurisdictions. For as_of ranges see get_tool_help or get_catalog(catalog='geometry'). Dated Admin results cover levels 0–3 and can include a handoff for deeper levels. For overlay dates inspect get_geography with scope_id and family_id. GLOBAL administrative can return a country-scope handoff. Family matches appear in family_result.matches.",
+            "description": "Resolve WGS84 coordinates with scope_id and either lat/lon or points. Example: scope_id='GLOBAL', lat=49.28, lon=-123.12. Family defaults to administrative except for scope_id='MARINE'. Use family='water_body' for named waters or family='maritime_zone' for maritime jurisdictions. For as_of ranges see get_tool_help or get_catalog(catalog='geometry'). Dated Admin results cover levels 0â€“3 and can include a handoff for deeper levels. For overlay dates inspect get_geography with scope_id and family_id. GLOBAL administrative can return a country-scope handoff. Family matches appear in family_result.matches.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
@@ -997,7 +997,9 @@ def build_tool_definitions(*, include_paused: bool = False) -> list[dict]:
     for definition in definitions:
         examples = TOOL_GUIDANCE.get(definition["name"], {}).get("examples")
         if examples:
-            definition["inputSchema"].setdefault("examples", deepcopy(examples if definition["name"] == "get_event" else examples[:1]))
+            definition["inputSchema"].setdefault(
+                "examples", deepcopy(examples if definition["name"] in {"get_event", "get_shape"} else examples[:1])
+            )
     return [
         decorate_shared_help_definition(
             decorate_bridge_tool_definition(decorate_geometry_tool_definition(decorate_data_tool_definition(definition)))

@@ -1,10 +1,20 @@
 # Research MCP bootstrap
 
+For a study with known sources, pass exact `pack_id` and `source_id` pairs
+to `prepare_research_corpus`. Copy its `allowed_source_ids` into each
+`get_data` query. This checks the current library without saving a session.
+For the question-based workflow, pass the returned `source_ids` alone to
+`query_research_source_data`. Use `pack_ids` alone only for a whole pack.
+Combining both boundaries in one evidence query returns `mixed_source_boundary`.
+
 Call `where_is_research_data` to identify the installed data source, then
 `get_catalog` with `{"catalog":"data"}` to see available packs and local
 source IDs. Call `how_research_mcp_works` for the workflow, then find
 relevant packs with `search_research_sources` or
-`resolve_research_corpus_intent`. Use
+`resolve_research_corpus_intent`. For an exploratory query, inspect
+`get_research_pack` and call `get_data` with one installed pack and source.
+
+For a restricted study, use
 `ask_research_sources` to bind the selected pack and source IDs. Read their
 contracts with `get_research_pack`, then call `query_research_source_data`
 using the returned IDs, metrics, filters, and time shape. Resolve human place

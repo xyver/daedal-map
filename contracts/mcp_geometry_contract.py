@@ -236,7 +236,18 @@ def geometry_tool_output_schema(tool_name: str) -> dict[str, Any] | None:
                 "available": {"type": "integer", "minimum": 0},
                 "missing": {"type": "integer", "minimum": 0},
                 "scope": {"type": ["object", "null"]},
-                "items": {"type": "array", "items": _RESULT_ITEM},
+                "items": {"type": "array", "items": {
+                    **_RESULT_ITEM,
+                    "properties": {
+                        **_RESULT_ITEM["properties"],
+                        "loc_id": {"type": ["string", "null"], "description": "Join key for this shape."},
+                        "has_shape": {"type": "boolean"},
+                        "source_year": {"type": ["integer", "string", "null"]},
+                        "source_edition": {"type": ["string", "null"]},
+                        "geometry": {"type": ["object", "null"],
+                                     "description": "GeoJSON geometry when requested and available."},
+                    },
+                }},
             },
         )
     return None

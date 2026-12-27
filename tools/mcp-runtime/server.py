@@ -177,7 +177,11 @@ def create_app(
                 return await mcp_endpoint_info("geography")
 
             async def geometry_endpoint(request: Request):
-                return await mcp_endpoint(request, "geography")
+                from mapmover.resource_policy import request_resources
+                from mapmover.security import is_local_loopback_request
+
+                with request_resources(local=cloud_source is None and is_local_loopback_request(request)):
+                    return await mcp_endpoint(request, "geography")
         else:
             from downloaded_geometry_backend import tool_definitions
             async def geometry_info():

@@ -101,6 +101,8 @@ def main() -> int:
         "resolve_research_corpus_intent": {"query": "earthquakes"},
         "get_research_pack": {"pack_id": "earthquakes"},
         "ask_research_sources": {"source_ids": ["missing"], "question": "test"},
+        "prepare_research_corpus": {"sources": [{"pack_id": "missing", "source_id": "missing"}]},
+        "get_data": {"pack_id": "missing", "source_id": "missing", "metrics": ["value"]},
         "query_research_source_data": {
             "source_ids": ["missing"],
             "query": {"source_id": "missing", "metrics": []},
@@ -149,6 +151,10 @@ def main() -> int:
                 calls = geometry_calls if service == "geometry" else research_calls
                 for name, arguments in calls.items():
                     response = _call(client, service, name, arguments)
+                    if name == "how_research_mcp_works":
+                        guide = response["result"]["structuredContent"]["available_tools"]
+                        if {entry["name"] for entry in guide} != names:
+                            raise RuntimeError("Research startup guide does not match tools/list")
                     if name == "compare_tracts":
                         result = response["result"]
                         error = result["structuredContent"].get("error", {})

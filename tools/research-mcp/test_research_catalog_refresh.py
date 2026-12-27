@@ -59,3 +59,24 @@ def test_catalog_change_refreshes_visible_packs_and_details():
         unconfigured = research.where_is_research_data()
         assert unconfigured["active_data_source"] == "unconfigured"
         assert unconfigured["next_recommended_tool"] == "where_is_research_data"
+
+
+def test_pack_search_only_reads_catalog_and_does_not_change_source_selection():
+    packs = [{"pack_id": f"sample_{i}", "title": "Rain data", "sources": [{"source_id": f"station_{i}"}]}
+             for i in range(200)]
+    with patch.object(research, "_load_catalog", return_value={"packs": packs}) as load, \
+         patch.object(research, "_load_pack_detail", side_effect=AssertionError("unexpected detail scan")):
+        result = research.search_research_sources("rain", limit=2)
+        assert result["needs_confirmation"] and len(result["matches"]) == 2
+        assert result["matches"][0]["source_ids"] == ["station_0"]
+        assert load.call_count == 1
+
+
+def test_source_query_uses_explicit_boundary_without_mutating_input():
+    query = {"source_id": "a"}
+    with patch.object(research, "_source_ids_for_pack", return_value=["a", "b"]):
+        result = research._prepare_source_data_query(source_ids=None, pack_ids=["pack"], query=query, limit=4)
+        assert result["boundary_source_ids"] == ["a", "b"] and result["payload"]["limit"] == 4
+        assert "limit" not in query
+        denied = research._prepare_source_data_query(source_ids=["b"], pack_ids=None, query=query, limit=4)
+        assert denied["error"]["code"] == "source_outside_boundary"

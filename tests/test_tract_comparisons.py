@@ -199,3 +199,17 @@ def test_retired_tract_conversion_uses_requested_edition(monkeypatch):
     assert answers[0]["results"][0]["value"] == "USA-IN-039-002200"
     assert answers[0]["from"]["source_vintage"] == "census_2015"
     assert not answers[1]["ok"]
+
+
+def test_local_tract_page_size_is_scoped_to_installed_work(bank):
+    from mapmover.resource_policy import request_resources
+
+    def page(limit):
+        return tracts.compare_tracts("USA-IN-039", 2000, 2020, limit=limit)
+
+    assert page(101)["error"]["code"] == "invalid_tract_query"
+    with request_resources(local=True):
+        assert page(10000)["groups"] == page(100)["groups"]
+        for bad in (0, -1, False, 1.5):
+            assert page(bad)["error"]["code"] == "invalid_tract_query"
+    assert page(101)["error"]["code"] == "invalid_tract_query"
