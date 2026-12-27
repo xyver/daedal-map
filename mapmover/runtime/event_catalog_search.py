@@ -7,6 +7,7 @@ from pathlib import Path
 
 import pandas as pd
 
+from contracts.disaster_results import EVENT_TYPES
 from mapmover.catalog_surface import catalog_surface_scope
 from mapmover.data_loading import get_source_path, load_catalog, load_source_metadata
 from mapmover.duckdb_helpers import is_cloud_mode
@@ -134,7 +135,8 @@ def _catalog_event_sources_for_pack(pack_id: str, *, catalog: dict | None = None
         event_type = str(
             source.get("event_type")
             or override.get("event_type")
-            or normalized_pack_id.rstrip("s")
+            or EVENT_TYPES.get(normalized_pack_id)
+            or normalized_pack_id.removesuffix("s")
         ).strip().lower()
 
         candidate = {

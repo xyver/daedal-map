@@ -36,7 +36,7 @@ def test_catalog_citation_reaches_query_and_mcp_provenance(monkeypatch, source_i
                         })
     run = SimpleNamespace(
         spec=SimpleNamespace(source_id=source_id, metadata_source_id=source_id,
-                             pack_id=pack_id, query_mode="single_source"),
+                             pack_id=pack_id, query_mode="single_source", time_field=None),
         normalized_region_ids=[], normalized_time=None, equals_filters={},
         raw_compare_filters={}, unrecognized_region_ids=[], truncated=False,
         selected_dimensions=[], limit=10, next_offset=None, metrics=["est"],
@@ -72,8 +72,8 @@ def test_eez_citation_and_us_flood_alternate_source(monkeypatch):
     })
     run = SimpleNamespace(
         spec=SimpleNamespace(source_id="earthquakes_events", metadata_source_id=None,
-                             pack_id="earthquakes", query_mode="single_source_events"),
-        requested_sort_count=0, normalized_region_ids=["JPN"], normalized_time=None, equals_filters={}, raw_compare_filters={},
+                             pack_id="earthquakes", query_mode="single_source_events", time_field="timestamp"),
+        event_label_columns=[], requested_sort_count=0, normalized_region_ids=["JPN"], normalized_time=None, equals_filters={}, raw_compare_filters={},
         unrecognized_region_ids=[], truncated=False, selected_dimensions=[], limit=10, next_offset=None,
         metrics=["event_count"], request_id="test", normalized_sort=None, dimension_ids=[],
         label_columns=False, offset=0, sort_defaulted=False, include_provenance=True, resolved_from_pack=True,

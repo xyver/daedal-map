@@ -110,3 +110,21 @@ def test_footprint_summary_uses_index_without_opening_polygons(tmp_path):
     assert footprint(tmp_path, "quake", 1, summary=True)["truncated"]
     assert footprint(tmp_path, "quake", 5, basis="unknown")["kind"] == "none"
     assert footprint(tmp_path, "other", 5, summary=True)["kind"] == "none"
+
+
+def test_remote_footprint_without_local_files(tmp_path, monkeypatch):
+    import pyarrow as pa
+    import pyarrow.parquet as pq
+    from shapely.geometry import box
+    from mapmover.queries import disaster_footprints as maps
+
+    hit = dict(event_id="quake", basis="band6", mmi_floor=6, area_km2=5.0,
+               part="grid", row_group=0, row_offset=0)
+    pq.write_table(pa.Table.from_pylist([hit]), tmp_path / "event_lookup.parquet")
+    pq.write_table(pa.Table.from_pylist([dict(hit, geometry=box(0,0,1,1).wkb)]), tmp_path / "grid.parquet")
+    monkeypatch.setattr(maps, "is_cloud_mode", lambda: True)
+    monkeypatch.setattr(maps, "path_to_uri", lambda path: str(tmp_path / path.name))
+    virtual = tmp_path / "uncached"
+    assert maps.footprint(virtual, "quake", 1, summary=True)["layers"][0]["mmi_floor"] == 6
+    assert maps.footprint(virtual, "quake", 1, basis="band6")["kind"] == "footprint"
+    assert maps.footprint(virtual, "other", 1, summary=True)["kind"] == "none"

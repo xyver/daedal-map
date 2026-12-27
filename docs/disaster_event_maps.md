@@ -15,6 +15,12 @@ Use the data endpoint. Ask `get_tool_help` for the `disasters` topic or for `too
 | Which map layers can I use? | `include=["geometry"]` with `geometry_mode="footprint_summary"`. |
 | What is the boundary of an affected place? | Pass its geographic `loc_id` to `get_shape`. Set `include_polygon=true` for coordinates. |
 
+## Event dates and locations
+
+Use `filters.time.year` for a year. To include an entire UTC day, set both `filters.time.start` and `filters.time.end` to the same date, such as `2023-02-06`. Explicit times are inclusive instants. For example, `2023-02-06T04:00:00+03:00` means `2023-02-06T01:00:00Z`. Check `filters_applied.time` for the normalized window. Events near New Year may fall in a different UTC year than their local year.
+
+Check `time_precision` before interpreting a midnight timestamp. An event known only to the day has no known hour. Annual summaries cover whole years. For storms, a track start and a representative location can describe different points along the track. Use observations for time and position pairs. For example, use `2024279N21265` for Milton in the hurricanes source.
+
 ## Example using an earthquake
 
 Start with these `get_event` arguments on a release with shaking bands.
@@ -25,7 +31,7 @@ Start with these `get_event` arguments on a release with shaking bands.
 
 Read `geometry.layers`. Each earthquake band gives the modeled area in km² from `mmi_floor` up to, but excluding, `mmi_upper_exclusive` on the Modified Mercalli Intensity scale. For example, band 6 means shaking from 6 to below 7. It does not establish observed damage. Other footprint methods may overlap, so avoid summing them.
 
-Check the pack?s access terms and `geometry.map_hint`. A pack can allow summaries and server-rendered maps while restricting client geometry and downloads.
+Check the pack's access terms and `geometry.map_hint`. A representative point can exist without a shaking map. Request `footprint_summary` and check `available.footprint` for that selection. A pack can allow summaries and server-rendered maps while restricting client geometry and downloads.
 
 For a map, copy one returned `basis` into `footprint_basis`.
 

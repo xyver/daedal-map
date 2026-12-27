@@ -5713,7 +5713,7 @@ async def _execute_get_event_tool(
 ) -> Response:
     if "include" in arguments:
         include_value = arguments["include"]
-        allowed_layers = {"relationships", "affected_places", "observations", "geometry"}
+        allowed_layers = {"relationships", "affected_places", "observations", "geometry", "estimates"}
         if (not isinstance(include_value, list)
                 or any(not isinstance(value, str) or value not in allowed_layers for value in include_value)
                 or len(include_value) != len(set(include_value))):

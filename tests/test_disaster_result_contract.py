@@ -83,7 +83,7 @@ def test_scope_and_missing_impact_are_shared(pack):
     rows = [{"reported_deaths":None}, {"reported_deaths":0}]
     annotate_disaster_rows(CASES[pack][0], rows, warnings, metrics=["reported_deaths"])
     assert warnings[-1]["code"] == "disaster_impact_reporting"
-    assert rows == [{"reported_deaths":None}, {"reported_deaths":0}]
+    assert rows == [{"reported_deaths": None, "value_states": {"reported_deaths": "missing"}}, {"reported_deaths": 0}]
     annotate_disaster_rows(pack+"_aggregates", [{"new_loss":0}], warnings, aggregate=True)
     assert any(w["code"] == "unverified_disaster_rollup" for w in warnings)
 
@@ -183,3 +183,81 @@ def test_release_rankings_and_aggregate_inventory(monkeypatch):
             validate_source(meta, set(pq.ParquetFile(path.parent/meta["runtime_primary_file"]).schema_arrow.names))
             checked.add(meta["pack_id"])
     assert checked == DISASTER_PACKS
+
+
+def test_declared_measures_without_known_source(tmp_path, monkeypatch):
+    from contracts.disaster_results import scope_note
+    measures = {"stage": {"order": ["Green", "O'Brien", "Amber"]}, "level": {"missing": -99}}
+    rules = dict(version=1, source_id="future", scopes={}, codes={}, evidence={}, measures=measures)
+    meta = dict(source_id="future", source_role="events", metrics={}, disaster_results=rules)
+    columns = {"stage", "level"}
+    validate_source(meta, columns)
+    assert "Green < O'Brien < Amber" in scope_note("future", "stage", meta)
+    path = tmp_path / "events.parquet"
+    with duckdb.connect() as db:
+        db.execute("""COPY (SELECT * FROM (VALUES ('Green', 0), ('Amber', -99),
+                   ('O''Brien', 1), ('Unclassified', 3)) t(stage, level)) TO ? (FORMAT PARQUET)""", [str(path)])
+    monkeypatch.setattr(api, "get_source_parquet_path", lambda spec: path)
+    spec = api.ApiSourceSpec("future", "unseen", path.name, "single_source_events", "loc_id",
+                             None, None, {}, columns, columns, disaster_results=rules)
+
+    def query(field, filters=None):
+        return api.execute_dataset_query(spec, select_columns=["stage", "level"],
+                                         sort_items=[(field, "asc")], compare_filters=filters)
+
+    assert [r["stage"] for r in query("stage", [("stage", ">=", "O'Brien")])] == ["O'Brien", "Amber"]
+    assert [r["level"] for r in query("level", [("level", "<", 1)])] == [0]
+    for field in ("stage", "level"):
+        ranked = api.execute_dataset_query(spec, select_columns=[field], sort_items=[(field, "desc")],
+                                           require_any_non_null_columns=[field])
+        assert len(ranked) == 3
+        assert ranked[0][field] == ("Amber" if field == "stage" else 3)
+    rows = query("level")
+    assert [r["level"] for r in rows] == [0, 1, 3, -99]
+    annotate_disaster_rows("future", rows, [], metadata=meta)
+    assert rows[-1]["level"] is None and rows[-1]["source_level"] == -99
+    with pytest.raises(ValueError, match="conflicting"):
+        validate_source(meta, columns | {"source_level"})
+    for bad in ({"order": ["A", "A"]}, {"order": []}, {"missing": "0"}, {"missing": float("nan")},
+                {"order": ["A"], "missing": 0}, {"order": ["A\x00"]}):
+        measures["stage"] = bad
+        with pytest.raises(ValueError):
+            validate_source(meta, columns)
+
+
+@pytest.mark.parametrize("pack", sorted(CASES))
+def test_zero_and_absence_are_distinct_across_packs(pack):
+    source, metric = CASES[pack]
+    rows = [{metric: 0}, {metric: None}, {}]
+    annotate_disaster_rows(source, rows, [], metrics=[metric])
+    assert rows[0] == {metric: 0}
+    assert [r["value_states"][metric] for r in rows[1:]] == ["missing", "missing"]
+
+
+def test_unknown_and_missing_never_become_zero():
+    rows = [{"max_scale": n} for n in (0, -9, None)]
+    annotate_disaster_rows("tornadoes", rows, [], metrics=["max_scale"])
+    assert rows == [{"max_scale": 0},
+                    {"max_scale": None, "source_max_scale": -9, "value_states": {"max_scale": "unknown"}},
+                    {"max_scale": None, "value_states": {"max_scale": "missing"}}]
+    row = {"cause_code": 0, "reported_deaths": 0}
+    annotate_disaster_rows("tsunamis_events", [row], [])
+    assert row["value_states"] == {"cause_code": "unknown"}
+    assert row["cause_code"] == row["reported_deaths"] == 0
+
+
+def test_normalized_source_state_survives_null_conversion():
+    from contracts.disaster_results import supporting_columns
+    rules = dict(version=1, source_id="future", scopes={}, codes={}, evidence={},
+                 value_state_columns={"loss": "loss_status"})
+    meta = dict(source_id="future", source_role="events", metrics={"loss": {}}, disaster_results=rules)
+    validate_source(meta, {"loss", "loss_status"})
+    assert supporting_columns(rules, ["loss"]) == ["loss_status"]
+    rows = [{"loss": n, "loss_status": s} for n, s in [(0, "reported"), (None, "unknown"), (None, "missing")]]
+    annotate_disaster_rows("future", rows, [], metrics=["loss"], metadata=meta)
+    assert rows == [{"loss": 0}, {"loss": None, "value_states": {"loss": "unknown"}},
+                    {"loss": None, "value_states": {"loss": "missing"}}]
+    with pytest.raises(ValueError, match="inconsistent"):
+        annotate_disaster_rows("future", [{"loss": 0, "loss_status": "missing"}], [], metadata=meta)
+    with pytest.raises(ValueError, match="state columns"):
+        validate_source(meta, {"loss"})
