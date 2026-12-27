@@ -197,7 +197,7 @@ TOOL_GUIDANCE: dict[str, dict[str, Any]] = {
          "Include affected_places for a whole-event country_summary. Select affected_country by ISO3 to page through one country. Counts describe recorded places and impact rows, not severity."],
         ["Searching broadly for events", "Unbounded graph traversal", "Loading geometry implicitly"],
         [
-            {"event_id": "USA-HRCN-2022301N07140", "pack_id": "hurricanes", "source_id": "hurricanes", "include": ["relationships", "observations"]},
+            {"event_id": "2024279N21265", "pack_id": "hurricanes", "source_id": "hurricanes", "include": ["relationships", "observations"]},
             {"pack_id": "earthquakes", "source_id": "earthquakes_events", "event_id": "usgs_comcat:ci3144585",
              "include": ["geometry"], "geometry_mode": "footprint_summary"},
             {"pack_id": "earthquakes", "source_id": "earthquakes_events", "event_id": "usgs_comcat:ci3144585",

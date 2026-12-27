@@ -134,7 +134,8 @@ def _catalog_event_sources_for_pack(pack_id: str, *, catalog: dict | None = None
         event_type = str(
             source.get("event_type")
             or override.get("event_type")
-            or normalized_pack_id.rstrip("s")
+            or {"tornadoes": "tornado", "volcanoes": "volcano"}.get(normalized_pack_id)
+            or normalized_pack_id.removesuffix("s")
         ).strip().lower()
 
         candidate = {

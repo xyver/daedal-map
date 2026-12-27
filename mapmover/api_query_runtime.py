@@ -2106,6 +2106,7 @@ def execute_dataset_query(
                 matched_region_params.append(prefix)
             matched_regions = "list_filter([" + ", ".join(branches) + "], lambda region: region IS NOT NULL)"
 
+    from contracts.disaster_results import ORDINALS, ordered_measure
     for col, op, value in (compare_filters or []):
         if value is None:
             continue
@@ -2121,8 +2122,10 @@ def execute_dataset_query(
             where_parts.append(f"lower({quote_ident(col)}) {op} lower(?)")
             params.append(value)
         elif col in available_cols:
-            where_parts.append(f"{quote_ident(col)} {op} ?")
-            params.append(value)
+            expression = ordered_measure(spec.source_id, col, quote_ident(col))
+            labels = ORDINALS.get((spec.source_id, col))
+            where_parts.append(f"{expression} {op} ?")
+            params.append(labels.index(value) + 1 if labels else value)
         else:
             raise ValueError(f"Comparison column {col!r} is absent from source {spec.source_id!r}")
 
@@ -2132,7 +2135,8 @@ def execute_dataset_query(
         if sort_field == "event_count":
             order_parts.append(f"event_count {direction} NULLS LAST")
         elif sort_field and sort_field in available_cols:
-            order_parts.append(f"{quote_ident(sort_field)} {direction} NULLS LAST")
+            expression = ordered_measure(spec.source_id, sort_field, quote_ident(sort_field))
+            order_parts.append(f"{expression} {direction} NULLS LAST")
 
     if count_only:
         if having_parts:

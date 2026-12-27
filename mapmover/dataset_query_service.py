@@ -636,6 +636,13 @@ class _DatasetQueryRun:
             spec,
             self.raw_time_filter if isinstance(self.raw_time_filter, dict) else None,
         )
+        if (spec.query_mode == "single_source_events" and spec.pack_id in DISASTER_PACKS
+                and spec.time_field == "year" and "timestamp" in self.available_columns
+                and isinstance(self.raw_time_filter, dict)
+                and any(re.match(r"^\d{4}-", str(self.raw_time_filter.get(k, "")).strip())
+                        for k in ("start", "end", "value"))):
+            # A historic day must never broaden to a full year when timestamps are sparse.
+            spec = replace(spec, time_field="timestamp", time_granularity="timestamp")
         self.spec = spec
 
         normalized_requested = self.normalized_requested_granularity
@@ -700,6 +707,10 @@ class _DatasetQueryRun:
                 400,
                 retry_hint="Send filters as a JSON object.",
             )
+        if (spec.time_field == "year" and "year" in filters and "time" not in filters
+                and not isinstance(filters["year"], (dict, list, bool)) and filters["year"] is not None):
+            filters = dict(filters)
+            filters["time"] = {"year": filters.pop("year")}
         self.filters = filters
 
         region_ids = filters.get("region_ids") or []
@@ -747,6 +758,8 @@ class _DatasetQueryRun:
         time_filter = filters.get("time") or {}
         equals = filters.get("equals")
         years = equals.get("year") if isinstance(equals, dict) else None
+        if spec.time_field == "year" and not time_filter and years is not None and not isinstance(years, list):
+            years = [years]
         if spec.time_field == "year" and isinstance(years, list) and not is_temporal_time_field(spec):
             if not years or any(type(y) not in (int, str) or len(str(y)) != 4
                                 or not str(y).isascii() or not str(y).isdigit() for y in years):
@@ -978,6 +991,11 @@ class _DatasetQueryRun:
                     400,
                     retry_hint="Use one of =, !=, >, >=, <, <=.",
                 )
+            from contracts.disaster_results import ORDINALS
+            labels = ORDINALS.get((spec.source_id, resolved_field_name))
+            if labels and value not in labels:
+                return self.spec_error("invalid_filter_value", "Expected one of " + ", ".join(labels), 400,
+                                       retry_hint="Use a published category label or compare wind speed.")
             self.compare_filters.append((resolved_field_name, op, value))
         return None
 
@@ -1691,6 +1709,9 @@ class _DatasetQueryRun:
                 if identity_column not in select_columns:
                     select_columns.insert(0, identity_column)
             label_fields = STORM_LABEL_COLUMNS if hurricane_impact_source else EVENT_LABEL_FIELDS.get(spec.source_id, ())
+            if spec.pack_id in DISASTER_PACKS and spec.query_mode == "single_source_events":
+                label_fields = tuple(dict.fromkeys((*label_fields, "time_precision", "time_status",
+                                                     *(("timestamp",) if spec.time_field != "timestamp" else ()))))
             event_label_columns = [column for column in label_fields
                                    if column in self.available_columns]
             rules = result_contract(spec.source_id, metadata if spec.pack_id in DISASTER_PACKS else None)
@@ -1909,7 +1930,10 @@ class _DatasetQueryRun:
                     shaped[identity_column] = json_safe(row.get(identity_column))
                 for label_column in self.event_label_columns:
                     if row.get(label_column) is not None:
-                        shaped[label_aliases.get(label_column, label_column)] = json_safe(row[label_column])
+                        value = row[label_column]
+                        if label_column == "timestamp":
+                            value = format_query_time_value(value)
+                        shaped[label_aliases.get(label_column, label_column)] = json_safe(value)
                 if not shaped["loc_id"] and "source_country" in shaped:
                     source_region = origin_country_codes.get(str(shaped["source_country"]).strip().upper())
                     if source_region:
@@ -2095,6 +2119,15 @@ class _DatasetQueryRun:
         }
         if self.truncated:
             payload_out["page_notice"] = "Partial page. row_count is the number of rows on this page, not a total."
+        if spec.query_mode == "single_source_events" and spec.pack_id in DISASTER_PACKS:
+            payload_out["time_note"] = ("Timestamps and date filters use UTC. Check time_precision before "
+                                        "interpreting midnight. Time searches omit events without timestamps.")
+            if "event_anchor_method" in self.event_label_columns:
+                payload_out["time_note"] += " Track start can precede impact at the listed place."
+        if spec.time_field == "year" and any("-" in str(getattr(self, "time_filter", {}).get(k, ""))[1:]
+                                             for k in ("start", "end", "value")):
+            warnings.append({"code":"annual_time_resolution",
+                             "message":"The source was filtered by whole years. Day and time limits were not applied."})
         if any(w.get("code") == "region_correspondence_unavailable" for w in warnings if isinstance(w, dict)):
             payload_out["coverage_status"] = "region_correspondence_unavailable"
             payload_out["coverage_note"] = (

@@ -73,6 +73,18 @@ EVIDENCE = {
 AGGREGATE_ROLES = {"aggregate", "aggregates", "reviewed_count_projection"}
 EVENT_ROLES = {"events", "reviewed_event_projection", "scoped_impact_observations"}
 
+# Ordered source labels and missing-value sentinels for legacy 1.2.2 releases.
+ORDINALS = {("hurricanes", "max_category"): ("TS", "Cat1", "Cat2", "Cat3", "Cat4", "Cat5")}
+UNKNOWN_RATINGS = {(source, "max_scale"): -9 for source in ("tornadoes", "tornado_aggregates")}
+
+
+def ordered_measure(source, field, quoted):
+    labels = ORDINALS.get((source, field))
+    if labels:
+        return f"list_position({list(labels)!r}, {quoted})"
+    missing = UNKNOWN_RATINGS.get((source, field))
+    return quoted if missing is None else f"nullif({quoted}, {missing})"
+
 
 def result_contract(source, metadata=None):
     stored = (metadata or {}).get("disaster_results")
@@ -135,6 +147,16 @@ def annotate_disaster_rows(source_id, rows, warnings, *, aggregate=False, metric
         if not any(isinstance(w, dict) and w.get("code") == code for w in warnings):
             warnings.append({"code": code, "message": message})
 
+    for field in fields:
+        if (source_id, field) in ORDINALS:
+            note("disaster_ordinal", "Reported category and peak wind can differ. Rank by max_wind_kt for wind speed.")
+        sentinel = UNKNOWN_RATINGS.get((source_id, field))
+        if sentinel is not None:
+            for row in rows:
+                if row.get(field) == sentinel:
+                    row.setdefault("source_" + field, sentinel)
+                    row[field] = None
+                    note("unknown_disaster_rating", "The source uses -9 for unknown strength. It is unranked.")
     if aggregate or (metadata or {}).get("source_role") in AGGREGATE_ROLES:
         unknown = fields - rules["scopes"].keys()
         if unknown:

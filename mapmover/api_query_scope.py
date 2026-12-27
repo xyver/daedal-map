@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import re
 from calendar import monthrange
-from datetime import date, datetime
+from datetime import date, datetime, timezone
 from typing import Any
 
 from fastapi.responses import JSONResponse
@@ -48,7 +48,7 @@ def _build_query_scope_cap_info() -> dict[str, Any]:
 
 def parse_temporal_filter_value(raw_value: Any) -> str:
     if isinstance(raw_value, (datetime, date)):
-        return raw_value.isoformat()
+        raw_value = raw_value.isoformat()
     if raw_value is None:
         raise ValueError("missing")
     normalized = str(raw_value).strip()
@@ -60,8 +60,10 @@ def parse_temporal_filter_value(raw_value: Any) -> str:
     # exception and turning the whole MCP request into an HTTP 500.
     candidate = normalized[:-1] + "+00:00" if normalized.endswith("Z") else normalized
     try:
-        datetime.fromisoformat(candidate)
-    except ValueError as exc:
+        parsed = datetime.fromisoformat(candidate)
+        if parsed.tzinfo is not None:
+            return parsed.astimezone(timezone.utc).replace(tzinfo=None).isoformat()
+    except (ValueError, OverflowError) as exc:
         raise ValueError("invalid_temporal_value") from exc
     return normalized
 
@@ -80,7 +82,7 @@ def format_year_start(year: int) -> str:
 
 
 def format_year_end(year: int) -> str:
-    return f"{int(year):04d}-12-31T23:59:59"
+    return f"{int(year):04d}-12-31T23:59:59.999999"
 
 
 def scope_time_span_years(
@@ -313,6 +315,12 @@ def parse_time_filter(
         end_value = time_filter.get("year_end")
 
     if is_temporal_time_field(spec):
+        def day_only(value):
+            return bool(re.fullmatch(r"[0-9]{4}-[0-9]{2}-[0-9]{2}", str(value).strip()))
+
+        if spec.time_field in ("timestamp", "datetime") and spec.time_granularity != "monthly" and day_only(exact_value):
+            start_value = end_value = exact_value
+            exact_value = None
         # Monthly archive templates use YYYY-MM. Select the calendar month
         # even when a provider timestamps its observations at month end.
         if spec.time_granularity == "monthly":
@@ -358,10 +366,13 @@ def parse_time_filter(
                 coerced_end = format_year_end(int(str(end_value).strip()))
             else:
                 coerced_end = parse_temporal_filter_value(end_value)
+                if spec.time_field in ("timestamp", "datetime") and day_only(end_value):
+                    coerced_end += "T23:59:59.999999"
             normalized_time["end"] = coerced_end
             compare_filters.append((spec.time_field, "<=", coerced_end))
-        if coerced_start is not None and coerced_end is not None and coerced_start > coerced_end:
-            raise ValueError("start_after_end")
+        if coerced_start is not None and coerced_end is not None:
+            if datetime.fromisoformat(coerced_start) > datetime.fromisoformat(coerced_end):
+                raise ValueError("start_after_end")
         return normalized_time, exact_filters, compare_filters
 
     # Year-mode (non-temporal) sources. Inputs may be plain years (2000) OR full

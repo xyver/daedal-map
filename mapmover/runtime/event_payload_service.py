@@ -232,6 +232,7 @@ def _query_exact_event_projected(
     parquet_path, _metadata = _resolve_exact_event_parquet_for_candidate(candidate)
     record_mcp_file(parquet_path)
     columns = list(EVENT_SUMMARY_COLUMNS)
+    columns.append("event_anchor_method")
     rules = result_contract(candidate.get("source_id"), _metadata or candidate)
     columns.extend(rules["codes"])
     columns.extend(rules["evidence"])
@@ -886,9 +887,11 @@ def get_event_payload(
         },
         "included": sorted(requested),
     }
-    if row.get("time_precision") in ("year", "month") and row.get("timestamp"):
+    if row.get("time_precision") in ("year", "month", "day") and row.get("timestamp"):
         payload["time_note"] = ("Timestamp is a sorting anchor. Use the reported year and time precision. "
                                 "BCE timestamps use astronomical year numbering.")
+    if payload["schema_class"] == "event_track" and row.get("timestamp"):
+        payload["time_note"] = "Track start in UTC. The representative location may occur later. See observations for positions and times."
     source_record = source_material_record(candidate.get("metadata_source_id") or candidate["source_id"])
     citation = query_result_citation(
         source_record,
@@ -932,7 +935,11 @@ def get_event_payload(
         payload["available"]["affected_places"] = payload["affected_places"]["available"]
     if "geometry" in requested:
         layer = payload["geometry"]
-        payload["available"]["geometry"] = layer["kind"] != "none"
+        if geometry_mode in ("footprint", "footprint_summary"):
+            payload["available"]["footprint"] = layer["kind"] != "none"
+            payload["available"]["geometry"] |= payload["available"]["footprint"]
+        else:
+            payload["available"]["geometry"] = layer["kind"] != "none"
         if layer["kind"] == "footprint_summary":
             layer["map_hint"] = ("To map one layer, repeat this event request with include=['geometry'], "
                                  "geometry_mode=footprint and footprint_basis copied from layers[].basis.")
@@ -947,7 +954,7 @@ def get_event_payload(
             "arguments": {"event_id": canonical_event_id, "pack_id": resolved_pack_id, "source_id": candidate.get("source_id"), "include": [key]},
         }
         for key, available in payload["available"].items()
-        if available and key not in requested
+        if available and key not in requested and key != "footprint"
     }
     return payload
 
