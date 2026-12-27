@@ -37,9 +37,9 @@ Read GeoJSON from `geometry.geometry` in the structured result. Omitting the sel
 
 For tsunamis, omit `footprint_basis`. The summary counts returned runup observations. The map shows recorded points, which do not establish the extent of flooding. A result of `kind="none"` means the requested footprint is unavailable. It does not mean there was no impact.
 
-## Ranking reported deaths
+## Ranking events across disaster packs
 
-Use `get_data` with one descending sort and a limit of 10 or fewer. This example ranks earthquakes by deaths reported in the earthquake source.
+Use `get_data` with a time range, one numeric measure, a sort on that measure and a limit of 10 or fewer. Use `desc` for the largest values or `asc` for the smallest. Ties use ascending event ID. This example ranks earthquakes by deaths reported in the earthquake source.
 
 ```json
 {"pack_id":"earthquakes","source_id":"earthquakes_events","metrics":["reported_deaths"],"filters":{"time":{"year_start":2000,"year_end":2026}},"sort":[{"field":"reported_deaths","direction":"desc"}],"limit":10}
@@ -49,4 +49,10 @@ Missing reports can leave events out of a ranking. A linked tsunami may report d
 
 For U.S. tornadoes, parent event counts can include descendants while deaths, injuries and maximum scale reflect direct assignments. Use state segment fields for state impacts. For a national total, count each physical tornado once. A zero on a parent row cannot establish zero casualties.
 
-For tsunami causes, `cause_label` accompanies known NOAA codes. Code 3 means earthquake and landslide. Code 8 means landslide. Request `reported_runups` alongside `max_water_height_m` to flag heights with zero catalogued runups.
+For tsunami causes, `cause_label` accompanies known NOAA codes. Code 3 means earthquake and landslide. Code 8 means landslide. Height queries include the available runup count. Zero catalogued runups trigger a warning. Canadian wildfire rows retain the original CNFDB cause code and include a label for documented codes. Missing impact reports are unknown. Check the source and geographic scope before combining rows.
+
+## Adding a disaster source
+
+Define `disaster_results` version 1 in source metadata with the matching `source_id`. Use `scopes` to classify every aggregate metric, `codes` to map documented values to separate label fields, and `evidence` to pair a measurement with its observation count and warning. Use empty objects where a section does not apply. Keep original values intact. The shared definitions in `contracts/disaster_results.py` support older packs.
+
+Run `validate_source` against the actual Parquet columns before packaging. For release checks, set `DATA_ROOT` to the assembled release and `DISASTER_RELEASE_QA=1`, then run `python -m pytest tests/test_disaster_result_contract.py`. The 1.2.2 examples check the original source values and the warnings together. Review any changed source values before updating those expectations.

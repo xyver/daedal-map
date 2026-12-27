@@ -23,7 +23,7 @@ DAMAGE_SCOPES = {
 }
 
 
-def metric_scope(source_id, metric, unit=None):
+def metric_scope(source_id, metric, unit=None, metadata=None):
     if str(source_id).startswith("can_census_98100254_"):
         return ("Statistics Canada 98-10-0254 covers only private households in on-reserve, "
                 "non-farm private dwellings (2021 Census, 25% sample). National and provincial "
@@ -32,11 +32,16 @@ def metric_scope(source_id, metric, unit=None):
         return ("Local currency units differ across economies. For international comparisons, "
                 "select a common currency or purchasing-power measure with a consistent price basis.")
     entry = DAMAGE_SCOPES.get(source_id, {}).get(metric)
-    return entry[1] if entry else None
+    from .disaster_results import scope_note
+    return entry[1] if entry else scope_note(source_id, metric, metadata)
 
 
-def add_metric_scopes(payload, source_id, fields):
+def add_metric_scopes(payload, source_id, fields, metadata=None):
     units = payload.get("metric_units") or {}
-    notes = {field: note for field in fields if (note := metric_scope(source_id, field, units.get(field)))}
+    explained = [w.get("message", "") for w in payload.get("warnings", [])
+                 if isinstance(w, dict) and w.get("code") == "disaster_aggregate_scope"]
+    notes = {field: note for field in fields
+             if (note := metric_scope(source_id, field, units.get(field), metadata))
+             and not any(note in message for message in explained)}
     if notes:
         payload["metric_scope"] = notes

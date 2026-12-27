@@ -15,6 +15,7 @@ from contracts.material_policy import query_result_citation
 from mapmover.data_loading import load_catalog, load_source_metadata, source_material_record, pack_material_record
 from mapmover.duckdb_helpers import parquet_available, path_to_uri, run_df
 from mapmover.execution.event_execution import _build_single_event_message
+from contracts.disaster_results import DISASTER_PACKS, annotate_disaster_rows as explain_disaster_rows, result_contract, supporting_columns
 from contracts.metric_scope import DAMAGE_SCOPES, add_metric_scopes
 from mapmover.logging_analytics import logger
 from mapmover.paths import GLOBAL_DIR
@@ -231,6 +232,10 @@ def _query_exact_event_projected(
     parquet_path, _metadata = _resolve_exact_event_parquet_for_candidate(candidate)
     record_mcp_file(parquet_path)
     columns = list(EVENT_SUMMARY_COLUMNS)
+    rules = result_contract(candidate.get("source_id"), _metadata or candidate)
+    columns.extend(rules["codes"])
+    columns.extend(rules["evidence"])
+    columns.extend(supporting_columns(rules, rules["evidence"]))
     columns.extend(DAMAGE_SCOPES.get(candidate.get("source_id"), {}))
     if identifier_field not in columns:
         columns.append(identifier_field)
@@ -245,6 +250,7 @@ def _query_exact_event_projected(
         if native in frame:
             values = frame.pop(native)
             frame[public] = frame[public].fillna(values) if public in frame else values
+    frame.attrs["disaster_results"] = rules
     return parquet_path, frame
 
 
@@ -289,7 +295,8 @@ def _resolve_event_record(
             if json_safe(value) is not None
         }
         row.setdefault("event_id", normalized_identifier)
-        return dict(candidate, parquet_path=event_path), row
+        return dict(candidate, parquet_path=event_path, projected_fields=tuple(df.columns),
+                    disaster_results=df.attrs.get("disaster_results")), row
     if not pack_id:
         hinted_packs, strict_hint = _classify_exact_event_identifier(normalized_identifier)
         if hinted_packs:
@@ -324,7 +331,8 @@ def _resolve_event_record(
             }
             exact_value = str(row.get(identifier_field) or normalized_identifier).strip()
             row.setdefault("event_id", exact_value)
-            return dict(candidate, parquet_path=event_path), row
+            return dict(candidate, parquet_path=event_path, projected_fields=tuple(df.columns),
+                        disaster_results=df.attrs.get("disaster_results")), row
     if failed_sources:
         raise RuntimeError(
             "Event lookup could not complete for source(s): "
@@ -872,7 +880,7 @@ def get_event_payload(
         ),
         "available": {
             "relationships": True,
-            "affected_places": resolved_pack_id in {"earthquakes", "floods", "hurricanes", "tornadoes", "tsunamis", "volcanoes", "wildfires"},
+            "affected_places": resolved_pack_id in DISASTER_PACKS,
             "observations": has_observations,
             "geometry": not packaged or has_point or (has_observations and resolved_pack_id in {"hurricanes", "wildfires"}),
         },
@@ -881,15 +889,22 @@ def get_event_payload(
     if row.get("time_precision") in ("year", "month") and row.get("timestamp"):
         payload["time_note"] = ("Timestamp is a sorting anchor. Use the reported year and time precision. "
                                 "BCE timestamps use astronomical year numbering.")
+    source_record = source_material_record(candidate.get("metadata_source_id") or candidate["source_id"])
     citation = query_result_citation(
-        source_material_record(candidate.get("metadata_source_id") or candidate["source_id"]),
+        source_record,
         pack_material_record(resolved_pack_id),
         accessed=datetime.now(timezone.utc).date().isoformat(),
     )
     if citation:
         payload["citation"] = citation
-    add_metric_scopes(payload, candidate.get("source_id"), row)
+    add_metric_scopes(payload, candidate.get("source_id"), row, candidate)
     annotate_disaster_rows([row])
+    if resolved_pack_id in DISASTER_PACKS:
+        notices = []
+        explain_disaster_rows(candidate.get("source_id") or "", [row], notices, metadata=candidate,
+                              metrics=candidate.get("projected_fields", ()))
+        if notices:
+            payload.setdefault("warnings", []).extend(notices)
     if resolved_pack_id == "hurricanes":
         annotate_hurricane_matches(payload)
     if "relationships" in requested:

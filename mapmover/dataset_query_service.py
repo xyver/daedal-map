@@ -17,6 +17,7 @@ from typing import Any
 from fastapi import Request
 from fastapi.responses import JSONResponse, Response
 
+from contracts.disaster_results import DISASTER_PACKS, annotate_disaster_rows, result_contract, supporting_columns
 from contracts.metric_scope import DAMAGE_SCOPES, add_metric_scopes
 from contracts.hurricane_impacts import IMPACT_SCOPE_CODEBOOKS, STORM_LABEL_COLUMNS
 from contracts.metric_availability import DFO_EVENT_IMPACT_SCOPE, is_dfo_v090
@@ -96,46 +97,10 @@ EVENT_LABEL_FIELDS = {
     "volcanoes_events": ("volcano_name",),
     "tornadoes": ("origin_county_basis",),
     "usgs_postfire_impacts": ("fire_name", "flow_window_start", "flow_window_end", "location_basis"),
-    "wildfires_events": ("reported_fire_name", "cnfdb_cause_code", "time_precision"),
-    "wildfire_reviewed_events": ("reported_fire_name", "cnfdb_cause_code", "time_precision", "reviewed_alias_event_id"),
+    "wildfires_events": ("reported_fire_name", "time_precision"),
+    "wildfire_reviewed_events": ("reported_fire_name", "time_precision", "reviewed_alias_event_id"),
 }
 DISASTER_ADMIN_AGGREGATES = {"earthquake_aggregates", "hurricane_aggregates", "noaa_flood_aggregates", "volcano_aggregates"}
-DISASTER_PACKS = {"earthquakes", "floods", "hurricanes", "tornadoes", "tsunamis", "volcanoes", "wildfires"}
-
-# NOAA NCEI Global Historical Tsunami Database, event field definitions.
-# https://www.ngdc.noaa.gov/hazel/view/hazards/tsunami/event-data
-TSUNAMI_CAUSES = dict(enumerate((
-    "Unknown", "Earthquake", "Questionable Earthquake", "Earthquake and Landslide",
-    "Volcano and Earthquake", "Volcano, Earthquake, and Landslide", "Volcano",
-    "Volcano and Landslide", "Landslide", "Meteorological", "Explosion", "Astronomical Tide",
-)))
-
-
-def annotate_disaster_rows(source_id, rows, warnings):
-    if source_id == "tornado_aggregates":
-        for row in rows:
-            if str(row.get("loc_id", "")).split("-")[0] == "USA" and any(
-                key in row for key in ("deaths", "injuries", "max_scale")
-            ):
-                warnings.append({
-                    "code": "tornado_partial_impacts",
-                    "message": "Deaths, injuries and max_scale describe events assigned directly to each location. "
-                               "Parent rows can show zero even when counties report deaths. "
-                               "Use state_segment_deaths and state_segment_injuries for states, or sum distinct "
-                               "tornado event records for national impacts. Counts overlap across levels.",
-                })
-                break
-    elif source_id == "tsunamis_events":
-        for row in rows:
-            code = row.get("cause_code")
-            if code in TSUNAMI_CAUSES:
-                row["cause_label"] = TSUNAMI_CAUSES[code]
-        if any(row.get("max_water_height_m") is not None and row.get("reported_runups") == 0 for row in rows):
-            warnings.append({"code": "tsunami_height_without_runups",
-                             "message": "At least one reported maximum height has zero catalogued runups. "
-                                        "Check source evidence before ranking it as a measured runup."})
-
-
 EVENT_METRIC_VALUE_SCOPES = {
     **{source: {name: entry[0] for name, entry in fields.items()} for source, fields in DAMAGE_SCOPES.items()},
     "hurricanes": {"nhc_reported_us_damage_usd": "us_storm_total"},
@@ -251,6 +216,7 @@ class _DatasetQueryRun:
         self.request_fingerprint: str | None = None
         self.query_scope: dict[str, Any] | None = None
         self.selective_scope_rejection: dict[str, Any] | None = None
+        self.rank_probe = None
         self.effective_access_lane: str | None = None
 
         self.request_id: str | None = None
@@ -1476,16 +1442,23 @@ class _DatasetQueryRun:
                 for column, op, value in self.compare_filters
             )
             rank_field = self.sort_items[0][0] if self.sort_items else None
-            ranked_deaths = (
-                self.normalized_time and not self.normalized_region_ids and not self.selected_dimensions
-                and self.requested_sort_count == 1 and self.limit <= 10
-                and rank_field in {"deaths", "reported_deaths", "reported_total_deaths"}
-                and rank_field in self.metric_columns and self.sort_items[0][1] == "desc"
-                and not has_metric_threshold and not has_lookup_filter
+            # Project just one measure and the stable ID before fetching wide event rows.
+            # A region join or arbitrary filter could make the projection unbounded.
+            narrow_rank = (
+                spec.query_mode == "single_source_events" and spec.pack_id in DISASTER_PACKS
+                and self.normalized_time and not self.normalized_region_ids and not self.selected_dimensions
+                and self.requested_sort_count == 1 and 1 <= self.limit <= 10 and self.offset <= 100
+                and self.metric_columns == [rank_field] and rank_field != "event_count"
+                and self.sort_items[1:] == [("event_id", "asc")]
+                and not self.hierarchical_prefix_filters and not has_lookup_filter
+                and all(col in {spec.time_field, "year"} for col, _, _ in self.compare_filters)
+                and set(self.exact_filters).union(self.in_filters) <= {spec.time_field, "year"}
+                and any(m.column == rank_field and m.value_type in {"number", "integer", "float"}
+                        and m.role == "measure" for m in spec.metrics.values())
             )
             can_probe = (
                 spec.query_mode == "single_source_events" and spec.pack_id in DISASTER_PACKS
-                and self.metrics != ["event_count"] and (has_lookup_filter or has_metric_threshold or ranked_deaths)
+                and self.metrics != ["event_count"] and (has_lookup_filter or has_metric_threshold)
                 and query_scope_rejection(self.query_scope, allow_count_probe=True) is None
             )
             can_check_small_source = not self.normalized_region_ids and bool(self.normalized_time)
@@ -1499,10 +1472,11 @@ class _DatasetQueryRun:
                 except (DuckDBError, OSError, RuntimeError, ValueError, IndexError):
                     source_rows = None
                 scope_rejection = query_scope_rejection(self.query_scope, source_rows=source_rows)
-                if scope_rejection and can_probe and source_rows is not None and 0 <= source_rows <= 2_000_000:
+                if scope_rejection and narrow_rank and source_rows is not None and 0 <= source_rows <= 25_000_000:
+                    self.rank_probe = (rank_field, scope_rejection)
+                    scope_rejection = None
+                elif scope_rejection and can_probe and source_rows is not None and 0 <= source_rows <= 2_000_000:
                     self.selective_scope_rejection = scope_rejection
-                    if ranked_deaths:
-                        self.rank_probe = (rank_field, ">", 0)
                     scope_rejection = None
         if scope_rejection:
             return self.reject_scope(scope_rejection)
@@ -1706,6 +1680,7 @@ class _DatasetQueryRun:
             select_columns.insert(1, spec.time_field)
         event_identity_columns: list[str] = []
         event_label_columns: list[str] = []
+        metadata = (load_source_metadata(spec.metadata_source_id or spec.source_id) or {}) if not selected_dimensions else {}
         hurricane_impact_source = spec.source_id in IMPACT_SCOPE_CODEBOOKS
         if not selected_dimensions and (spec.query_mode == "single_source_events" or hurricane_impact_source):
             event_identity_columns = [
@@ -1718,10 +1693,14 @@ class _DatasetQueryRun:
             label_fields = STORM_LABEL_COLUMNS if hurricane_impact_source else EVENT_LABEL_FIELDS.get(spec.source_id, ())
             event_label_columns = [column for column in label_fields
                                    if column in self.available_columns]
+            rules = result_contract(spec.source_id, metadata if spec.pack_id in DISASTER_PACKS else None)
+            extras = [field for field in rules["codes"] if field not in spec.metrics]
+            for evidence in extras + supporting_columns(rules, self.metrics):
+                if evidence in self.available_columns and evidence not in self.metrics:
+                    event_label_columns.append(evidence)
             select_columns.extend(column for column in event_label_columns if column not in select_columns)
         row_dimension_columns: list[str] = []
         if not selected_dimensions:
-            metadata = load_source_metadata(spec.metadata_source_id or spec.source_id) or {}
             declared = metadata.get("dimensions") or {}
             metric_dimension_sets = [
                 set((metadata.get("metrics") or {}).get(metric, {}).get("applicable_dimensions") or [])
@@ -1805,22 +1784,33 @@ class _DatasetQueryRun:
                         return self.spec_error("invalid_archive_query", str(exc), 400)
                     except (OSError, DuckDBError):
                         return self.spec_error("archive_unavailable", "Archive index or data unavailable.", 503)
-                query_filters = self.compare_filters
+                row_filters = self.in_filters
+                if self.rank_probe:
+                    rank_field, rejection = self.rank_probe
+                    ranked = await run_mcp_blocking(
+                        "get_data", execute_dataset_query, spec,
+                        select_columns=["event_id", rank_field],
+                        exact_filters=self.exact_filters or None, in_filters=self.in_filters or None,
+                        compare_filters=self.compare_filters or None, sort_items=self.sort_items,
+                        require_any_non_null_columns=self.required_observation_columns(),
+                        limit=self.offset + self.limit + 1,
+                    )
+                    if not ranked:
+                        return []
+                    ids = [row.get("event_id") for row in ranked]
+                    if not all(ids) or len(set(ids)) != len(ids):
+                        return self.reject_scope(rejection)
+                    row_filters = {**self.in_filters, "event_id": ids}
                 if self.selective_scope_rejection:
-                    if self.rank_probe:
-                        query_filters = [*self.compare_filters, self.rank_probe]
                     candidates = await run_mcp_blocking(
                         "get_data", execute_dataset_query, spec,
                         select_columns=[], exact_filters=self.exact_filters or None,
                         in_filters=self.in_filters or None,
                         hierarchical_prefix_filters=self.hierarchical_prefix_filters or None,
-                        compare_filters=query_filters,
+                        compare_filters=self.compare_filters,
                         count_only=True,
                     )
-                    # Positive values must fill the requested page AND its lookahead.
-                    # Otherwise zero or missing values could change the response.
-                    count = candidates[0]["row_count"]
-                    if count > 50_000 or (self.rank_probe and count <= self.offset + self.limit):
+                    if candidates[0]["row_count"] > 50_000:
                         return self.reject_scope(self.selective_scope_rejection)
                 rows = await run_mcp_blocking(
                     "get_data",
@@ -1828,9 +1818,9 @@ class _DatasetQueryRun:
                     spec,
                     select_columns=self.select_columns,
                     exact_filters=self.exact_filters or None,
-                    in_filters=self.in_filters or None,
+                    in_filters=row_filters or None,
                     hierarchical_prefix_filters=self.hierarchical_prefix_filters or None,
-                    compare_filters=query_filters or None,
+                    compare_filters=self.compare_filters or None,
                     sort_items=self.sort_items,
                     limit=self.limit + 1,
                     offset=self.offset,
@@ -1996,7 +1986,11 @@ class _DatasetQueryRun:
             filters_applied["compare"] = self.raw_compare_filters
 
         warnings: list[dict[str, Any]] = []
-        annotate_disaster_rows(spec.source_id, response_rows, warnings)
+        source_metadata = _query_metadata(spec.metadata_source_id or spec.source_id) or {}
+        if spec.pack_id in DISASTER_PACKS:
+            annotate_disaster_rows(spec.source_id, response_rows, warnings,
+                                   aggregate=spec.query_mode == "single_source",
+                                   metrics=self.metrics, ranked=bool(self.requested_sort_count), metadata=source_metadata)
         if getattr(self, "partial_coverage", None):
             warnings.append(self.partial_coverage)
         if self.unrecognized_region_ids:
@@ -2005,7 +1999,6 @@ class _DatasetQueryRun:
                 "message": "Some requested region ids were not recognized and were omitted; check the catalog for valid loc_ids.",
                 "region_ids": self.unrecognized_region_ids,
             })
-        source_metadata = _query_metadata(spec.metadata_source_id or spec.source_id) or {}
         event_total = getattr(self, "event_total", False)
         if not response_rows or (event_total and response_rows[0]["event_count"] == 0):
             warnings.append({"code": "no_rows_matched",
@@ -2126,7 +2119,7 @@ class _DatasetQueryRun:
             warnings.append({"code": "last_year_completeness_unverified",
                              "message": "Latest observed years vary by area. The last year may be partial. "
                                         "Missing annual rows do not establish zero fires."})
-        add_metric_scopes(payload_out, spec.source_id, self.metrics)
+        add_metric_scopes(payload_out, spec.source_id, self.metrics, source_metadata)
         if spec.source_id == "earthquakes_events" and self.normalized_region_ids:
             payload_out["location_basis"] = (
                 "Regional matches are recorded geographic links, not a complete history of shaking or damage. "

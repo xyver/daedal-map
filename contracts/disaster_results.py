@@ -1,0 +1,172 @@
+"""Shared interpretation rules for disaster source fields and geographic summaries."""
+
+# NRCan NFDB point shapefile metadata, CAUSE, p. 22.
+# https://cwfis.cfs.nrcan.gc.ca/downloads/nfdb/fire_pnt/current_version/NFDB_point_shapefile_metadata.pdf
+FIRE_CAUSES = {"U": "Unknown", "N": "Natural (lightning)", "L": "Lightning", "H": "Human",
+               "H-PB": "Prescribed burn (human)", "RE": "Reburn (check original cause)"}
+
+DISASTER_PACKS = {"earthquakes", "floods", "hurricanes", "tornadoes", "tsunamis", "volcanoes", "wildfires"}
+
+# NOAA NCEI Global Historical Tsunami Database, event field definitions.
+# https://www.ngdc.noaa.gov/hazel/view/hazards/tsunami/event-data
+TSUNAMI_CAUSES = dict(enumerate((
+    "Unknown", "Earthquake", "Questionable Earthquake", "Earthquake and Landslide",
+    "Volcano and Earthquake", "Volcano, Earthquake, and Landslide", "Volcano",
+    "Volcano and Landslide", "Landslide", "Meteorological", "Explosion", "Astronomical Tide",
+)))
+
+# Source declarations are the compatibility layer for packs built before the
+# shared result contract. New builds carry these definitions in source metadata.
+SCOPE_NOTES = {
+    "place_count": "An event may count in more than one place or level.",
+    "direct_assignment": "Deaths, injuries and max_scale are direct assignments. A parent zero can hide casualties. Use state_segment fields for state impacts.",
+    "state_segment": "Reconciled state impacts apply to the reported state only.",
+    "origin_max": "Maximum for the exact origin location and year. It does not measure the strongest shaking across a region.",
+    "reporting_area": "U.S. totals include reporting states and territories. Reports use start year. The latest year is partial.",
+    "wind_exposure": "Wind thresholds and estimated proximity can overlap. Keep them separate.",
+    "affected_area": "Origin and affected-area counts can include the same event.",
+    "reviewed": "Reviewed origin and affected counts can overlap. Keep annual and rolling windows separate.",
+    "coverage": "Keep one series, member, basis, role, scope, level, boundary view and window. Rolling counts sum annual counts. Missing years are unknown.",
+    "reviewed_subset": "Reviewed counts are a subset. Missing means unavailable.",
+    "hazard_deaths": "Deaths attributed to this hazard. Do not add them to a combined toll.",
+    "earthquake_deaths": "Deaths attributed to the earthquake. Excludes tsunami deaths. Use reported_total_deaths for the combined toll when reported.",
+    "combined_deaths": "Reported total can include linked hazards. Do not sum linked tolls.",
+}
+
+COVERAGE = dict(coverage_events="coverage", coverage_observations="coverage", years_with_records="coverage")
+SCOPES = {
+    **{pack + "_coverage": dict(COVERAGE) for pack in DISASTER_PACKS},
+    **{name + "_aggregates": {"event_count": "place_count"}
+       for name in ("tsunami", "flood", "volcano")},
+    "earthquake_aggregates": dict(event_count="place_count", origin_max_magnitude="origin_max",
+                                  origin_max_noaa_intensity="origin_max"),
+    "tornado_aggregates": dict(event_count="place_count", deaths="direct_assignment",
+        injuries="direct_assignment", max_scale="direct_assignment", state_segment_deaths="state_segment",
+        state_segment_injuries="state_segment", state_segment_events_with_impacts="state_segment"),
+    "hurricane_aggregates": dict(event_count="place_count", wind34_event_count="wind_exposure",
+        wind64_event_count="wind_exposure", estimated_proximity_event_count="wind_exposure"),
+    "wildfire_aggregates": dict(event_count="place_count", affected_area_event_count="affected_area"),
+    "noaa_flood_aggregates": {"event_count": "reporting_area", **{
+        "reported_" + name + suffix: "reporting_area" for suffix in ("", "_event_count")
+        for name in ("direct_deaths", "indirect_deaths", "direct_injuries", "indirect_injuries",
+                     "property_damage_usd", "crop_damage_usd")}},
+    **{f"wildfire_reviewed_{period}": {f"wildfire_reviewed_{period}_{suffix}": "reviewed"
+        for suffix in ("count", "affected_count")} for period in ("annual", "10y", "20y")},
+    **{name: dict(reported_deaths="hazard_deaths", reported_total_deaths="combined_deaths")
+       for name in ("earthquakes_events", "tsunamis_events")},
+}
+SCOPES["wildfires_coverage"]["coverage_reviewed_events"] = "reviewed_subset"
+SCOPES["earthquakes_events"]["reported_deaths"] = "earthquake_deaths"
+
+CODES = {
+    "tsunamis_events": {"cause_code": {"label": "cause_label",
+                        "values": {str(k): v for k, v in TSUNAMI_CAUSES.items()}}},
+    **{source: {"cnfdb_cause_code": {"label": "cnfdb_cause_label", "values": FIRE_CAUSES}}
+       for source in ("wildfires_events", "wildfire_reviewed_events")},
+}
+EVIDENCE = {
+    "tsunamis_events": {"max_water_height_m": {
+        "count": "reported_runups", "aliases": ["runup_count"],
+        "message": "A reported height has zero catalogued runups. Check source evidence before ranking it as a measured runup.",
+    }},
+}
+AGGREGATE_ROLES = {"aggregate", "aggregates", "reviewed_count_projection"}
+EVENT_ROLES = {"events", "reviewed_event_projection", "scoped_impact_observations"}
+
+
+def result_contract(source, metadata=None):
+    stored = (metadata or {}).get("disaster_results")
+    if stored is not None:
+        if (not isinstance(stored, dict) or stored.get("version") != 1 or stored.get("source_id") != source
+                or any(not isinstance(stored.get(k), dict) for k in ("codes", "scopes", "evidence"))):
+            raise ValueError(f"{source}: incompatible disaster result contract")
+        return stored
+    return {"version": 1, "source_id": source, "scopes": SCOPES.get(source, {}),
+            "codes": CODES.get(source, {}), "evidence": EVIDENCE.get(source, {})}
+
+
+def scope_note(source, field, metadata=None):
+    rules = result_contract(source, metadata)
+    if field in rules["codes"]:
+        return "Source code. Read " + rules["codes"][field]["label"] + " alongside the original value."
+    return SCOPE_NOTES.get(rules["scopes"].get(field))
+
+
+def validate_source(meta, columns):
+    """Reject new ambiguous aggregates, missing evidence and undocumented code metrics."""
+    source = meta["source_id"]
+    rules = result_contract(source, meta)
+    metrics = meta["metrics"]
+    if meta.get("source_role") not in AGGREGATE_ROLES | EVENT_ROLES:
+        raise ValueError(f"{source}: unclassified source role")
+    if meta["source_role"] in AGGREGATE_ROLES:
+        unknown = set(metrics) - rules["scopes"].keys()
+        if unknown:
+            raise ValueError(f"{source}: unclassified aggregate fields {sorted(unknown)}")
+    if set(rules["scopes"].values()) - SCOPE_NOTES.keys():
+        raise ValueError(f"{source}: unknown measurement scope")
+    for field, info in metrics.items():
+        if (field.endswith("_code") or info.get("unit") == "code") and field not in rules["codes"]:
+            raise ValueError(f"{source}: missing codebook for {field}")
+    reserved = set(columns) | set(metrics)
+    for field, code in rules["codes"].items():
+        if (field not in columns or not isinstance(code.get("values"), dict) or not code["values"]
+                or not code.get("label") or code["label"] in reserved
+                or any(not isinstance(v, str) or not v.strip() for v in code["values"].values())):
+            raise ValueError(f"{source}: invalid codebook for {field}")
+        reserved.add(code["label"])
+    for field, rule in rules["evidence"].items():
+        if field not in columns or rule.get("count") not in columns or not rule.get("message"):
+            raise ValueError(f"{source}: missing supporting observation field for {field}")
+    return rules
+
+
+def supporting_columns(rules, metrics):
+    return [rule["count"] for field, rule in rules["evidence"].items() if field in metrics]
+
+
+def annotate_disaster_rows(source_id, rows, warnings, *, aggregate=False, metrics=(), ranked=False, metadata=None):
+    if not rows:
+        return
+    rules = result_contract(source_id, metadata)
+    fields = set(metrics) or set().union(*(r.keys() for r in rows)) - {"loc_id", "year"}
+
+    def note(code, message):
+        if not any(isinstance(w, dict) and w.get("code") == code for w in warnings):
+            warnings.append({"code": code, "message": message})
+
+    if aggregate or (metadata or {}).get("source_role") in AGGREGATE_ROLES:
+        unknown = fields - rules["scopes"].keys()
+        if unknown:
+            note("unverified_disaster_rollup", "Parent totals are unverified for " + ", ".join(sorted(unknown)) + ".")
+        scopes = {rules["scopes"][f] for f in fields if f in rules["scopes"]}
+        context = [SCOPE_NOTES[s] for s in sorted(scopes - {"place_count"}) if s in SCOPE_NOTES]
+        if context or len(rows) > 1:
+            note("disaster_aggregate_scope", " ".join(context + ["Do not sum overlapping locations or levels."]))
+        return
+
+    for field, code in rules["codes"].items():
+        for row in rows:
+            value = row.get(field)
+            if value is None:
+                continue
+            key = str(int(value) if isinstance(value, float) and value.is_integer() else value).strip().upper()
+            if key in code["values"]:
+                row.setdefault(code["label"], code["values"][key])
+            else:
+                note("unmapped_disaster_code", f"Unrecognized {field}. The original source code is retained.")
+    for field in metrics:
+        if field.endswith("_code") and field not in rules["codes"]:
+            note("unmapped_disaster_code", f"{field} is a source code. Its meaning has not been verified.")
+    for field, rule in rules["evidence"].items():
+        keys = [rule["count"], *rule.get("aliases", [])]
+        if any(r.get(field) is not None and next((r[k] for k in keys if k in r), None) == 0 for r in rows):
+            note("disaster_measurement_without_observations", rule["message"])
+    impact_fields = {f for f in (metrics or set().union(*(r.keys() for r in rows)))
+                     if any(term in f.split("_") for term in ("deaths", "injuries", "fatalities", "damage"))
+                     and not f.endswith(("_category", "_count"))}
+    if impact_fields and (ranked or any(r.get(f) is None for r in rows for f in impact_fields)):
+        note("disaster_impact_reporting", "Missing impacts are unknown. Rankings reflect reported values. "
+             "Linked events can share losses. Do not add their totals.")
+    elif ranked and any(r.get(f) is None for r in rows for f in metrics):
+        note("incomplete_disaster_ranking", "Rows with missing measurements are unranked. Missing does not mean zero.")
