@@ -214,6 +214,7 @@ TOOL_GUIDANCE: dict[str, dict[str, Any]] = {
             "Split metrics by source and make one get_data call per source_id. Inspect get_pack with pack_id and source_id first. Use only its filterable_fields for filters.equals and sortable_fields for sort. Specify source_id when sources share event_count.",
             "For a total, request event_count alone on an event source. Read rows[0].event_count, not row_count. Grouping or an aggregate source returns counts per group. Request a measurement for an event list.",
             "Copy pack_id, source_id and an exact row event_id to get_event for companion layers or a footprint_summary.",
+            "Hosted pages are bounded samples. If truncated, pass only the returned next_offset as offset with unchanged filters and sort. Stop when next_offset is null. Check account or paid options where eligible. For bulk analysis, use local tools with an eligible installed pack.",
             "For long event queries, narrow the time window or add region_ids. Bounded top-N queries can use longer time windows when the source itself is small.",
             "Event rows come back in time order unless you send sort, and carry the source's descriptive text fields (listed in label_fields). To rank, send sort with the metric and direction desc.",
             "Region-filtered disaster events can report matched_via as origin, affected_area, eez, or source_country. eez indicates that the offshore origin falls within a published exclusive economic zone. loc_id remains the stored event location. For hurricanes, origin means the event anchor, not necessarily where the storm formed.",
@@ -223,7 +224,7 @@ TOOL_GUIDANCE: dict[str, dict[str, Any]] = {
             {"pack_id": "world_bank_wdi", "metrics": ["gdp_current_usd"], "filters": {"region_ids": ["CAN"], "time": {"start": "2020-01-01", "end": "2020-12-31"}}, "limit": 3},
             factbook_profile_example(),
         ],
-        ["rows", "row_count", "label_fields", "sort", "sort_defaulted", "warnings", "metric_availability", "region_id_bindings", "source_id", "pack_id", "filters_applied", "provenance"], ["get_event", "get_pack"], ["source metadata", "release/freshness", "license"]
+        ["rows", "row_count", "truncated", "next_offset", "next_step", "label_fields", "sort", "sort_defaulted", "warnings", "metric_availability", "region_id_bindings", "source_id", "pack_id", "filters_applied", "provenance"], ["get_event", "get_pack"], ["source metadata", "release/freshness", "license"]
     ),
 }
 

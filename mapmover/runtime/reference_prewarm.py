@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import logging
+import os
 import hashlib
 import json
 import re
@@ -309,13 +310,18 @@ def prewarm_country_routing_indexes(catalog: dict[str, Any] | None = None) -> di
     return result
 
 
-def prewarm_reference_identities() -> dict[str, Any]:
-    """Warm small country helpers plus the current USA conversion spine.
+def _identity_targets(catalog: dict[str, Any]) -> list[str]:
+    """An explicit empty list disables optional warming. Never learn from raw traffic."""
+    value = os.getenv("DAEDAL_PREWARM_IDENTITY_COUNTRIES")
+    if value is None:
+        return ["USA"]
+    available = {code for code, _, _ in country_routing_selection(catalog)}
+    targets = dict.fromkeys(part.strip().upper() for part in value.split(","))
+    return [code for code in targets if re.fullmatch("[A-Z]{3}", code) and code in available][:3]
 
-    This deliberately contains no polygons. Additional countries belong here
-    only after observed conversion traffic justifies making their identity
-    indexes part of every hosted process's resident set.
-    """
+
+def prewarm_reference_identities() -> dict[str, Any]:
+    """Warm global helpers and at most three shallow country identity slices."""
     iso_codes = load_reference_dict("iso_codes.json") or {}
     country_aliases = load_reference_dict("country_aliases.json") or {}
     codes = list(dict.fromkeys(
@@ -325,16 +331,30 @@ def prewarm_reference_identities() -> dict[str, Any]:
         if str(value).strip()
     ))
     from .geometry_catalog import load_geometry_catalog
-    display = (load_geometry_catalog().get("runtime_query_layouts") or {}).get("global_admin0_display") or {}
+    catalog = load_geometry_catalog()
+    display = (catalog.get("runtime_query_layouts") or {}).get("global_admin0_display") or {}
     admin0 = (load_global_admin0_identities(codes) or {}) if display.get("layout_id") == "global_admin0_display_v1" else {}
-    usa_crosswalk = load_country_crosswalk("USA") or {}
-    usa_rows = prewarm_shallow_identity_index("USA", maximum_level=2)
+    targets = _identity_targets(catalog)
+    counts = {}
+    failed = []
+    usa_crosswalk = {}
+    for code in targets:
+        try:
+            if code == "USA":
+                usa_crosswalk = load_country_crosswalk(code) or {}
+            counts[code] = prewarm_shallow_identity_index(code, maximum_level=2)
+        except Exception as exc:
+            failed.append(code)
+            logger.warning("Optional identity warm failed for %s (%s)", code, type(exc).__name__)
     result = {
+        "identity_targets": targets,
+        "identity_rows": counts,
+        "identity_failures": failed,
         "iso_codes": len(codes),
         "country_aliases": len(country_aliases.get("aliases") or {}),
         "global_admin0_identities": len(admin0),
         "usa_crosswalk_sections": len(usa_crosswalk),
-        "usa_admin0_2_identities": usa_rows,
+        "usa_admin0_2_identities": counts.get("USA", 0),
     }
     logger.info("Reference identity pre-warmer complete: %s", result)
     return result

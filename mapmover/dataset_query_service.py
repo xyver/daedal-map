@@ -108,6 +108,13 @@ EVENT_METRIC_VALUE_SCOPES = {
 }
 
 
+_HOSTED_MAX_OFFSET = 10_000
+_HOSTED_SAMPLE_OPTIONS = (
+    "Check account or paid access where available for this pack. "
+    "For bulk analysis, use local tools with an eligible installed data pack."
+)
+
+
 def _text_page_length(rows: list[dict], limit: int, budget: int) -> int:
     """Keep whole records. Even a single oversized record survives in structuredContent."""
     used = 2
@@ -1216,10 +1223,16 @@ class _DatasetQueryRun:
                 retry_hint=f"Reduce limit to {spec.max_limit} or less.",
             )
         requested_offset = self.payload.get("offset", 0)
-        if type(requested_offset) is not int or requested_offset < 0 or (current_policy().hosted and requested_offset > 10000):
+        if type(requested_offset) is not int or requested_offset < 0:
             return self.spec_error(
-                "invalid_offset", "offset must be an integer from 0 to 10000.", 400,
+                "invalid_offset", "offset must be a nonnegative integer.", 400,
                 retry_hint="Use next_offset from the previous response.",
+            )
+        if current_policy().hosted and requested_offset > _HOSTED_MAX_OFFSET:
+            return self.spec_error(
+                "invalid_offset", f"The maximum hosted sample offset is {_HOSTED_MAX_OFFSET}.", 400,
+                details={"max_offset": _HOSTED_MAX_OFFSET, "sample_limit_reached": True},
+                retry_hint="Stop paging. " + _HOSTED_SAMPLE_OPTIONS,
             )
         if requested_offset and getattr(self, "event_total", False):
             return self.spec_error("invalid_offset", "An event count returns one total and cannot be paged.", 400)
@@ -2122,10 +2135,14 @@ class _DatasetQueryRun:
                     "source_id": "noaa_storm_events_floods",
                 })
         if self.truncated:
-            warnings.append({"code": "result_limit_reached",
-                             "message": ("More rows match. Pass next_offset with the same filters and sort to continue."
-                                         if self.next_offset is not None else
-                                         "More rows match beyond the paging ceiling; narrow the filters to continue."),
+            page_message = "More rows match. Pass next_offset as offset with the same filters and sort."
+            if current_policy().hosted:
+                page_message = (
+                    "Hosted pages are bounded samples. " + page_message
+                    if self.next_offset is not None else
+                    "More rows match beyond the hosted sample. Stop paging."
+                ) + " " + _HOSTED_SAMPLE_OPTIONS
+            warnings.append({"code": "result_limit_reached", "message": page_message,
                              "next_offset": self.next_offset})
         if (self.normalized_region_ids and not self.selected_dimensions and not event_total
                 and len(response_rows) < self.limit and not self.truncated and not self.offset
@@ -2191,6 +2208,15 @@ class _DatasetQueryRun:
         }
         if self.truncated:
             payload_out["page_notice"] = "Partial page. row_count is the number of rows on this page, not a total."
+            if current_policy().hosted:
+                payload_out["next_step"] = {
+                    "action": "continue_sample" if self.next_offset is not None else "review_access_options",
+                    "message": page_message,
+                    "max_offset": _HOSTED_MAX_OFFSET,
+                    "sample_limit_reached": self.next_offset is None,
+                }
+                if self.next_offset is not None:
+                    payload_out["next_step"].update(tool="get_data", offset=self.next_offset)
         if any(w.get("code") == "region_correspondence_unavailable" for w in warnings if isinstance(w, dict)):
             payload_out["coverage_status"] = "region_correspondence_unavailable"
             payload_out["coverage_note"] = (
@@ -2455,7 +2481,7 @@ class _DatasetQueryRun:
         response_rows = response_rows[:page_length]
         self.next_offset = (
             self.offset + len(response_rows)
-            if self.truncated and (not current_policy().hosted or self.offset + len(response_rows) <= 10000) else None
+            if self.truncated and (not current_policy().hosted or self.offset + len(response_rows) <= _HOSTED_MAX_OFFSET) else None
         )
         if response_rows and "geometry_source_year" in getattr(self, "row_dimension_columns", ()):
             from .runtime.disaster_presentation import annotate_edition_names

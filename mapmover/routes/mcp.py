@@ -326,6 +326,9 @@ def _guard_mcp_execution(tool_name: str):
                     "execution_failure_kind": "timeout" if timeout else "capacity",
                     **(exc.diagnostics if timeout else {}),
                     "execution_active_workers": status["active_workers"],
+                    "execution_active_discovery_workers": status["active_discovery_workers"],
+                    "execution_active_tool_workers": status["active_tool_workers"],
+                    "execution_abandoned_active_workers": status["abandoned_active_workers"],
                     "execution_max_workers": status["max_workers"],
                     "execution_timeout_seconds": (
                         exc.timeout_seconds or status["default_timeout_seconds"]
@@ -6291,6 +6294,21 @@ async def _execute_directory_tool(request, arguments, request_id, tool_name, fac
     )
 
 
+def _tool_usage_scope(tool: str, arguments: Any) -> dict[str, Any]:
+    """Record only coarse declared scope and paging stage. No input samples."""
+    if not isinstance(arguments, dict):
+        return {}
+    if tool in {"convert_reference", "get_loc_id_info", "identify_reference_system"}:
+        scope = arguments.get("iso3") or arguments.get("country_hint")
+        if isinstance(scope, str) and re.fullmatch(r"[A-Za-z]{3}", scope.strip()):
+            return {"mcp_reference_country": scope.strip().upper()}
+    if tool == "get_data":
+        offset = arguments.get("offset", 0)
+        if type(offset) is int and offset >= 0:
+            return {"mcp_page_stage": "first" if not offset else "continuation"}
+    return {}
+
+
 async def _mcp_endpoint_impl(request: Request, pack_id: str | None = None):
     if pack_id in {"account", "x402"}:
         pack_id = None
@@ -6454,6 +6472,7 @@ async def _mcp_endpoint_impl(request: Request, pack_id: str | None = None):
     request.state.analytics_metadata = {
         **getattr(request.state, "analytics_metadata", {}),
         "mcp_tool_name": tool_name or None,
+        **_tool_usage_scope(tool_name, arguments),
     }
     if not tool_name:
         return _jsonrpc_error(request_id, -32602, "Tool name is required")

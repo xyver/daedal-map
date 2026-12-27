@@ -974,7 +974,7 @@ def build_tool_definitions(*, include_paused: bool = False) -> list[dict]:
                     "filters": _data_filters_schema(),
                     "sort": _data_sort_schema(),
                     "limit": {"type": "integer", "minimum": 1, "maximum": 500, "description": "Maximum rows or file/cell references per page. This does not reduce upstream climate work or the size of provider files."},
-                    "offset": {"type": "integer", "minimum": 0, "maximum": 10000, "description": "Start of the next page. Pass next_offset from the previous result with the same filters and sort."},
+                    "offset": {"type": "integer", "minimum": 0, "maximum": 10000, "description": "Hosted pages are bounded samples. Use only a returned next_offset with the same filters and sort. Stop when it is null. For bulk analysis, use local tools with an eligible installed pack."},
                     "output": {
                         "type": "object",
                         "properties": {

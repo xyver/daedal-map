@@ -56,7 +56,7 @@ _DISCOVERY_WORKERS = env_int("MCP_DISCOVERY_WORKERS", 2)
 _DISCOVERY_POOL = ThreadPoolExecutor(max_workers=_DISCOVERY_WORKERS, thread_name_prefix="mcp-discovery")
 _DISCOVERY_CAPACITY = threading.BoundedSemaphore(_DISCOVERY_WORKERS)
 _STATE_LOCK = threading.Lock()
-_ACTIVE_WORKERS = 0
+_ACTIVE_TRACES: set[_ExecutionTrace] = set()
 _TRACE_LOCAL = threading.local()
 _LOGGER = logging.getLogger(__name__)
 
@@ -68,13 +68,13 @@ class _ExecutionTrace:
         self.capacity_wait_ms = capacity_wait_ms
         self.request_tag = hashlib.sha256(str(diagnostic_id).encode("utf-8")).hexdigest()[:12] if diagnostic_id else None
         self.started = time.monotonic()
-        self.stage = "worker_started"
+        self.stage = "executor_queue"
         self.stage_started = self.started
         self.stage_durations_ms: dict[str, int] = {}
         self.files: set[str] = set()
         self.io: dict[str, int] = {}
         self.last_artifact_error: str | None = None
-        self.timed_out = False
+        self.abandoned: str | None = None
         self.query_connection: Any | None = None
         self.lock = threading.Lock()
 
@@ -150,7 +150,7 @@ def mcp_duckdb_query(connection: Any):
         yield
         return
     with trace.lock:
-        if trace.timed_out:
+        if trace.abandoned:
             raise MCPExecutionTimeoutError("MCP worker was cancelled")
         previous_connection = trace.query_connection
         trace.query_connection = connection
@@ -180,31 +180,51 @@ def mcp_stage(stage: str):
 def _execute_traced(trace: _ExecutionTrace, function: Callable[..., T], *args: Any, **kwargs: Any) -> T:
     _TRACE_LOCAL.trace = trace
     try:
+        with trace.lock:
+            if trace.abandoned:
+                raise MCPExecutionTimeoutError("MCP worker was cancelled before starting")
+        mark_mcp_stage("worker_started")
         return function(*args, **kwargs)
     finally:
         snapshot = trace.snapshot()
-        if trace.timed_out:
-            _LOGGER.warning("MCP timed-out worker finished: %s", snapshot)
+        if trace.abandoned:
+            _LOGGER.warning("MCP worker finished after %s: %s", trace.abandoned, snapshot)
         elif snapshot["worker_ms"] >= 5000:
             _LOGGER.warning("MCP slow worker finished: %s", snapshot)
         _TRACE_LOCAL.trace = None
 
 
-def _increment_active_workers() -> None:
-    global _ACTIVE_WORKERS
+def _release_capacity(capacity, trace: _ExecutionTrace, _future: Future[Any] | None) -> None:
     with _STATE_LOCK:
-        _ACTIVE_WORKERS += 1
+        _ACTIVE_TRACES.remove(trace)
+        capacity.release()
 
 
-def _decrement_active_workers() -> None:
-    global _ACTIVE_WORKERS
-    with _STATE_LOCK:
-        _ACTIVE_WORKERS = max(0, _ACTIVE_WORKERS - 1)
-
-
-def _release_capacity(capacity, _future: Future[Any]) -> None:
-    _decrement_active_workers()
-    capacity.release()
+def _abandon_worker(
+    trace: _ExecutionTrace,
+    future: Future[Any],
+    wrapped: asyncio.Future[Any],
+    cancellation_event: threading.Event | None,
+    reason: str,
+) -> dict[str, Any]:
+    # Cancel executor work before it can leave the queue. Running threads
+    # keep their slot until the concurrent future invokes _release_capacity.
+    cancelled_before_start = future.cancel()
+    if cancellation_event is not None:
+        cancellation_event.set()
+    if not wrapped.cancel() and not wrapped.cancelled():
+        wrapped.exception()  # Drain an exception racing caller cancellation.
+    with trace.lock:
+        trace.abandoned = reason
+        if trace.query_connection is not None:
+            try:
+                trace.query_connection.interrupt()
+            except Exception as interrupt_error:
+                _LOGGER.warning("MCP query interrupt failed: %s", type(interrupt_error).__name__)
+    snapshot = trace.snapshot()
+    snapshot["cancelled_before_start"] = cancelled_before_start
+    _LOGGER.warning("MCP worker %s: %s", reason, snapshot)
+    return snapshot
 
 
 async def run_mcp_blocking(
@@ -225,6 +245,10 @@ async def run_mcp_blocking(
     that the first caller abandoned.
     """
 
+    default_budget = (
+        _JOB_TIMEOUT_SECONDS if tool_name in _LONG_JOB_TOOLS else _DEFAULT_TIMEOUT_SECONDS
+    )
+    budget = max(0.001, float(timeout_seconds if timeout_seconds is not None else default_budget))
     wait_budget = max(
         0.0,
         float(_CAPACITY_WAIT_SECONDS if capacity_wait_seconds is None else capacity_wait_seconds),
@@ -240,60 +264,59 @@ async def run_mcp_blocking(
                 f"MCP execution capacity is busy; retry {tool_name} shortly"
             )
         await asyncio.sleep(min(0.025, remaining))
-    _increment_active_workers()
-
     try:
         trace = _ExecutionTrace(
             tool_name, getattr(function, "__name__", type(function).__name__),
             round((asyncio.get_running_loop().time() - wait_started) * 1000),
             diagnostic_id,
         )
-        future = executor.submit(partial(_execute_traced, trace, function, *args, **kwargs))
     except BaseException:
-        _decrement_active_workers()
         capacity.release()
         raise
-    future.add_done_callback(partial(_release_capacity, capacity))
+    with _STATE_LOCK:
+        _ACTIVE_TRACES.add(trace)
+    try:
+        future = executor.submit(partial(_execute_traced, trace, function, *args, **kwargs))
+    except BaseException:
+        _release_capacity(capacity, trace, None)
+        raise
+    future.add_done_callback(partial(_release_capacity, capacity, trace))
 
     wrapped = asyncio.wrap_future(future)
-    default_budget = (
-        _JOB_TIMEOUT_SECONDS if tool_name in _LONG_JOB_TOOLS else _DEFAULT_TIMEOUT_SECONDS
-    )
-    budget = max(0.001, float(timeout_seconds if timeout_seconds is not None else default_budget))
     try:
-        return await asyncio.wait_for(asyncio.shield(wrapped), timeout=budget)
-    except asyncio.TimeoutError as exc:
-        with trace.lock:
-            trace.timed_out = True
-            if trace.query_connection is not None:
-                try:
-                    trace.query_connection.interrupt()
-                except Exception as interrupt_error:
-                    _LOGGER.warning("MCP query interrupt failed: %s", type(interrupt_error).__name__)
-        snapshot = trace.snapshot()
-        _LOGGER.warning("MCP worker timed out: %s", snapshot)
-        if cancellation_event is not None:
-            cancellation_event.set()
-        timeout = MCPExecutionTimeoutError(
-            f"{tool_name} exceeded the hosted execution budget of {budget:g} seconds",
-            timeout_seconds=budget,
-        )
-        # Only aggregate timings and counts belong in usage events.
-        timeout.diagnostics = {
-            f"execution_{key}": snapshot[key]
-            for key in ("stage", "stage_ms", "worker_ms", "selected_files", "capacity_wait_ms")
-        }
-        raise timeout from exc
+        done, _ = await asyncio.wait((wrapped,), timeout=budget)
+    except asyncio.CancelledError:
+        _abandon_worker(trace, future, wrapped, cancellation_event, "caller cancellation")
+        raise
+    if done:
+        # A dependency's TimeoutError is distinct from this worker deadline.
+        return wrapped.result()
+    snapshot = _abandon_worker(trace, future, wrapped, cancellation_event, "timeout")
+    timeout = MCPExecutionTimeoutError(
+        f"{tool_name} exceeded the hosted execution budget of {budget:g} seconds",
+        timeout_seconds=budget,
+    )
+    timeout.diagnostics = {
+        f"execution_{key}": snapshot[key]
+        for key in ("stage", "stage_ms", "worker_ms", "selected_files", "capacity_wait_ms",
+                    "cancelled_before_start")
+    }
+    raise timeout
 
 
 def execution_status() -> dict[str, int]:
     """Return non-sensitive configuration for diagnostics and readiness logs."""
 
     with _STATE_LOCK:
-        active_workers = _ACTIVE_WORKERS
+        active_workers = len(_ACTIVE_TRACES)
+        active_discovery = sum(t.tool_name in DISCOVERY for t in _ACTIVE_TRACES)
+        abandoned = sum(t.abandoned is not None for t in _ACTIVE_TRACES)
     return {
         "max_workers": _MAX_WORKERS + _DISCOVERY_WORKERS,
         "discovery_workers": _DISCOVERY_WORKERS,
         "active_workers": active_workers,
+        "active_discovery_workers": active_discovery,
+        "active_tool_workers": active_workers - active_discovery,
+        "abandoned_active_workers": abandoned,
         "default_timeout_seconds": _DEFAULT_TIMEOUT_SECONDS,
     }
