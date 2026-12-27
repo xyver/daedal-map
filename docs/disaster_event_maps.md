@@ -36,3 +36,17 @@ For a map, copy one returned `basis` into `footprint_basis`.
 Read GeoJSON from `geometry.geometry` in the structured result. Omitting the selector requests all available layers up to the feature limit. Even one layer can be large. Check `geometry.truncated`. Omit `limit` for the endpoint default. If a summary is truncated, increase the limit within the endpoint cap.
 
 For tsunamis, omit `footprint_basis`. The summary counts returned runup observations. The map shows recorded points, which do not establish the extent of flooding. A result of `kind="none"` means the requested footprint is unavailable. It does not mean there was no impact.
+
+## Ranking reported deaths
+
+Use `get_data` with one descending sort and a limit of 10 or fewer. This example ranks earthquakes by deaths reported in the earthquake source.
+
+```json
+{"pack_id":"earthquakes","source_id":"earthquakes_events","metrics":["reported_deaths"],"filters":{"time":{"year_start":2000,"year_end":2026}},"sort":[{"field":"reported_deaths","direction":"desc"}],"limit":10}
+```
+
+Missing reports can leave events out of a ranking. A linked tsunami may report deaths that overlap with earthquake impacts. Avoid adding the two tolls. For an over-broad query, split the period into non-overlapping windows, keep the same sort and limit, then rank the combined results. A magnitude threshold changes the question.
+
+For U.S. tornadoes, parent event counts can include descendants while deaths, injuries and maximum scale reflect direct assignments. Use state segment fields for state impacts. For a national total, count each physical tornado once. A zero on a parent row cannot establish zero casualties.
+
+For tsunami causes, `cause_label` accompanies known NOAA codes. Code 3 means earthquake and landslide. Code 8 means landslide. Request `reported_runups` alongside `max_water_height_m` to flag heights with zero catalogued runups.

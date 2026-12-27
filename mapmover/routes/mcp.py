@@ -42,7 +42,7 @@ from mapmover.mcp_execution import (
     run_mcp_blocking,
 )
 from mapmover.runtime.geometry_catalog import geometry_capability_summary, load_geometry_catalog
-from mapmover.dataset_query_service import execute_query_dataset_payload
+from mapmover.dataset_query_service import DISASTER_PACKS, execute_query_dataset_payload
 from mapmover.api_query_commercial import (
     commercial_access_enabled,
     get_trusted_artifact_token,
@@ -1595,7 +1595,22 @@ def _tool_result(payload: Any, *, is_error: bool = False, structured_only: bool 
         if payload_bytes > _mcp_text_inline_limit_bytes():
             text = _summarize_structured_tool_payload(payload, payload_bytes)
         else:
-            text = json.dumps(payload, ensure_ascii=False, separators=(",", ":"))
+            inline = payload
+            if isinstance(payload, dict) and not is_error and payload.get("capability_id") == "dataset_query":
+                citation = payload.get("citation")
+                if isinstance(citation, dict) and isinstance(citation.get("daedalmap"), dict):
+                    release = citation["daedalmap"]
+                    sources = citation.get("sources")
+                    if (release.get("pack_id") in DISASTER_PACKS and release.get("text")
+                            and isinstance(sources, list) and sources
+                            and all(isinstance(s, dict) and s.get("text") for s in sources)):
+                        # Keep the complete machine-readable citation and text-client credits.
+                        short = {key: citation[key] for key in
+                                 ("attribution", "licenses", "redistribution_status") if key in citation}
+                        short.update(daedalmap=release["text"], sources=[s["text"] for s in sources],
+                                     full="structuredContent.citation")
+                        inline = {**payload, "citation": short}
+            text = json.dumps(inline, ensure_ascii=False, separators=(",", ":"))
         content = [{"type": "text", "text": text}]
     else:
         content = [{"type": "text", "text": str(payload)}]

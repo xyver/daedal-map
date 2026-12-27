@@ -177,6 +177,50 @@ def test_global_metric_ranking_checks_the_filtered_row_count(tmp_path, monkeypat
     run.normalized_region_ids = [f"R{number}" for number in range(26)]
     assert run.build_scope().status_code == 400
 
+    # A bounded death ranking must keep exactly the original top ten and lookahead.
+    run.normalized_region_ids, run.in_filters = [], {}
+    run.hierarchical_prefix_filters, run.equals_filters = {}, {}
+    events = tmp_path / "deaths.parquet"
+    run.metrics = run.metric_columns = run.select_columns = ["reported_deaths"]
+    run.sort_items = [("reported_deaths", "desc")]
+    run.normalized_sort = [{"field": "reported_deaths", "direction": "desc"}]
+    pd.DataFrame({"year": [2022] * 50001, "reported_deaths": [0]*49990 + list(range(1, 12)),
+                  "loc_id": ["JPN-G1"] * 50001}).to_parquet(events, index=False)
+    assert run.build_scope() is None
+    assert [r["reported_deaths"] for r in asyncio.run(run.run_query())] == list(range(11, 0, -1))
+    assert run.compare_filters == [("year", ">=", 1900), ("year", "<=", 2026)]
+    run.offset = 1
+    assert asyncio.run(run.run_query()).status_code == 400
+    run.sort_items = [("reported_deaths", "asc")]
+    assert run.build_scope().status_code == 400
+
+
+def test_disaster_result_context():
+    warnings = []
+    annotate = query_service.annotate_disaster_rows
+    annotate("tornado_aggregates", [{"loc_id":"USA","event_count":1705}], warnings)
+    assert not warnings
+    annotate("tornado_aggregates", [{"loc_id":"USA","deaths":0}]*2, warnings)
+    assert [w["code"] for w in warnings] == ["tornado_partial_impacts"]
+    rows = [{"cause_code": c} for c in (0, 3, 8, None, 99)]
+    rows.append({"max_water_height_m":500, "reported_runups":0})
+    annotate("tsunamis_events", rows, warnings)
+    assert [r.get("cause_label") for r in rows[:5]] == [
+        "Unknown", "Earthquake and Landslide", "Landslide", None, None]
+    assert warnings[-1]["code"] == "tsunami_height_without_runups"
+
+
+def test_disaster_inline_credit_keeps_complete_structured_citation():
+    import json
+    from mapmover.routes.mcp import _tool_result
+    citation = {"daedalmap":{"pack_id":"tornadoes","text":"Tornadoes 1.2.2"},
+                "attribution":["NOAA"],"sources":[{"text":"NOAA record"}]}
+    result = _tool_result({"capability_id":"dataset_query","citation":citation,"rows":[{"deaths":0}]})
+    inline = json.loads(result["content"][0]["text"])
+    assert inline["citation"]["attribution"] == ["NOAA"]
+    assert inline["citation"]["sources"] == ["NOAA record"]
+    assert result["structuredContent"]["citation"] == citation
+
 
 def test_volcanic_country_attribution_matches_offshore_without_rewriting_anchor(tmp_path, monkeypatch):
     events = tmp_path / "events.parquet"

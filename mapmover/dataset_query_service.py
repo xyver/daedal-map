@@ -101,6 +101,41 @@ EVENT_LABEL_FIELDS = {
 }
 DISASTER_ADMIN_AGGREGATES = {"earthquake_aggregates", "hurricane_aggregates", "noaa_flood_aggregates", "volcano_aggregates"}
 DISASTER_PACKS = {"earthquakes", "floods", "hurricanes", "tornadoes", "tsunamis", "volcanoes", "wildfires"}
+
+# NOAA NCEI Global Historical Tsunami Database, event field definitions.
+# https://www.ngdc.noaa.gov/hazel/view/hazards/tsunami/event-data
+TSUNAMI_CAUSES = dict(enumerate((
+    "Unknown", "Earthquake", "Questionable Earthquake", "Earthquake and Landslide",
+    "Volcano and Earthquake", "Volcano, Earthquake, and Landslide", "Volcano",
+    "Volcano and Landslide", "Landslide", "Meteorological", "Explosion", "Astronomical Tide",
+)))
+
+
+def annotate_disaster_rows(source_id, rows, warnings):
+    if source_id == "tornado_aggregates":
+        for row in rows:
+            if str(row.get("loc_id", "")).split("-")[0] == "USA" and any(
+                key in row for key in ("deaths", "injuries", "max_scale")
+            ):
+                warnings.append({
+                    "code": "tornado_partial_impacts",
+                    "message": "Deaths, injuries and max_scale describe events assigned directly to each location. "
+                               "Parent rows can show zero even when counties report deaths. "
+                               "Use state_segment_deaths and state_segment_injuries for states, or sum distinct "
+                               "tornado event records for national impacts. Counts overlap across levels.",
+                })
+                break
+    elif source_id == "tsunamis_events":
+        for row in rows:
+            code = row.get("cause_code")
+            if code in TSUNAMI_CAUSES:
+                row["cause_label"] = TSUNAMI_CAUSES[code]
+        if any(row.get("max_water_height_m") is not None and row.get("reported_runups") == 0 for row in rows):
+            warnings.append({"code": "tsunami_height_without_runups",
+                             "message": "At least one reported maximum height has zero catalogued runups. "
+                                        "Check source evidence before ranking it as a measured runup."})
+
+
 EVENT_METRIC_VALUE_SCOPES = {
     **{source: {name: entry[0] for name, entry in fields.items()} for source, fields in DAMAGE_SCOPES.items()},
     "hurricanes": {"nhc_reported_us_damage_usd": "us_storm_total"},
@@ -1386,6 +1421,8 @@ class _DatasetQueryRun:
 
     def build_scope(self) -> JSONResponse | None:
         spec = self.spec
+        self.rank_probe = None
+        self.selective_scope_rejection = None
         output = self.payload.get("output") or {}
         if output and not isinstance(output, dict):
             return self.spec_error(
@@ -1438,9 +1475,17 @@ class _DatasetQueryRun:
                 and type(value) in (float, int)
                 for column, op, value in self.compare_filters
             )
+            rank_field = self.sort_items[0][0] if self.sort_items else None
+            ranked_deaths = (
+                self.normalized_time and not self.normalized_region_ids and not self.selected_dimensions
+                and self.requested_sort_count == 1 and self.limit <= 10
+                and rank_field in {"deaths", "reported_deaths", "reported_total_deaths"}
+                and rank_field in self.metric_columns and self.sort_items[0][1] == "desc"
+                and not has_metric_threshold and not has_lookup_filter
+            )
             can_probe = (
                 spec.query_mode == "single_source_events" and spec.pack_id in DISASTER_PACKS
-                and self.metrics != ["event_count"] and (has_lookup_filter or has_metric_threshold)
+                and self.metrics != ["event_count"] and (has_lookup_filter or has_metric_threshold or ranked_deaths)
                 and query_scope_rejection(self.query_scope, allow_count_probe=True) is None
             )
             can_check_small_source = not self.normalized_region_ids and bool(self.normalized_time)
@@ -1456,6 +1501,8 @@ class _DatasetQueryRun:
                 scope_rejection = query_scope_rejection(self.query_scope, source_rows=source_rows)
                 if scope_rejection and can_probe and source_rows is not None and 0 <= source_rows <= 2_000_000:
                     self.selective_scope_rejection = scope_rejection
+                    if ranked_deaths:
+                        self.rank_probe = (rank_field, ">", 0)
                     scope_rejection = None
         if scope_rejection:
             return self.reject_scope(scope_rejection)
@@ -1479,6 +1526,10 @@ class _DatasetQueryRun:
         return None
 
     def reject_scope(self, rejection: dict[str, Any]) -> JSONResponse:
+        if self.spec.pack_id in DISASTER_PACKS and self.spec.query_mode == "single_source_events":
+            rejection = dict(rejection, retry_hint=rejection["retry_hint"] +
+                             " A filters.compare minimum on the ranked metric can narrow the scan. "
+                             "A cutoff on another field changes which events qualify.")
         return self.spec_error(
             rejection["code"], rejection["message"], 400,
             details=rejection["details"], retry_hint=rejection["retry_hint"],
@@ -1754,16 +1805,22 @@ class _DatasetQueryRun:
                         return self.spec_error("invalid_archive_query", str(exc), 400)
                     except (OSError, DuckDBError):
                         return self.spec_error("archive_unavailable", "Archive index or data unavailable.", 503)
+                query_filters = self.compare_filters
                 if self.selective_scope_rejection:
+                    if self.rank_probe:
+                        query_filters = [*self.compare_filters, self.rank_probe]
                     candidates = await run_mcp_blocking(
                         "get_data", execute_dataset_query, spec,
                         select_columns=[], exact_filters=self.exact_filters or None,
                         in_filters=self.in_filters or None,
                         hierarchical_prefix_filters=self.hierarchical_prefix_filters or None,
-                        compare_filters=self.compare_filters,
+                        compare_filters=query_filters,
                         count_only=True,
                     )
-                    if candidates[0]["row_count"] > 50_000:
+                    # Positive values must fill the requested page AND its lookahead.
+                    # Otherwise zero or missing values could change the response.
+                    count = candidates[0]["row_count"]
+                    if count > 50_000 or (self.rank_probe and count <= self.offset + self.limit):
                         return self.reject_scope(self.selective_scope_rejection)
                 rows = await run_mcp_blocking(
                     "get_data",
@@ -1773,7 +1830,7 @@ class _DatasetQueryRun:
                     exact_filters=self.exact_filters or None,
                     in_filters=self.in_filters or None,
                     hierarchical_prefix_filters=self.hierarchical_prefix_filters or None,
-                    compare_filters=self.compare_filters or None,
+                    compare_filters=query_filters or None,
                     sort_items=self.sort_items,
                     limit=self.limit + 1,
                     offset=self.offset,
@@ -1939,6 +1996,7 @@ class _DatasetQueryRun:
             filters_applied["compare"] = self.raw_compare_filters
 
         warnings: list[dict[str, Any]] = []
+        annotate_disaster_rows(spec.source_id, response_rows, warnings)
         if getattr(self, "partial_coverage", None):
             warnings.append(self.partial_coverage)
         if self.unrecognized_region_ids:
