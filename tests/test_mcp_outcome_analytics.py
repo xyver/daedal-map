@@ -95,3 +95,42 @@ def test_discovery_distinguishes_baseline_country_from_unknown_scope(calls, path
         result = discover(scope_id="GLOBAL", family_id="weather_zone", year=2011)
         assert result["error"]["code"] == "family_not_available_in_scope"
         assert result["next_step"]["arguments"] == {"scope_id": "GLOBAL", "year": 2011}
+
+
+@pytest.mark.parametrize("code,category", [
+    ("mcp_user_concurrency", "caller_concurrency"), ("mcp_conversation_concurrency", "caller_concurrency"),
+    ("mcp_queue_full", "server_capacity"), ("mcp_tool_rate_limit", "rate_limit"),
+    ("mcp_execution_timeout", "execution_timeout"), ("remote_api_down", "provider_failure"),
+])
+def test_route_outcome_reaches_existing_hosted_sink(code, category):
+    from mapmover import logging_analytics as events
+    with (patch.object(events, "_runtime_analytics_disabled", return_value=False),
+          patch.object(events, "_append_jsonl"), patch.object(events, "get_hosted_event_sink"),
+          patch.object(events, "_submit_background") as submit):
+        events.log_route_request_event(method="POST", path="/mcp/free/research", status_code=429,
+                                       error_code=code, metadata={"mcp_entry": "directory"})
+    event = submit.call_args.kwargs["metadata"]
+    assert event["metadata"] == {"mcp_entry": "directory", "mcp_outcome": category}
+    assert event["security"]["error_code"] == code
+
+
+@pytest.mark.parametrize("payload,status,outcome", [
+    ({"rows": []}, 200, "empty_result"),
+    ({"rows": [{"value": 0}]}, 200, None),
+    ({"rows": [{"event_count": 0}], "warnings": [{"code": "no_rows_matched"}]}, 200, "empty_result"),
+    ({"error": {"code": "remote_api_down"}}, 503, "provider_failure"),
+    ({"error": {"code": "remote_query_unavailable"}, "availability_status": "execution_capacity"}, 503, "server_capacity"),
+    ({"error": {"code": "query_timeout"}}, 504, "execution_timeout"),
+    ({"error": {"code": "rate_limited", "details": {"scope": "caller"}}}, 429, "caller_concurrency"),
+])
+def test_dataset_outcome_survives_http_200(payload, status, outcome):
+    import asyncio
+    from types import SimpleNamespace
+    from starlette.responses import JSONResponse
+    request = SimpleNamespace(state=SimpleNamespace(analytics_metadata={}))
+    args = {"pack_id": "test", "metrics": ["value"], "filters": {"region_ids": ["CAN"]}}
+    with patch.object(mcp, "execute_query_dataset_payload", return_value=JSONResponse(payload, status)) as query:
+        response = asyncio.run(mcp._execute_paid_tool(request, "get_data", args, 1))
+    query.assert_awaited_once()
+    assert response.status_code == 200
+    assert request.state.analytics_metadata.get("mcp_outcome") == outcome

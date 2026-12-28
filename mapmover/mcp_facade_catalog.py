@@ -7,6 +7,7 @@ from functools import lru_cache
 from typing import Any
 
 from contracts.access_policy import FREE_MCP_FACADES, FREE_MCP_SCOPES, free_facade_data_row_limit, policy_fingerprint
+from contracts.mcp_tool_help import HOSTED_CONCURRENCY
 from contracts.mcp_surface import build_mcp_instructions, build_tool_definitions
 from contracts.research import CORPUS_TOOL, RESEARCH_FACADES, RESEARCH_WORKFLOW, corpus_tool_definition, source_boundary_schema
 from contracts.catalog_products import supports_mcp, server_profile as product_server_profile, tool_names as product_tool_names
@@ -215,6 +216,10 @@ def _scope_research_tool(tool):
     name = tool["name"]
     fields = tool["inputSchema"]["properties"]
     if name == "get_catalog":
+        tool["outputSchema"]["properties"]["packs"]["items"]["properties"]["retrieval"] = {
+            "enum": ["direct data", "live data", "retrieval plan", "download links", "restricted", "check source"],
+            "description": "Primary pack delivery. Check source availability and reuse terms separately.",
+        }
         fields["view"]["description"] = (
             "Unfiltered calls list packs briefly. Use full for details or overview with a loc_id for examples."
         )
@@ -402,7 +407,7 @@ def _facade_tools_cached(pack_id: str | None, _epoch: int, free_limits: tuple[tu
         if pack_id in RESEARCH_FACADES and name == "get_catalog":
             definition["description"] = (
                 "Find packs by topic, country or year. For a place use loc_id with view='overview'. "
-                "Check get_pack for retrieval options."
+                "Check retrieval for the pack and get_pack for source details."
             )
         _scope_guidance(definition, allowed)
         free_tools.append(definition)
@@ -461,7 +466,7 @@ def get_server_description(pack_id: str | None = None) -> str:
     if normalized in RESEARCH_FACADES:
         limits = (f" Up to {free_facade_data_row_limit()} rows per data call."
                   if normalized in FREE_MCP_FACADES else "")
-        return f"{_server_profile(normalized)['description']}{limits} {RESEARCH_WORKFLOW} Safety: {AGENT_SAFETY_NOTICE}"
+        return f"{_server_profile(normalized)['description']}{limits} {HOSTED_CONCURRENCY} {RESEARCH_WORKFLOW} Safety: {AGENT_SAFETY_NOTICE}"
     if normalized in FREE_MCP_SCOPES:
         workflow = (
             f"Use get_catalog with catalog='data', then get_pack and get_data. Limit results to {free_facade_data_row_limit()} rows per call. Pass pack_id, source_id and event_id to get_event. Start maps with include=['geometry'] and geometry_mode=footprint_summary."

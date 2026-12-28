@@ -317,10 +317,9 @@ def _example(tool: str, purpose: str) -> dict[str, Any]:
 
 
 HOSTED_CONCURRENCY = (
-    "Start with one hosted request at a time. Use a supported batch for independent items "
-    "within the tool limits. If workers are busy, wait for retry_after or Retry-After, "
-    "then retry only the rejected call. Reduce parallelism if this repeats. "
-    "A timeout can leave work running. Check its status before resubmitting."
+    "Start with one hosted request at a time. Combine places in one supported batch. "
+    "If busy, wait for active calls and the retry_after or Retry-After delay. "
+    "Retry only the rejected call once. If blocked again, stop. A timeout can leave work running."
 )
 
 

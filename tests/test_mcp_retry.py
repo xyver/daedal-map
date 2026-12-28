@@ -100,7 +100,9 @@ def test_failed_queries_have_specific_recovery(code, status, action, reason):
 def test_catalog_failure_distinguishes_busy_from_timeout(timeout):
     exc = (mcp.MCPExecutionTimeoutError("timeout", timeout_seconds=30) if timeout
            else mcp.MCPExecutionCapacityError("busy"))
-    error = json.loads(mcp._catalog_execution_error(7, exc).body)["error"]
+    request = SimpleNamespace(state=SimpleNamespace())
+    error = json.loads(mcp._catalog_execution_error(7, exc, request=request).body)["error"]
+    assert request.state.analytics_metadata["mcp_outcome"] == ("execution_timeout" if timeout else "server_capacity")
     assert error["code"] == -32000
     assert ("timed out" if timeout else "busy") in error["message"]
     assert "stop" in error["message"]

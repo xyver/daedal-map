@@ -358,6 +358,46 @@ def log_api_query_event(
         )
 
 
+def mcp_outcome(code, payload=None):
+    """Only emit bounded categories. Zero billed rows alone do not prove an empty search."""
+    data = payload if isinstance(payload, dict) else {}
+    stage = data.get("availability_status")
+    error = data.get("error")
+    details = error.get("details") if isinstance(error, dict) else None
+    if code == "rate_limited" and isinstance(details, dict):
+        if details.get("scope") == "caller":
+            return "caller_concurrency"
+        if details.get("scope") == "global":
+            return "server_capacity"
+    if code in ("mcp_user_concurrency", "mcp_conversation_concurrency"):
+        return "caller_concurrency"
+    if code in ("mcp_capacity_exceeded", "mcp_ingress_capacity", "mcp_queue_full",
+                "mcp_queue_timeout", "mcp_execution_capacity", "query_capacity_busy") or stage == "execution_capacity":
+        return "server_capacity"
+    if code in ("mcp_execution_timeout", "query_timeout") or stage == "execution_timeout":
+        return "execution_timeout"
+    if stage in ("grid_index_unavailable", "runtime_error", "crosswalk_unavailable", "identity_lookup_unavailable"):
+        return "other_error"
+    if code in ("remote_invalid_api_response", "remote_api_rejected_query", "remote_provider_busy", "remote_rate_limited", "remote_api_rate_limited",
+                "remote_api_down", "remote_query_deadline", "remote_unavailable",
+                "live_earthquake_upstream_error", "live_volcano_upstream_error"):
+        return "provider_failure"
+    if code in ("mcp_global_burst_limit", "mcp_global_minute_limit", "mcp_user_rate_limit",
+                "mcp_metadata_rate_limit", "mcp_tool_rate_limit", "mcp_request_limit",
+                "server_safety_limit", "rate_limited", "rate_limit_exceeded"):
+        return "rate_limit"
+    if code:
+        return "other_error"
+    warnings = data.get("warnings")
+    if (data.get("coverage_status") == "no_catalog_match"
+            or (data.get("packs") == [] and not data.get("location") and not data.get("uncertain_pack_ids"))
+            or data.get("rows") == []
+            or (isinstance(warnings, list) and any(isinstance(w, dict) and w.get("code") == "no_rows_matched"
+                                                  for w in warnings))):
+        return "empty_result"
+    return None
+
+
 def log_route_request_event(
     *,
     method: str,
@@ -385,6 +425,11 @@ def log_route_request_event(
 ) -> None:
     if _runtime_analytics_disabled():
         return
+    outcome = None
+    if path == "/mcp" or (path or "").startswith("/mcp/"):
+        outcome = (metadata or {}).get("mcp_outcome") or mcp_outcome(error_code)
+        if outcome:
+            metadata = {**(metadata or {}), "mcp_outcome": outcome}
     event = {
         "timestamp": datetime.utcnow().isoformat(),
         "request_id": request_id,
@@ -432,7 +477,8 @@ def log_route_request_event(
     )
     if not _is_low_signal:
         logger.info(
-            "route_event method=%s path=%s surface=%s status=%s latency_ms=%s user_id=%s pack_id=%s source_id=%s",
+            "route_event method=%s path=%s surface=%s status=%s latency_ms=%s user_id=%s pack_id=%s source_id=%s"
+            + (" mcp_outcome=%s" if outcome else ""),
             method,
             path,
             surface or "-",
@@ -441,6 +487,7 @@ def log_route_request_event(
             auth_user_id or "anonymous",
             pack_id or "-",
             source_id or "-",
+            *((outcome,) if outcome else ()),
         )
 
     event_sink = get_hosted_event_sink()

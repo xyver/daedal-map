@@ -86,6 +86,17 @@ def delivery(row):
     return "remote" if row.get("access_mode") == "remote" or row.get("delivery") == "remote" else "stored"
 
 
+def hosted_retrieval(item, *, free_only):
+    """Summarize delivery on this connection. License terms still govern reuse."""
+    lane = item["hosted_access"].get("get_data")
+    if lane != "free" and (free_only or lane != "metered"):
+        return "restricted"
+    if item["delivery"] == "stored":
+        return "direct data"
+    return {"cell_index": "retrieval plan", "file_index": "download links",
+            "remote_fetch": "live data"}.get(item.get("execution_type"), "check source")
+
+
 def _time(row):
     time = row.get("temporal_coverage") or {}
     return time if isinstance(time, dict) else {}
@@ -309,7 +320,8 @@ def directory(rows, args, access, location=None, *, brief=False):
             if args.get("view") == "overview":
                 item = {**{key: item[key] for key in (
                     "pack_id", "name", "category", "topic_tags", "temporal_coverage", "geographic_levels",
-                    "delivery", "hosted_access", "license", "join")}, **terms}
+                    "delivery", "hosted_access", "license", "join")}, **terms,
+                        **({"execution_type": item["execution_type"]} if "execution_type" in item else {})}
         if brief:
             # Keep all access, license, provider and delivery facts on the first scan.
             detail = {"description", "recommended_use", "related_packs", "related_bridges",

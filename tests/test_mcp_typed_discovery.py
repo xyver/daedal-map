@@ -135,6 +135,11 @@ def test_metric_search_explains_secondary_matches_and_drops_stale_sort():
 
 
 def test_hosted_concurrency_guidance():
+    from mapmover.mcp_facade_catalog import get_server_description
+    for scope in ("free/research", "research"):
+        instructions = get_server_description(scope)
+        assert "one hosted request at a time" in instructions
+        assert "Retry only the rejected call once" in instructions
     from contracts.mcp_tool_help import topic_help_payload
     for topic in ("overview", "geometry", "data"):
         assert "retry_after" in topic_help_payload(topic)["concurrency"]

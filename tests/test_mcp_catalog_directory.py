@@ -94,6 +94,9 @@ def test_research_browse_keeps_access_and_explicit_full_view(client, path):
     Draft202012Validator(schema).validate(brief)
     full = call(client, "get_catalog", brief["full_catalog_arguments"], path)
     assert brief["pack_count"] == full["pack_count"] == 2
+    assert [row["retrieval"] for row in brief["packs"]] == ["direct data", "live data"]
+    assert [row["retrieval"] for row in full["packs"]] == ["direct data", "live data"]
+    assert "retrieval" not in call(client, "get_catalog", {"catalog": "data"})["packs"][0]
     for short, row in zip(brief["packs"], full["packs"], strict=True):
         assert "description" not in short and "description" in row
         for key in ("pack_id", "name", "delivery", "hosted_access", "license", "licenses",
@@ -102,6 +105,20 @@ def test_research_browse_keeps_access_and_explicit_full_view(client, path):
     filtered = call(client, "get_catalog", {"catalog": "data", "topic": "population"}, path)
     assert "description" in filtered["packs"][0]
     assert "description" in call(client, "get_catalog", {"catalog": "data"})["packs"][0]
+
+
+def test_retrieval_uses_execution_type_and_access(client, monkeypatch):
+    rows = [remote() | {"pack_id": key, "execution_type": kind}
+            for key, kind in [("a", "cell_index"), ("b", "file_index"), ("c", "remote_fetch")]]
+    monkeypatch.setattr(mcp, "load_api_catalog", lambda: {"packs": rows})
+    monkeypatch.setattr(mcp, "hosted_pack_access", lambda row, facade=None: {
+        "get_data": "free" if row["pack_id"] != "c" else "blocked"})
+    for args in ({}, {"loc_id": "USA-CO", "view": "overview"}):
+        listing = call(client, "get_catalog", {"catalog": "data", **args}, "/mcp/free/research")
+        assert {row["pack_id"]: row["retrieval"] for row in listing["packs"]} == {
+            "a": "retrieval plan", "b": "download links"}
+    listing = call(client, "get_catalog", {"catalog": "data"}, "/mcp/research")
+    assert {row["pack_id"]: row["retrieval"] for row in listing["packs"]}["c"] == "restricted"
 
 
 def test_empty_catalog_search_is_success_without_retry(client):

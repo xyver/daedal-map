@@ -63,7 +63,7 @@ from mapmover.caller_identity import (
 )
 from mapmover.runtime.event_payload_service import EventRequestError, get_event_payload
 from mapmover.security import get_allowed_origins, get_client_ip, is_local_loopback_request, rate_limiter
-from mapmover.logging_analytics import hash_ip_for_analytics, log_api_query_event, logger
+from mapmover.logging_analytics import hash_ip_for_analytics, log_api_query_event, logger, mcp_outcome
 from contracts.tool_access import (
     FAMILY_GEOGRAPHY,
     tool_capability_id,
@@ -1310,6 +1310,9 @@ def _log_mcp_tool_usage_event(
     }
     request.state.mcp_tool_usage_logged = tool_name
     merged_metadata["access_lane"] = payment_rail
+    outcome = mcp_outcome(error_code, response_payload)
+    if outcome:
+        merged_metadata["mcp_outcome"] = outcome
     request.state.analytics_pack_id = analytics_pack_id
     request.state.analytics_source_id = tool_name
     request.state.analytics_metadata = {key: value for key, value in merged_metadata.items() if value is not None}
@@ -1531,14 +1534,16 @@ def _jsonrpc_error(request_id: Any, code: int, message: str, *, data: dict[str, 
     return response
 
 
-def _catalog_execution_error(request_id, exc):
+def _catalog_execution_error(request_id, exc, *, request):
     """Keep discovery failures distinct from successful catalog searches with no matches."""
     timeout = isinstance(exc, MCPExecutionTimeoutError)
     delay = 5 if timeout else 2
     message = "The catalog lookup timed out." if timeout else "The catalog is busy."
+    request.state.analytics_error_code = "mcp_execution_timeout" if timeout else "mcp_execution_capacity"
+    _stamp_mcp_tool_analytics(request, mcp_outcome=mcp_outcome(request.state.analytics_error_code))
     return _jsonrpc_error(
         request_id, -32000, f"{message} {retry_advice(delay, busy=not timeout)}",
-        data={"error_code": "mcp_execution_timeout" if timeout else "mcp_execution_capacity",
+        data={"error_code": request.state.analytics_error_code,
               "retry_after": delay, "action": "wait_then_retry"},
     )
 
@@ -2136,6 +2141,15 @@ async def _execute_paid_tool(request: Request, tool_name: str, arguments: dict[s
         parsed_body = json.loads(raw_body.decode("utf-8"))
     except Exception:
         parsed_body = {"status_code": response.status_code, "body": raw_body.decode("utf-8", errors="replace")}
+
+    # These tools delegate to the dataset service. Keep one usage event and
+    # tag the existing route record even when MCP wraps errors in HTTP 200.
+    if isinstance(parsed_body, dict):
+        error = parsed_body.get("error")
+        code = error.get("code") if isinstance(error, dict) else None
+        outcome = mcp_outcome(code, parsed_body)
+        if outcome:
+            _stamp_mcp_tool_analytics(request, mcp_outcome=outcome)
 
     if response.status_code == 402:
         # Return pricing challenge as a structured tool error so MCP clients can
@@ -6774,7 +6788,7 @@ async def _mcp_endpoint_impl(request: Request, pack_id: str | None = None):
         try:
             payload = await run_mcp_blocking(tool_name, check_corpus)
         except (MCPExecutionCapacityError, MCPExecutionTimeoutError) as exc:
-            return _catalog_execution_error(request_id, exc)
+            return _catalog_execution_error(request_id, exc, request=request)
         error = payload.get("error") or {}
         return _finish_data_helper(
             request, tool_name=tool_name, started_at=helper_started_at, payload=payload,
@@ -6954,7 +6968,7 @@ async def _mcp_endpoint_impl(request: Request, pack_id: str | None = None):
             request, arguments, request_id, tool_name, normalized_pack_id, _bridge_tool_payload)
 
     if tool_name == "get_catalog":
-        from contracts.mcp_catalog_directory import directory, validate_filters
+        from contracts.mcp_catalog_directory import directory, hosted_retrieval, validate_filters
         try:
             validate_filters(arguments)
         except ValueError as exc:
@@ -6969,7 +6983,7 @@ async def _mcp_endpoint_impl(request: Request, pack_id: str | None = None):
             try:
                 payload = await run_mcp_blocking("get_catalog", geography_directory)
             except (MCPExecutionCapacityError, MCPExecutionTimeoutError) as exc:
-                return _catalog_execution_error(request_id, exc)
+                return _catalog_execution_error(request_id, exc, request=request)
         else:
             from mapmover.runtime.catalog_directory import catalog_location
             location = None
@@ -6977,7 +6991,7 @@ async def _mcp_endpoint_impl(request: Request, pack_id: str | None = None):
                 try:
                     location = await run_mcp_blocking("get_catalog", catalog_location, arguments["loc_id"])
                 except (MCPExecutionCapacityError, MCPExecutionTimeoutError) as exc:
-                    return _catalog_execution_error(request_id, exc)
+                    return _catalog_execution_error(request_id, exc, request=request)
                 if location is None:
                     return _jsonrpc_error(request_id, -32602, "No matching loc_id in the selected geography index. Check the ID, country and installed edition.")
             def build_catalog():
@@ -6990,6 +7004,11 @@ async def _mcp_endpoint_impl(request: Request, pack_id: str | None = None):
                                 lambda row: hosted_pack_access(row, facade=normalized_pack_id), location, brief=brief),
                     "download_url": CATALOG_DOWNLOADS["data"]["download_url"],
                 }
+                if normalized_pack_id in RESEARCH_FACADES:
+                    for item in payload["packs"]:
+                        item["retrieval"] = hosted_retrieval(item, free_only=normalized_pack_id in FREE_MCP_FACADES)
+                    if payload["packs"]:
+                        payload["retrieval_note"] = "Pack-level summary. Check get_pack for source limits and reuse terms."
                 if brief:
                     payload["full_catalog_arguments"] = {"catalog": "data", "view": "full"}
                 return source, payload
@@ -6997,7 +7016,7 @@ async def _mcp_endpoint_impl(request: Request, pack_id: str | None = None):
             try:
                 source, payload = await run_mcp_blocking("get_catalog", build_catalog)
             except (MCPExecutionCapacityError, MCPExecutionTimeoutError) as exc:
-                return _catalog_execution_error(request_id, exc)
+                return _catalog_execution_error(request_id, exc, request=request)
             if (location and location.get("admin_level") is None
                     and any(tool["name"] == "get_loc_id_info" for tool in _facade_tools(normalized_pack_id))):
                 link_args = {"loc_id": location["loc_id"], "connection_group": "overlaps"}
