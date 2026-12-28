@@ -301,7 +301,9 @@ def annotate(payload, plan, filters):
         areas = plan.get("point_areas", [])
         payload["point_areas"] = areas
         payload["location_basis"] = ("Point results include native warning polygons and direct alert targets "
-                                     "for verified point areas. Use matched_via and matched_region_ids for evidence. "
+                                     "for verified point areas. A county or forecast zone match alone does not establish "
+                                     "polygon coverage at the point. Use spatial_mode='overlap' for polygon matches only. "
+                                     "Use matched_via and matched_region_ids for evidence. "
                                      "The boundary_years field describes the archive links. The point_areas field "
                                      "lists the boundary editions used to place the coordinate.")
         if any(area["boundary_basis"] == "current_boundary_comparison" for area in areas):

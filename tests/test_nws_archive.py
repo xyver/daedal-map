@@ -286,6 +286,7 @@ def test_service_local_only(source, monkeypatch):
     status, data = call(["alerts"], point)
     assert status == 200 and data["filters_applied"]["spatial_mode"] == "any"
     assert data["point_areas"] == [zone]
+    assert "spatial_mode='overlap'" in data["location_basis"]
     assert data["rows"][0]["matched_via"] == ["point_forecast_zone_current_comparison"]
     status, data = call(["alerts"], {**point, "spatial_mode": "overlap"})
     assert status == 200 and data["row_count"] == 0

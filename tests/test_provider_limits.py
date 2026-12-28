@@ -84,3 +84,35 @@ def test_gdex_verified_host_for_downloads_and_handoff():
     assert all(field.url(2020).startswith("https://tds.k8s.ucar.edu/thredds/dodsC/files/d633001/")
                for field in fields)
     assert gdex.BASE.format(y=2020) == gdex.FAMILIES[gdex.SOURCE][1][gdex.METRIC].url(2020)
+
+
+@pytest.mark.parametrize("pack", ["currency_fx", "cmip6", "global_building_atlas"])
+@pytest.mark.parametrize("failure,expected,action,outcome", [
+    ("busy", "query_capacity_busy", "wait_then_retry", "server_capacity"),
+    ("timeout", "query_timeout", "wait_then_retry", "execution_timeout"),
+    ("failure", "remote_unavailable", "report_failure", "provider_failure"),
+])
+def test_index_lookup_recovery_is_consistent(monkeypatch, pack, failure, expected, action, outcome):
+    from mapmover import dataset_query_service as service
+    from mapmover.logging_analytics import mcp_outcome
+
+    async def fail(*args, **kwargs):
+        if failure == "busy":
+            raise service.MCPExecutionCapacityError("busy")
+        if failure == "timeout":
+            raise service.MCPExecutionTimeoutError("timeout")
+        raise RuntimeError("internal details")
+
+    monkeypatch.setattr(service, "run_mcp_blocking", fail)
+    response = asyncio.run(execute_query_dataset_payload(SimpleNamespace(), {"pack_id": pack}))
+    body = json.loads(response.body)
+    data = normalize_data_tool_error("get_data", body, status_code=response.status_code)
+    assert data["error"]["code"] == expected
+    assert mcp_outcome(expected, body) == outcome
+    assert data["guidance"]["action"] == action
+    assert "internal details" not in str(data)
+    if failure == "failure":
+        assert "retry" not in str(data).lower()
+    else:
+        assert "stop here" not in str(data).lower()
+        assert "retry" in str(data).lower()

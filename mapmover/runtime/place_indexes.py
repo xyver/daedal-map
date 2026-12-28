@@ -378,6 +378,12 @@ def query(payload):
             result["availability_status"] = (
                 "no_exact_date" if codes else "no_currency_coverage"
             )
+            if codes:
+                result["guidance"] = {
+                    "action": "review_date",
+                    "message": f"No exchange rate was returned for {stamp}. No other date was substituted. "
+                               "Use a different published business date only if the question allows it.",
+                }
     elif pack == "global_building_atlas":
         if eq or period:
             raise IndexQueryError(

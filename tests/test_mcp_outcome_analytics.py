@@ -116,6 +116,8 @@ def test_route_outcome_reaches_existing_hosted_sink(code, category):
 
 @pytest.mark.parametrize("payload,status,outcome", [
     ({"rows": []}, 200, "empty_result"),
+    ({"rows": [], "query_mode": "remote_handoff", "total_items": 1}, 200, None),
+    ({"rows": [], "query_mode": "remote_handoff", "total_items": 0}, 200, "empty_result"),
     ({"rows": [{"value": 0}]}, 200, None),
     ({"rows": [{"event_count": 0}], "warnings": [{"code": "no_rows_matched"}]}, 200, "empty_result"),
     ({"error": {"code": "remote_api_down"}}, 503, "provider_failure"),

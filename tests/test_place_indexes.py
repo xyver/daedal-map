@@ -111,7 +111,10 @@ def test_explicit_tender_and_rate(source, monkeypatch):
         return None
 
     monkeypatch.setattr(p, "_rate", rate)
-    assert p.query(req)["availability_status"] == "no_exact_date"
+    result = p.query(req)
+    assert result["availability_status"] == "no_exact_date"
+    assert result["rows"] == [] and result["guidance"]["action"] == "review_date"
+    assert "2024-01-05" in result["guidance"]["message"]
     filters["equals"]["currency"] = "CAD"
     with pytest.raises(ValueError):
         p.query(req)

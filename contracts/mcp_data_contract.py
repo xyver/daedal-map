@@ -412,7 +412,8 @@ def normalize_data_tool_error(
                                                "reason": "server_busy" if busy else "rate_limited"})
     elif code in {"query_timeout", "mcp_execution_timeout"}:
         hint = error.get("retry_hint") or "Try one place and a shorter time range."
-        next_step = {"action": "reduce_query_scope"}
+        single_lookup = isinstance(details, dict) and details.get("single_lookup") is True
+        next_step = {"action": "wait_then_retry" if single_lookup else "reduce_query_scope"}
         normalized.setdefault("guidance", {"action": next_step["action"],
                                            "message": f"{hint} If it times out again, stop and report the request ID."})
         normalized.setdefault("clarification", {"required": False, "questions": [], "reason": "server_timeout"})

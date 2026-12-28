@@ -71,6 +71,7 @@ def test_exact_storm_and_affected_page_label_separate_places(tmp_path, monkeypat
     assert result["event"]["name"] == "DEBBY"
     assert result["event"]["loc_name"] == "Cuba"
     assert "first track position" in result["location_basis"]
+    assert "landfall" in result["location_basis"]
     assert "origin match" not in result["location_basis"]
     assert result["affected_places"]["next_offset"] == 1
     assert result["affected_places"]["country_summary"][0]["places"] == 2

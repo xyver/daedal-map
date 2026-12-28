@@ -2682,6 +2682,15 @@ async def execute_query_dataset_payload(req: Request, payload: dict[str, Any]) -
         try:
             result = await run_mcp_blocking("get_data", place_indexes.query,
                                             {**payload, "request_id": request_id}, timeout_seconds=20)
+        except MCPExecutionCapacityError:
+            return build_api_error_response(request_id, "query_capacity_busy",
+                                            "Query workers are busy. This lookup did not start.", 429,
+                                            retry_hint="Wait for active requests to finish, then retry this lookup once.")
+        except MCPExecutionTimeoutError:
+            return build_api_error_response(request_id, "query_timeout",
+                                            "The lookup timed out. No result was confirmed.", 504,
+                                            details={"single_lookup": True},
+                                            retry_hint="Let the current work finish before trying this lookup once more.")
         except place_indexes.IndexQueryError as exc:
             return build_api_error_response(request_id, exc.code, str(exc), 400, details=exc.details)
         except place_indexes.ProviderBusy as exc:
@@ -2693,7 +2702,7 @@ async def execute_query_dataset_payload(req: Request, payload: dict[str, Any]) -
         except Exception:
             logging.getLogger(__name__).exception("Index query failed for %s", pack_id)
             return build_api_error_response(request_id, "remote_unavailable",
-                                            "Index or provider unavailable. Check get_pack and retry later.", 503)
+                                            "The index or provider failed to return a result. Keep the request ID for support.", 503)
         return JSONResponse(result)
     if isinstance(pack_id, str) and pack_id.strip().lower() == "gdex_era5_monthly":
         from mapmover.runtime import gdex

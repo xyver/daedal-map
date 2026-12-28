@@ -388,6 +388,9 @@ def mcp_outcome(code, payload=None):
         return "rate_limit"
     if code:
         return "other_error"
+    if data.get("query_mode") == "remote_handoff":
+        # File links and retrieval plans intentionally have no observation rows.
+        return "empty_result" if data.get("total_items") == 0 else None
     warnings = data.get("warnings")
     if (data.get("coverage_status") == "no_catalog_match"
             or (data.get("packs") == [] and not data.get("location") and not data.get("uncertain_pack_ids"))
