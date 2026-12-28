@@ -489,6 +489,10 @@ class ModernProtocolTests(unittest.TestCase):
                 mock.patch("mapmover.routes.mcp._free_pack_ids", return_value={"wdi"})
             ), mock.patch("mapmover.routes.mcp.free_facade_data_row_limit", return_value=7):
                 result = call("data", "get_data", {"pack_id": "wdi", "limit": 8})
+                data = result["result"]["structuredContent"]
+                self.assertEqual(data["guidance"]["action"], "reduce_query_scope")
+                self.assertIn("1 to 7", data["error"]["message"])
+                self.assertNotIn("retry_after", data)
                 self.assertEqual(result["result"]["structuredContent"]["error"]["code"], "free_facade_limit_exceeded")
                 result = call("data", "get_pack", {"pack_id": "paid"})
                 self.assertEqual(result["result"]["structuredContent"]["error"]["code"], "free_pack_required")

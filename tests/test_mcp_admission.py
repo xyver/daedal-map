@@ -278,6 +278,8 @@ class MCPAdmissionMiddlewareTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(sent[0]["status"], 413)
         payload = json.loads(sent[1]["body"])
         self.assertEqual(payload["error_code"], "mcp_request_body_too_large")
+        self.assertIn("8 bytes", payload["error"])
+        self.assertNotIn("retry_after", payload)
 
     async def test_rejects_chunked_body_without_content_length(self):
         called = False

@@ -25,7 +25,7 @@ from contracts.research import CORPUS_TOOL, RESEARCH_FACADES, RESEARCH_WORKFLOW,
 from contracts.access_policy import FREE_MCP_FACADES, FREE_MCP_SCOPES, MODE_LAUNCH_FREE, bulk_payment_waived, free_facade_data_row_limit, resolve_effective_access, load_access_policy
 from contracts.mcp_surface import MARINE_POINT_FAMILIES
 from contracts.mcp_data_contract import apply_metric_choices, normalize_data_tool_error
-from contracts.mcp_retry import rate_limit_fields, wait_message
+from contracts.mcp_retry import FAILURE_ADVICE, rate_limit_fields, retry_advice, wait_message
 from mapmover.resource_policy import current_policy, request_resources
 from contracts.mcp_tool_help import topic_help_payload, tool_help_payload
 from contracts.mcp_discovery import (CATALOG_DOWNLOADS, mcp_full_pack_detail, pack_roster_view, mcp_pack_source_detail,
@@ -360,22 +360,23 @@ def _guard_mcp_execution(tool_name: str):
                 if not timeout:
                     payload["guidance"] = {
                         "action": "wait_then_retry",
-                        "message": f"Wait at least {retry_after} seconds. Capacity may still be busy. "
-                                   "Retry one request at a time, doubling the delay up to 60 seconds. "
-                                   "Stop after repeated failures.",
+                        "message": retry_advice(retry_after, busy=True),
                     }
-                elif tool_name == "get_data":
+                else:
+                    if tool_name == "get_data":
+                        action = "reduce_query_scope"
+                        advice = ("Try one region, one metric and one year."
+                                  + (" For wildfire counts use wildfire_reviewed_annual."
+                                     if arguments.get("pack_id") == "wildfires" else ""))
+                    elif quantity > 1:
+                        action = "reduce_batch_size"
+                        advice = f"Try fewer than {quantity} items in one request."
+                    else:
+                        action = "wait_then_retry"
+                        advice = "Try once more after the current work finishes."
                     payload["guidance"] = {
-                        "action": "reduce_query_scope",
-                        "message": ("Retry one region, one metric and one year at a time. "
-                                    "Send the next request after this one finishes." +
-                                    (" For wildfire counts use wildfire_reviewed_annual."
-                                     if arguments.get("pack_id") == "wildfires" else "")),
-                    }
-                elif timeout and quantity > 1:
-                    payload["guidance"] = {
-                        "action": "reduce_batch_size",
-                        "message": f"You can split the {quantity} items into smaller calls.",
+                        "action": action,
+                        "message": f"{wait_message(retry_after)} {advice} If it times out again, stop and report the request ID.",
                     }
                 _log_mcp_tool_usage_event(
                     request,
@@ -633,7 +634,7 @@ def _free_facade_gate(request: Request, tool_name: str, arguments: dict[str, Any
         count = len(batch) if isinstance(batch, list) else 1
         limit = _tool_batch_item_limit(tool_name)
         if count > limit:
-            return "free_facade_limit_exceeded", f"{tool_name} accepts at most {limit} items on /mcp/{facade}; split the request"
+            return "free_facade_limit_exceeded", f"{tool_name} accepts at most {limit} items on /mcp/{facade}. Send fewer items."
     if tool_name == "get_event":
         row = _api_catalog_pack(str(arguments.get("pack_id") or ""))
         if hosted_pack_access(row).get("get_event") != "free":
@@ -653,7 +654,7 @@ def _free_facade_gate(request: Request, tool_name: str, arguments: dict[str, Any
         except (ValueError, TypeError):
             return "invalid_free_limit", f"limit must be an integer between 1 and {row_limit}"
         if not 1 <= limit <= row_limit:
-            return "free_facade_limit_exceeded", f"get_data accepts at most {row_limit} rows on /mcp/{facade}"
+            return "free_facade_limit_exceeded", f"Set limit to an integer from 1 to {row_limit} on /mcp/{facade}. Narrow the dates or places if needed."
         # Bulletin lookup derives its row count from the exact product IDs.
         # An injected search limit would override its smaller per-call ceiling.
         if pack_id == "global_building_atlas":
@@ -1530,6 +1531,18 @@ def _jsonrpc_error(request_id: Any, code: int, message: str, *, data: dict[str, 
     return response
 
 
+def _catalog_execution_error(request_id, exc):
+    """Keep discovery failures distinct from successful catalog searches with no matches."""
+    timeout = isinstance(exc, MCPExecutionTimeoutError)
+    delay = 5 if timeout else 2
+    message = "The catalog lookup timed out." if timeout else "The catalog is busy."
+    return _jsonrpc_error(
+        request_id, -32000, f"{message} {retry_advice(delay, busy=not timeout)}",
+        data={"error_code": "mcp_execution_timeout" if timeout else "mcp_execution_capacity",
+              "retry_after": delay, "action": "wait_then_retry"},
+    )
+
+
 def _provenance_summary(payload: dict[str, Any]) -> dict[str, Any]:
     """Normalize provenance already present in a result without inventing it."""
     aliases = {
@@ -1591,27 +1604,25 @@ def _tool_result(payload: Any, *, is_error: bool = False, structured_only: bool 
     if is_error and isinstance(payload, dict):
         error = payload.get("error")
         execution_error_code = error.get("code") if isinstance(error, dict) else None
+        service_failure = (str(execution_error_code).endswith(("_failed", "_upstream_error"))
+                           and not error.get("retry_hint"))
         retryable_execution_error = execution_error_code in {
             "mcp_execution_capacity", "mcp_execution_timeout", "query_capacity_busy", "rate_limited",
         }
         if "guidance" not in payload:
-            payload = {
-                **payload,
-                "guidance": (
-                    {
-                        "action": "wait_then_retry",
-                        "message": (
-                            f"You can retry after {payload.get('retry_after', 2)} seconds."
-                        ),
-                    }
-                    if retryable_execution_error else {
-                        "action": "correct_call_then_retry",
-                        "message": (error.get("retry_hint") if isinstance(error, dict) else None)
-                                   or "See get_tool_help for valid arguments.",
-                        "help_tool": "get_tool_help",
-                    }
-                ),
-            }
+            if retryable_execution_error:
+                busy = execution_error_code in {"mcp_execution_capacity", "query_capacity_busy"}
+                guidance = {"action": "wait_then_retry", "message": retry_advice(payload.get("retry_after"), busy=busy)}
+            elif service_failure:
+                guidance = {"action": "report_failure", "message": FAILURE_ADVICE}
+            else:
+                guidance = {
+                    "action": "correct_call_then_retry",
+                    "message": (error.get("retry_hint") if isinstance(error, dict) else None)
+                               or "See get_tool_help for valid arguments.",
+                    "help_tool": "get_tool_help",
+                }
+            payload = {**payload, "guidance": guidance}
         if "clarification" not in payload:
             payload = {
                 **payload,
@@ -1619,6 +1630,10 @@ def _tool_result(payload: Any, *, is_error: bool = False, structured_only: bool 
                     "required": False,
                     "reason": (
                         "server_timeout" if execution_error_code == "mcp_execution_timeout"
+                        else "rate_limited" if execution_error_code == "rate_limited"
+                        else "access_restricted" if execution_error_code in {"free_pack_required", "free_material_required"}
+                        else "request_too_large" if execution_error_code == "free_facade_limit_exceeded"
+                        else "service_failure" if service_failure
                         else "server_busy" if retryable_execution_error
                         else "client_call_correction"
                     ),
@@ -6712,6 +6727,12 @@ async def _mcp_endpoint_impl(request: Request, pack_id: str | None = None):
                 "ok": False, "error": {"code": code, "message": message},
                 "facade": normalized_pack_id, "request_id": caller_request_id or None,
             }
+            if code == "free_facade_limit_exceeded":
+                payload["guidance"] = {"action": "reduce_query_scope" if tool_name == "get_data" else "reduce_batch_size",
+                                       "message": "Change the request first. Waiting will not raise this limit."}
+            elif code in {"free_pack_required", "free_material_required"}:
+                payload["guidance"] = {"action": "check_access",
+                                       "message": "Stop this lookup. Check hosted_access in get_catalog before choosing another source."}
             _log_mcp_tool_usage_event(
                 request,
                 request_id=caller_request_id,
@@ -6752,8 +6773,8 @@ async def _mcp_endpoint_impl(request: Request, pack_id: str | None = None):
 
         try:
             payload = await run_mcp_blocking(tool_name, check_corpus)
-        except (MCPExecutionCapacityError, MCPExecutionTimeoutError):
-            return _jsonrpc_error(request_id, -32000, "Catalog busy. Retry this selection shortly.")
+        except (MCPExecutionCapacityError, MCPExecutionTimeoutError) as exc:
+            return _catalog_execution_error(request_id, exc)
         error = payload.get("error") or {}
         return _finish_data_helper(
             request, tool_name=tool_name, started_at=helper_started_at, payload=payload,
@@ -6947,16 +6968,16 @@ async def _mcp_endpoint_impl(request: Request, pack_id: str | None = None):
             from mapmover.runtime.reference_exchange import geography_directory
             try:
                 payload = await run_mcp_blocking("get_catalog", geography_directory)
-            except (MCPExecutionCapacityError, MCPExecutionTimeoutError):
-                return _jsonrpc_error(request_id, -32000, "Geometry catalog busy. Retry shortly.")
+            except (MCPExecutionCapacityError, MCPExecutionTimeoutError) as exc:
+                return _catalog_execution_error(request_id, exc)
         else:
             from mapmover.runtime.catalog_directory import catalog_location
             location = None
             if "loc_id" in arguments:
                 try:
                     location = await run_mcp_blocking("get_catalog", catalog_location, arguments["loc_id"])
-                except (MCPExecutionCapacityError, MCPExecutionTimeoutError):
-                    return _jsonrpc_error(request_id, -32000, "Location index busy. Retry shortly or filter by country.")
+                except (MCPExecutionCapacityError, MCPExecutionTimeoutError) as exc:
+                    return _catalog_execution_error(request_id, exc)
                 if location is None:
                     return _jsonrpc_error(request_id, -32602, "No matching loc_id in the selected geography index. Check the ID, country and installed edition.")
             def build_catalog():
@@ -6975,8 +6996,8 @@ async def _mcp_endpoint_impl(request: Request, pack_id: str | None = None):
 
             try:
                 source, payload = await run_mcp_blocking("get_catalog", build_catalog)
-            except (MCPExecutionCapacityError, MCPExecutionTimeoutError):
-                return _jsonrpc_error(request_id, -32000, "Data catalog busy. Retry shortly.")
+            except (MCPExecutionCapacityError, MCPExecutionTimeoutError) as exc:
+                return _catalog_execution_error(request_id, exc)
             if (location and location.get("admin_level") is None
                     and any(tool["name"] == "get_loc_id_info" for tool in _facade_tools(normalized_pack_id))):
                 link_args = {"loc_id": location["loc_id"], "connection_group": "overlaps"}
@@ -7009,7 +7030,7 @@ async def _mcp_endpoint_impl(request: Request, pack_id: str | None = None):
                     except (MCPExecutionCapacityError, MCPExecutionTimeoutError) as exc:
                         delay = 5 if isinstance(exc, MCPExecutionTimeoutError) else 2
                         related = {"status": "busy", "geographic_level": level,
-                                   "retry_after": delay, "message": wait_message(delay)}
+                                   "retry_after": delay, "message": "Related coverage is unverified. " + retry_advice(delay)}
                     payload["related_coverage"] = related
                     if related["status"] == "no_recorded_overlap":
                         related["message"] = (
@@ -7035,6 +7056,11 @@ async def _mcp_endpoint_impl(request: Request, pack_id: str | None = None):
                             payload["overlap_details"] = payload.pop("next_step")
                         else:
                             payload["area_guidance"] += " Partial results. Inspect the overlap list for details."
+            if not location and not payload["packs"] and not payload.get("uncertain_pack_ids") and set(arguments) - {"catalog", "view"}:
+                payload["guidance"] = {
+                    "action": "review_filters",
+                    "message": "No packs matched these filters. Check the topic, place and dates. Only broaden the search if it fits the question.",
+                }
             from mapmover.runtime.catalog_directory import endpoint_limits
             for item in payload["packs"]:
                 if "remote_limits" in item:

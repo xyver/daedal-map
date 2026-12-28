@@ -3,8 +3,19 @@
 from math import ceil
 
 
+FAILURE_ADVICE = "The service failed to return a result. Stop here and report the request ID if available."
+
+
 def wait_message(seconds: int) -> str:
     return f"Wait {seconds} second{'s' if seconds != 1 else ''} before retrying."
+
+
+def retry_advice(seconds: int | None = None, *, busy: bool = False) -> str:
+    """Give clients a bounded recovery step without scheduling any work."""
+    wait = wait_message(seconds) if seconds else "Pause before retrying."
+    if busy:
+        wait = "Let active requests finish. " + wait
+    return f"{wait} Retry one request at a time. If blocked again, stop and try later."
 
 
 def rate_limit_fields(limit: int, window_seconds: int, retry_after: int, *, tool: str = "") -> dict:
@@ -16,7 +27,8 @@ def rate_limit_fields(limit: int, window_seconds: int, retry_after: int, *, tool
     pace = "second" if interval == 1 else f"{interval} seconds"
     return {
         "message": (f"{subject} The limit is {limit} {unit} per {window}. "
-                    f"{wait_message(retry_after)} Send one request at a time, about one call every {pace}."),
+                    f"{wait_message(retry_after)} Send one request at a time, about one call every {pace}. "
+                    "If limited again, stop and try later."),
         "limit_scope": "caller_tool" if tool else "request_window",
         "limit": limit,
         "window_seconds": window_seconds,

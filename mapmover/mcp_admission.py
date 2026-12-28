@@ -20,7 +20,7 @@ from collections import deque
 from dataclasses import dataclass
 from typing import Callable, Deque
 
-from contracts.mcp_retry import wait_message
+from contracts.mcp_retry import retry_advice, wait_message
 from mapmover.runtime_config import env_int
 from mapmover.mcp_hourly import hourly, METHODS
 from mapmover.mcp_fairness import FairQueue, classify
@@ -452,7 +452,7 @@ class MCPAdmissionMiddleware:
         }
         if decision.retry_after:
             payload["retry_after"] = decision.retry_after
-            wait = wait_message(decision.retry_after)
+            delay = decision.retry_after
             if decision.status_code == 429:
                 metadata = scope.get("method") in {"GET", "HEAD"}
                 payload["limit_scope"] = ("metadata_client" if decision.error_code == "mcp_metadata_rate_limit"
@@ -461,13 +461,19 @@ class MCPAdmissionMiddleware:
                                              if decision.error_code == "mcp_global_burst_limit" else 60)
                 if decision.error_code in {"mcp_user_concurrency", "mcp_conversation_concurrency", "mcp_user_rate_limit"}:
                     payload["limit_scope"] = "conversation" if decision.error_code == "mcp_conversation_concurrency" else "caller"
-                    payload["error"] += f" {wait}"
                     if decision.error_code.endswith("_concurrency"):
                         payload.pop("window_seconds", None)
-            elif decision.error_code == "mcp_capacity_exceeded":
-                payload["error"] = f"All MCP workers are busy. {wait} If still busy, double the wait between retries."
+                if decision.error_code in {"mcp_global_burst_limit", "mcp_global_minute_limit"}:
+                    payload["error"] += " If limited again, stop and try later."
+                else:
+                    payload["error"] += " " + retry_advice(delay, busy=decision.error_code.endswith("_concurrency"))
+            elif decision.error_code in {"mcp_capacity_exceeded", "mcp_ingress_capacity",
+                                          "mcp_queue_full", "mcp_queue_timeout"}:
+                payload["error"] = "The service is busy. " + retry_advice(delay, busy=True)
             else:
-                payload["error"] += f" {wait}"
+                payload["error"] += " " + wait_message(delay)
+        elif decision.error_code == "mcp_request_body_too_large":
+            payload["error"] += f" Send fewer items or remove optional fields to stay within {decision.limit} bytes."
         if decision.limit is not None:
             payload["limit"] = decision.limit
 

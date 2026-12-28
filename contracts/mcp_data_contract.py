@@ -10,6 +10,7 @@ from __future__ import annotations
 from copy import deepcopy
 from typing import Any
 
+from contracts.mcp_retry import FAILURE_ADVICE, retry_advice
 from contracts.tool_access import (
     tool_account_item_limit,
     tool_capability_id,
@@ -393,9 +394,9 @@ def normalize_data_tool_error(
         next_step = {"action": "choose_payment", "url": "https://www.daedalmap.com/account?tab=payments"}
     elif status == 403:
         next_step = {"action": "check_mcp_key_permissions", "url": "https://www.daedalmap.com/account?tab=agents"}
-    elif status == 429:
+    elif status == 429 or code in {"query_capacity_busy", "remote_provider_busy", "remote_rate_limited"}:
         info = details if isinstance(details, dict) else {}
-        busy = code == "query_capacity_busy" or info.get("scope") in {"caller", "global"}
+        busy = code in {"query_capacity_busy", "remote_provider_busy"} or info.get("scope") in {"caller", "global"}
         normalized["limit_scope"] = (f"{info.get('scope', 'worker')}_concurrency" if busy
                                      else normalized.get("limit_scope", "request_window"))
         delay = normalized.get("retry_after") or info.get("retry_after") or info.get("retry_after_seconds")
@@ -403,13 +404,28 @@ def normalize_data_tool_error(
         if isinstance(delay, int) and delay > 0:
             normalized["retry_after"] = delay
             next_step["retry_after_seconds"] = delay
-            hint = f"Wait {delay} second{'s' if delay != 1 else ''} before retrying. Send one request at a time."
         else:
-            hint = ("Wait for active queries to finish, then retry one request at a time." if busy else
-                    error.get("retry_hint") or "Pause before retrying. Send one request at a time.")
+            delay = None
+        hint = retry_advice(delay, busy=busy)
         normalized.setdefault("guidance", {"action": "wait_then_retry", "message": hint})
         normalized.setdefault("clarification", {"required": False, "questions": [],
                                                "reason": "server_busy" if busy else "rate_limited"})
+    elif code in {"query_timeout", "mcp_execution_timeout"}:
+        hint = error.get("retry_hint") or "Try one place and a shorter time range."
+        next_step = {"action": "reduce_query_scope"}
+        normalized.setdefault("guidance", {"action": next_step["action"],
+                                           "message": f"{hint} If it times out again, stop and report the request ID."})
+        normalized.setdefault("clarification", {"required": False, "questions": [], "reason": "server_timeout"})
+    elif status == 413 or code in {"result_too_large", "response_too_large"}:
+        hint = error.get("retry_hint") or "Request fewer rows, places or dates. Do not repeat the same request."
+        next_step = {"action": "reduce_query_scope"}
+        normalized.setdefault("guidance", {"action": next_step["action"], "message": hint})
+        normalized.setdefault("clarification", {"required": False, "questions": [], "reason": "request_too_large"})
+    elif status >= 500 or code == "data_tool_failed" or code.endswith("_upstream_error"):
+        hint = FAILURE_ADVICE
+        next_step = {"action": "report_failure"}
+        normalized.setdefault("guidance", {"action": next_step["action"], "message": hint})
+        normalized.setdefault("clarification", {"required": False, "questions": [], "reason": "service_failure"})
     elif code == "time_range_out_of_bounds" and isinstance(details, dict) and (pack_id or details.get("pack_id")):
         next_step = {"action": "inspect_source_dates", "tool": "get_pack",
                      "arguments": {"pack_id": pack_id or details["pack_id"]}}

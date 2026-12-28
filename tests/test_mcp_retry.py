@@ -70,3 +70,46 @@ def test_tool_errors_do_not_ask_for_argument_corrections(code, details, reason):
     if "retry_after" in details:
         assert "Wait 9 seconds" in data["guidance"]["message"]
         assert data["next_step"]["retry_after_seconds"] == 9
+
+
+@pytest.mark.parametrize("code,status,action,reason", [
+    ("result_too_large", 400, "reduce_query_scope", "request_too_large"),
+    ("query_timeout", 504, "reduce_query_scope", "server_timeout"),
+    ("internal_error", 500, "report_failure", "service_failure"),
+    ("remote_provider_busy", 503, "wait_then_retry", "server_busy"),
+])
+def test_failed_queries_have_specific_recovery(code, status, action, reason):
+    error = {"code": code, "message": "Query failed."}
+    if code == "remote_provider_busy":
+        error["details"] = {"retry_after": 17}
+    result = mcp.normalize_data_tool_error("get_data", {"error": error}, status_code=status)
+    body = mcp._tool_result(result, is_error=True)
+    assert body["isError"]
+    data = body["structuredContent"]
+    assert data["guidance"]["action"] == action
+    assert data["clarification"]["reason"] == reason
+    if code == "remote_provider_busy":
+        assert data["next_step"]["retry_after_seconds"] == 17
+        assert "Wait 17 seconds" in data["guidance"]["message"]
+    else:
+        assert data["next_step"]["action"] == action
+        assert "retry_after" not in data
+
+
+@pytest.mark.parametrize("timeout", [True, False])
+def test_catalog_failure_distinguishes_busy_from_timeout(timeout):
+    exc = (mcp.MCPExecutionTimeoutError("timeout", timeout_seconds=30) if timeout
+           else mcp.MCPExecutionCapacityError("busy"))
+    error = json.loads(mcp._catalog_execution_error(7, exc).body)["error"]
+    assert error["code"] == -32000
+    assert ("timed out" if timeout else "busy") in error["message"]
+    assert "stop" in error["message"]
+    assert error["data"]["retry_after"] == (5 if timeout else 2)
+
+
+def test_unexpected_failure_does_not_invite_argument_changes():
+    data = mcp._tool_result({"error": {"code": "resolve_failed", "message": "Lookup failed."}},
+                            is_error=True)["structuredContent"]
+    assert data["guidance"]["action"] == "report_failure"
+    assert data["clarification"]["reason"] == "service_failure"
+    assert "retry_after" not in data

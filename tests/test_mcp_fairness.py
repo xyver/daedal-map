@@ -80,7 +80,11 @@ def test_same_user_burst_has_bounded_outstanding_requests(identity, expected):
                     path = "/mcp"
                 response = await client.post(path, json=body)
                 if response.status_code == 429:
-                    errors.append(response.json()["limit_scope"])
+                    rejection = response.json()
+                    assert "Let active requests finish" in rejection["error"]
+                    assert "stop" in rejection["error"]
+                    assert int(response.headers["Retry-After"]) == rejection["retry_after"]
+                    errors.append(rejection["limit_scope"])
                     if len(errors) == 100 - expected:
                         rejected.set()
                 return response

@@ -104,6 +104,13 @@ def test_research_browse_keeps_access_and_explicit_full_view(client, path):
     assert "description" in call(client, "get_catalog", {"catalog": "data"})["packs"][0]
 
 
+def test_empty_catalog_search_is_success_without_retry(client):
+    result = call(client, "get_catalog", {"catalog": "data", "topic": "absent-topic"}, "/mcp/free/research")
+    assert result["ok"] and not result["packs"]
+    assert result["guidance"]["action"] == "review_filters"
+    assert "retry_after" not in result
+
+
 def test_brief_catalog_preserves_restricted_pack_terms():
     row = pack("limited", material_policy={"licenses": ["Permission required"]},
                download={"available": True, "selection_url": "https://example.org/select"})

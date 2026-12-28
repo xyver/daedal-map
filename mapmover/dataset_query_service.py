@@ -2205,7 +2205,7 @@ class _DatasetQueryRun:
         event_total = getattr(self, "event_total", False)
         if not response_rows or (event_total and response_rows[0]["event_count"] == 0):
             warnings.append({"code": "no_rows_matched",
-                             "message": "No rows matched these metrics and filters; this does not mean the measured value is zero. Inspect get_pack coverage and the requested geography level.",
+                             "message": "No rows matched. This does not mean the measured value is zero. Check dates and geography in get_pack before changing filters. Do not retry unchanged.",
                              **({"region_ids": self.normalized_region_ids} if self.normalized_region_ids else {})})
             if spec.query_mode == "single_source_events":
                 from .api_query_runtime import (
@@ -2686,7 +2686,8 @@ async def execute_query_dataset_payload(req: Request, payload: dict[str, Any]) -
             return build_api_error_response(request_id, exc.code, str(exc), 400, details=exc.details)
         except place_indexes.ProviderBusy as exc:
             return build_api_error_response(request_id, "remote_provider_busy",
-                                            f"Retry in {exc.seconds} seconds.", 503)
+                                            f"The provider is busy. Retry in {exc.seconds} seconds.", 503,
+                                            details={"retry_after": exc.seconds})
         except ValueError as exc:
             return build_api_error_response(request_id, "invalid_remote_query", str(exc), 400)
         except Exception:
