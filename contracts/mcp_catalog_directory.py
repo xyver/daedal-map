@@ -232,11 +232,12 @@ def _place_overview(result, args):
     }
 
 
-def directory(rows, args, access, location=None):
+def directory(rows, args, access, location=None, *, brief=False):
     """Use coupled source windows so different sources cannot lend each other years or levels."""
     country = (args.get("country") or args.get("loc_id", "")[:3]).upper()
     requested = normalize_time_range({k: args[k] for k in ("start", "end") if k in args})
     topic = args.get("topic", "").strip().casefold()
+    brief = brief and not location
     packs, uncertain = [], []
     for row in rows:
         kind = delivery(row)
@@ -284,7 +285,7 @@ def directory(rows, args, access, location=None):
             "related_packs": row.get("related_packs") or [], "related_bridges": row.get("related_bridges") or [],
         }
         counts = row.get("field_counts")
-        if not counts:
+        if not counts and not brief:
             records = {key: record for source in row.get("sources") or [] if isinstance(source, dict)
                        and isinstance(source.get("metrics"), dict) for key, record in source["metrics"].items()}
             if isinstance(row.get("metrics"), dict):
@@ -309,6 +310,11 @@ def directory(rows, args, access, location=None):
                 item = {**{key: item[key] for key in (
                     "pack_id", "name", "category", "topic_tags", "temporal_coverage", "geographic_levels",
                     "delivery", "hosted_access", "license", "join")}, **terms}
+        if brief:
+            # Keep all access, license, provider and delivery facts on the first scan.
+            detail = {"description", "recommended_use", "related_packs", "related_bridges",
+                      "field_counts", "metric_count", "source_count", "updated", "topic_tags"}
+            item = {k: v for k, v in item.items() if k not in detail and v not in (None, [], {})}
         packs.append(item)
     result = {"packs": packs, "pack_count": len(packs), "uncertain_pack_ids": uncertain}
     if requested or country or args.get("geographic_level") is not None:

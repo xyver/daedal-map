@@ -6962,12 +6962,15 @@ async def _mcp_endpoint_impl(request: Request, pack_id: str | None = None):
             def build_catalog():
                 facade = None if normalized_pack_id in STATIC_UTILITY_FACADE_IDS else normalized_pack_id
                 source = _filter_catalog_payload_for_facade(load_api_catalog() or {"packs": []}, facade)
+                brief = normalized_pack_id in RESEARCH_FACADES and set(arguments) == {"catalog"}
                 payload = {
                     "ok": True, "catalog": "data",
                     **directory(source.get("packs") or [], arguments,
-                                lambda row: hosted_pack_access(row, facade=normalized_pack_id), location),
+                                lambda row: hosted_pack_access(row, facade=normalized_pack_id), location, brief=brief),
                     "download_url": CATALOG_DOWNLOADS["data"]["download_url"],
                 }
+                if brief:
+                    payload["full_catalog_arguments"] = {"catalog": "data", "view": "full"}
                 return source, payload
 
             try:

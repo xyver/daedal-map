@@ -86,6 +86,34 @@ def call(client, name, arguments, path="/mcp/free"):
     return response.json()["result"]["structuredContent"]
 
 
+@pytest.mark.parametrize("path", ["/mcp/free/research", "/mcp/research"])
+def test_research_browse_keeps_access_and_explicit_full_view(client, path):
+    brief = call(client, "get_catalog", {"catalog": "data"}, path)
+    schema = next(t["outputSchema"] for t in _facade_tools(path.removeprefix("/mcp/"))
+                  if t["name"] == "get_catalog")
+    Draft202012Validator(schema).validate(brief)
+    full = call(client, "get_catalog", brief["full_catalog_arguments"], path)
+    assert brief["pack_count"] == full["pack_count"] == 2
+    for short, row in zip(brief["packs"], full["packs"], strict=True):
+        assert "description" not in short and "description" in row
+        for key in ("pack_id", "name", "delivery", "hosted_access", "license", "licenses",
+                    "remote_limits", "provider", "download_available"):
+            assert short.get(key) == row.get(key)
+    filtered = call(client, "get_catalog", {"catalog": "data", "topic": "population"}, path)
+    assert "description" in filtered["packs"][0]
+    assert "description" in call(client, "get_catalog", {"catalog": "data"})["packs"][0]
+
+
+def test_brief_catalog_preserves_restricted_pack_terms():
+    row = pack("limited", material_policy={"licenses": ["Permission required"]},
+               download={"available": True, "selection_url": "https://example.org/select"})
+    access = {"get_data": "blocked", "reason": "permission_required"}
+    item = directory([row], {}, lambda _: access, brief=True)["packs"][0]
+    assert item["licenses"] == ["Permission required"]
+    assert item["hosted_access"] == access
+    assert item["download_selection_url"] == "https://example.org/select"
+
+
 def test_location_projections_match_across_http_and_mcp(client):
     args = {"loc_id": "USA-CO", "start": 1995, "end": 1995}
     listing = call(client, "get_catalog", {"catalog": "data", **args})

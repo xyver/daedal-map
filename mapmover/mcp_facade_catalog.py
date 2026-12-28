@@ -214,12 +214,39 @@ def _scope_research_tool(tool):
     """Keep discovery on the research connection even for shared geography tools."""
     name = tool["name"]
     fields = tool["inputSchema"]["properties"]
-    if name == "resolve_point":
+    if name == "get_catalog":
+        fields["view"]["description"] = (
+            "Unfiltered calls list packs briefly. Use full for details or overview with a loc_id for examples."
+        )
+    elif name == "get_pack":
         tool["description"] = (
-            "Resolve WGS84 lat/lon or points in one scope_id. GLOBAL returns worldwide coverage. "
-            "Use a country ISO3 for local detail or MARINE for water_body and maritime_zone. "
-            "For deeper geography use the returned deep_scope_loc_id with resolve_deep_point. "
-            "Check the returned geography and edition before looking up data by loc_id."
+            "Inspect a pack's sources and access. Choose one selector: source_id for fields, search for terms, "
+            "metrics for up to 10 IDs, indexed_admin1 for NASA POWER or detail='full' for everything."
+        )
+    elif name == "get_event":
+        tool["description"] = (
+            "Use pack_id, source_id and event_id from get_data. Add relationships or observations as needed. "
+            "For maps start with include=['geometry'], geometry_mode='footprint_summary'."
+        )
+    elif name == "get_loc_id_info":
+        tool["description"] = (
+            "Inspect one loc_id or up to 10 loc_ids in one scope. Filter recorded links by connection_group "
+            "and connection_family. Keep filters unchanged with next_connection_offset. No shape calculations."
+        )
+    elif name == "compare_geographies":
+        tool["description"] = (
+            "Compare two loc_ids using recorded relationships and ancestry. No polygon calculations. "
+            "Unknown means insufficient evidence. No overlap in area does not rule out a shared border."
+        )
+    elif name == "resolve_deep_point":
+        tool["description"] = (
+            "For local detail, pass deep_scope_loc_id from resolve_point as shallow_loc_id. "
+            "Reuse the WGS84 point or points in that partition. Defaults to administrative areas."
+        )
+    elif name == "resolve_point":
+        tool["description"] = (
+            "Resolve WGS84 lat/lon or points. Set scope_id to GLOBAL, a country ISO3 for local detail, "
+            "or MARINE for waters. Use deep_scope_loc_id with resolve_deep_point for finer areas."
         )
         fields["family"]["description"] = (
             "Defaults to administrative on land. For MARINE use water_body for named waters "
@@ -231,20 +258,17 @@ def _scope_research_tool(tool):
         )
     elif name == "convert_reference":
         tool["description"] = (
-            "Resolve a place name or code to loc_id. For names use from_system='admin_text' "
-            "and iso3='GLOBAL' for countries or the country ISO3 for local places. "
-            "A subdivision hint such as USA-CO can narrow ambiguous names. Inspect candidates, "
-            "match_type and resolved_loc_id before querying coverage. Each batch uses one scope, "
-            "source, target and crosswalk. Maximum 25000 requested result rows."
+            "Find loc_id by name or code. For names use from_system='admin_text' and iso3='GLOBAL' "
+            "for countries or a country ISO3 for local places. Check candidates before choosing. "
+            "Use one scope, source, target and crosswalk per batch."
         )
     elif name == "get_tool_help":
         fields["question"]["description"] = "Optional context for guidance. Examples do not resolve the question."
     elif name == "get_data":
         tool["description"] = (
-            "Retrieve observations using the exact pack, source, metrics and filters from get_pack. "
-            "Use filters.region_ids for canonical loc_ids. A parent can match descendant rows. "
-            "For disaster details use get_event with the returned pack, source and event ID. "
-            "Optional allowed_source_ids limits this call to one explicit source_id in the list."
+            "Use exact source and metrics from get_pack. Compare places together in filters.region_ids. "
+            "Parents can include descendants. For events pass returned IDs to get_event. "
+            "If allowed_source_ids is set, select one listed source_id."
         )
 
 
@@ -340,10 +364,13 @@ def _facade_tools_cached(pack_id: str | None, _epoch: int, free_limits: tuple[tu
                 "include_polygon=true returns geometry. Check individual items for missing or denied shapes."
             )
         if name in limits_by_tool:
-            definition["description"] = (
-                f"{definition.get('description', '').rstrip()} On this free endpoint, "
-                "calls above the free ceiling or using paid data material are rejected without a charge."
-            )
+            if pack_id in RESEARCH_FACADES:
+                definition["description"] += " Paid or over-limit requests are rejected without charge."
+            else:
+                definition["description"] = (
+                    f"{definition.get('description', '').rstrip()} On this free endpoint, "
+                    "calls above the free ceiling or using paid data material are rejected without a charge."
+                )
         if name == "convert_reference":
             definition["description"] = definition["description"].replace(
                 "The tools/list access metadata states authored free, account, and paid item allowances; the active operator policy may waive payment. ",
@@ -372,6 +399,11 @@ def _facade_tools_cached(pack_id: str | None, _epoch: int, free_limits: tuple[tu
                 access["pricing_scope"] = "geometry banks cleared for free testing"
         if pack_id in FREE_MCP_SCOPES:
             _scope_connector_tool(definition, allowed, pack_id)
+        if pack_id in RESEARCH_FACADES and name == "get_catalog":
+            definition["description"] = (
+                "Find packs by topic, country or year. For a place use loc_id with view='overview'. "
+                "Check get_pack for retrieval options."
+            )
         _scope_guidance(definition, allowed)
         free_tools.append(definition)
     return free_tools
