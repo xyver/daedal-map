@@ -46,8 +46,12 @@ def test_subjects_share_ip_without_sharing_their_tool_allowance(monkeypatch):
     asyncio.run(check())
 
 
-@pytest.mark.parametrize("one_chat,expected", [(False, 4), (True, 2)])
-def test_same_user_burst_has_bounded_outstanding_requests(one_chat, expected):
+@pytest.mark.parametrize("identity,expected", [("subject", 4), ("chat", 2), ("anonymous", 4)])
+def test_same_user_burst_has_bounded_outstanding_requests(identity, expected):
+    # Without vendor hints, all three paths must share the anonymous caller budget.
+    paths = ("/mcp/free/research?registry=claude&entry=directory",
+             "/mcp/geometry?registry=claude&entry=directory", "/mcp/free")
+
     async def check():
         release = asyncio.Event()
         entered = asyncio.Event()
@@ -67,7 +71,14 @@ def test_same_user_burst_has_bounded_outstanding_requests(one_chat, expected):
         transport = httpx.ASGITransport(app=gate, client=("203.0.113.40", 8000))
         async with httpx.AsyncClient(transport=transport, base_url="https://testserver") as client:
             async def call(i):
-                response = await client.post("/mcp", json=rpc("one", "same" if one_chat else str(i), "get_data"))
+                if identity == "anonymous":
+                    body = rpc(None, None, "convert_reference")
+                    del body["params"]["_meta"]
+                    path = paths[i % len(paths)]
+                else:
+                    body = rpc("one", "same" if identity == "chat" else str(i), "get_data")
+                    path = "/mcp"
+                response = await client.post(path, json=body)
                 if response.status_code == 429:
                     errors.append(response.json()["limit_scope"])
                     if len(errors) == 100 - expected:
@@ -82,7 +93,7 @@ def test_same_user_burst_has_bounded_outstanding_requests(one_chat, expected):
                 release.set()
                 replies = await asyncio.gather(*jobs)
             assert Counter(x.status_code for x in replies) == {200: expected, 429: 100 - expected}
-            assert set(errors) == {"conversation" if one_chat else "caller"}
+            assert set(errors) == {"conversation" if identity == "chat" else "caller"}
             assert gate.controller.active == gate.fair.waiting == 0
             assert not gate.fair.users and not gate.fair.chats
     asyncio.run(check())
