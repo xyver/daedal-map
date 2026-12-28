@@ -1531,6 +1531,16 @@ class _DatasetQueryRun:
     # Stage: output options, query scope, request fingerprint
     # ------------------------------------------------------------------
 
+    def check_scope_and_time(self) -> JSONResponse | None:
+        # A fully specified window does not depend on the source min/max.
+        # Keep open-ended requests on the bounds-first path for scope accounting.
+        early = (current_policy().hosted and self.spec.query_mode == "single_source_events"
+                 and all(self.normalized_time.get(k) is not None for k in ("start", "end")))
+        first, second = ((self.build_scope, self.check_time_bounds) if early else
+                         (self.check_time_bounds, self.build_scope))
+        rejection = first()
+        return second() if rejection is None else rejection
+
     def build_scope(self) -> JSONResponse | None:
         spec = self.spec
         self.rank_probe = None
@@ -1609,8 +1619,9 @@ class _DatasetQueryRun:
                 and self.metrics != ["event_count"] and (has_lookup_filter or has_metric_threshold)
                 and query_scope_rejection(self.query_scope, allow_count_probe=True) is None
             )
-            can_check_small_source = not self.normalized_region_ids and bool(self.normalized_time)
-            if can_probe or can_check_small_source:
+            # A footer cannot help if even a zero-row source would fail this window.
+            can_check_small_source = query_scope_rejection(self.query_scope, source_rows=0) is None
+            if narrow_rank or can_probe or can_check_small_source:
                 from duckdb import Error as DuckDBError
                 from mapmover.api_query_runtime import get_source_parquet_path
                 from mapmover.queries.geometry import parquet_row_count
@@ -1648,10 +1659,6 @@ class _DatasetQueryRun:
         return None
 
     def reject_scope(self, rejection: dict[str, Any]) -> JSONResponse:
-        if self.spec.pack_id in DISASTER_PACKS and self.spec.query_mode == "single_source_events":
-            rejection = dict(rejection, retry_hint=rejection["retry_hint"] +
-                             " A filters.compare minimum on the ranked metric can narrow the scan. "
-                             "A cutoff on another field changes which events qualify.")
         return self.spec_error(
             rejection["code"], rejection["message"], 400,
             details=rejection["details"], retry_hint=rejection["retry_hint"],
@@ -2564,14 +2571,13 @@ class _DatasetQueryRun:
             self.parse_aggregation,
             self.parse_limit,
             self.parse_sort,
-            self.check_time_bounds,
-            self.build_scope,
+            self.check_scope_and_time,
         ):
             if stage == self.parse_filters:
                 rejection = await self.check_us_area()
                 if rejection is not None:
                     return rejection
-            if current_policy().hosted and stage in (self.resolve_source, self.check_time_bounds, self.build_scope):
+            if current_policy().hosted and stage in (self.resolve_source, self.check_scope_and_time):
                 # Catalog and Parquet reads must not block the hosted event loop.
                 from contextvars import copy_context
                 try:

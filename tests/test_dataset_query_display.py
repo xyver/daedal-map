@@ -284,3 +284,37 @@ def test_local_display_and_query_policy_is_scoped():
         assert not current_policy().hosted
     assert current_policy().hosted
     assert not get_catalog_packs(catalog)[0]["load_policy"]["can_load_all_sources"]
+
+
+def test_bounds_cache_is_published_only_and_tracks_catalog_epoch(source, monkeypatch, tmp_path):
+    from mapmover.runtime import published_artifacts as artifacts
+    spec, _, _ = source
+    calls = []
+    def read(path, field):
+        calls.append(field)
+        return 2000, 2025
+    monkeypatch.setattr(api, "DATA_ROOT", tmp_path)
+    monkeypatch.setattr(api, "get_source_parquet_path", lambda _: tmp_path/"remote.parquet")
+    monkeypatch.setattr(api, "parquet_columns", lambda _: {"year", "end_year", "end_timestamp"})
+    monkeypatch.setattr(api.dataset_queries, "source_time_bounds", read)
+    monkeypatch.setattr(duckdb_helpers, "is_cloud_mode", lambda: True)
+    monkeypatch.setattr(artifacts, "get_data_plane_mode", lambda: "local")
+    monkeypatch.setenv("S3_BUCKET", "example")
+    monkeypatch.setenv("PUBLISHED_ARTIFACT_CACHE_ENABLED", "1")
+    monkeypatch.setenv("S3_PREFIX", "published")
+    monkeypatch.setenv("S3_PUBLISHED_PREFIX", "published")
+    monkeypatch.setattr(api, "control_catalog_cache_epoch", lambda: 1)
+    for _ in range(2):
+        assert api.get_api_source_time_bounds(spec) == (2000, 2025)
+    assert calls == ["year"]
+    api.get_api_source_time_bounds(spec, overlap=True)
+    assert calls == ["year", "year", "end_year"]
+    monkeypatch.setattr(api, "control_catalog_cache_epoch", lambda: 2)
+    api.get_api_source_time_bounds(spec)
+    api.clear_api_source_spec_cache()
+    api.get_api_source_time_bounds(spec)
+    assert len(calls) == 5
+    monkeypatch.setenv("S3_PREFIX", "wip")
+    for _ in range(2):
+        api.get_api_source_time_bounds(spec)
+    assert len(calls) == 7

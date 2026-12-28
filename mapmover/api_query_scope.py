@@ -279,7 +279,11 @@ def query_scope_rejection(
     retry = "Narrow the request by time, geography, or aggregation before retrying."
     if scope.get("user_sort_count") and not is_event_count and scope.get("limit"):
         reason += " The row limit applies after sorting and does not limit the search."
-        if span and not no_region and span > max_region_years:
+        if no_region and span and span > max_unscoped_years:
+            retry = (f"Start with at most {max_unscoped_years} years per worldwide query. "
+                     "A metric threshold alone does not guarantee admission. "
+                     "For a small sample, select only the ranked measure and request at most 10 rows.")
+        elif span and not no_region and span > max_region_years:
             retry = (f"Use non-overlapping periods of at most {max_region_years} years. Keep the same "
                      "filters, sort and limit for each, then rank the combined results. Check ties at the cutoff.")
     display_warning = _build_query_scope_warning(scope, reason)

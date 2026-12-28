@@ -72,6 +72,16 @@ def test_bounded_rank_preserves_ties_nulls_and_pages(pack, tmp_path, monkeypatch
         assert not run.in_filters
     run.limit = 11
     assert run.build_scope().status_code == 400
+    # A long, explicitly bounded multi-measure ranking cannot qualify for
+    # the small-source or single-measure exception. No footer read is needed.
+    run.normalized_time = {"start":1930, "end":2026}
+    run.limit = 5
+    run.metric_columns = [metric, "second_metric"]
+    monkeypatch.setenv("QUERY_MAX_REGION_YEARS", "50")
+    monkeypatch.setattr(service, "current_policy", lambda: SimpleNamespace(hosted=True))
+    monkeypatch.setattr(run, "check_time_bounds", lambda: pytest.fail("unnecessary time scan"))
+    monkeypatch.setattr("mapmover.queries.geometry.parquet_row_count", lambda _: pytest.fail("unnecessary footer"))
+    assert run.check_scope_and_time().status_code == 400
 
 
 @pytest.mark.parametrize("pack", CASES)

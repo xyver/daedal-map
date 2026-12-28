@@ -1330,6 +1330,7 @@ def get_explore_source_spec(source_id: str) -> ApiSourceSpec | None:
 def clear_api_source_spec_cache() -> None:
     """Invalidate source contracts derived from the current published catalog."""
     _get_dynamic_api_source_spec.cache_clear()
+    _published_time_bounds.cache_clear()
 
 
 def get_mixed_temporal_transition_year(spec: ApiSourceSpec) -> int | None:
@@ -1842,6 +1843,26 @@ def get_api_source_columns(spec: ApiSourceSpec) -> set[str]:
     return parquet_columns(parquet_path)
 
 
+@lru_cache(maxsize=512)
+def _published_time_bounds(path, field, monthly, end_field, uri, endpoint, catalog_epoch):
+    """Only shared artifact metadata is cached, never request data or access decisions."""
+    return _read_time_bounds(path, field, monthly, end_field)
+
+
+def _read_time_bounds(path, field, monthly, end_field):
+    if monthly:
+        return dataset_queries.monthly_timestamp_bounds(path)
+    low, high = dataset_queries.source_time_bounds(path, field)
+    if end_field:
+        _, last_end = dataset_queries.source_time_bounds(path, end_field)
+        if field == "year" and end_field == "end_timestamp":
+            last_end = getattr(last_end, "year", None)
+        if last_end is not None and (high is None or
+                (not isinstance(last_end, str) and (isinstance(high, str) or last_end > high))):
+            high = last_end
+    return low, high
+
+
 def get_api_source_time_bounds(spec: ApiSourceSpec, *, overlap: bool = False) -> tuple[Any | None, Any | None]:
     if not spec.time_field:
         return None, None
@@ -1850,18 +1871,27 @@ def get_api_source_time_bounds(spec: ApiSourceSpec, *, overlap: bool = False) ->
     if spec.time_field not in available_cols:
         return None, None
 
-    if spec.time_granularity == "monthly" and spec.time_field == "timestamp":
-        min_value, max_value = dataset_queries.monthly_timestamp_bounds(parquet_path)
+    from .duckdb_helpers import is_cloud_mode
+    monthly = spec.time_granularity == "monthly" and spec.time_field == "timestamp"
+    end_field = None
+    if overlap and "end_timestamp" in available_cols:
+        end_field = "end_year" if spec.time_field == "year" and "end_year" in available_cols else "end_timestamp"
+    args = (parquet_path, spec.time_field, monthly, end_field)
+    if is_cloud_mode() and not parquet_path.exists():
+        from .runtime.published_artifacts import artifact_ref, artifact_prefix, artifact_cache_enabled
+        try:
+            ref = artifact_ref(parquet_path.relative_to(DATA_ROOT), lane="active")
+        except (ValueError, RuntimeError):
+            # Noncatalog paths use their normal resolution and validation.
+            min_value, max_value = _read_time_bounds(*args)
+        else:
+            if artifact_cache_enabled() and ref.prefix == artifact_prefix("published"):
+                min_value, max_value = _published_time_bounds(
+                    *args, ref.uri, ref.endpoint_url, control_catalog_cache_epoch())
+            else:
+                min_value, max_value = _read_time_bounds(*args)
     else:
-        min_value, max_value = dataset_queries.source_time_bounds(parquet_path, spec.time_field)
-        if overlap and "end_timestamp" in available_cols:
-            use_year = spec.time_field == "year" and "end_year" in available_cols
-            _, last_end = dataset_queries.source_time_bounds(parquet_path, "end_year" if use_year else "end_timestamp")
-            if spec.time_field == "year" and not use_year:
-                last_end = getattr(last_end, "year", None)
-            if last_end is not None and (max_value is None or
-                    (not isinstance(last_end, str) and (isinstance(max_value, str) or last_end > max_value))):
-                max_value = last_end
+        min_value, max_value = _read_time_bounds(*args)
     if is_temporal_time_field(spec):
         return tuple(
             # DuckDB returns BCE timestamps as strings. Request dates use Python's CE range.
