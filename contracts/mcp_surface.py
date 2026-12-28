@@ -681,7 +681,7 @@ def build_tool_definitions(*, include_paused: bool = False) -> list[dict]:
         {
             "name": "get_shape",
             "title": "Retrieve Shapes for Known loc_ids",
-            "description": "Shape lookup for exact existing loc_ids only. For a disaster event_id use get_event on the data endpoint. The default returns shape availability, centroid, and bounding box; include_polygon=true adds GeoJSON coordinates. Obtain any descendant IDs before this call. Historical geometry is returned first and successors are never substituted automatically. When the selected release declares temporal Detail, omit time for its latest held source edition or select one with source_year/as_of. Legacy releases retain their existing current-shape behavior.",
+            "description": "Shape lookup for exact existing loc_ids only. Disaster event IDs are not geographic IDs. The default returns shape availability, centroid, and bounding box; include_polygon=true adds GeoJSON coordinates. Obtain any descendant IDs before this call. Historical geometry is returned first and successors are never substituted automatically. When the selected release declares temporal Detail, omit time for its latest held source edition or select one with source_year/as_of. Legacy releases retain their existing current-shape behavior.",
             "inputSchema": {
                 "type": "object",
                 "properties": {

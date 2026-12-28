@@ -22,6 +22,26 @@ from mapmover.routes.mcp import (
 MODERN = MCP_MODERN_PROTOCOL_VERSION
 
 
+def test_passthrough_trace_matches_usage_without_logging_arbitrary_values():
+    from types import SimpleNamespace
+    from mapmover.routes import mcp
+
+    with mock.patch.object(mcp, "log_api_query_event") as log, \
+            mock.patch.object(mcp, "request_caller_identity"), \
+            mock.patch.object(mcp, "get_client_ip", return_value="127.0.0.1"):
+        for tool in ("get_event", "resolve_bbox", "resolve_deep_bbox"):
+            generated = f"mcp-{tool}-0123456789ab"
+            for trace, supplied in [(generated, False), ("untrusted", False), (generated, True)]:
+                request = SimpleNamespace(state=SimpleNamespace(analytics_request_id=trace if supplied else None),
+                                          headers={})
+                response = JSONResponse({"result": {"structuredContent": {"request_id": trace}}})
+                log.reset_mock()
+                mcp._log_passthrough_data_helper(request, tool_name=tool, started_at=0, response=response)
+                log.assert_called_once()
+                recorded = log.call_args.kwargs["request_id"]
+                assert (recorded == trace) == (trace == generated and not supplied)
+
+
 def test_shape_bbox_has_a_consistent_coordinate_order():
     canonical = [-63.8, 44.5, -63.5, 44.8]
     for bounds in (canonical, dict(zip(("xmin", "ymin", "xmax", "ymax"), canonical))):
@@ -315,6 +335,16 @@ class ModernProtocolTests(unittest.TestCase):
                                        path=free, name="get_tool_help").json()["result"]["structuredContent"]
             self.assertEqual(help_result["tool_name"], name)
             self.assertTrue(help_result["examples"])
+
+    def test_directory_attribution_preserves_access_scope(self):
+        for product, route in (("research", "free/research"), ("geometry", "geometry")):
+            for entry in ("directory", "code", "api"):
+                self._modern("tools/list", path=f"/mcp/{route}?registry=claude&entry={entry}")
+                self.assertEqual(self.captured["mcp_product"], product)
+                self.assertEqual(self.captured["mcp_facade_pack_id"], route)
+                self.assertEqual(self.captured["mcp_source_registry"], "claude")
+                self.assertEqual(self.captured["mcp_entry"], entry)
+                self.assertEqual(self.captured["mcp_free_only"], product == "research")
 
     def test_geometry_product_keeps_preparation_separate(self):
         path = "/mcp/geometry"
@@ -898,8 +928,17 @@ class ModernProtocolTests(unittest.TestCase):
             self.assertEqual(shape["loc_id"], "USA-CA-075")
             self.assertTrue(any(e["include_polygon"] for e in schemas["get_shape"]["examples"]))
             box = schemas["resolve_deep_bbox"]["examples"][0]
-            self.assertEqual(box["shallow_loc_id"], "USA-TX")
-            self.assertTrue(all(30 < p["lat"] < 31 and -98 < p["lon"] < -97 for p in box["corners"]))
+            self.assertEqual(sample["columns"][0]["name"], "county_fips")
+            from mapmover.runtime.dataset_column_selection import identify_dataset_geography
+            for header in ("county_code", "county_fips"):
+                result = identify_dataset_geography([{"name": header, "values": codes}], country_scope="USA")
+                self.assertEqual(result["candidates"][0]["header"], header)
+            shallow = schemas["resolve_bbox"]["examples"][0]
+            self.assertEqual(shallow["scope_id"], "CAN")
+            self.assertEqual(box["shallow_loc_id"], "CAN-BC")
+            self.assertEqual(shallow["corners"], box["corners"])
+            self.assertTrue(all(49.28 < p["lat"] < 49.29 and -123.13 < p["lon"] < -123.11
+                                for p in box["corners"]))
 
     def test_empty_help_lists_executable_tasks_for_each_facade(self) -> None:
         from jsonschema import Draft202012Validator

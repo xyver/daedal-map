@@ -13,7 +13,7 @@ from typing import Any, Callable
 
 _IDENTIFIER_HEADERS = {
     "loc_id", "locid", "daedalmap_loc_id", "geoid", "geoid10", "geoid20",
-    "fips", "state_fips", "county_fips", "zip", "zip_code", "zipcode",
+    "fips", "state_fips", "county_fips", "county_code", "zip", "zip_code", "zipcode",
     "zcta", "zcta5", "postal_code", "postcode", "country_code", "iso3",
     "iso_3", "location_code", "municipality_code", "place_code",
     "admin_code", "admin_id", "region_code", "region_id", "district_code",

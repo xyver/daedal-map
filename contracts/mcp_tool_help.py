@@ -37,6 +37,12 @@ def _g(use_when, do_not_use_for, example, outputs, next_calls=(), provenance=())
     }
 
 
+_VANCOUVER_CORNERS = [
+    {"lat": lat, "lon": lon}
+    for lat in (49.282, 49.283) for lon in (-123.121, -123.120)
+]
+
+
 TOOL_GUIDANCE: dict[str, dict[str, Any]] = {
     "get_tool_help": _g(
         ["Choose a DaedalMap workflow or inspect the exact contract of a tool visible here."],
@@ -55,7 +61,7 @@ TOOL_GUIDANCE: dict[str, dict[str, Any]] = {
         ["source_release", "row_count", "countries", "relationship_types", "execution_status"], ["query_bridge"]),
     "query_bridge": _g(["Read typed relationships for one known external ID or loc_id in one country."],
         ["Treating an overlap as identity", "Batching multiple countries"],
-        {"system": "overture_gers", "country_scope": "CAN", "external_id": "d5654a87-5adf-42b3-9ff7-c656797a1776"},
+        {"system": "overture_gers", "country_scope": "CAN", "external_id": "24bc6352-7e6d-4841-8b92-7611ff5000ce"},
         ["edges", "identity_bindings", "identity_status", "has_more", "coverage_status", "country_coverage", "lookup_guidance"], ["get_bridge"],
         ["source_release", "internal_release", "relationship_type", "edge_id when published"]),
     "get_catalog": _g(
@@ -99,8 +105,7 @@ TOOL_GUIDANCE: dict[str, dict[str, Any]] = {
     "resolve_bbox": _g(
         ["You have four rectangle corners and want measured boundary overlap. Pass scope_id=GLOBAL for Global Admin 0-2, or a published ISO3 for country Admin 0-3. For deep refinement, repeat in the country scope first and use its deep_scope_loc_id; Global IDs cannot be passed directly to resolve_deep_bbox."],
         ["Resolving one point", "Inferring a polygon from a screenshot without coordinates", "Crossing the antimeridian", "Deep country subdivisions"],
-        {"corners": [{"lat": 0, "lon": 0}, {"lat": 0, "lon": 1},
-                     {"lat": 1, "lon": 0}, {"lat": 1, "lon": 1}]},
+        {"scope_id": "CAN", "corners": deepcopy(_VANCOUVER_CORNERS)},
         ["best_match", "best_match.deep_scope_loc_id", "matches_by_admin_level", "view_coverage_pct", "loc_id_coverage_pct", "intersection_over_union_pct"],
         ["resolve_deep_bbox", "get_loc_id_info", "get_shape"],
         ["published Global Admin 0-2 geometry release", "equal-area intersection method"],
@@ -108,8 +113,7 @@ TOOL_GUIDANCE: dict[str, dict[str, Any]] = {
     "resolve_deep_bbox": _g(
         ["A country-scoped rectangle lookup returned deep_scope_loc_id and you want deeper overlap within that country. Pass that value as shallow_loc_id. Global baseline IDs are not valid deep scopes."],
         ["First-pass country discovery", "Multiple Admin 1 partitions", "Non-rectangular screenshots", "Returning full polygons"],
-        {"corners": [{"lat": 30.25, "lon": -97.76}, {"lat": 30.25, "lon": -97.73},
-                     {"lat": 30.28, "lon": -97.76}, {"lat": 30.28, "lon": -97.73}], "shallow_loc_id": "USA-TX"},
+        {"corners": deepcopy(_VANCOUVER_CORNERS), "shallow_loc_id": "CAN-BC"},
         ["admin_1_scope", "best_match", "matches_by_admin_level", "view_coverage_pct", "loc_id_coverage_pct"],
         ["get_loc_id_info", "get_shape"],
         ["selected country Admin 1 partition", "equal-area intersection method"],
@@ -182,7 +186,7 @@ TOOL_GUIDANCE: dict[str, dict[str, Any]] = {
         ["You have exact loc_ids and need shape availability, bbox, centroid, or opt-in polygons.",
          "Use source_year or as_of for a published historical administrative edition.",
          "For the free facade, check free_shape_access in get_geography. It describes the selected banks. get_shape checks the exact loc_id and edition for an admitted shape and its bank policy."],
-        ["Disaster event IDs (use get_event on the data endpoint)", "Identifying unknown geography", "Resolving names", "Inferring independent families from admin ancestry", "Bulk export packaging"],
+        ["Disaster event IDs", "Identifying unknown geography", "Resolving names", "Inferring independent families from admin ancestry", "Bulk export packaging"],
         [{"loc_id": "USA-CA-075", "include_polygon": False},
          {"loc_id": "USA-CA-075", "include_polygon": True}],
         ["selection", "requested", "available", "missing", "items", "items.loc_id", "items.geometry",
@@ -356,7 +360,7 @@ def _research_example(topic):
 def _table_example():
     codes = ["06075", "51059"]
     return [
-        _step("identify_dataset_geography", {"columns": [{"name": "county_code", "values": codes},
+        _step("identify_dataset_geography", {"columns": [{"name": "county_fips", "values": codes},
                                                          {"name": "sales", "values": ["42", "37"]}],
                                              "country_scope": "USA"},
               "Use a small sample and preserve leading zeros. Confirm the geography column."),

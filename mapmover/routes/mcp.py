@@ -1315,6 +1315,12 @@ def _log_mcp_tool_usage_event(
     try:
         ip_hash = hash_ip_for_analytics(get_client_ip(request))
         caller_identity = request_caller_identity(request, ip_hash=ip_hash)
+        # Passthrough handlers already generated a public trace ID. Keep the
+        # response and usage record joinable without importing arbitrary text.
+        if not request_id and not getattr(request.state, "analytics_request_id", None) and isinstance(response_payload, dict):
+            trace = response_payload.get("request_id")
+            if isinstance(trace, str) and re.fullmatch(rf"mcp-{re.escape(tool_name)}-[0-9a-f]{{12}}", trace):
+                request_id = trace
         log_api_query_event(
             request_id=request_id or f"mcp-{tool_name}-{uuid.uuid4().hex[:12]}",
             capability_id=capability_id,
