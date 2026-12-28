@@ -12,6 +12,7 @@ import unicodedata
 
 import requests
 
+from contracts.observation_semantics import previous_observation
 from .index_catalog import active, OWNERS, ROOT, EXECUTION, public_citation, BUILDING_PAGE_SIZE
 from .provider_limits import ProviderBusy, ProviderGate
 from .published_artifacts import read_artifact_bytes
@@ -160,7 +161,7 @@ def _code(source, label, allowed=None):
 
 def _rate(day, base, quote):
     if base == quote:
-        return 1
+        return day, 1
     with GATE.slot():
         with requests.get(
             FX,
@@ -183,9 +184,18 @@ def _rate(day, base, quote):
             data = json.loads(body)
     if not isinstance(data, list) or len(data) > 1:
         raise RuntimeError("Unexpected FX rows")
-    if not data or data[0].get("date") != day:
+    if not data:
         return None
     row = data[0]
+    actual = row.get("date")
+    try:
+        published = date.fromisoformat(actual)
+    except (TypeError, ValueError) as exc:
+        raise RuntimeError("Invalid FX date") from exc
+    if published.isoformat() != actual or actual > day:
+        raise RuntimeError("Unexpected FX date")
+    if actual < max(_ECB_PERIODS[code][0] for code in (base, quote)):
+        return None
     rate = row.get("rate")
     if (
         row.get("base") != base
@@ -195,7 +205,7 @@ def _rate(day, base, quote):
         or rate <= 0
     ):
         raise RuntimeError("Invalid FX pair")
-    return rate
+    return actual, rate
 
 
 def query(payload):
@@ -226,7 +236,7 @@ def query(payload):
     if (
         not isinstance(eq, dict)
         or not isinstance(period, dict)
-        or set(period) - {"value", "granularity"}
+        or set(period) - ({"value", "granularity", "fallback"} if pack == "currency_fx" else {"value", "granularity"})
     ):
         raise ValueError("Use one time.value and an equals object.")
     if payload.get("source_id") not in (None, pack):
@@ -300,6 +310,9 @@ def query(payload):
     stamp = period.get("value")
     plan = {}
     if pack == "currency_fx":
+        fallback = period.get("fallback", "previous")
+        if fallback not in ("previous", "exact"):
+            raise ValueError("Choose previous or exact for time.fallback.")
         if set(eq) - {
             "base",
             "currency",
@@ -355,25 +368,27 @@ def query(payload):
                 units=f"{quote} per {base}",
                 method="identity"
                 if base == quote
-                else "ECB via Frankfurter, exact date only",
+                else "ECB via Frankfurter",
+                requested_date=stamp,
             )
             _check_pair(stamp, base, quote)
-            rate = _rate(stamp, base, quote) if not offset else None
             if offset:
                 raise ValueError("A rate returns at most one row. Use offset 0.")
-            rows = (
-                []
-                if rate is None
-                else [
-                    dict(
-                        loc_id=loc,
-                        time=stamp,
-                        base=base,
-                        currency=quote,
-                        exchange_rate=rate,
-                    )
-                ]
-            )
+            observation = _rate(stamp, base, quote)
+            rows = []
+            if observation:
+                actual, rate = observation
+                # The provider returns the latest published observation on or before
+                # the date. Do not carry a rate across a local tender change.
+                valid = any(r["code"] == quote and (not r["start"] or r["start"] <= actual)
+                            and (not r["end"] or r["end"] >= stamp) for r in src["periods"].get(country, []))
+                if actual == stamp or (fallback == "previous" and valid):
+                    rows.append(dict(loc_id=loc, time=actual, base=base, currency=quote, exchange_rate=rate))
+                    result["observation_date"] = actual
+                    if actual != stamp:
+                        rows[0]["requested_time"] = stamp
+                        result["availability_status"] = "previous_available"
+                        result["warnings"] = [previous_observation(stamp, actual, loc)]
         if not rows:
             result["availability_status"] = (
                 "no_exact_date" if codes else "no_currency_coverage"

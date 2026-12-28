@@ -601,3 +601,21 @@ def test_power_native_country_routes_preserve_global_ids(payload, monkeypatch, t
     with pytest.raises(ValueError, match="No indexed CAN boundary_year"):
         power.query_remote(PACK_ID, config, payload, plan_only=True)
     assert power.crosswalk_page(PACK_ID, config, "CAN-BC-5935", 0, 1)["boundary_year"] == 2021
+
+
+def test_missing_month_shows_earlier_observation_without_another_fetch(payload, monkeypatch):
+    calls = []
+    def fetch(plan, pack, cells):
+        calls.append(plan)
+        return {c: {METRIC: {"202402": 2, "202404": 4, "202405": -999}} for c in cells}, -999, [], {}
+    monkeypatch.setattr(power, "_fetch", fetch)
+    payload["filters"]["time"] = {"value": "2024-03"}
+    status, body = execute(payload)
+    assert status == 200 and len(calls) == 1
+    assert body["rows"][0]["time"] == "2024-02"
+    note, = [w for w in body["warnings"] if w["code"] == "previous_available"]
+    assert "2024-03" in note["message"] and "2024-02" in note["message"]
+    payload["filters"]["time"]["fallback"] = "exact"
+    assert execute(payload)[1]["rows"] == []
+    payload["filters"]["time"] = {"value": "2024-01"}
+    assert execute(payload)[1]["rows"] == []

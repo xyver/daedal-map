@@ -272,7 +272,8 @@ def _scope_research_tool(tool):
     elif name == "get_data":
         tool["description"] = (
             "Use exact source and metrics from get_pack. Compare places together in filters.region_ids. "
-            "Parents can include descendants. For events pass returned IDs to get_event. "
+            "Parents can include descendants. Report both dates on previous_available warnings. "
+            "For events pass returned IDs to get_event. "
             "If allowed_source_ids is set, select one listed source_id."
         )
 

@@ -299,3 +299,44 @@ def test_comparison_context_in_installed_results(tmp_path, monkeypatch):
     assert result["rows"][-1]["metric_status"]["rate"] == "estimate"
     assert result["metric_availability"]["rate"]["estimate_projection"]["first_projected_year"] == 2024
     assert result["source_time_bounds"]["end"] == 2024
+
+
+def test_previous_year_per_place_keeps_actual_date_and_never_looks_forward(tmp_path, monkeypatch):
+    path = tmp_path / "population.parquet"
+    with duckdb.connect() as db:
+        db.execute("""COPY (SELECT * FROM (VALUES
+            ('CAN', 2022, 5), ('CAN', 2023, NULL), ('CAN', 2024, 7),
+            ('JPN', 2023, 0), ('ITA', 2024, 9)) AS t(loc_id, year, population))
+            TO ? (FORMAT PARQUET)""", [str(path)])
+    metadata = dict(pack_id="world_bank_wdi", data_type="metrics", metrics={"population": {}},
+                    temporal_coverage=dict(field="year", granularity="yearly", start="2022", end="2024"))
+    execute = installed_query(monkeypatch, "annual_population", metadata, path)
+    def read(**time):
+        return execute({"region_ids": ["CAN", "JPN", "ITA"], "time": time}, metrics=["population"])
+    result = read(value=2023)
+    assert {(r["loc_id"], r["year"]) for r in result["rows"]} == {("CAN", 2022), ("JPN", 2023)}
+    warning, = [w for w in result["warnings"] if w["code"] == "previous_available"]
+    assert warning["requested_time"] == "2023" and warning["observed_time"] == "2022"
+    assert [r["loc_id"] for r in read(value=2023, fallback="exact")["rows"]] == ["JPN"]
+    assert [r["loc_id"] for r in read(start=2023, end=2023)["rows"]] == ["JPN"]
+    assert {r["year"] for r in read(value=2025)["rows"]} == {2023, 2024}
+
+
+def test_monthly_date_fallback_respects_calendar_and_ranges(tmp_path, monkeypatch):
+    path = tmp_path / "climate.parquet"
+    with duckdb.connect() as db:
+        db.execute("""COPY (SELECT * FROM (VALUES
+            ('CAN', DATE '2023-12-31', 4), ('CAN', DATE '2024-02-29', 6))
+            AS t(loc_id, timestamp, temperature)) TO ? (FORMAT PARQUET)""", [str(path)])
+    metadata = dict(pack_id="monthly_climate", data_type="metrics", metrics={"temperature": {}},
+                    time_field="timestamp", time_granularity="monthly",
+                    temporal_coverage=dict(field="timestamp", granularity="monthly", start="2023-12", end="2024-02"))
+    execute = installed_query(monkeypatch, "monthly_climate", metadata, path)
+    def read(**time):
+        return execute({"region_ids": ["CAN"], "time": time}, metrics=["temperature"])
+    result = read(value="2024-01")
+    assert result["rows"][0]["temperature"] == 4
+    note, = [w for w in result["warnings"] if w["code"] == "previous_available"]
+    assert note["observed_time"] == "2023-12" and note["requested_time"] == "2024-01"
+    assert read(value="2024-01", fallback="exact")["rows"] == []
+    assert read(value="2024-02")["rows"][0]["temperature"] == 6

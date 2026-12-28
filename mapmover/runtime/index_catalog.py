@@ -68,12 +68,12 @@ def _profile(key):
                 "currency_code": dict(name="Dated currency code", value_type="string", unit="currency code",
                                       description="All applicable tender codes. No preferred currency is assumed."),
                 "exchange_rate": dict(name="ECB reference rate", value_type="number", unit="quote units per base unit",
-                                      description="One pair on the requested day. No substitution for missing dates.")},
+                                      description="One pair on the requested date or the closest earlier published date. Report both dates if they differ.")},
             time={"granularity": "daily"}, filters={"region_ids": ["CAN"], "time": {"value": "2024-01-05"}},
             fields=["base", "currency"], rules=[
                 "Use filters.time.value in YYYY-MM-DD format. Omit equals for currency_code. Currency availability does not guarantee an ECB quote.",
-                "For exchange_rate set filters.equals.currency to a listed code. filters.equals.base defaults to USD."],
-            results={"remote_fetch": "Dated currency choices or one exact-date exchange rate."})
+                "For exchange_rate set filters.equals.currency to a listed code. filters.equals.base defaults to USD. Set filters.time.fallback to exact to require that date."],
+            results={"remote_fetch": "Dated currency choices or one exchange rate as of the requested date."})
     if key == "global_building_atlas":
         return dict(
             name="GlobalBuildingAtlas building files", provider="GlobalBuildingAtlas",

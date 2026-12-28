@@ -367,6 +367,10 @@ def query(payload, *, plan_only=False):
         return handoff(payload, "hourly" if cadence == "timestamp" else cadence)
     if cadence not in ("monthly", "yearly"):
         raise ValueError("Use monthly rows or request hourly or daily source guidance.")
+    if isinstance(period, dict) and period.get("fallback") == "previous":
+        raise ValueError("GDEX retrieves the selected months only. Use exact or select an earlier month explicitly.")
+    if isinstance(period, dict) and period.get("fallback") == "exact":
+        period = {k: v for k, v in period.items() if k != "fallback"}
     if not isinstance(period, dict) or set(period) - {"value", "granularity"} or not re.fullmatch(
             r"\d{4}(-(0[1-9]|1[0-2]))?", str(period.get("value"))):
         raise ValueError("Use time.value YYYY or YYYY-MM for monthly rows.")

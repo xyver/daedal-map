@@ -77,6 +77,8 @@ def _data_filters_schema() -> dict:
                                         {"type": "string", "pattern": "^[0-9]{4}-(0[1-9]|1[0-2])$"}, {"type": "integer"}]},
                     "start": {"anyOf": [{"type": "string", "format": "date-time"}, {"type": "string", "format": "date"}, {"type": "integer"}]},
                     "end": {"anyOf": [{"type": "string", "format": "date-time"}, {"type": "string", "format": "date"}, {"type": "integer"}]},
+                    "fallback": {"type": "string", "enum": ["previous", "exact"],
+                                 "description": "One metric and time.value can return the closest earlier observation per place. Report both dates. Use exact for same-period comparisons. Ranges and events stay exact. POWER checks earlier months in the same year only."},
                     "match": {"type": "string", "enum": ["overlap", "start"],
                               "description": "Disaster intervals default to overlap, including events already underway. Missing ends use start only. Choose start for new events. Local impact timing may differ."},
                     "granularity": {"type": "string", "enum": ["hourly", "daily", "weekly", "monthly", "yearly", "timestamp"],

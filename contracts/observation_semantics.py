@@ -172,3 +172,11 @@ def estimate_periods(metadata, metric, record):
                     first_projected_year=2025 if stock else 2024,
                     last_projected_year=2101 if stock else 2100)
     return {}
+
+
+def previous_observation(requested, actual, loc_id):
+    """Keep the requested period separate from the period used in the answer."""
+    return {"code": "previous_available", "requested_time": requested, "observed_time": actual,
+            "loc_id": loc_id,
+            "message": f"{requested} was unavailable for {loc_id}. The closest earlier match is {actual}. "
+                       "Report both dates."}

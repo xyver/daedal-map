@@ -176,3 +176,28 @@ def test_pair_coverage_and_fx_choices(source):
         assert err.value.code == "date_out_of_range"
     p._check_pair("2024-01-06", "USD", "CAD")
     p._check_pair("1990-01-01", "PAB", "PAB")
+
+
+def test_weekend_rate_discloses_previous_publication_and_supports_exact(source, monkeypatch):
+    from unittest.mock import MagicMock
+    response = MagicMock(status_code=200)
+    response.__enter__.return_value = response
+    monkeypatch.setattr(p.requests, "get", lambda *a, **kw: response)
+    monkeypatch.setattr(p, "GATE", MagicMock())
+    def publish(day):
+        response.raw.read.return_value = json.dumps([dict(date=day, base="CAD", quote="USD", rate=0.75)]).encode()
+    publish("2024-01-05")
+    period = {"value": "2024-01-06"}
+    req = dict(pack_id="currency_fx", metrics=["exchange_rate"],
+               filters=dict(region_ids=["PAN"], time=period, equals={"base": "CAD", "currency": "USD"}))
+    result = p.query(req)
+    assert result["rows"][0]["time"] == "2024-01-05"
+    assert result["requested_date"] == "2024-01-06"
+    assert all(day in result["warnings"][0]["message"] for day in ("2024-01-05", "2024-01-06"))
+    period["fallback"] = "exact"
+    assert p.query(req)["rows"] == []
+    publish("2024-01-06")
+    assert "warnings" not in p.query(req)
+    publish("2024-01-07")
+    with pytest.raises(RuntimeError, match="Unexpected FX date"):
+        p.query(req)

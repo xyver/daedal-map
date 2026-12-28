@@ -901,6 +901,9 @@ class _DatasetQueryRun:
     def _apply_time_filter(self) -> JSONResponse | None:
         spec = self.spec
         time_filter = self.time_filter
+        if "fallback" in time_filter and (time_filter["fallback"] not in ("exact", "previous")
+                                          or "value" not in time_filter or "start" in time_filter or "end" in time_filter):
+            return self.spec_error("invalid_time_range", "Use previous or exact with one time.value.", 400)
         try:
             parsed_time, parsed_exact_filters, parsed_compare_filters = parse_time_filter(spec, time_filter)
             # Explicit equality on the stored year remains a start-year predicate.
@@ -1433,6 +1436,25 @@ class _DatasetQueryRun:
             retry_hint="Choose dates inside this source's coverage or inspect other sources in get_pack.",
         )
 
+    def _previous_period(self):
+        """Select one observation period per place only for comparable time series."""
+        spec = self.spec
+        time = self.time_filter or {}
+        if (time.get("fallback") == "exact" or "value" not in time or "start" in time or "end" in time
+                or spec.query_mode != "single_source" or spec.pack_id in DISASTER_PACKS
+                or not self.normalized_region_ids or len(self.metrics) != 1 or self.selected_dimensions
+                or self.raw_compare_filters or self.requested_sort_count or self.event_total
+                or self.in_filters.get(spec.time_field) or spec.time_field in self.equals_filters
+                or "year" in self.equals_filters or not spec.time_field):
+            return None
+        token = str(time["value"])
+        grain = normalize_time_granularity(self.source_time_granularity)
+        pattern = {"yearly": r"[0-9]{4}", "monthly": r"[0-9]{4}-[0-9]{2}",
+                   "daily": r"[0-9]{4}-[0-9]{2}-[0-9]{2}"}.get(grain)
+        if pattern and re.fullmatch(pattern, token) and (spec.time_field != "year" or grain == "yearly"):
+            return token
+        return None
+
     def check_time_bounds(self) -> JSONResponse | None:
         if self.archive_plan:
             return None  # Clipped against the observation cutoff in prepare(), including partial years.
@@ -1520,6 +1542,8 @@ class _DatasetQueryRun:
             or (requested_start_cmp is None or available_start_cmp is None) and requested_start < available_start
         ):
             return self._out_of_bounds_error(requested_start, requested_start, requested_end)
+        if getattr(self, "previous_period", None):
+            return None
         if requested_end is not None and (
             (requested_end_cmp is not None and available_end_cmp is not None and requested_end_cmp > available_end_cmp)
             or (requested_end_cmp is None or available_end_cmp is None) and requested_end > available_end
@@ -1532,6 +1556,7 @@ class _DatasetQueryRun:
     # ------------------------------------------------------------------
 
     def check_scope_and_time(self) -> JSONResponse | None:
+        self.previous_period = self._previous_period() if not self.archive_plan else None
         # A fully specified window does not depend on the source min/max.
         # Keep open-ended requests on the bounds-first path for scope accounting.
         early = (current_policy().hosted and self.spec.query_mode == "single_source_events"
@@ -1563,10 +1588,20 @@ class _DatasetQueryRun:
             )
         self.output_format = output_format
         self.include_provenance = bool(output.get("include_provenance", False))
+        scope_time = self.normalized_time
+        if getattr(self, "previous_period", None):
+            # Charge scope against the full search interval before access is authorized.
+            field = spec.time_field
+            upper = self.normalized_time.get("end", self.normalized_time.get("value"))
+            self.exact_filters.pop(field, None)
+            self.compare_filters = [entry for entry in self.compare_filters if entry[0] != field]
+            self.compare_filters.append((field, "<=", upper))
+            self.normalized_time["fallback"] = "previous"
+            scope_time = {"end": upper}
         self.query_scope = build_query_scope(
             spec,
             normalized_region_ids=self.normalized_region_ids,
-            normalized_time=self.normalized_time,
+            normalized_time=scope_time,
             selected_years=self.in_filters.get("year") if spec.time_field == "year" else None,
             raw_compare_filters=self.raw_compare_filters,
             normalized_sort=self.normalized_sort,
@@ -2008,6 +2043,7 @@ class _DatasetQueryRun:
                     aggregate_dimension_columns=[dimension.column for dimension in selected_dimensions] if selected_dimensions else None,
                     aggregate_label_columns=self.label_columns or None,
                     require_any_non_null_columns=self.required_observation_columns(),
+                    latest_by_place=bool(getattr(self, "previous_period", None)),
                     include_match_reason=not selected_dimensions and not self.event_total,
                     include_matched_region_ids=not selected_dimensions and not self.event_total and spec.pack_id in DISASTER_PACKS,
                 )
@@ -2177,6 +2213,18 @@ class _DatasetQueryRun:
             filters_applied["compare"] = self.raw_compare_filters
 
         warnings: list[dict[str, Any]] = []
+        requested = getattr(self, "previous_period", None)
+        if requested:
+            from contracts.observation_semantics import previous_observation
+            reported = set()
+            for row in response_rows:
+                actual = str(row[spec.time_field])[:len(requested)]
+                if actual != requested:
+                    row["requested_time"] = requested
+                    key = (row["loc_id"], actual)
+                    if key not in reported:
+                        warnings.append(previous_observation(requested, actual, row["loc_id"]))
+                        reported.add(key)
         source_metadata = _query_metadata(spec.metadata_source_id or spec.source_id) or {}
         from contracts.observation_semantics import annotate_bounds, period_warnings
         if not self.selected_dimensions:
@@ -2341,7 +2389,7 @@ class _DatasetQueryRun:
             if any(str(row.get("year", "")).startswith("-") or str(row.get("timestamp", "")).startswith("-")
                    for row in response_rows):
                 payload_out["time_note"] += " Signed year -480 means 480 BCE. Its astronomical timestamp year is -479 because 1 BCE is year 0."
-        if spec.time_field == "year" and any("-" in str(getattr(self, "time_filter", {}).get(k, ""))[1:]
+        if spec.time_field == "year" and any("-" in str((getattr(self, "time_filter", None) or {}).get(k, ""))[1:]
                                              for k in ("start", "end", "value")):
             warnings.append({"code":"annual_time_resolution",
                              "message":"The source was filtered by whole years. Day and time limits were not applied."})

@@ -183,6 +183,7 @@ def dataset_time_slice(
     order_parts: Iterable[str] = (),
     limit: int | None = None,
     offset: int = 0,
+    latest_by_place: tuple[str, str] | None = None,
 ) -> pd.DataFrame:
     """Selected validated columns of a dataset parquet under pre-built filters."""
     select_expr = ", ".join(quote_ident(col) for col in columns)
@@ -197,6 +198,10 @@ def dataset_time_slice(
     order_parts = list(order_parts)
     if where_parts:
         sql += " WHERE " + " AND ".join(where_parts)
+    if latest_by_place:
+        place, stamp = map(quote_ident, latest_by_place)
+        # Apply before pagination, preserving ties and the original observation period.
+        sql += f" QUALIFY {stamp} = max({stamp}) OVER (PARTITION BY {place})"
     if order_parts:
         sql += " ORDER BY " + ", ".join(order_parts)
     if limit is not None and limit > 0:

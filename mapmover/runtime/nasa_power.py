@@ -688,8 +688,10 @@ def query_remote(pack_id: str, config, payload: dict, *, plan_only=False) -> dic
     if not all(regions) or len(set(regions)) != len(regions):
         raise ValueError("Supply unique nonempty loc_ids.")
     time_filter = filters.get("time")
-    if not isinstance(time_filter, dict) or set(time_filter) - {"value", "start", "end", "granularity"}:
+    if not isinstance(time_filter, dict) or set(time_filter) - {"value", "start", "end", "granularity", "fallback"}:
         raise ValueError("Supply a bounded filters.time range or value.")
+    if time_filter.get("fallback", "previous") not in ("exact", "previous"):
+        raise ValueError("Use previous or exact for time.fallback.")
     grain = time_filter.get("granularity", "monthly")
     if grain not in ("monthly", "yearly"):
         raise ValueError("This source supports monthly and yearly values.")
@@ -859,6 +861,13 @@ def query_remote(pack_id: str, config, payload: dict, *, plan_only=False) -> dic
         result["provenance"]["source_release"] = api
     result["crosswalks"] = crosswalks
     lower, upper = start.strftime("%Y%m"), end.strftime("%Y%m")
+    # POWER already delivers calendar years. Search only the data in that
+    # response and preserve explicit ranges and multi-month requests.
+    prior_month = (grain == "monthly" and len(metrics) == 1
+                   and time_filter.get("fallback", "previous") == "previous"
+                   and re.fullmatch(r"[0-9]{4}-[0-9]{2}", str(time_filter.get("value", ""))))
+    if prior_month:
+        lower = lower[:4] + "01"
     output = []
     missing_periods = []
     expected_count = end.year - start.year + 1 if grain == "yearly" else (end.year - start.year) * 12 + end.month - start.month + 1
@@ -885,6 +894,9 @@ def query_remote(pack_id: str, config, payload: dict, *, plan_only=False) -> dic
                         continue
                     total, coverage = totals[period].get(metric, (0.0, 0.0))
                     totals[period][metric] = total + value * weight, coverage + weight
+        if prior_month and totals:
+            last = max(totals)
+            totals = {last: totals[last]}
         for period, matched in sorted(totals.items()):
             period_label = period[:4] if grain == "yearly" else f"{period[:4]}-{period[4:]}"
             output.append({"loc_id": region, "time": period_label,
@@ -914,8 +926,19 @@ def query_remote(pack_id: str, config, payload: dict, *, plan_only=False) -> dic
         for warning in _rainfall_shift_warnings(output):
             result.setdefault("warnings", []).append(warning)
     page(result, output, offset, limit)
+    if prior_month:
+        from contracts.observation_semantics import previous_observation
+        for row in result["rows"]:
+            if row["time"] != time_filter["value"]:
+                row["requested_time"] = time_filter["value"]
+                result.setdefault("warnings", []).append(
+                    previous_observation(time_filter["value"], row["time"], row["loc_id"]))
     if not output:
         result["warnings"] = [{"code": "no_valid_observations", "message": "NASA POWER returned no valid observations for the selected grid cells and period."}]
         result["guidance"] = {"action": "check_metric_coverage",
                               "message": "NASA POWER supplied no usable values for this selection. Inspect the metric's coverage in get_pack or try another place or period."}
+        if prior_month:
+            result["guidance"]["message"] = (
+                f"No observation for {time_filter['value']} or an earlier month in that year. "
+                "Earlier years were not searched.")
     return result

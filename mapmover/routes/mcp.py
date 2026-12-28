@@ -1212,6 +1212,12 @@ def _summarize_structured_tool_payload(payload: Any, payload_bytes: int) -> str:
         result_items = payload.get("results") or payload.get("items") or payload.get("rows")
         count = len(result_items) if isinstance(result_items, list) else None
         parts = ["Structured MCP result returned in structuredContent."]
+        earlier = [w for w in payload.get("warnings") or []
+                   if isinstance(w, dict) and w.get("code") == "previous_available"]
+        if earlier:
+            parts.append(earlier[0]["message"])
+            if len(earlier) > 1:
+                parts.append("Check warnings for each place before comparing different periods.")
         if payload.get("access_mode") == "remote" and isinstance(payload.get("guidance"), dict):
             message = payload["guidance"].get("message")
             if isinstance(message, str) and message:
@@ -2049,6 +2055,9 @@ def _get_data_input_error(arguments: dict[str, Any]) -> str | None:
         if any(type(value) not in {str, int} or (isinstance(value, str) and not value.strip())
                for key, value in time_filter.items() if key in {"value", "start", "end"}):
             return "filters.time values must be nonempty dates or integer years. For selected years on annual sources with a year column, use filters.equals.year."
+        if "fallback" in time_filter and (time_filter["fallback"] not in ("previous", "exact")
+                                          or "value" not in time_filter or "start" in time_filter or "end" in time_filter):
+            return "Use time.fallback previous or exact only with one time.value."
         grains = {"daily", "weekly", "monthly", "yearly", "timestamp"}
         if arguments["pack_id"].strip().lower() == "gdex_era5_monthly":
             grains.add("hourly")
