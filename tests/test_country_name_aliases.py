@@ -78,6 +78,8 @@ def test_global_name_conversions_agree_and_report_selected_release_provenance(mo
 
     fixtures = [
         ("SWZ", "Swaziland", "Swaziland", "Eswatini"),
+        ("BRA", "Brazil", "Brasil", "Brazil"),
+        ("BRA", "Brazil", "BRASIL", "Brazil"),
         ("CIV", "Cote d'Ivoire", "Ivory Coast", "Côte d'Ivoire"),
         ("COG", "Congo, Rep of the", "Republic of the Congo", "Congo"),
     ]
