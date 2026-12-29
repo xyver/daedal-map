@@ -198,3 +198,30 @@ def test_aggregate_parent_and_boundary_disagreement_keep_national_point_separate
     assert b["matched"]["country_loc_id"] == "ARG-62"
     assert b["country_point"]["boundary_disagreement"] == [
         {"global_country_loc_id": "ARG-62", "point_loc_id": "ARG-58"}]
+
+
+def test_south_pole_uses_available_global_identity_without_moving_points(monkeypatch):
+    import pandas as pd
+    from mapmover.runtime import global_admin0_query as global_query, global_admin_shallow_query as shallow
+    from mapmover.routes.mcp import _shape_resolve_point_payload
+    catalog = {"global_admin_baseline": [{"country_code": "ATA", "geometry_status": "available"}]}
+    monkeypatch.setattr("mapmover.runtime.geometry_catalog.load_geometry_catalog", lambda: catalog)
+    monkeypatch.setattr(global_query, "load_geometry_catalog", lambda: catalog)
+    monkeypatch.setattr(global_query, "resolve_global_admin0_query_points", lambda points: [None] * len(points))
+    monkeypatch.setattr(shallow, "record_mcp_file", lambda *_: None)
+    monkeypatch.setattr(shallow, "read_bbox_candidates_for_points", lambda *a, **kw: pd.DataFrame())
+    points = [dict(lat=-90, lon=x) for x in (-180, 0, 123, 180)] + [dict(lat=-89.999, lon=0)]
+    for layout in (None, {"bbox_index": "index", "release": "selected"}):
+        monkeypatch.setattr(shallow, "_selected_layout", lambda: layout)
+        rows = global_query.resolve_global_scope_points(points)
+        assert [r["point"] for r in rows] == points
+        for row in rows[:-1]:
+            assert row["matched"]["loc_id"] == "ATA" and len(row["stack"]) == 1
+            shaped = _shape_resolve_point_payload(row, "test")
+            assert shaped["matched"]["match_method"] == "geographic_south_pole"
+            assert shaped["deepest_resolved_admin_level"] == 0
+            assert "South Pole" in shaped["matched"]["scope_note"]
+        assert rows[-1]["error"]["code"] == "no_point_overlap"
+    catalog.clear()
+    missing, = global_query.resolve_global_scope_points(points[:1])
+    assert "matched" not in missing and "MARINE" not in missing["error"]["message"]

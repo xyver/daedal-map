@@ -202,6 +202,23 @@ def resolve_global_admin0_query_points(
     return results
 
 
+def _south_pole_result(coordinate, layout):
+    """A geographic pole has no unique longitude. Do not infer a sector from a planar seam."""
+    available = any(row.get("country_code") == "ATA" and row.get("geometry_status") == "available"
+                    for row in load_geometry_catalog().get("global_admin_baseline") or [])
+    if not available:
+        return {"point": coordinate, "error": {"code": "no_point_overlap",
+                "message": "The geographic South Pole is in Antarctica. This Global catalog has no available ATA identity."}}
+    country = {"loc_id": "ATA", "name": "Antarctica"}
+    selected = {**country, "admin_level": 0, "family": "administrative",
+                "match_method": "geographic_south_pole",
+                "scope_note": "Geographic South Pole. All longitudes meet here. Only Antarctica is identified."}
+    return {"point": coordinate, "country": country, "matched": selected, "stack": [selected],
+            "deepest_resolved_loc_id": "ATA", "deepest_resolved_admin_level": 0,
+            "deepest_resolved_family": "administrative", "resolution_family": "administrative",
+            "query_layout": layout}
+
+
 def resolve_global_scope_points(points: Iterable[dict[str, Any]]) -> list[dict[str, Any]]:
     """Resolve the selected Global Admin0-2 layout, or the active Admin0 predecessor."""
     point_items = list(points)
@@ -219,6 +236,9 @@ def resolve_global_scope_points(points: Iterable[dict[str, Any]]) -> list[dict[s
     results: list[dict[str, Any]] = []
     for point, match in zip(point_items, matches):
         coordinate = {"lon": float(point["lon"]), "lat": float(point["lat"])}
+        if coordinate["lat"] == -90:
+            results.append(_south_pole_result(coordinate, "global_admin0_point"))
+            continue
         if match is None:
             results.append({"point": coordinate, "error": {
                 "code": "no_point_overlap", "message": "No Global administrative polygon covers this point. For an ocean point, try scope_id=MARINE with family=water_body or family=maritime_zone, depending on the feature you need."

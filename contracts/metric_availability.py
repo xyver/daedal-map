@@ -7,7 +7,7 @@ NHC_IMPACT_METRICS = {"nhc_reported_direct_deaths", "nhc_reported_us_damage_usd"
 
 
 DFO_V090_LATEST_EVENT_START = "2024-01-06"
-DFO_EVENT_IMPACT_SCOPE = "Figures cover the dated DFO event in this row. Nationwide or seasonal assessments can cover a wider period or area."
+DFO_EVENT_IMPACT_SCOPE = "One DFO flood event only. These figures are not national or seasonal totals."
 SPC_DAMAGE_CATEGORY = "spc_historical_property_damage_category"
 SPC_DAMAGE_REFERENCE = "https://www.weather.gov/media/pub/pdf/sdata/061997.pdf#page=319"
 SPC_DAMAGE_CATEGORY_RANGES = {

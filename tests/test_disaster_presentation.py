@@ -91,3 +91,33 @@ def test_unavailable_graph_retains_original_place_ids(monkeypatch):
     rows = [{"affected_loc_id": "USA-FL"}, {"impact_type": "wind"}]
     presentation.annotate_disaster_rows(rows, affected=True)
     assert rows == [{"affected_loc_id": "USA-FL"}, {"impact_type": "wind"}]
+
+
+def test_dfo_impacts_are_per_event_in_lists_and_detail(monkeypatch):
+    run = object.__new__(service._DatasetQueryRun)
+    run.spec = api.ApiSourceSpec(
+        "floods", "floods", "events.parquet", "single_source_events", "loc_id", "year", "yearly",
+        {"deaths": api.ApiMetricSpec("deaths", "deaths", "")}, set(), set(),
+    )
+    run.metrics = run.metric_columns = ["deaths"]
+    run.selected_dimensions = run.sort_items = []
+    run.available_columns = {"event_id", "loc_id", "year", "deaths"}
+    metadata = dict(source_id="floods", upstream_sources=[dict(source_id="dfo_v090")])
+    monkeypatch.setattr(service, "load_source_metadata", lambda _: metadata)
+    monkeypatch.setattr(run, "_retain_null_event_rows", lambda: True)
+    run.plan_select_columns()
+    record = dict(event_id="DFO-123", loc_id="PAK", year=2022, deaths=5)
+    rows, _ = run.shape_rows([record])
+    assert rows[0]["impact_scope"] == "single_flood_event"
+    assert "national or seasonal" in rows[0]["row_annotations"]["impact_scope"]
+    monkeypatch.setattr(detail, "source_material_record", lambda *_: {})
+    monkeypatch.setattr(detail, "pack_material_record", lambda *_: {})
+    for source in ("floods", "noaa_storm_events_floods"):
+        monkeypatch.setattr(detail, "_resolve_event_record", lambda *a, **kw: (
+            dict(pack_id="floods", source_id=source), dict(record)))
+        result = detail.get_event_payload(record["event_id"])
+        assert ("impact_scope" in result["event"]) == (source == "floods")
+        if source == "floods":
+            assert result["event"]["impact_scope"] == rows[0]["impact_scope"]
+            assert result["impact_scope_note"] == rows[0]["row_annotations"]["impact_scope"]
+        assert result["event"]["deaths"] == 5

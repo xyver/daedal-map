@@ -86,6 +86,11 @@ def resolve_global_admin_shallow_points(points: Iterable[dict[str, Any]]) -> lis
     output = []
     for position, item in enumerate(point_items):
         coordinate = {"lon": float(item["lon"]), "lat": float(item["lat"])}
+        if coordinate["lat"] == -90:
+            from .global_admin0_query import _south_pole_result
+            output.append({**_south_pole_result(coordinate, "global_admin0_2_point"),
+                           "geometry_release": layout["release"]})
+            continue
         point = Point(coordinate["lon"], coordinate["lat"])
         candidates: dict[int, list[tuple[float, str, dict[str, Any]]]] = {0: [], 1: [], 2: []}
         for loc_id in by_position.get(position, ()):

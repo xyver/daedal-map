@@ -82,6 +82,8 @@ def test_country_spellings_keep_published_types_and_scope(monkeypatch):
     assert not lookup("MEX", "Rome").get("resolved_loc_id")
     assert lookup("GBR", "England")["admin_level_label"] == "Constituent country"
     assert lookup("FRA", "Lyon")["admin_level_label"] == "Arrondissement"
+    note = lookup("FRA", "Lyon")["scope_note"]
+    assert "Arrondissement" in note and "admin_level_hint" in note
     assert lookup("AUS", "Hobart")["admin_level_label"] == "Statistical area 4"
     assert lookup("FRA", "Lyon", 4)["error"]["code"] == "admin_level_unavailable"
     assert exchange._source_conversion_error(lookup("FRA", "Unknown"))["code"] == "reference_not_found"

@@ -2109,7 +2109,9 @@ class _DatasetQueryRun:
         source_metadata = _query_metadata(spec.metadata_source_id or spec.source_id) or {}
         declared_row_dimensions = source_metadata.get("dimensions") or {}
         row_annotations = source_metadata.get("row_annotations") or {}
-        if is_dfo_v090(source_metadata):
+        dfo_events = (is_dfo_v090(source_metadata) and spec.query_mode == "single_source_events"
+                      and not selected_dimensions)
+        if dfo_events:
             row_annotations = {**row_annotations, "impact_scope": DFO_EVENT_IMPACT_SCOPE}
         is_annotated = isinstance(row_annotations, dict) and bool(row_annotations)
         metric_units = {
@@ -2179,6 +2181,8 @@ class _DatasetQueryRun:
                     if definition.get("value_type") == "integer" and isinstance(value, float) and value.is_integer():
                         value = int(value)
                     shaped["row_dimensions"][column] = value
+            if dfo_events:
+                shaped.setdefault("impact_scope", "single_flood_event")
             if is_annotated:
                 annotations = {name: value for name, value in row_annotations.items()
                                if name != "eez_attribution" or row.get("matched_via") == "eez"}

@@ -896,6 +896,11 @@ def get_event_payload(
         },
         "included": sorted(requested),
     }
+    if resolved_pack_id == "floods" and source == "floods":
+        from contracts.metric_availability import DFO_EVENT_IMPACT_SCOPE, is_dfo_v090
+        if is_dfo_v090(_load_exact_event_metadata(candidate)) or canonical_event_id.lower().startswith("dfo-"):
+            row.setdefault("impact_scope", "single_flood_event")
+            payload["impact_scope_note"] = DFO_EVENT_IMPACT_SCOPE
     estimate_fields = (candidate.get("disaster_results") or {}).get("estimates", {})
     if estimate_fields or "estimates" in requested:
         payload["available"]["estimates"] = bool(estimate_fields)

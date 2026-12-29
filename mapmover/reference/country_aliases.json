@@ -3,6 +3,9 @@
   "_note": "Code systems are keyed by declared source system; numeric UN M49 values are never interpreted as generic country names.",
   "_schema_version": "1.0.0",
   "scope_guidance": {
+    "czechoslovakia": "Czechoslovakia was a historical reporting area. Specify the year and a source covering its boundaries. For a modern area, choose Czechia (CZE) or Slovakia (SVK).",
+    "east germany": "East Germany was a distinct reporting area before German reunification in 1990. Specify the year and check the source's territorial coverage before using Germany (DEU).",
+    "german democratic republic": "The German Democratic Republic was East Germany. Specify the year and check the source's territorial coverage before using Germany (DEU).",
     "soviet union": "The Soviet Union was a historical reporting area. Specify the year and a source covering its boundaries. For a present-day area, name the country (for example Ukraine or Kazakhstan). No modern country represents the whole union.",
     "ussr": "The Soviet Union was a historical reporting area. Specify the year and a source covering its boundaries. For a present-day area, name the country (for example Ukraine or Kazakhstan). No modern country represents the whole union.",
     "yugoslavia": "Yugoslavia covered different territories over time. Specify the year and a source covering those boundaries. For a present-day area, name the country (for example Croatia or Serbia). No modern country represents all historical editions.",

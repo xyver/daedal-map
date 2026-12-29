@@ -148,5 +148,27 @@ def test_global_group_shorthands_use_reviewed_conversion_memberships(monkeypatch
 
 def test_historical_scope_requests_year_instead_of_modern_alias():
     from mapmover.runtime.loc_id_resolution import country_scope_guidance
-    for name in ("USSR", "Soviet Union", "Yugoslavia"):
+    for name in ("USSR", "Soviet Union", "Yugoslavia", "Czechoslovakia", "East Germany",
+                 "German Democratic Republic"):
+        result = reference_exchange.convert_reference(from_system="admin_boundary", iso3="GLOBAL", value=name)
+        assert result["error"]["code"] == "reference_ambiguous" and not result.get("loc_id")
         assert "year" in country_scope_guidance(name)
+
+
+def test_country_aliases_have_unique_keys_and_safe_normalized_targets():
+    def unique(pairs):
+        obj = {}
+        for key, value in pairs:
+            assert key not in obj, f"Duplicate country reference key {key!r}"
+            obj[key] = value
+        return obj
+
+    rules = json.loads((REFERENCE_ROOT / "country_aliases.json").read_text(encoding="utf-8"),
+                       object_pairs_hook=unique)
+    normalize = loc_id_resolution._normalize_admin_text
+    guidance = {normalize(key) for key in rules["scope_guidance"]}
+    targets = {}
+    for name, target in rules["name_aliases"].items():
+        key = normalize(name)
+        assert key and key not in guidance, f"Unusable or ambiguous alias {name!r}"
+        assert targets.setdefault(key, target) == target, f"Conflicting country targets for {name!r}"

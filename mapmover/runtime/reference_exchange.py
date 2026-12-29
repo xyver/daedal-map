@@ -2774,6 +2774,17 @@ def _admin_text_result(value: str, *, country_hint: str | None, admin_level_hint
     loc_id = raw.get("deepest_resolved_loc_id")
     level = raw.get("deepest_resolved_admin_level")
     label = administrative_level_label(loc_id[:3], int(level[6:])) if loc_id and re.fullmatch(r"admin_\d+", level or "") else None
+    scope_note = None
+    if label and level != "admin_0" and not raw.get("error"):
+        entry = (raw.get("matches") or {}).get(level) or {}
+        parent = raw.get("parent_loc_id")
+        level_text = level.replace("_", " ").capitalize()
+        display = level_text if label.casefold() == level_text.casefold() else f"{label} ({level_text})"
+        scope_note = f"Matched {entry.get('name') or loc_id} at {display}."
+        if parent:
+            scope_note += f" Parent {parent}."
+        if admin_level_hint is None:
+            scope_note += " Check the intended level or specify admin_level_hint."
     for candidate in [*(raw.get("candidates") or []), *(raw.get("same_area") or [])]:
         if candidate.get("loc_id") and type(candidate.get("admin_level")) is int:
             candidate["admin_level_label"] = administrative_level_label(candidate["loc_id"][:3], candidate["admin_level"])
@@ -2787,6 +2798,7 @@ def _admin_text_result(value: str, *, country_hint: str | None, admin_level_hint
         "match_type": raw.get("match_type"),
         "admin_level": level,
         **({"admin_level_label": label} if label else {}),
+        **({"scope_note": scope_note} if scope_note else {}),
         "matches": raw.get("matches") or {},
         "error": ({"code": raw["error_code"], "message": raw["error"]}
                   if raw.get("error_code") and raw.get("error") else raw.get("error")),
