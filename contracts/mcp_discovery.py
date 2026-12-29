@@ -1463,13 +1463,13 @@ def mcp_pack_metric_search(payload: Any, *, query: str, source_metadata: SourceM
             result["series_hint"] = ("For Canada and provinces, match the same metric and level across sources. "
                 "Use 17-10-0153 for years ending 2002-2025. Check the corresponding extension table "
                 "for earlier years and 2026. Years end June 30. Some components ended earlier.")
-    if result.get("pack_id") == "world_bank_wdi":
+    if result.get("pack_id") in {"world_bank_wdi", "un_sdg", "un_wpp"}:
         # Build the executable next step before dropping the pack's unrelated
         # starter query, geographic roster and release history from searches.
         result = _copy_present(result, (
             "catalog", "kind", "detail", "pack_id", "pack_name", "pack_version", "build_id",
             "temporal_coverage", "canonical_available_through", "license", "licenses", "license_scope",
-            "redistribution_status", "citation", "attribution_text", "provenance",
+            "redistribution_status", "commercial_use", "obligations", "citation", "attribution_text", "provenance",
             "search", "match_count", "truncated", "metrics", "retry_hint", "next_step",
         ))
     return result

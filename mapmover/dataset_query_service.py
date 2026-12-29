@@ -901,6 +901,11 @@ class _DatasetQueryRun:
     def _apply_time_filter(self) -> JSONResponse | None:
         spec = self.spec
         time_filter = self.time_filter
+        from contracts.observation_semantics import validate_max_age
+        try:
+            validate_max_age(time_filter)
+        except ValueError as exc:
+            return self.spec_error("invalid_time_range", str(exc), 400)
         if "fallback" in time_filter and (time_filter["fallback"] not in ("exact", "previous")
                                           or "value" not in time_filter or "start" in time_filter or "end" in time_filter):
             return self.spec_error("invalid_time_range", "Use previous or exact with one time.value.", 400)
@@ -1557,6 +1562,8 @@ class _DatasetQueryRun:
 
     def check_scope_and_time(self) -> JSONResponse | None:
         self.previous_period = self._previous_period() if not self.archive_plan else None
+        if "max_age" in (self.time_filter or {}) and not self.previous_period:
+            return self.spec_error("invalid_time_range", "Use max_age with one place-based metric and a single native period.", 400)
         # A fully specified window does not depend on the source min/max.
         # Keep open-ended requests on the bounds-first path for scope accounting.
         early = (current_policy().hosted and self.spec.query_mode == "single_source_events"
@@ -1598,6 +1605,14 @@ class _DatasetQueryRun:
             self.compare_filters.append((field, "<=", upper))
             self.normalized_time["fallback"] = "previous"
             scope_time = {"end": upper}
+            if "max_age" in self.time_filter:
+                from contracts.observation_semantics import earliest_period
+                age = self.time_filter["max_age"]
+                floor = earliest_period(self.previous_period, age)
+                lower = parse_time_filter(spec, {"start": floor})[0]["start"]
+                self.compare_filters.append((field, ">=", lower))
+                scope_time["start"] = lower
+                self.normalized_time["max_age"] = age
         self.query_scope = build_query_scope(
             spec,
             normalized_region_ids=self.normalized_region_ids,
@@ -1907,6 +1922,10 @@ class _DatasetQueryRun:
                     and (applicable_dimensions is None or column in applicable_dimensions)
                     and column in self.available_columns and column not in self.metric_columns
                 ]
+            if getattr(spec, "pack_id", None) == "un_sdg":
+                for column in ("series_code", "source_observation_id", "source_lower_bound", "source_upper_bound"):
+                    if column in self.available_columns and column not in row_dimension_columns:
+                        row_dimension_columns.append(column)
             for column in row_dimension_columns:
                 if column not in select_columns:
                     select_columns.append(column)
@@ -2221,9 +2240,11 @@ class _DatasetQueryRun:
                 actual = str(row[spec.time_field])[:len(requested)]
                 if actual != requested:
                     row["requested_time"] = requested
+                    note = previous_observation(requested, actual, row["loc_id"])
+                    row.update(fallback_age=note["age"], fallback_age_unit=note["age_unit"])
                     key = (row["loc_id"], actual)
                     if key not in reported:
-                        warnings.append(previous_observation(requested, actual, row["loc_id"]))
+                        warnings.append(note)
                         reported.add(key)
         source_metadata = _query_metadata(spec.metadata_source_id or spec.source_id) or {}
         from contracts.observation_semantics import annotate_bounds, period_warnings
@@ -2296,9 +2317,32 @@ class _DatasetQueryRun:
             for note in exact_region_warning(self.normalized_region_ids, response_rows, {}, complete=complete):
                 note["outside_admin0_scope"] = [loc for loc in note["region_ids"] if "-" in loc]
                 warnings.append(note)
+        if requested and "max_age" in self.time_filter and complete:
+            from contracts.observation_semantics import earliest_period
+            first = earliest_period(requested, self.time_filter["max_age"])
+            for note in warnings:
+                if note.get("code") == "requested_regions_without_rows":
+                    note["message"] += f" Only {first} through {requested} was searched."
+            if not response_rows:
+                warnings.append(dict(code="no_observation_in_window",
+                    message=f"No matching observation from {first} through {requested}. Older values were excluded."))
         if spec.query_mode != "single_source_events" and not self.selected_dimensions:
+            if (complete and spec.time_field == "year" and self.in_filters.get("year")
+                    and not self.raw_compare_filters):
+                from .runtime.observation_coverage import selected_year_notes
+                direct = (getattr(self, "exact_region_selection", False) and not self.climate_aliases
+                          or source_metadata.get("geographic_level") in {"country", "admin_0", 0})
+                warnings.extend(selected_year_notes(response_rows, self.metrics, self.in_filters["year"],
+                    self.normalized_time, self.normalized_region_ids if direct else ()))
+            if getattr(spec, "pack_id", None) == "un_sdg" and "ind_3_1_1" in self.metrics and any(
+                    row.get("ind_3_1_1") is not None and any((row.get("row_dimensions") or {}).get(k) is None
+                    for k in ("source_lower_bound", "source_upper_bound")) for row in response_rows):
+                warnings.append(dict(code="incomplete_publisher_bounds", metric="ind_3_1_1",
+                    message="Some UN SDG 3.1.1 rows lack one or both uncertainty bounds here. "
+                            "Check the UN release for bounds before quoting a range."))
             warnings.extend(observation_notes(
-                source_metadata, response_rows, self.metrics,
+                {**source_metadata, "pack_id": getattr(spec, "pack_id", None) or source_metadata.get("pack_id")},
+                response_rows, self.metrics,
                 ranked=bool(getattr(self, "requested_sort_count", 0) and self.sort_items
                             and self.sort_items[0][0] in self.metric_columns),
                 annual=(getattr(spec, "time_granularity", None) == "yearly" and not self.in_filters.get("year")

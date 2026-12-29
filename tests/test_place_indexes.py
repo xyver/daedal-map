@@ -194,6 +194,10 @@ def test_weekend_rate_discloses_previous_publication_and_supports_exact(source, 
     assert result["rows"][0]["time"] == "2024-01-05"
     assert result["requested_date"] == "2024-01-06"
     assert all(day in result["warnings"][0]["message"] for day in ("2024-01-05", "2024-01-06"))
+    assert result["rows"][0]["fallback_age_unit"] == "day"
+    period["max_age"] = 0
+    assert p.query(req)["rows"] == []
+    period.pop("max_age")
     period["fallback"] = "exact"
     assert p.query(req)["rows"] == []
     publish("2024-01-06")

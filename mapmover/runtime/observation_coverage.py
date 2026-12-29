@@ -112,6 +112,44 @@ def exact_region_warning(regions, rows, aliases, *, complete):
                  message="These requested places have no matching rows for this selection. Absence does not mean zero.")]
 
 
+def selected_year_notes(rows, metrics, years, time, regions):
+    """Only call on complete annual results. Count requested cells, not intervening years."""
+    wanted = {int(y) for y in years}
+    for key, lower in (("start", True), ("end", False), ("value", None)):
+        if time.get(key) is not None:
+            bound = int(str(time[key])[:4])
+            if lower is None:
+                wanted.intersection_update({bound})
+            elif lower:
+                wanted = {y for y in wanted if y >= bound}
+            else:
+                wanted = {y for y in wanted if y <= bound}
+    places = {r["loc_id"] for r in rows if r.get("loc_id")}
+    places.update(regions or ())
+    examples, count = [], 0
+    for metric in metrics:
+        observed = {}
+        for row in rows:
+            if row.get("year") is not None and (row.get(metric) is not None or metric in (row.get("metric_symbols") or {})):
+                observed.setdefault(row.get("loc_id"), set()).add(int(row["year"]))
+        for loc in sorted(places):
+            missing = wanted - observed.get(loc, set())
+            count += len(missing)
+            if missing and len(examples) < 10:
+                examples.append(dict(loc_id=loc, metric=metric, years=sorted(missing)[:20], count=len(missing)))
+    if not count:
+        return []
+    return [dict(code="missing_selected_years", missing_count=count, examples=examples,
+                 message=f"{count} requested place, metric and year combinations have no observation under these filters. "
+                         "Do not treat gaps as zero. Publisher symbols are reported separately.")]
+
+
+# UN SDG Series/SH_STA_MORT/Attributes, Nature code list. Keep the raw code too.
+_SDG_NATURE = {"C": "Country data", "CA": "Country adjusted data", "E": "Estimated data",
+               "G": "Global monitoring data", "M": "Modeled data", "N": "Non-relevant",
+               "NA": "Data nature not available"}
+
+
 def observation_notes(metadata, rows, metrics, *, ranked=False, annual=False, complete=False):
     """Report comparability using the source contract and the actual returned observations."""
     from contracts.observation_semantics import estimate_periods, year_of
@@ -153,6 +191,15 @@ def observation_notes(metadata, rows, metrics, *, ranked=False, annual=False, co
         record = records.get(metric)
         if not isinstance(record, dict):
             continue
+        wdi_modeled = record.get("wdi_code") == "SH.STA.MMRT"
+        if wdi_modeled or metadata.get("pack_id") == "un_sdg":
+            for row in rows:
+                if row.get(metric) is None:
+                    continue
+                nature = (row.get("row_dimensions") or {}).get("dim_nature")
+                status = "modeled estimate" if wdi_modeled else _SDG_NATURE.get(nature)
+                if status:
+                    row.setdefault("metric_status", {})[metric] = status
         periods = estimate_periods(metadata, metric, record)
         if not periods and not (annual and complete):
             continue

@@ -129,6 +129,7 @@ def test_decade_samples_use_integer_year_filters(tmp_path, monkeypatch, pack, so
     filters = {"region_ids": countries, "equals": {"year": years}}
     result = execute(filters, metrics=["estimate"], limit=100)
     assert result["row_count"] == 42 and not result["truncated"]
+    assert not any(w["code"] == "missing_selected_years" for w in result.get("warnings", []))
     assert {(r["loc_id"], r["year"]) for r in result["rows"]} == {(c, y) for c in countries for y in years}
     assert result["filters_applied"]["time"] == {"start": 1960, "end": 2020}
     subset = execute(dict(filters, time={"start": 1981, "end": 2001}), metrics=["estimate"], limit=100)
@@ -316,10 +317,21 @@ def test_previous_year_per_place_keeps_actual_date_and_never_looks_forward(tmp_p
     result = read(value=2023)
     assert {(r["loc_id"], r["year"]) for r in result["rows"]} == {("CAN", 2022), ("JPN", 2023)}
     warning, = [w for w in result["warnings"] if w["code"] == "previous_available"]
+    assert warning["age"] == 1 and warning["age_unit"] == "year"
+    assert [r["loc_id"] for r in read(value=2023, max_age=0)["rows"]] == ["JPN"]
+    assert {r["year"] for r in read(value=2025, max_age=1)["rows"]} == {2024}
+    for age in (-1, True, 1.5):
+        assert read(value=2023, max_age=age).status_code == 400
     assert warning["requested_time"] == "2023" and warning["observed_time"] == "2022"
     assert [r["loc_id"] for r in read(value=2023, fallback="exact")["rows"]] == ["JPN"]
     assert [r["loc_id"] for r in read(start=2023, end=2023)["rows"]] == ["JPN"]
     assert {r["year"] for r in read(value=2025)["rows"]} == {2023, 2024}
+    filters = {"region_ids": ["CAN", "JPN"], "equals": {"year": [2022, 2023, 2024]}}
+    result = execute(filters, metrics=["population"])
+    gaps, = [w for w in result["warnings"] if w["code"] == "missing_selected_years"]
+    assert {e["loc_id"]: e["years"] for e in gaps["examples"]} == {"CAN": [2023], "JPN": [2022, 2024]}
+    page = execute(filters, metrics=["population"], limit=1)
+    assert not any(w["code"] == "missing_selected_years" for w in page.get("warnings", []))
 
 
 def test_monthly_date_fallback_respects_calendar_and_ranges(tmp_path, monkeypatch):
@@ -339,4 +351,27 @@ def test_monthly_date_fallback_respects_calendar_and_ranges(tmp_path, monkeypatc
     note, = [w for w in result["warnings"] if w["code"] == "previous_available"]
     assert note["observed_time"] == "2023-12" and note["requested_time"] == "2024-01"
     assert read(value="2024-01", fallback="exact")["rows"] == []
+    assert read(value="2024-01", max_age=1)["rows"][0]["fallback_age"] == 1
+    assert read(value="2024-01", max_age=0)["rows"] == []
     assert read(value="2024-02")["rows"][0]["temperature"] == 6
+
+
+@pytest.mark.parametrize("bounds", [True, False])
+def test_sdg_qualifications_follow_source_columns(tmp_path, monkeypatch, bounds):
+    path = tmp_path / "sdg.parquet"
+    extra = ", 0 AS source_lower_bound, 10 AS source_upper_bound" if bounds else ""
+    with duckdb.connect() as db:
+        db.execute(f"""COPY (SELECT 'KEN' AS loc_id, 2023 AS year, 'M' AS dim_nature,
+                    'SH_STA_MORT' AS series_code, 5 AS ind_3_1_1 {extra}) TO ? (FORMAT PARQUET)""", [str(path)])
+    metadata = dict(pack_id="un_sdg", data_type="metrics", metrics={"ind_3_1_1": {}},
+                    dimensions={"dim_nature": {"return_in_rows": True}},
+                    temporal_coverage=dict(field="year", granularity="yearly", start="2023", end="2023"))
+    execute = installed_query(monkeypatch, "03", metadata, path)
+    result = execute({"region_ids": ["KEN"], "time": {"value": 2023}}, metrics=["ind_3_1_1"])
+    row, = result["rows"]
+    assert row["metric_status"]["ind_3_1_1"] == "Modeled data"
+    assert row["row_dimensions"]["series_code"] == "SH_STA_MORT"
+    assert any(w["code"] == "incomplete_publisher_bounds" for w in result.get("warnings", [])) != bounds
+    if bounds:
+        assert row["row_dimensions"]["source_lower_bound"] == 0
+        assert row["row_dimensions"]["source_upper_bound"] == 10

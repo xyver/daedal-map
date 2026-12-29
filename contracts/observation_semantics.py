@@ -174,9 +174,38 @@ def estimate_periods(metadata, metric, record):
     return {}
 
 
+def validate_max_age(time):
+    if "max_age" in time and (
+        type(time["max_age"]) is not int or time["max_age"] < 0
+        or "value" not in time or "start" in time or "end" in time
+        or time.get("fallback", "previous") != "previous"
+    ):
+        raise ValueError("Use a nonnegative integer time.max_age with one time.value and previous fallback.")
+
+
+def earliest_period(requested, age):
+    from datetime import date
+    if len(requested) == 4:
+        return f"{max(1, int(requested) - age):04d}"
+    if len(requested) == 7:
+        year, month = map(int, requested.split("-"))
+        y, m = divmod(max(12, year * 12 + month - 1 - age), 12)
+        return f"{y:04d}-{m + 1:02d}"
+    return date.fromordinal(max(1, date.fromisoformat(requested).toordinal() - age)).isoformat()
+
+
 def previous_observation(requested, actual, loc_id):
     """Keep the requested period separate from the period used in the answer."""
-    return {"code": "previous_available", "requested_time": requested, "observed_time": actual,
+    from datetime import date
+    if len(requested) == 4:
+        age, unit = int(requested) - int(actual), "year"
+    elif len(requested) == 7:
+        age = (int(requested[:4]) - int(actual[:4])) * 12 + int(requested[5:]) - int(actual[5:])
+        unit = "month"
+    else:
+        age, unit = (date.fromisoformat(requested) - date.fromisoformat(actual)).days, "day"
+    return {"age": age, "age_unit": unit, "code": "previous_available", "requested_time": requested, "observed_time": actual,
             "loc_id": loc_id,
-            "message": f"{requested} was unavailable for {loc_id}. The closest earlier match is {actual}. "
+            "message": f"{requested} was unavailable for {loc_id}. The closest earlier match is {actual} "
+                       f"({age} {unit}{'s' if age != 1 else ''} earlier). "
                        "Report both dates."}

@@ -77,6 +77,8 @@ def _data_filters_schema() -> dict:
                                         {"type": "string", "pattern": "^[0-9]{4}-(0[1-9]|1[0-2])$"}, {"type": "integer"}]},
                     "start": {"anyOf": [{"type": "string", "format": "date-time"}, {"type": "string", "format": "date"}, {"type": "integer"}]},
                     "end": {"anyOf": [{"type": "string", "format": "date-time"}, {"type": "string", "format": "date"}, {"type": "integer"}]},
+                    "max_age": {"type": "integer", "minimum": 0,
+                                "description": "Limit previous matches for one metric and time.value in source periods (years, months or days). Zero requires an exact match. Omit for the usual search window."},
                     "fallback": {"type": "string", "enum": ["previous", "exact"],
                                  "description": "One metric and time.value can return the closest earlier observation per place. Report both dates. Use exact for same-period comparisons. Ranges and events stay exact. POWER checks earlier months in the same year only."},
                     "match": {"type": "string", "enum": ["overlap", "start"],

@@ -144,3 +144,9 @@ def test_global_group_shorthands_use_reviewed_conversion_memberships(monkeypatch
     )
     assert [region["grouping"] for region in resolved] == ["East_Asia", "G20", "Sub_Saharan_Africa"]
     assert all(region["countries"] for region in resolved)
+
+
+def test_historical_scope_requests_year_instead_of_modern_alias():
+    from mapmover.runtime.loc_id_resolution import country_scope_guidance
+    for name in ("USSR", "Soviet Union", "Yugoslavia"):
+        assert "year" in country_scope_guidance(name)

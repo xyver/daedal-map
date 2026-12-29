@@ -688,11 +688,16 @@ def query_remote(pack_id: str, config, payload: dict, *, plan_only=False) -> dic
     if not all(regions) or len(set(regions)) != len(regions):
         raise ValueError("Supply unique nonempty loc_ids.")
     time_filter = filters.get("time")
-    if not isinstance(time_filter, dict) or set(time_filter) - {"value", "start", "end", "granularity", "fallback"}:
+    if not isinstance(time_filter, dict) or set(time_filter) - {"value", "start", "end", "granularity", "fallback", "max_age"}:
         raise ValueError("Supply a bounded filters.time range or value.")
     if time_filter.get("fallback", "previous") not in ("exact", "previous"):
         raise ValueError("Use previous or exact for time.fallback.")
     grain = time_filter.get("granularity", "monthly")
+    from contracts.observation_semantics import validate_max_age, earliest_period
+    validate_max_age(time_filter)
+    if "max_age" in time_filter and not (grain == "monthly" and len(metrics) == 1
+            and re.fullmatch(r"[0-9]{4}-[0-9]{2}", str(time_filter["value"]))):
+        raise ValueError("Use max_age with one monthly POWER metric and YYYY-MM.")
     if grain not in ("monthly", "yearly"):
         raise ValueError("This source supports monthly and yearly values.")
     try:
@@ -868,6 +873,8 @@ def query_remote(pack_id: str, config, payload: dict, *, plan_only=False) -> dic
                    and re.fullmatch(r"[0-9]{4}-[0-9]{2}", str(time_filter.get("value", ""))))
     if prior_month:
         lower = lower[:4] + "01"
+        if "max_age" in time_filter:
+            lower = max(lower, earliest_period(time_filter["value"], time_filter["max_age"]).replace("-", ""))
     output = []
     missing_periods = []
     expected_count = end.year - start.year + 1 if grain == "yearly" else (end.year - start.year) * 12 + end.month - start.month + 1
@@ -931,14 +938,15 @@ def query_remote(pack_id: str, config, payload: dict, *, plan_only=False) -> dic
         for row in result["rows"]:
             if row["time"] != time_filter["value"]:
                 row["requested_time"] = time_filter["value"]
-                result.setdefault("warnings", []).append(
-                    previous_observation(time_filter["value"], row["time"], row["loc_id"]))
+                note = previous_observation(time_filter["value"], row["time"], row["loc_id"])
+                row.update(fallback_age=note["age"], fallback_age_unit=note["age_unit"])
+                result.setdefault("warnings", []).append(note)
     if not output:
         result["warnings"] = [{"code": "no_valid_observations", "message": "NASA POWER returned no valid observations for the selected grid cells and period."}]
         result["guidance"] = {"action": "check_metric_coverage",
                               "message": "NASA POWER supplied no usable values for this selection. Inspect the metric's coverage in get_pack or try another place or period."}
         if prior_month:
             result["guidance"]["message"] = (
-                f"No observation for {time_filter['value']} or an earlier month in that year. "
+                f"No observation for {time_filter['value']} or within the allowed earlier months of that year. "
                 "Earlier years were not searched.")
     return result

@@ -615,6 +615,10 @@ def test_missing_month_shows_earlier_observation_without_another_fetch(payload, 
     assert body["rows"][0]["time"] == "2024-02"
     note, = [w for w in body["warnings"] if w["code"] == "previous_available"]
     assert "2024-03" in note["message"] and "2024-02" in note["message"]
+    assert note["age"] == 1 and note["age_unit"] == "month"
+    payload["filters"]["time"]["max_age"] = 0
+    assert execute(payload)[1]["rows"] == []
+    payload["filters"]["time"].pop("max_age")
     payload["filters"]["time"]["fallback"] = "exact"
     assert execute(payload)[1]["rows"] == []
     payload["filters"]["time"] = {"value": "2024-01"}

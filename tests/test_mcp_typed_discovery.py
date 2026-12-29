@@ -117,6 +117,10 @@ def test_metric_search_retargets_wdi_without_changing_default():
     assert "next_step" not in mcp_pack_metric_search(pack, query="missing")
     assert template["metrics"] == ["gdp_current_usd"]
     assert template["sort"]["field"] == "gdp_current_usd"
+    for pack_id in ("un_sdg", "un_wpp"):
+        result = mcp_pack_metric_search(dict(pack, pack_id=pack_id), query="internet")
+        assert "location" not in result and "quick_start" not in result
+        assert result["metrics"] and result["license"] == "Test license" and result["next_step"]
 
 
 def test_metric_search_explains_secondary_matches_and_drops_stale_sort():

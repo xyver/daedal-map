@@ -332,3 +332,21 @@ def test_us_county_history_outside_census(monkeypatch):
     assert note["last_boundary_year"] == 2021
     assert "metric value" not in acs_count_guidance(["housing_units"])
     assert "metric value" in acs_count_guidance(["population"])
+
+
+def test_publisher_status_preserves_values_and_unknown_codes():
+    from mapmover.runtime.observation_coverage import observation_notes
+    rows = [dict(value=1.23, row_dimensions={"dim_nature": code}) for code in ("M", "unknown")]
+    observation_notes(dict(pack_id="un_sdg", metrics={"value": {}}), rows, ["value"])
+    assert rows[0]["metric_status"]["value"] == "Modeled data" and rows[0]["value"] == 1.23
+    assert "metric_status" not in rows[1]
+    row = dict(value=0)
+    observation_notes(dict(metrics={"value": {"wdi_code": "SH.STA.MMRT"}}), [row], ["value"])
+    assert row["metric_status"]["value"] == "modeled estimate"
+
+
+def test_selected_years_clip_and_respect_symbols():
+    from mapmover.runtime.observation_coverage import selected_year_notes
+    rows = [dict(loc_id="CAN", year=1990, metric_symbols={"n": "x"})]
+    note, = selected_year_notes(rows, ["n"], [1980, 1990, 1995], {"start": 1985}, ["CAN", "ITA"])
+    assert note["missing_count"] == 3 and note["examples"][0]["years"] == [1995]

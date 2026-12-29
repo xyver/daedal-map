@@ -236,7 +236,7 @@ def query(payload):
     if (
         not isinstance(eq, dict)
         or not isinstance(period, dict)
-        or set(period) - ({"value", "granularity", "fallback"} if pack == "currency_fx" else {"value", "granularity"})
+        or set(period) - ({"value", "granularity", "fallback", "max_age"} if pack == "currency_fx" else {"value", "granularity"})
     ):
         raise ValueError("Use one time.value and an equals object.")
     if payload.get("source_id") not in (None, pack):
@@ -310,6 +310,8 @@ def query(payload):
     stamp = period.get("value")
     plan = {}
     if pack == "currency_fx":
+        from contracts.observation_semantics import validate_max_age, earliest_period
+        validate_max_age(period)
         fallback = period.get("fallback", "previous")
         if fallback not in ("previous", "exact"):
             raise ValueError("Choose previous or exact for time.fallback.")
@@ -382,13 +384,16 @@ def query(payload):
                 # the date. Do not carry a rate across a local tender change.
                 valid = any(r["code"] == quote and (not r["start"] or r["start"] <= actual)
                             and (not r["end"] or r["end"] >= stamp) for r in src["periods"].get(country, []))
-                if actual == stamp or (fallback == "previous" and valid):
+                recent = "max_age" not in period or actual >= earliest_period(stamp, period["max_age"])
+                if actual == stamp or (fallback == "previous" and valid and recent):
                     rows.append(dict(loc_id=loc, time=actual, base=base, currency=quote, exchange_rate=rate))
                     result["observation_date"] = actual
                     if actual != stamp:
                         rows[0]["requested_time"] = stamp
                         result["availability_status"] = "previous_available"
-                        result["warnings"] = [previous_observation(stamp, actual, loc)]
+                        note = previous_observation(stamp, actual, loc)
+                        rows[0].update(fallback_age=note["age"], fallback_age_unit=note["age_unit"])
+                        result["warnings"] = [note]
         if not rows:
             result["availability_status"] = (
                 "no_exact_date" if codes else "no_currency_coverage"
@@ -399,6 +404,8 @@ def query(payload):
                     "message": f"No exchange rate was returned for {stamp}. No other date was substituted. "
                                "Use a different published business date only if the question allows it.",
                 }
+                if "max_age" in period:
+                    result["guidance"]["message"] = f"No rate within {period['max_age']} days on or before {stamp}. No other date was substituted."
     elif pack == "global_building_atlas":
         if eq or period:
             raise IndexQueryError(

@@ -24,6 +24,9 @@ DAMAGE_SCOPES = {
 
 
 def metric_scope(source_id, metric, unit=None, metadata=None):
+    if source_id == "wb_health" and metric == "maternal_mortality_ratio":
+        return ("World Bank SH.STA.MMRT: Maternal mortality ratio (modeled estimate, per 100,000 live births). "
+                "https://data.worldbank.org/indicator/SH.STA.MMRT")
     if str(source_id).startswith("can_census_98100254_"):
         return ("Statistics Canada 98-10-0254 covers only private households in on-reserve, "
                 "non-farm private dwellings (2021 Census, 25% sample). National and provincial "
