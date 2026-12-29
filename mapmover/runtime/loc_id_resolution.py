@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import re
 import unicodedata
+from functools import lru_cache
 from typing import Any
 
 import pandas as pd
@@ -88,19 +89,27 @@ def _normalize_admin_text(value: Any) -> str:
     return text
 
 
+# Preserve words such as "State" in formal country names. Administrative suffix
+# removal belongs to local place lookup. Cache only the normalization of a string.
+@lru_cache(maxsize=2048)
+def _country_key(value: str | None) -> str:
+    return NameStandardizer._normalize_lookup_text(value)
+
+
 def country_scope_guidance(query: str) -> str | None:
     rules = load_reference_json("country_aliases.json") or {}
-    return (rules.get("scope_guidance") or {}).get(_normalize_admin_text(query))
+    return (rules.get("scope_guidance") or {}).get(_country_key(query))
 
 
-def resolve_country_name(query: str) -> dict[str, Any] | None:
+def resolve_country_name(query: str, *, allow_iso2: bool = False) -> dict[str, Any] | None:
     from .geometry_catalog import load_geometry_catalog
 
-    normalized_query = _normalize_admin_text(query)
+    normalized_query = _country_key(query)
     if not normalized_query or country_scope_guidance(query):
         return None
 
-    iso_names = (load_reference_json("iso_codes.json") or {}).get("iso3_to_name") or {}
+    iso = load_reference_json("iso_codes.json") or {}
+    iso_names = iso.get("iso3_to_name") or {}
     known_loc_ids: dict[str, Any] = {}
     known_names: dict[str, str] = {}
     for row in load_geometry_catalog().get("global_admin_baseline") or []:
@@ -108,7 +117,7 @@ def resolve_country_name(query: str) -> dict[str, Any] | None:
         if not loc_id or row.get("geometry_status") != "available":
             continue
         name = row.get("label")
-        if _normalize_admin_text(name) == normalized_query:
+        if _country_key(name) == normalized_query:
             return _build_match_entry(
                 loc_id,
                 admin_level=0,
@@ -117,7 +126,7 @@ def resolve_country_name(query: str) -> dict[str, Any] | None:
                 source_loc_id=loc_id,
             )
         known_loc_ids.setdefault(loc_id.upper(), name)
-        known_names.setdefault(_normalize_admin_text(name), loc_id.upper())
+        known_names.setdefault(_country_key(name), loc_id.upper())
 
     # Fall back to the shared synonym crosswalk only after every formal
     # geometry name has failed, so an exact geometry match always wins. The
@@ -126,14 +135,14 @@ def resolve_country_name(query: str) -> dict[str, Any] | None:
     aliases = load_reference_json("country_aliases.json") or {}
     for code, label in iso_names.items():
         if code in known_loc_ids:
-            known_names.setdefault(_normalize_admin_text(label), code)
+            known_names.setdefault(_country_key(label), code)
     # The baseline is a data asset, not a second resolver implementation.
     # `aliases` retains geometry-catalog spellings, while `name_aliases`
     # carries user-facing names whose canonical spelling is the ISO reference.
     # A selected country's own graph aliases are considered earlier in the
     # resolver; this is only the Admin-0 fallback.
     baseline_names = {
-        _normalize_admin_text(alias): target
+        _country_key(alias): target
         for alias, target in (aliases.get("name_aliases") or {}).items()
         if isinstance(alias, str) and isinstance(target, str)
     }
@@ -143,24 +152,31 @@ def resolve_country_name(query: str) -> dict[str, Any] | None:
     )
     code = query.strip().upper()
     alias_iso3 = (aliases.get("code_aliases") or {}).get(code, code)
+    # A two-letter code is only interpreted in an explicit GLOBAL lookup.
+    if allow_iso2 and re.fullmatch("[A-Z]{2}", query.strip()):
+        alias_iso3 = (iso.get("iso2_to_iso3") or {}).get(code, alias_iso3)
     if alias_iso3 not in known_loc_ids:
-        alias_iso3 = known_names.get(_normalize_admin_text(target)) or known_names.get(normalized_query)
+        alias_iso3 = known_names.get(_country_key(target)) or known_names.get(normalized_query)
     if not alias_iso3:
         # Editorial country rosters can place a leading definite article at
         # the end, in parentheses. Check this form after exact names and aliases.
         without_article = re.sub(r"^the\s+|\s+\(the\)$", "", query.strip(), flags=re.IGNORECASE)
         if without_article != query.strip():
-            lookup = _normalize_admin_text(without_article)
+            lookup = _country_key(without_article)
             alias = baseline_names.get(lookup, lookup)
-            alias_iso3 = known_names.get(_normalize_admin_text(alias))
+            alias_iso3 = known_names.get(_country_key(alias))
     if alias_iso3 and alias_iso3 in known_loc_ids:
-        return _build_match_entry(
+        entry = _build_match_entry(
             alias_iso3,
             admin_level=0,
             name=iso_names.get(alias_iso3) or known_loc_ids[alias_iso3],
             method="country_synonym_lookup",
             source_loc_id=alias_iso3,
         )
+        if normalized_query in aliases.get("historical_names", ()):
+            entry["scope_note"] = (f"Historical name. {alias_iso3} identifies the modern reporting area. "
+                                   "Verify the year and source boundaries before using historical data.")
+        return entry
     return None
 
 
@@ -426,6 +442,11 @@ def resolve_admin_text_to_loc_id(
     explicit_text_level = _explicit_admin_level_from_text(value)
     matched_alias = None
     for alias, target in aliases.items():
+        if isinstance(target, dict) and target.get("literal_only"):
+            # A bare alias must never capture a different qualified area
+            # (e.g. Osaka Prefecture, Guangzhou Province or Hawaii County).
+            if NameStandardizer._normalize_lookup_text(value) != NameStandardizer._normalize_lookup_text(alias):
+                continue
         if isinstance(target, dict) and target.get("include_literal") and literal_name != alias.casefold():
             continue
         if _explicit_admin_level_from_text(alias) is not None and literal_name != alias.casefold():
@@ -823,7 +844,8 @@ def resolve_admin_text_to_loc_id(
         "deepest_resolved_loc_id": None,
         "deepest_resolved_admin_level": None,
         "should_persist_deepest_loc_id": False,
-        "error": "no direct admin-name match found",
+        "error": ((matched_alias.get("on_miss") if isinstance(matched_alias, dict) else None)
+                  or "no direct admin-name match found"),
     }
     if ambiguous:
         seen: set[str] = set()

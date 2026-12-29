@@ -49,6 +49,10 @@ def test_country_spellings_keep_published_types_and_scope(monkeypatch):
     rows = [(loc, level, name) for _, _, name, level, loc in cases]
     rows += [("ITA-07-210", 2, "Genova"), ("ITA-12-258", 2, "Roma"), ("BRA-SP", 1, "São Paulo"), ("BRA-RJ", 1, "Rio de Janeiro"),
              ("GBR-E92000001", 1, "England"), ("FRA-84-69-1", 3, "Lyon"), ("AUS-TAS-601", 2, "Hobart")]
+    rows += [("CHN-GD", 1, "Guangzhou Province"), ("CHN-GD-GZ", 2, "Guangzhoushi"),
+             ("CHN-GD-SZ", 2, "Shenzhenshi"), ("CHN-HB-SZ", 2, "Shenzhenxian"),
+             ("JPN-OS", 1, "Osaka Prefecture"), ("JPN-OS-OS", 2, "Osaka"),
+             ("UKR-KH", 1, "Kharkiv Oblast"), ("UKR-KH-KH", 2, "Kharkiv")]
     tables = {}
     for country in {loc[:3] for loc, _, _ in rows}:
         data = [r for r in rows if r[0].startswith(country)]
@@ -64,6 +68,14 @@ def test_country_spellings_keep_published_types_and_scope(monkeypatch):
     def lookup(country, name, hint=None):
         return exchange.resolve_reference(from_system="admin_boundary", iso3=country, value=name, admin_level_hint=hint)
 
+    assert lookup("CHN", "Shenzhen")["resolved_loc_id"] == "CHN-GD-SZ"
+    assert lookup("CHN", "Guangzhou")["resolved_loc_id"] == "CHN-GD-GZ"
+    assert lookup("CHN", "Guangzhou Province")["resolved_loc_id"] == "CHN-GD"
+    assert "Guangzhou Province" in lookup("CHN", "Guangdong")["error"]
+    for country, name, qualifier in [("JPN", "Osaka", "Prefecture"), ("UKR", "Kharkiv", "Oblast")]:
+        assert {r["admin_level"] for r in lookup(country, name)["candidates"]} == {1, 2}
+        assert lookup(country, name, 2)["admin_level"] == "admin_2"
+        assert lookup(country, f"{name} {qualifier}")["admin_level"] == "admin_1"
     for iso, alias, native, level, loc in cases:
         assert lookup(iso, alias, level)["resolved_loc_id"] == lookup(iso, native, level)["resolved_loc_id"] == loc
     for iso, alias in [("ITA", "Rome"), ("ITA", "Genoa"), ("BRA", "Rio")]:
@@ -74,7 +86,7 @@ def test_country_spellings_keep_published_types_and_scope(monkeypatch):
     assert not lookup("AUS", "State of Victoria", 2).get("resolved_loc_id")
     assert lookup("BRA", "Floripa")["resolved_loc_id"] == "BRA-SC-4205407"
     assert not lookup("BRA", "Floripa", 3).get("resolved_loc_id")
-    assert not lookup("FRA", "Lyons").get("resolved_loc_id")
+    assert lookup("FRA", "Lyons")["resolved_loc_id"] == "FRA-84-69-1"
     assert lookup("SGP", "Northeast Region")["resolved_loc_id"] == "SGP-NER"
     assert lookup("BRA", "Sampa")["resolved_loc_id"] == "BRA-SP-3550308"
     assert not lookup("BRA", "Sampa", 1).get("resolved_loc_id")

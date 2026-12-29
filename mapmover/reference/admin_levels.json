@@ -136,13 +136,204 @@
   },
   "_admin_peer_suffixes": {"USA": {"2": {"city": "independent city", "county": "county"}}},
   "_geography_name_aliases": {
+    "VNM": {
+      "Hanoi": {"name": "Hà Nội", "literal_only": true},
+      "Ho Chi Minh City": {"name": "Ho Chi Minh", "literal_only": true},
+      "HCMC": {"name": "Ho Chi Minh", "literal_only": true},
+      "Haiphong": {"name": "Hải Phòng", "literal_only": true},
+      "Danang": {"name": "Đà Nẵng", "literal_only": true},
+      "Saigon": {"name": "Ho Chi Minh", "literal_only": true}
+    },
+    "UKR": {
+      "Odesa": {"name": "Odessa Oblast", "admin_level": 1, "literal_only": true},
+      "Odesa Oblast": {"name": "Odessa Oblast", "admin_level": 1, "literal_only": true},
+      "Kiev": {"name": "Kyiv", "also_admin": [["Kyiv Oblast", 1]], "literal_only": true},
+      "Zaporizhzhia": {"also_admin": [["Zaporizhia Oblast", 1], ["Zaporizhia", 2]], "literal_only": true},
+      "Crimea": {"name": "Autonomous Republic of Crimea", "admin_level": 1, "literal_only": true},
+      "Kharkov": {"also_admin": [["Kharkiv Oblast", 1], ["Kharkiv", 2]], "literal_only": true},
+      "Lugansk": {"name": "Luhansk Oblast", "admin_level": 1, "literal_only": true},
+      "Transcarpathia": {"name": "Zakarpattia Oblast", "admin_level": 1, "literal_only": true},
+      "Kharkiv": {"also_admin": [["Kharkiv Oblast", 1]], "literal_only": true},
+      "Poltava": {"also_admin": [["Poltava Oblast", 1]], "literal_only": true},
+      "Sumy": {"also_admin": [["Sumy Oblast", 1]], "literal_only": true},
+      "Kyiv": {"also_admin": [["Kyiv Oblast", 1]], "literal_only": true},
+      "Chornobyl": {"name": "Chernobyl", "literal_only": true, "on_miss": "No matching town in the selected release. Try coordinates for a containing area and check its level."},
+      "Chernobyl": {"literal_only": true, "on_miss": "No matching town in the selected release. Try coordinates for a containing area and check its level."},
+      "Mariupol": {"literal_only": true, "on_miss": "No matching town in the selected release. Try coordinates for a containing area and check its level."},
+      "Donbas": {"literal_only": true, "on_miss": "Specify the geographic definition. The region is not equivalent to a single oblast."},
+      "Lemberg": {"literal_only": true, "on_miss": "For modern Lviv specify the city or Lviv Oblast and check the year. An oblast covers a wider area."},
+      "Lvov": {"literal_only": true, "on_miss": "For modern Lviv specify the city or Lviv Oblast and check the year. An oblast covers a wider area."}
+    },
+    "TUR": {
+      "Antioch": {"name": "Antakya", "literal_only": true},
+      "Urfa": {"name": "Şanlıurfa", "literal_only": true},
+      "Trebizond": {"name": "Trabzon", "literal_only": true},
+      "Angora": {"literal_only": true, "on_miss": "For modern Ankara specify the intended level and period. The historical city and province can differ."},
+      "Constantinople": {"literal_only": true, "on_miss": "For modern Istanbul specify the intended level and period. The historical city and province can differ."},
+      "Smyrna": {"literal_only": true, "on_miss": "For modern Izmir specify the intended level and period. The historical city and province can differ."}
+    },
+    "CHE": {
+      "Geneva": {"name": "Genève", "literal_only": true},
+      "Lucerne": {"name": "Luzern", "literal_only": true},
+      "Grisons": {"name": "Graubünden", "literal_only": true},
+      "Berne": {"name": "Bern", "literal_only": true}
+    },
+    "ESP": {
+      "Catalonia": {"name": "Cataluña/Catalunya", "admin_level": 1, "literal_only": true},
+      "Andalusia": {"name": "Andalucía", "admin_level": 1, "literal_only": true},
+      "Basque Country": {"name": "País Vasco/Euskadi", "admin_level": 1, "literal_only": true},
+      "Navarre": {"also_admin": [["Comunidad Foral de Navarra", 1], ["Navarra", 2]], "literal_only": true},
+      "Castile and Leon": {"name": "Castilla y León", "admin_level": 1, "literal_only": true},
+      "Balearic Islands": {"also_admin": [["Illes Balears", 1], ["Balears, Illes", 2]], "literal_only": true},
+      "Canary Islands": {"name": "Canarias", "admin_level": 1, "literal_only": true},
+      "Seville": {"name": "Sevilla", "literal_only": true},
+      "Biscay": {"name": "Bizkaia", "literal_only": true},
+      "Corunna": {"name": "Coruna", "literal_only": true},
+      "Saragossa": {"name": "Zaragoza", "literal_only": true},
+      "Majorca": {"name": "Mallorca", "literal_only": true, "on_miss": "Mallorca is one island. Use Balearic Islands only for the wider group."}
+    },
+    "SAU": {
+      "Mecca": {"also_admin": [["Makkah Region", 1], ["Makkah Al Mukarramah", 2]], "literal_only": true},
+      "Medina": {"also_admin": [["Al Madinah Region", 1], ["Al Madinah Al Munawwarah", 2]], "literal_only": true},
+      "Jeddah": {"name": "Jiddah", "literal_only": true},
+      "Jidda": {"name": "Jiddah", "literal_only": true}
+    },
+    "RUS": {
+      "Sakha": {"name": "Sakha Republic", "admin_level": 1, "literal_only": true},
+      "Yakutia": {"name": "Sakha Republic", "admin_level": 1, "literal_only": true},
+      "Karelia": {"name": "Republic of Karelia", "admin_level": 1, "literal_only": true},
+      "Kamchatka": {"name": "Kamchatka Krai", "admin_level": 1, "literal_only": true},
+      "Stalingrad": {"name": "Volgograd", "admin_level": 2, "literal_only": true},
+      "Siberia": {"literal_only": true, "on_miss": "Siberia spans multiple regions. Specify the administrative area or source definition."}
+    },
+    "PRT": {
+      "Lisbon": {"name": "Lisboa", "literal_only": true},
+      "Oporto": {"name": "Porto", "literal_only": true},
+      "Algarve": {"literal_only": true, "on_miss": "Specify the region or Faro district. Confirm the boundaries before comparing data."},
+      "Azores": {"literal_only": true, "on_miss": "Specify the autonomous region or an individual island. Check the selected release label or resolve a point."},
+      "Madeira": {"literal_only": true, "on_miss": "Specify the autonomous region or an individual island. Check the selected release label or resolve a point."}
+    },
+    "POL": {
+      "Warsaw": {"name": "Warszawa", "literal_only": true},
+      "Cracow": {"name": "Krakow", "literal_only": true},
+      "Danzig": {"name": "Gdańsk", "literal_only": true},
+      "Breslau": {"name": "Wrocław", "literal_only": true},
+      "Masovia": {"name": "Masovian Voivodeship", "admin_level": 1, "literal_only": true},
+      "Lesser Poland": {"name": "Lesser Poland Voivodeship", "admin_level": 1, "literal_only": true},
+      "Greater Poland": {"name": "Greater Poland Voivodeship", "admin_level": 1, "literal_only": true},
+      "Pomerania": {"literal_only": true, "on_miss": "Specify Pomeranian Voivodeship or the wider historical region."},
+      "Silesia": {"literal_only": true, "on_miss": "Specify Silesian Voivodeship or the wider historical region."}
+    },
+    "JPN": {
+      "Osaka": {"also_admin": [["Osaka Prefecture", 1]], "literal_only": true},
+      "Kyoto": {"also_admin": [["Kyoto Prefecture", 1]], "literal_only": true},
+      "Edo": {"literal_only": true, "on_miss": "Edo was a historical name for Tokyo. Check the year and boundaries before using modern Tokyo."}
+    },
+    "GRC": {
+      "Kriti": {"name": "Crete", "admin_level": 1, "literal_only": true},
+      "Athens": {"literal_only": true, "on_miss": "No matching city in the selected release. Coordinates can identify a containing area, which may be larger than the city."},
+      "Thessaloniki": {"literal_only": true, "on_miss": "No matching city in the selected release. Coordinates can identify a containing area, which may be larger than the city."}
+    },
+    "EGY": {
+      "Cairo": {"name": "Cairo Governorate", "admin_level": 1, "literal_only": true},
+      "Alexandria": {"name": "Alexandria Governorate", "admin_level": 1, "literal_only": true},
+      "Port Said": {"name": "Port Said Governorate", "admin_level": 1, "literal_only": true},
+      "North Sinai": {"name": "North Sinai Governorate", "admin_level": 1, "literal_only": true},
+      "Red Sea": {"name": "Red Sea Governorate", "admin_level": 1, "literal_only": true},
+      "Sinai": {"literal_only": true, "on_miss": "Specify North Sinai or South Sinai for a governorate. The peninsula spans multiple areas."}
+    },
+    "CZE": {
+      "Pilsen": {"name": "Plzeň-City", "admin_level": 2, "literal_only": true},
+      "Brno": {"name": "Brno-City", "admin_level": 2, "literal_only": true},
+      "Ostrava": {"name": "Ostrava-City", "admin_level": 2, "literal_only": true},
+      "Bohemia": {"literal_only": true, "on_miss": "This historical region spans modern administrative areas. Specify a period and a source with the intended boundaries."},
+      "Moravia": {"literal_only": true, "on_miss": "This historical region spans modern administrative areas. Specify a period and a source with the intended boundaries."}
+    },
+    "CHN": {
+      "Tibet": {"name": "Tibet Autonomous Region", "admin_level": 1, "literal_only": true},
+      "Xizang": {"name": "Tibet Autonomous Region", "admin_level": 1, "literal_only": true},
+      "Inner Mongolia": {"name": "Inner Mongolia Autonomous Region", "admin_level": 1, "literal_only": true},
+      "Xinjiang": {"name": "Xinjiang Uyghur Autonomous Region", "admin_level": 1, "literal_only": true},
+      "Guangxi": {"name": "Guangxi Zhuang Autonomous Region", "admin_level": 1, "literal_only": true},
+      "Ningxia": {"name": "Ningxia Ningxia Hui Autonomous Region", "admin_level": 1, "literal_only": true},
+      "Szechuan": {"name": "Sichuan Province", "admin_level": 1, "literal_only": true},
+      "Shenzhen": {"name": "Shenzhenshi", "admin_level": 2, "literal_only": true},
+      "Lhasa": {"name": "Lashashi", "admin_level": 2, "literal_only": true},
+      "Urumqi": {"name": "Wulumuqishi", "admin_level": 2, "literal_only": true},
+      "Harbin": {"name": "Haerbinshi", "admin_level": 2, "literal_only": true},
+      "Chengdu": {"name": "Chengdushi", "admin_level": 2, "literal_only": true},
+      "Wuhan": {"name": "Wuhanshi", "admin_level": 2, "literal_only": true},
+      "Nanjing": {"name": "Nanjingshi", "admin_level": 2, "literal_only": true},
+      "Hangzhou": {"name": "Hangzhoushi", "admin_level": 2, "literal_only": true},
+      "Xi'an": {"name": "Xianshi", "admin_level": 2, "literal_only": true},
+      "Qingdao": {"name": "Qingdaoshi", "admin_level": 2, "literal_only": true},
+      "Dalian": {"name": "Dalianshi", "admin_level": 2, "literal_only": true},
+      "Kunming": {"name": "Kunmingshi", "admin_level": 2, "literal_only": true},
+      "Guangzhou": {"name": "Guangzhoushi", "admin_level": 2, "literal_only": true},
+      "Canton": {"name": "Guangzhoushi", "admin_level": 2, "literal_only": true},
+      "Peking": {"also_admin": [["Beijing Municipality", 1], ["Beijingshi", 2]], "literal_only": true},
+      "Guangdong": {"literal_only": true, "on_miss": "The Global release labels Guangdong as Guangzhou Province. Search Guangzhou Province with admin_level_hint 1 for the province or Guangzhou with level 2 for the city."},
+      "Guangdong Province": {"literal_only": true, "on_miss": "The Global release labels Guangdong as Guangzhou Province. Search Guangzhou Province with admin_level_hint 1 for the province or Guangzhou with level 2 for the city."},
+      "Suzhou": {"literal_only": true, "on_miss": "Specify the province and coordinates. Suzhou can refer to different cities in Jiangsu and Anhui."}
+    },
+    "BEL": {
+      "Flanders": {"name": "Vlaams Gewest", "admin_level": 1, "literal_only": true},
+      "Wallonia": {"name": "Wallonne Gewest", "admin_level": 1, "literal_only": true},
+      "Antwerp": {"name": "Antwerpen", "admin_level": 2, "literal_only": true},
+      "Liege": {"name": "Luik", "admin_level": 2, "literal_only": true},
+      "Ghent": {"name": "Gent", "literal_only": true, "on_miss": "No matching city in the selected release. Try coordinates to identify the containing administrative area."},
+      "Bruges": {"name": "Brugge", "literal_only": true, "on_miss": "No matching city in the selected release. Try coordinates to identify the containing administrative area."},
+      "Ypres": {"name": "Ieper", "literal_only": true, "on_miss": "No matching city in the selected release. Try coordinates to identify the containing administrative area."},
+      "Louvain": {"name": "Leuven", "literal_only": true, "on_miss": "No matching city in the selected release. Try coordinates to identify the containing administrative area."}
+    },
+    "AUT": {
+      "Vienna": {"also_admin": [["Wien", 1], ["Wien(Stadt)", 2]], "literal_only": true},
+      "Tyrol": {"name": "Tirol", "admin_level": 1, "literal_only": true},
+      "Carinthia": {"name": "Kärnten", "admin_level": 1, "literal_only": true},
+      "Styria": {"name": "Steiermark", "admin_level": 1, "literal_only": true},
+      "Upper Austria": {"name": "Oberösterreich", "admin_level": 1, "literal_only": true},
+      "Lower Austria": {"name": "Niederösterreich", "admin_level": 1, "literal_only": true}
+    },
     "SGP": {"Northeast Region": {"name": "NORTH-EAST REGION", "admin_level": 1}},
-    "IND": {"Bombay": {"name": "Mumbai", "admin_level": 2}},
-    "FRA": {"Chamonix": {"name": "Chamonix-Mont-Blanc", "admin_level": 4, "admin_only": true}, "Brittany": {"name": "Bretagne", "admin_level": 1}, "Normandy": {"name": "Normandie", "admin_level": 1}, "Corsica": {"name": "Corse", "admin_level": 1}},
+    "IND": {
+      "Bengaluru": {"name": "Bangalore", "admin_level": 2, "literal_only": true},
+      "Mysuru": {"name": "Mysore", "admin_level": 2, "literal_only": true},
+      "Gurugram": {"name": "Gurgaon", "admin_level": 2, "literal_only": true},
+      "Prayagraj": {"name": "Allahabad", "admin_level": 2, "literal_only": true},
+      "Calcutta": {"name": "Kolkata", "admin_level": 2, "literal_only": true},
+      "Madras": {"name": "Chennai", "admin_level": 2, "literal_only": true},
+      "Poona": {"name": "Pune", "admin_level": 2, "literal_only": true},
+      "Benares": {"name": "Varanasi", "admin_level": 2, "literal_only": true},
+      "Trivandrum": {"name": "Thiruvananthapuram", "admin_level": 2, "literal_only": true},
+      "Ahmedabad": {"name": "Ahmadabad", "admin_level": 2, "literal_only": true},
+      "Hyderabad": {"name": "Hydrabad", "admin_level": 2, "literal_only": true},
+      "Pondicherry": {"name": "Puducherry", "literal_only": true},
+      "Orissa": {"name": "Odisha", "admin_level": 1, "literal_only": true},
+      "Uttaranchal": {"name": "Uttarakhand", "admin_level": 1, "literal_only": true},
+      "Cochin": {"name": "Kochi", "literal_only": true, "on_miss": "Kochi is in Ernakulam district. Search Ernakulam only for district data."},
+      "Kochi": {"literal_only": true, "on_miss": "Kochi is in Ernakulam district. Search Ernakulam only for district data."},
+      "Kashmir": {"literal_only": true, "on_miss": "Specify the administrative unit, reporting source and period. Kashmir spans several administrative areas."},
+      "Bombay": {"name": "Mumbai", "admin_level": 2}},
+    "FRA": {
+      "Occitania": {"name": "Occitanie", "admin_level": 1, "literal_only": true},
+      "Marseilles": {"name": "Marseille", "literal_only": true},
+      "Lyons": {"name": "Lyon", "literal_only": true},
+      "Dunkirk": {"name": "Dunkerque", "literal_only": true},
+      "Rheims": {"name": "Reims", "literal_only": true},
+      "Provence": {"literal_only": true, "on_miss": "This regional name may cover only part of a current region. Specify the department, commune or boundary edition."},
+      "Burgundy": {"literal_only": true, "on_miss": "This regional name may cover only part of a current region. Specify the department, commune or boundary edition."},
+      "Alsace": {"literal_only": true, "on_miss": "This regional name may cover only part of a current region. Specify the department, commune or boundary edition."},
+      "Picardy": {"literal_only": true, "on_miss": "This regional name may cover only part of a current region. Specify the department, commune or boundary edition."},
+      "French Riviera": {"literal_only": true, "on_miss": "This regional name may cover only part of a current region. Specify the department, commune or boundary edition."},
+      "Greater Paris": {"literal_only": true, "on_miss": "Specify the metropolis or the wider Ile-de-France region."},
+      "Chamonix": {"name": "Chamonix-Mont-Blanc", "admin_level": 4, "admin_only": true}, "Brittany": {"name": "Bretagne", "admin_level": 1}, "Normandy": {"name": "Normandie", "admin_level": 1}, "Corsica": {"name": "Corse", "admin_level": 1}},
     "AUS": {"Brissie": "Brisbane", "Brissy": "Brisbane", "Melbs": "Melbourne", "State of Victoria": {"name": "Victoria", "admin_level": 1}, "State of Queensland": {"name": "Queensland", "admin_level": 1}, "State of Tasmania": {"name": "Tasmania", "admin_level": 1}, "State of New South Wales": {"name": "New South Wales", "admin_level": 1}},
     "ARG": {"Capital Federal": {"name": "Ciudad Autónoma de Buenos Aires", "admin_level": 1}, "Tierra del Fuego": {"name": "Tierra del Fuego, Antártida e Islas del Atlántico Sur", "admin_level": 1}, "CABA": {"name": "Ciudad Autónoma de Buenos Aires", "admin_level": 1}, "Buenos Aires": {"name": "Ciudad Autónoma de Buenos Aires", "admin_level": 1, "include_literal": true}, "Buenos Aires Province": {"name": "Buenos Aires", "admin_level": 1}, "Provincia de Buenos Aires": {"name": "Buenos Aires", "admin_level": 1}},
     "NPL": {"Katmandu": "Kathmandu"},
     "USA": {
+      "D.C.": {"name": "District of Columbia", "admin_level": 1, "literal_only": true},
+      "Calif.": {"name": "California", "admin_level": 1, "literal_only": true},
+      "Hawaiʻi": {"name": "Hawaii", "admin_level": 1, "literal_only": true},
       "Brooklyn": {"also_admin": [["Kings County", 2, "USA-NY"]]},
       "St. Louis": {"also_admin": [["St. Louis city", 2, "USA-MO"]]},
       "NYC": {"name": "New York City", "parent_loc_id": "USA-NY"},
@@ -172,6 +363,8 @@
       "Jax": {"name": "Jacksonville city", "parent_loc_id": "USA-FL"}
     },
     "DEU": {
+      "NRW": {"name": "Nordrhein-Westfalen", "admin_level": 1, "literal_only": true},
+      "Karl-Marx-Stadt": {"name": "Chemnitz", "literal_only": true},
       "Frankfurt": {"also_admin": [["Frankfurt am Main", 5], ["Frankfurt (Oder)", 5]]}, "Munich": "München", "Cologne": "Köln", "Nuremberg": "Nürnberg",
       "Bavaria": "Bayern", "Hesse": "Hessen", "Lower Saxony": "Niedersachsen",
       "North Rhine-Westphalia": "Nordrhein-Westfalen", "Rhineland-Palatinate": "Rheinland-Pfalz",
@@ -179,10 +372,17 @@
       "Württemberg": "Baden-Württemberg", "Mecklenburg-Western Pomerania": "Mecklenburg-Vorpommern"
     },
     "BRA": {"Sampa": {"name": "São Paulo", "admin_level": 2}, "BH": {"name": "Belo Horizonte", "admin_level": 2}, "Salvador da Bahia": {"name": "Salvador", "admin_level": 2}, "Rio": "Rio de Janeiro", "Manaos": "Manaus", "Floripa": {"name": "Florianópolis", "admin_level": 2}},
-    "ITA": {"Rome": {"name": "Roma", "admin_only": true}, "Bozen": {"name": "Bolzano/Bozen", "admin_level": 3, "admin_only": true}, "Aoste": {"name": "Aosta", "admin_level": 3, "admin_only": true}, "Milan": "Milano", "Turin": "Torino", "Naples": "Napoli", "Florence": "Firenze", "Venice": "Venezia", "Leghorn": "Livorno", "Genoa": "Genova", "Padua": "Padova", "Mantua": "Mantova", "Syracuse": "Siracusa", "Tuscany": {"name": "Toscana", "admin_level": 1}, "Lombardy": {"name": "Lombardia", "admin_level": 1}, "Sicily": {"name": "Sicilia", "admin_level": 1}, "Sardinia": {"name": "Sardegna", "admin_level": 1}, "Piedmont": {"name": "Piemonte", "admin_level": 1}, "Apulia": {"name": "Puglia", "admin_level": 1}},
+    "ITA": {
+      "Aosta Valley": {"name": "Valle d'Aosta", "literal_only": true},
+      "South Tyrol": {"name": "Bolzano/Bozen", "admin_level": 3, "literal_only": true},
+      "Latium": {"name": "Lazio", "literal_only": true},
+      "Rome": {"name": "Roma", "admin_only": true}, "Bozen": {"name": "Bolzano/Bozen", "admin_level": 3, "admin_only": true}, "Aoste": {"name": "Aosta", "admin_level": 3, "admin_only": true}, "Milan": "Milano", "Turin": "Torino", "Naples": "Napoli", "Florence": "Firenze", "Venice": "Venezia", "Leghorn": "Livorno", "Genoa": "Genova", "Padua": "Padova", "Mantua": "Mantova", "Syracuse": "Siracusa", "Tuscany": {"name": "Toscana", "admin_level": 1}, "Lombardy": {"name": "Lombardia", "admin_level": 1}, "Sicily": {"name": "Sicilia", "admin_level": 1}, "Sardinia": {"name": "Sardegna", "admin_level": 1}, "Piedmont": {"name": "Piemonte", "admin_level": 1}, "Apulia": {"name": "Puglia", "admin_level": 1}},
     "MEX": {"Mexico City": "Ciudad de México", "CDMX": "Ciudad de México", "Edomex": {"name": "México", "admin_level": 1}},
     "CAN": {"Sudbury": {"also_admin": [["Greater Sudbury", 3, "CAN-ON"]]}, "Quebec City": {"name": "Québec", "admin_level": 3}, "Newfoundland": "Newfoundland and Labrador", "PEI": {"name": "Prince Edward Island", "admin_level": 1}, "Metro Vancouver": {"name": "Greater Vancouver", "admin_level": 2}},
-    "GBR": {"Derry": {"name": "Londonderry", "parent_loc_id": "GBR-N92000002"}, "London": {"also_admin": [["City of London", 2]]}, "Hull": "Kingston upon Hull"}
+    "GBR": {
+      "Ulster": {"literal_only": true, "on_miss": "Ulster and Northern Ireland have different boundaries. Specify a county or the intended reporting area."},
+      "Yorkshire": {"literal_only": true, "on_miss": "Specify a current authority or the year and boundaries of the historical county."},
+      "Derry": {"name": "Londonderry", "parent_loc_id": "GBR-N92000002"}, "London": {"also_admin": [["City of London", 2]]}, "Hull": "Kingston upon Hull"}
   },
 
   "_geography_area_types": {

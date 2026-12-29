@@ -165,10 +165,35 @@ def test_country_aliases_have_unique_keys_and_safe_normalized_targets():
 
     rules = json.loads((REFERENCE_ROOT / "country_aliases.json").read_text(encoding="utf-8"),
                        object_pairs_hook=unique)
-    normalize = loc_id_resolution._normalize_admin_text
+    normalize = loc_id_resolution._country_key
     guidance = {normalize(key) for key in rules["scope_guidance"]}
     targets = {}
     for name, target in rules["name_aliases"].items():
         key = normalize(name)
         assert key and key not in guidance, f"Unusable or ambiguous alias {name!r}"
         assert targets.setdefault(key, target) == target, f"Conflicting country targets for {name!r}"
+
+
+def test_global_codes_and_historical_labels_are_explicit(monkeypatch):
+    from mapmover.runtime import geometry_catalog
+    iso = json.loads((REFERENCE_ROOT / "iso_codes.json").read_text(encoding="utf-8"))
+    names = iso["iso3_to_name"]
+    monkeypatch.setattr(geometry_catalog, "load_geometry_catalog", lambda: {
+        "global_admin_baseline": [dict(country_code=k, label=v, geometry_status="available")
+                                  for k, v in names.items()]})
+
+    def global_name(name):
+        return reference_exchange.resolve_reference(from_system="admin_boundary", iso3="GLOBAL", value=name)
+
+    for name, code in [("GB", "GBR"), ("DE", "DEU"), ("IN", "IND"), ("Republic of Kenya", "KEN"),
+                       ("PRC", "CHN"), ("DPRK", "PRK"), ("People's Republic of China", "CHN"),
+                       ("State of Palestine", "PSE"), ("St. Vincent & the Grenadines", "VCT"),
+                       ("Congo (Kinshasa)", "COD"), ("Republic of Congo", "COG"), ("Gambia, The", "GMB")]:
+        assert global_name(name)["resolved_loc_id"] == code
+    assert not loc_id_resolution.resolve_country_name("IN")
+    assert not global_name("in").get("resolved_loc_id")
+    for name in ("Republic of China", "SA", "St Martin", "Netherlands Antilles", "ALA", "Scotland"):
+        assert global_name(name)["error"]["code"] == "reference_ambiguous"
+    for name, code in [("Siam", "THA"), ("Upper Volta", "BFA"), ("British Honduras", "BLZ")]:
+        result = global_name(name)
+        assert result["resolved_loc_id"] == code and "Historical" in result["scope_note"]

@@ -3130,11 +3130,12 @@ def resolve_reference(
             if guidance:
                 return {"ok": False, "from_system": system, "input": value,
                         "error": {"code": "reference_ambiguous", "message": guidance}}
-            match = resolve_country_name(text) if admin_level_hint in {None, 0} else None
+            match = resolve_country_name(text, allow_iso2=True) if admin_level_hint in {None, 0} else None
             if match:
                 return _clean_json({"ok": True, "from_system": system, "input": value,
                                     "resolved_loc_id": match["loc_id"], "resolved_family": "admin_0",
                                     "admin_level": "admin_0", "name": match.get("name"),
+                                    **({"scope_note": match["scope_note"]} if match.get("scope_note") else {}),
                                     "match_type": match["method"], "query_layout": "global_admin0_catalog"})
             return {"ok": False, "from_system": system, "input": value, "error": {
                 "code": "reference_not_found",
