@@ -49,6 +49,14 @@ def test_country_spellings_keep_published_types_and_scope(monkeypatch):
     rows = [(loc, level, name) for _, _, name, level, loc in cases]
     rows += [("ITA-07-210", 2, "Genova"), ("ITA-12-258", 2, "Roma"), ("BRA-SP", 1, "São Paulo"), ("BRA-RJ", 1, "Rio de Janeiro"),
              ("GBR-E92000001", 1, "England"), ("FRA-84-69-1", 3, "Lyon"), ("AUS-TAS-601", 2, "Hobart")]
+    rows += [("ITA-04-021", 2, "Bolzano/Bozen"), ("ITA-04-021-008", 3, "Bolzano/Bozen"),
+             ("ITA-02", 1, "Valle d'Aosta/Vallée d'Aoste"), ("FIN-AL", 1, "Åland Islands"),
+             ("POL-PM", 1, "Pomeranian Voivodeship"), ("POL-PM-GD", 2, "Gdańsk"),
+             ("JPN-OK", 1, "Okinawa Prefecture"), ("JPN-OK-C", 2, "Okinawa"),
+             ("JPN-NA", 1, "Nagasaki Prefecture"), ("JPN-NA-C", 2, "Nagasaki"),
+             ("USA-MA", 1, "Massachusetts"), ("USA-OR", 1, "Oregon"), ("USA-PA", 1, "Pennsylvania"),
+             ("USA-CO", 1, "Colorado"), ("USA-TN", 1, "Tennessee"), ("USA-FL", 1, "Florida"),
+             ("USA-NH", 1, "New Hampshire"), ("USA-WV", 1, "West Virginia")]
     rows += [("CHN-GD", 1, "Guangzhou Province"), ("CHN-GD-GZ", 2, "Guangzhoushi"),
              ("CHN-GD-SZ", 2, "Shenzhenshi"), ("CHN-HB-SZ", 2, "Shenzhenxian"),
              ("JPN-OS", 1, "Osaka Prefecture"), ("JPN-OS-OS", 2, "Osaka"),
@@ -68,11 +76,28 @@ def test_country_spellings_keep_published_types_and_scope(monkeypatch):
     def lookup(country, name, hint=None):
         return exchange.resolve_reference(from_system="admin_boundary", iso3=country, value=name, admin_level_hint=hint)
 
-    assert lookup("CHN", "Shenzhen")["resolved_loc_id"] == "CHN-GD-SZ"
+    monkeypatch.setattr(graph_name_lookup, "get_parent_loc_id", lambda key: key.rpartition("-")[0])
+    shenzhen = lookup("CHN", "Shenzhen")
+    assert shenzhen["resolved_loc_id"] == "CHN-GD-SZ"
+    assert "Guangzhou Province" in shenzhen["scope_note"] and "CHN-GD" not in shenzhen["scope_note"]
+    monkeypatch.setattr(graph_name_lookup, "get_parent_loc_id", lambda _: None)
     assert lookup("CHN", "Guangzhou")["resolved_loc_id"] == "CHN-GD-GZ"
     assert lookup("CHN", "Guangzhou Province")["resolved_loc_id"] == "CHN-GD"
-    assert "Guangzhou Province" in lookup("CHN", "Guangdong")["error"]
-    for country, name, qualifier in [("JPN", "Osaka", "Prefecture"), ("UKR", "Kharkiv", "Oblast")]:
+    assert lookup("CHN", "Guangdong")["error"]["code"] == "needs_clarification"
+    assert lookup("ITA", "South Tyrol")["resolved_loc_id"] == "ITA-04-021"
+    assert lookup("ITA", "Aosta Valley")["resolved_loc_id"] == "ITA-02"
+    assert lookup("FIN", "Aland")["resolved_loc_id"] == "FIN-AL"
+    assert "Historical name" in lookup("POL", "Danzig")["scope_note"]
+    for short, code in [("Mass.", "MA"), ("Ore.", "OR"), ("Penn.", "PA"), ("Colo.", "CO"),
+                        ("Tenn.", "TN"), ("Fla.", "FL"), ("N. H.", "NH"), ("W.Va.", "WV")]:
+        assert lookup("USA", short)["resolved_loc_id"] == "USA-" + code
+    assert not lookup("USA", "Penn").get("resolved_loc_id")
+    for iso, query in [("USA", "Midwest"), ("USA", "Long Island"), ("GBR", "Kent"),
+                       ("GBR", "Highlands"), ("GBR", "Isle of Man")]:
+        assert lookup(iso, query)["error"]["code"] == "needs_clarification"
+    for country, name, qualifier in [
+        ("JPN", "Osaka", "Prefecture"), ("JPN", "Okinawa", "Prefecture"),
+        ("JPN", "Nagasaki", "Prefecture"), ("UKR", "Kharkiv", "Oblast")]:
         assert {r["admin_level"] for r in lookup(country, name)["candidates"]} == {1, 2}
         assert lookup(country, name, 2)["admin_level"] == "admin_2"
         assert lookup(country, f"{name} {qualifier}")["admin_level"] == "admin_1"
@@ -115,6 +140,9 @@ def test_official_place_alias_can_include_an_admin_suffix(monkeypatch):
     })
     result = loc_id_resolution.resolve_admin_text_to_loc_id(name, country_hint="TST")
     assert result["deepest_resolved_loc_id"] == "TST-PLACE-7"
+    from mapmover.runtime import reference_exchange
+    note = reference_exchange.resolve_reference(from_system="admin_boundary", iso3="TST", value=name)["scope_note"]
+    assert "Confirm the locality" in note and "TST-PLACE" not in note
     explicit = loc_id_resolution.resolve_admin_text_to_loc_id(name, country_hint="TST", admin_level_hint=2)
     assert not explicit["deepest_resolved_loc_id"]
 
@@ -186,6 +214,9 @@ def test_shared_place_alias_ranking_keeps_country_names_and_scope(tmp_path, monk
     aliases = tmp_path / "names.parquet"
     rows = [
         {"loc_id": "USA-TN-PLACE-52006", "external_id": "Nashville-Davidson metropolitan government (balance)"},
+        {"loc_id": "USA-MI-PLACE-52280", "external_id": "Mass City"},
+        {"loc_id": "USA-TX-PLACE-00001", "external_id": "Ore City"},
+        {"loc_id": "USA-XX-PLACE-00002", "external_id": "Highlands Village"},
         {"loc_id": "USA-MT-PLACE-01675", "external_id": "Anaconda-Deer Lodge County"},
         {"loc_id": "USA-GA-PLACE-54264", "external_id": "Nashville"},
         {"loc_id": "USA-HI-PLACE-71550", "external_id": "Urban Honolulu"},
@@ -196,6 +227,9 @@ def test_shared_place_alias_ranking_keeps_country_names_and_scope(tmp_path, monk
     monkeypatch.setattr(reference_graph, "reference_graph_roots", lambda: {"USA": aliases.parent, "FRA": aliases.parent})
     monkeypatch.setattr(graph_name_lookup, "_place_alias_partitions", lambda _: ((aliases, "place_or_municipality"),))
 
+    for short, full in [("Mass", "Mass City"), ("Ore", "Ore City"), ("Highlands", "Highlands Village")]:
+        assert graph_name_lookup.place_candidates("USA", short)["status"] == "not_found"
+        assert graph_name_lookup.place_candidates("USA", full)["match"]["name"] == full
     nashville = graph_name_lookup.place_candidates("USA", "Nashville", parent_loc_id="USA-TN")["match"]
     assert nashville["loc_id"] == "USA-TN-PLACE-52006"
     assert nashville["name"].endswith("(balance)")
@@ -403,3 +437,25 @@ def test_split_municipality_preserves_both_parts(monkeypatch):
     assert result["status"] == "ambiguous" and len(result["candidates"]) == 2
     assert graph_name_lookup.spine_candidates("CAN", "Akwesasne")["match"]["name"] == "Akwesasne (Part) 59"
     assert graph_name_lookup.spine_candidates("CAN", "Lloydminster", levels=[2])["status"] != "matched"
+
+
+def test_traditional_state_abbreviations_use_published_state_names(monkeypatch):
+    import json
+    from mapmover.runtime import loc_id_resolution as resolver
+
+    ref = Path(__file__).resolve().parents[1] / "mapmover" / "reference"
+    states = json.loads((ref / "usa/usa_admin.json").read_text(encoding="utf8"))["state_abbreviations"]
+    ids = {name: "USA-" + code for code, name in states.items() if len(code) == 2}
+    rules = json.loads((ref / "admin_levels.json").read_text(encoding="utf8"))["_geography_name_aliases"]["USA"]
+    abbreviations = {k: v["name"] for k, v in rules.items() if isinstance(v, dict) and v.get("require_period")}
+    assert {"Mass.", "Ore.", "Penn.", "Colo.", "Tenn.", "Fla."} <= abbreviations.keys()
+    table = reference._spine_name_table(
+        "SELECT * FROM (VALUES " + ",".join(["(?,1,?)"] * len(ids)) + ") AS t(loc_id,admin_level,name)",
+        [value for name, code in ids.items() for value in (code, name)])
+    monkeypatch.setattr(graph_name_lookup, "spine_name_table", lambda *_: (table, 1, set()))
+    monkeypatch.setattr(graph_name_lookup, "translate_geometry_id_to_local_id", lambda k: k)
+    monkeypatch.setattr(graph_name_lookup, "get_parent_loc_id", lambda _: None)
+    monkeypatch.setattr("mapmover.runtime.admin_spine_query.layout_available", lambda _: False)
+    for short, name in abbreviations.items():
+        result = resolver.resolve_admin_text_to_loc_id(short, country_hint="USA")
+        assert result["deepest_resolved_loc_id"] == ids[name], short

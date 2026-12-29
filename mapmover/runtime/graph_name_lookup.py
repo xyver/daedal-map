@@ -306,6 +306,18 @@ def spine_candidates(
         for column in columns:
             hit = pc.fill_null(pc.is_in(table[column], value_set=value_set), False)
             mask = hit if mask is None else pc.or_(mask, hit)
+        # A bare city name can also denote its parent region. Use only the
+        # selected country's declared Admin 1 descriptors and preserve explicit levels.
+        suffixes = admin_name_forms().get(country, {}).get("1", ())
+        if suffixes and strength == "exact" and include_all_levels and 1 in wanted_levels and pc.any(
+                pc.and_(mask, pc.greater(table["admin_level"], 1))).as_py():
+            peers = [f"{key} {suffix}" for key in keys["exact"] for suffix in suffixes
+                     if not any(key.endswith(" " + item) for item in suffixes)]
+            if peers:
+                peer_keys = pa.array(peers, type=pa.string())
+                peer_mask = pc.or_(pc.is_in(table["k_plain"], value_set=peer_keys),
+                                   pc.is_in(table["k_translit"], value_set=peer_keys))
+                mask = pc.or_(mask, pc.and_(pc.equal(table["admin_level"], 1), peer_mask))
         # At a requested level, peer types are equally valid interpretations
         # of a bare name. Explicit qualifiers and unrestricted place lookup retain priority.
         if strength == "stripped" and levels and len(levels) == 1 and not include_all_levels:
@@ -505,6 +517,10 @@ def place_candidates(country: str, query: str, *, parent_loc_id: str | None = No
     for rank, loc_id, name, family, vintage, published_anchor in sorted(alias_rows, key=lambda row: (
         row[0], PLACE_FAMILY_RANK[row[3]], row[1], row[2], row[4] or "",
     )):
+        # City and Village can be part of the actual name (Mass City,
+        # Highlands Village). A shortened key alone cannot establish identity.
+        if rank == 1 and re.search(r"\s+(city|village)$", name, re.IGNORECASE):
+            continue
         anchor = published_anchor or _place_anchor(loc_id)
         if not _in_scope(loc_id, parent, anchor):
             continue

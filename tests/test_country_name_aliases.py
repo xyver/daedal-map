@@ -190,6 +190,14 @@ def test_global_codes_and_historical_labels_are_explicit(monkeypatch):
                        ("State of Palestine", "PSE"), ("St. Vincent & the Grenadines", "VCT"),
                        ("Congo (Kinshasa)", "COD"), ("Republic of Congo", "COG"), ("Gambia, The", "GMB")]:
         assert global_name(name)["resolved_loc_id"] == code
+    for name, code in [("Czech Rep.", "CZE"), ("Rep. of Kenya", "KEN"), ("Republic of Georgia", "GEO"),
+                       ("The Gambia", "GMB"), ("Bahamas (The)", "BHS"), ("The Philippines", "PHL"),
+                       ("Côte d’Ivoire", "CIV"), ("São Tomé and Príncipe", "STP")]:
+        assert global_name(name)["resolved_loc_id"] == code
+    for name in ("Rep. of China", "The Congo", "South Vietnam", "GDR", "Somaliland"):
+        assert global_name(name)["error"]["code"] == "reference_ambiguous"
+    assert global_name("Wakanda")["error"]["code"] == "reference_not_found"
+    assert "FIN" in global_name("Åland")["error"]["message"]
     assert not loc_id_resolution.resolve_country_name("IN")
     assert not global_name("in").get("resolved_loc_id")
     for name in ("Republic of China", "SA", "St Martin", "Netherlands Antilles", "ALA", "Scotland"):

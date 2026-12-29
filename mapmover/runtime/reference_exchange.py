@@ -2777,14 +2777,26 @@ def _admin_text_result(value: str, *, country_hint: str | None, admin_level_hint
     scope_note = None
     if label and level != "admin_0" and not raw.get("error"):
         entry = (raw.get("matches") or {}).get(level) or {}
-        parent = raw.get("parent_loc_id")
+        parent = raw.get("parent_name")
         level_text = level.replace("_", " ").capitalize()
         display = level_text if label.casefold() == level_text.casefold() else f"{label} ({level_text})"
         scope_note = f"Matched {entry.get('name') or loc_id} at {display}."
-        if parent:
-            scope_note += f" Parent {parent}."
+        if parent and "source hierarchy gap" in parent.casefold():
+            scope_note += " The source does not identify a parent administrative area."
+        elif parent:
+            scope_note += f" Within {parent}."
         if admin_level_hint is None:
             scope_note += " Check the intended level or specify admin_level_hint."
+    if loc_id and raw.get("place") and not raw.get("error"):
+        place = raw["place"]
+        parent = place.get("state_name") or place.get("parent_name")
+        area = place.get("area_type") or "populated place"
+        scope_note = f"Matched {place.get('name') or value} ({area})"
+        if parent:
+            scope_note += f" in {parent}"
+        scope_note += ". Confirm the locality before using its data."
+    if raw.get("historical_name") and scope_note:
+        scope_note += " Historical name. Check the year and boundaries before using this modern match."
     for candidate in [*(raw.get("candidates") or []), *(raw.get("same_area") or [])]:
         if candidate.get("loc_id") and type(candidate.get("admin_level")) is int:
             candidate["admin_level_label"] = administrative_level_label(candidate["loc_id"][:3], candidate["admin_level"])
@@ -2809,6 +2821,7 @@ def _admin_text_result(value: str, *, country_hint: str | None, admin_level_hint
         **({"same_area": raw["same_area"]} if raw.get("same_area") else {}),
         **({"related_county_equivalent": raw["related_county_equivalent"]} if raw.get("related_county_equivalent") else {}),
         **({"parent_loc_id": raw["parent_loc_id"]} if raw.get("parent_loc_id") else {}),
+        **({"parent_name": raw["parent_name"]} if raw.get("parent_name") else {}),
         **({"parent_basis": raw["parent_basis"]} if raw.get("parent_basis") else {}),
         **({"candidates": raw["candidates"], "candidate_count": raw.get("candidate_count"),
             "candidates_truncated": raw.get("candidates_truncated", False)} if raw.get("candidates") else {}),

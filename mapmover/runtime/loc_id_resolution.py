@@ -96,9 +96,22 @@ def _country_key(value: str | None) -> str:
     return NameStandardizer._normalize_lookup_text(value)
 
 
+def _country_forms(query: str):
+    """Try only reviewed names. Keep internal articles and expand whole tokens."""
+    key = _country_key(query)
+    yield key
+    bare = re.sub(r"^the | the$", "", key)
+    if bare != key:
+        yield bare
+    expanded = re.sub(r"\brep\b", "republic", bare)
+    if expanded != bare:
+        yield expanded
+
+
 def country_scope_guidance(query: str) -> str | None:
     rules = load_reference_json("country_aliases.json") or {}
-    return (rules.get("scope_guidance") or {}).get(_country_key(query))
+    guidance = rules.get("scope_guidance") or {}
+    return next((guidance[k] for k in _country_forms(query) if k in guidance), None)
 
 
 def resolve_country_name(query: str, *, allow_iso2: bool = False) -> dict[str, Any] | None:
@@ -158,13 +171,11 @@ def resolve_country_name(query: str, *, allow_iso2: bool = False) -> dict[str, A
     if alias_iso3 not in known_loc_ids:
         alias_iso3 = known_names.get(_country_key(target)) or known_names.get(normalized_query)
     if not alias_iso3:
-        # Editorial country rosters can place a leading definite article at
-        # the end, in parentheses. Check this form after exact names and aliases.
-        without_article = re.sub(r"^the\s+|\s+\(the\)$", "", query.strip(), flags=re.IGNORECASE)
-        if without_article != query.strip():
-            lookup = _country_key(without_article)
-            alias = baseline_names.get(lookup, lookup)
-            alias_iso3 = known_names.get(_country_key(alias))
+        for lookup in _country_forms(query):
+            alias_iso3 = known_names.get(_country_key(baseline_names.get(lookup, lookup)))
+            if alias_iso3:
+                normalized_query = lookup
+                break
     if alias_iso3 and alias_iso3 in known_loc_ids:
         entry = _build_match_entry(
             alias_iso3,
@@ -442,6 +453,14 @@ def resolve_admin_text_to_loc_id(
     explicit_text_level = _explicit_admin_level_from_text(value)
     matched_alias = None
     for alias, target in aliases.items():
+        if isinstance(target, dict) and target.get("require_period"):
+            # Keep Penn. (state abbreviation) distinct from Penn (place).
+            if literal_name.replace(" ", "") != alias.casefold() or parent_scope:
+                continue
+            if admin_level_hint in (None, 1):
+                matched_alias = target
+                break
+            continue
         if isinstance(target, dict) and target.get("literal_only"):
             # A bare alias must never capture a different qualified area
             # (e.g. Osaka Prefecture, Guangzhou Province or Hawaii County).
@@ -466,6 +485,9 @@ def resolve_admin_text_to_loc_id(
             if any(hint is not None and hint != target["admin_level"]
                    for hint in (admin_level_hint, explicit_text_level)):
                 continue
+        if isinstance(target, dict) and target.get("clarify") and not parent_scope and admin_level_hint is None:
+            return {"query": value, "matches": {}, "error_code": "needs_clarification",
+                    "error": target["clarify"], "should_persist_deepest_loc_id": False}
         matched_alias = target
         break
     matched_name = (matched_alias.get("name") if isinstance(matched_alias, dict) else matched_alias) or value
@@ -475,6 +497,7 @@ def resolve_admin_text_to_loc_id(
     )
 
     admin_only = isinstance(matched_alias, dict) and matched_alias.get("admin_only")
+    historical = isinstance(matched_alias, dict) and matched_alias.get("historical")
 
     def place_result(lookup_name: str = matched_name, *, exact_only: bool = False) -> dict[str, Any] | None:
         if admin_only:
@@ -504,6 +527,7 @@ def resolve_admin_text_to_loc_id(
             return {
                 "query": value,
                 "match_type": "populated_place",
+                **({"historical_name": True} if historical else {}),
                 "loc_id_family": classify_loc_id_family(loc_id),
                 "matches": {},
                 "deepest_resolved_loc_id": loc_id,
@@ -712,6 +736,8 @@ def resolve_admin_text_to_loc_id(
                 "deepest_resolved_admin_level": key,
                 **({"source_year": source_year} if type(source_year) is int else {}),
                 **({"parent_loc_id": row["parent_loc_id"]} if row.get("parent_loc_id") else {}),
+                **({"parent_name": row["parent_name"]} if row.get("parent_name") else {}),
+                **({"historical_name": True} if historical else {}),
                 **({"related_place": related_place} if related_place else {}),
                 "should_persist_deepest_loc_id": True,
             }
@@ -847,6 +873,8 @@ def resolve_admin_text_to_loc_id(
         "error": ((matched_alias.get("on_miss") if isinstance(matched_alias, dict) else None)
                   or "no direct admin-name match found"),
     }
+    if not ambiguous and isinstance(matched_alias, dict) and matched_alias.get("on_miss"):
+        result["error_code"] = "needs_clarification"
     if ambiguous:
         seen: set[str] = set()
         candidates = []

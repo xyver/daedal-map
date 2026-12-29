@@ -136,13 +136,25 @@
   },
   "_admin_peer_suffixes": {"USA": {"2": {"city": "independent city", "county": "county"}}},
   "_geography_name_aliases": {
+    "MYS": {
+      "Jesselton": {"name": "Kota Kinabalu", "admin_level": 2, "historical": true, "literal_only": true}
+    },
+    "PAK": {
+      "Lyallpur": {"name": "Faisalabad", "admin_level": 2, "historical": true, "literal_only": true}
+    },
+    "NOR": {
+      "Christiania": {"name": "Oslo", "admin_level": 1, "historical": true, "literal_only": true}
+    },
+    "FIN": {
+      "Aland": {"name": "Åland Islands", "admin_level": 1, "literal_only": true}
+    },
     "VNM": {
       "Hanoi": {"name": "Hà Nội", "literal_only": true},
       "Ho Chi Minh City": {"name": "Ho Chi Minh", "literal_only": true},
       "HCMC": {"name": "Ho Chi Minh", "literal_only": true},
       "Haiphong": {"name": "Hải Phòng", "literal_only": true},
       "Danang": {"name": "Đà Nẵng", "literal_only": true},
-      "Saigon": {"name": "Ho Chi Minh", "literal_only": true}
+      "Saigon": {"historical": true, "name": "Ho Chi Minh", "literal_only": true}
     },
     "UKR": {
       "Odesa": {"name": "Odessa Oblast", "admin_level": 1, "literal_only": true},
@@ -199,11 +211,12 @@
       "Jidda": {"name": "Jiddah", "literal_only": true}
     },
     "RUS": {
+      "Leningrad": {"clarify": "Specify Leningrad Oblast or the city now named Saint Petersburg and the year of interest.", "literal_only": true},
       "Sakha": {"name": "Sakha Republic", "admin_level": 1, "literal_only": true},
       "Yakutia": {"name": "Sakha Republic", "admin_level": 1, "literal_only": true},
       "Karelia": {"name": "Republic of Karelia", "admin_level": 1, "literal_only": true},
       "Kamchatka": {"name": "Kamchatka Krai", "admin_level": 1, "literal_only": true},
-      "Stalingrad": {"name": "Volgograd", "admin_level": 2, "literal_only": true},
+      "Stalingrad": {"historical": true, "name": "Volgograd", "admin_level": 2, "literal_only": true},
       "Siberia": {"literal_only": true, "on_miss": "Siberia spans multiple regions. Specify the administrative area or source definition."}
     },
     "PRT": {
@@ -216,8 +229,8 @@
     "POL": {
       "Warsaw": {"name": "Warszawa", "literal_only": true},
       "Cracow": {"name": "Krakow", "literal_only": true},
-      "Danzig": {"name": "Gdańsk", "literal_only": true},
-      "Breslau": {"name": "Wrocław", "literal_only": true},
+      "Danzig": {"historical": true, "name": "Gdańsk", "literal_only": true},
+      "Breslau": {"historical": true, "name": "Wrocław", "literal_only": true},
       "Masovia": {"name": "Masovian Voivodeship", "admin_level": 1, "literal_only": true},
       "Lesser Poland": {"name": "Lesser Poland Voivodeship", "admin_level": 1, "literal_only": true},
       "Greater Poland": {"name": "Greater Poland Voivodeship", "admin_level": 1, "literal_only": true},
@@ -225,8 +238,6 @@
       "Silesia": {"literal_only": true, "on_miss": "Specify Silesian Voivodeship or the wider historical region."}
     },
     "JPN": {
-      "Osaka": {"also_admin": [["Osaka Prefecture", 1]], "literal_only": true},
-      "Kyoto": {"also_admin": [["Kyoto Prefecture", 1]], "literal_only": true},
       "Edo": {"literal_only": true, "on_miss": "Edo was a historical name for Tokyo. Check the year and boundaries before using modern Tokyo."}
     },
     "GRC": {
@@ -270,8 +281,8 @@
       "Dalian": {"name": "Dalianshi", "admin_level": 2, "literal_only": true},
       "Kunming": {"name": "Kunmingshi", "admin_level": 2, "literal_only": true},
       "Guangzhou": {"name": "Guangzhoushi", "admin_level": 2, "literal_only": true},
-      "Canton": {"name": "Guangzhoushi", "admin_level": 2, "literal_only": true},
-      "Peking": {"also_admin": [["Beijing Municipality", 1], ["Beijingshi", 2]], "literal_only": true},
+      "Canton": {"historical": true, "name": "Guangzhoushi", "admin_level": 2, "literal_only": true},
+      "Peking": {"historical": true, "also_admin": [["Beijing Municipality", 1], ["Beijingshi", 2]], "literal_only": true},
       "Guangdong": {"literal_only": true, "on_miss": "The Global release labels Guangdong as Guangzhou Province. Search Guangzhou Province with admin_level_hint 1 for the province or Guangzhou with level 2 for the city."},
       "Guangdong Province": {"literal_only": true, "on_miss": "The Global release labels Guangdong as Guangzhou Province. Search Guangzhou Province with admin_level_hint 1 for the province or Guangzhou with level 2 for the city."},
       "Suzhou": {"literal_only": true, "on_miss": "Specify the province and coordinates. Suzhou can refer to different cities in Jiangsu and Anhui."}
@@ -300,20 +311,20 @@
       "Mysuru": {"name": "Mysore", "admin_level": 2, "literal_only": true},
       "Gurugram": {"name": "Gurgaon", "admin_level": 2, "literal_only": true},
       "Prayagraj": {"name": "Allahabad", "admin_level": 2, "literal_only": true},
-      "Calcutta": {"name": "Kolkata", "admin_level": 2, "literal_only": true},
-      "Madras": {"name": "Chennai", "admin_level": 2, "literal_only": true},
-      "Poona": {"name": "Pune", "admin_level": 2, "literal_only": true},
-      "Benares": {"name": "Varanasi", "admin_level": 2, "literal_only": true},
+      "Calcutta": {"historical": true, "name": "Kolkata", "admin_level": 2, "literal_only": true},
+      "Madras": {"historical": true, "name": "Chennai", "admin_level": 2, "literal_only": true},
+      "Poona": {"historical": true, "name": "Pune", "admin_level": 2, "literal_only": true},
+      "Benares": {"historical": true, "name": "Varanasi", "admin_level": 2, "literal_only": true},
       "Trivandrum": {"name": "Thiruvananthapuram", "admin_level": 2, "literal_only": true},
       "Ahmedabad": {"name": "Ahmadabad", "admin_level": 2, "literal_only": true},
       "Hyderabad": {"name": "Hydrabad", "admin_level": 2, "literal_only": true},
       "Pondicherry": {"name": "Puducherry", "literal_only": true},
-      "Orissa": {"name": "Odisha", "admin_level": 1, "literal_only": true},
-      "Uttaranchal": {"name": "Uttarakhand", "admin_level": 1, "literal_only": true},
+      "Orissa": {"historical": true, "name": "Odisha", "admin_level": 1, "literal_only": true},
+      "Uttaranchal": {"historical": true, "name": "Uttarakhand", "admin_level": 1, "literal_only": true},
       "Cochin": {"name": "Kochi", "literal_only": true, "on_miss": "Kochi is in Ernakulam district. Search Ernakulam only for district data."},
       "Kochi": {"literal_only": true, "on_miss": "Kochi is in Ernakulam district. Search Ernakulam only for district data."},
       "Kashmir": {"literal_only": true, "on_miss": "Specify the administrative unit, reporting source and period. Kashmir spans several administrative areas."},
-      "Bombay": {"name": "Mumbai", "admin_level": 2}},
+      "Bombay": {"historical": true, "name": "Mumbai", "admin_level": 2}},
     "FRA": {
       "Occitania": {"name": "Occitanie", "admin_level": 1, "literal_only": true},
       "Marseilles": {"name": "Marseille", "literal_only": true},
@@ -331,6 +342,59 @@
     "ARG": {"Capital Federal": {"name": "Ciudad Autónoma de Buenos Aires", "admin_level": 1}, "Tierra del Fuego": {"name": "Tierra del Fuego, Antártida e Islas del Atlántico Sur", "admin_level": 1}, "CABA": {"name": "Ciudad Autónoma de Buenos Aires", "admin_level": 1}, "Buenos Aires": {"name": "Ciudad Autónoma de Buenos Aires", "admin_level": 1, "include_literal": true}, "Buenos Aires Province": {"name": "Buenos Aires", "admin_level": 1}, "Provincia de Buenos Aires": {"name": "Buenos Aires", "admin_level": 1}},
     "NPL": {"Katmandu": "Kathmandu"},
     "USA": {
+      "Ala.": {"name": "Alabama", "admin_level": 1, "require_period": true},
+      "Ariz.": {"name": "Arizona", "admin_level": 1, "require_period": true},
+      "Ark.": {"name": "Arkansas", "admin_level": 1, "require_period": true},
+      "Colo.": {"name": "Colorado", "admin_level": 1, "require_period": true},
+      "Conn.": {"name": "Connecticut", "admin_level": 1, "require_period": true},
+      "Del.": {"name": "Delaware", "admin_level": 1, "require_period": true},
+      "Fla.": {"name": "Florida", "admin_level": 1, "require_period": true},
+      "Ga.": {"name": "Georgia", "admin_level": 1, "require_period": true},
+      "Ill.": {"name": "Illinois", "admin_level": 1, "require_period": true},
+      "Ind.": {"name": "Indiana", "admin_level": 1, "require_period": true},
+      "Kans.": {"name": "Kansas", "admin_level": 1, "require_period": true},
+      "Ky.": {"name": "Kentucky", "admin_level": 1, "require_period": true},
+      "La.": {"name": "Louisiana", "admin_level": 1, "require_period": true},
+      "Md.": {"name": "Maryland", "admin_level": 1, "require_period": true},
+      "Mass.": {"name": "Massachusetts", "admin_level": 1, "require_period": true},
+      "Mich.": {"name": "Michigan", "admin_level": 1, "require_period": true},
+      "Minn.": {"name": "Minnesota", "admin_level": 1, "require_period": true},
+      "Miss.": {"name": "Mississippi", "admin_level": 1, "require_period": true},
+      "Mo.": {"name": "Missouri", "admin_level": 1, "require_period": true},
+      "Mont.": {"name": "Montana", "admin_level": 1, "require_period": true},
+      "Nebr.": {"name": "Nebraska", "admin_level": 1, "require_period": true},
+      "Nev.": {"name": "Nevada", "admin_level": 1, "require_period": true},
+      "N.H.": {"name": "New Hampshire", "admin_level": 1, "require_period": true},
+      "N.J.": {"name": "New Jersey", "admin_level": 1, "require_period": true},
+      "N.Mex.": {"name": "New Mexico", "admin_level": 1, "require_period": true},
+      "N.Y.": {"name": "New York", "admin_level": 1, "require_period": true},
+      "N.C.": {"name": "North Carolina", "admin_level": 1, "require_period": true},
+      "N.Dak.": {"name": "North Dakota", "admin_level": 1, "require_period": true},
+      "Okla.": {"name": "Oklahoma", "admin_level": 1, "require_period": true},
+      "Oreg.": {"name": "Oregon", "admin_level": 1, "require_period": true},
+      "Pa.": {"name": "Pennsylvania", "admin_level": 1, "require_period": true},
+      "R.I.": {"name": "Rhode Island", "admin_level": 1, "require_period": true},
+      "S.C.": {"name": "South Carolina", "admin_level": 1, "require_period": true},
+      "S.Dak.": {"name": "South Dakota", "admin_level": 1, "require_period": true},
+      "Tenn.": {"name": "Tennessee", "admin_level": 1, "require_period": true},
+      "Tex.": {"name": "Texas", "admin_level": 1, "require_period": true},
+      "Vt.": {"name": "Vermont", "admin_level": 1, "require_period": true},
+      "Va.": {"name": "Virginia", "admin_level": 1, "require_period": true},
+      "Wash.": {"name": "Washington", "admin_level": 1, "require_period": true},
+      "W.Va.": {"name": "West Virginia", "admin_level": 1, "require_period": true},
+      "Wis.": {"name": "Wisconsin", "admin_level": 1, "require_period": true},
+      "Wyo.": {"name": "Wyoming", "admin_level": 1, "require_period": true},
+      "Ore.": {"name": "Oregon", "admin_level": 1, "require_period": true},
+      "Penn.": {"name": "Pennsylvania", "admin_level": 1, "require_period": true},
+      "Neb.": {"name": "Nebraska", "admin_level": 1, "require_period": true},
+      "Kan.": {"name": "Kansas", "admin_level": 1, "require_period": true},
+      "Cal.": {"name": "California", "admin_level": 1, "require_period": true},
+      "Wisc.": {"name": "Wisconsin", "admin_level": 1, "require_period": true},
+      "N.D.": {"name": "North Dakota", "admin_level": 1, "require_period": true},
+      "S.D.": {"name": "South Dakota", "admin_level": 1, "require_period": true},
+      "N.M.": {"name": "New Mexico", "admin_level": 1, "require_period": true},
+      "Midwest": {"clarify": "Specify the US Midwest region and its member states, or search Midwest within Wyoming (USA-WY) for the town.", "literal_only": true},
+      "Long Island": {"clarify": "For Long Island in New York, specify the county or a point. For the town in Kansas, narrow the search to USA-KS.", "literal_only": true},
       "D.C.": {"name": "District of Columbia", "admin_level": 1, "literal_only": true},
       "Calif.": {"name": "California", "admin_level": 1, "literal_only": true},
       "Hawaiʻi": {"name": "Hawaii", "admin_level": 1, "literal_only": true},
@@ -364,7 +428,7 @@
     },
     "DEU": {
       "NRW": {"name": "Nordrhein-Westfalen", "admin_level": 1, "literal_only": true},
-      "Karl-Marx-Stadt": {"name": "Chemnitz", "literal_only": true},
+      "Karl-Marx-Stadt": {"historical": true, "name": "Chemnitz", "literal_only": true},
       "Frankfurt": {"also_admin": [["Frankfurt am Main", 5], ["Frankfurt (Oder)", 5]]}, "Munich": "München", "Cologne": "Köln", "Nuremberg": "Nürnberg",
       "Bavaria": "Bayern", "Hesse": "Hessen", "Lower Saxony": "Niedersachsen",
       "North Rhine-Westphalia": "Nordrhein-Westfalen", "Rhineland-Palatinate": "Rheinland-Pfalz",
@@ -373,13 +437,16 @@
     },
     "BRA": {"Sampa": {"name": "São Paulo", "admin_level": 2}, "BH": {"name": "Belo Horizonte", "admin_level": 2}, "Salvador da Bahia": {"name": "Salvador", "admin_level": 2}, "Rio": "Rio de Janeiro", "Manaos": "Manaus", "Floripa": {"name": "Florianópolis", "admin_level": 2}},
     "ITA": {
-      "Aosta Valley": {"name": "Valle d'Aosta", "literal_only": true},
-      "South Tyrol": {"name": "Bolzano/Bozen", "admin_level": 3, "literal_only": true},
+      "Aosta Valley": {"name": "Valle d'Aosta/Vallée d'Aoste", "admin_level": 1, "literal_only": true},
+      "South Tyrol": {"name": "Bolzano/Bozen", "admin_level": 2, "literal_only": true},
       "Latium": {"name": "Lazio", "literal_only": true},
       "Rome": {"name": "Roma", "admin_only": true}, "Bozen": {"name": "Bolzano/Bozen", "admin_level": 3, "admin_only": true}, "Aoste": {"name": "Aosta", "admin_level": 3, "admin_only": true}, "Milan": "Milano", "Turin": "Torino", "Naples": "Napoli", "Florence": "Firenze", "Venice": "Venezia", "Leghorn": "Livorno", "Genoa": "Genova", "Padua": "Padova", "Mantua": "Mantova", "Syracuse": "Siracusa", "Tuscany": {"name": "Toscana", "admin_level": 1}, "Lombardy": {"name": "Lombardia", "admin_level": 1}, "Sicily": {"name": "Sicilia", "admin_level": 1}, "Sardinia": {"name": "Sardegna", "admin_level": 1}, "Piedmont": {"name": "Piemonte", "admin_level": 1}, "Apulia": {"name": "Puglia", "admin_level": 1}},
     "MEX": {"Mexico City": "Ciudad de México", "CDMX": "Ciudad de México", "Edomex": {"name": "México", "admin_level": 1}},
     "CAN": {"Sudbury": {"also_admin": [["Greater Sudbury", 3, "CAN-ON"]]}, "Quebec City": {"name": "Québec", "admin_level": 3}, "Newfoundland": "Newfoundland and Labrador", "PEI": {"name": "Prince Edward Island", "admin_level": 1}, "Metro Vancouver": {"name": "Greater Vancouver", "admin_level": 2}},
     "GBR": {
+      "Kent": {"clarify": "Do you mean the county of Kent or a locality such as Kent in Hampshire? Specify the authority or parent area.", "literal_only": true},
+      "Highlands": {"clarify": "Specify the Scottish Highlands region, the Highland council area or the locality Highlands Village in London.", "literal_only": true},
+      "Isle of Man": {"clarify": "For the Isle of Man use GLOBAL with IMN. For a local namesake within Great Britain, specify its parent area.", "literal_only": true},
       "Ulster": {"literal_only": true, "on_miss": "Ulster and Northern Ireland have different boundaries. Specify a county or the intended reporting area."},
       "Yorkshire": {"literal_only": true, "on_miss": "Specify a current authority or the year and boundaries of the historical county."},
       "Derry": {"name": "Londonderry", "parent_loc_id": "GBR-N92000002"}, "London": {"also_admin": [["City of London", 2]]}, "Hull": "Kingston upon Hull"}
