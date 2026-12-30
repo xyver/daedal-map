@@ -65,16 +65,21 @@ def test_alias_fallback_never_reverses_a_readable_id():
 
 
 @pytest.mark.parametrize("citations", [[], [{"source_system": "Local", "license": "Public Domain"}]])
-def test_point_credits_keep_release_fallback(citations):
+@pytest.mark.parametrize("facade", [None, "research", "free/research", "free/geometry"])
+def test_point_credits_keep_release_fallback(citations, facade):
     summary = {"scope_id": "GLOBAL", "licenses": ["Other"] * 25, "release_id": "release"}
     with patch.object(credits, "geography_source_citations", return_value=citations), patch.object(
         credits, "geography_source_license_summaries", return_value=[summary]
     ):
-        result = mcp._geography_tool_result({"point": {"lat": 1, "lon": 2}})["structuredContent"]
+        result = mcp._geography_tool_result({"point": {"lat": 1, "lon": 2}}, facade=facade)["structuredContent"]
     record = result["source_license_summaries"][0]
     if citations:
         assert result["source_citations"] == citations
         assert "licenses" not in record
+        if facade in {"research", "free/research"}:
+            assert record["full_terms"]["mcp_endpoint"] == "/mcp/free/geometry"
+        else:
+            assert "mcp_endpoint" not in record["full_terms"]
         assert record["full_terms"]["arguments"] == {"scope_id": "GLOBAL", "detail": "full"}
     else:
         assert record == summary

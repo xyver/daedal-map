@@ -2949,8 +2949,12 @@ async def execute_query_dataset_payload(req: Request, payload: dict[str, Any]) -
                     "error": {"code": "invalid_remote_query", "message": str(exc),
                               "details": {"reason": "no_indexed_region_binding", "loc_ids": exc.loc_ids}},
                     "next_step": {"action": "inspect_boundary_relationships", "tool": "get_loc_id_info",
-                                  "endpoint": ("/mcp/free/geometry" if facade == "free/data"
-                                               else "/mcp/geography"), "arguments": arguments},
+                                  "endpoint": {
+                                      "free/data": "/mcp/free/geometry",
+                                      "free/research": "/mcp/free/research",
+                                      "research": "/mcp/research",
+                                      "free": "/mcp/free",
+                                  }.get(facade, "/mcp/geography"), "arguments": arguments},
                     "guidance": {"action": "inspect_boundary_relationships",
                                  "message": "Follow next_step to inspect the requested geography. Confirm any alternative boundary before querying it."},
                     "clarification": {"required": False, "reason": "no_indexed_region_binding", "questions": []},

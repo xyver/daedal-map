@@ -274,7 +274,7 @@ def data_tools_section() -> str:
 def geography_workflow_section() -> str:
     """Return question-first instructions for the current geography MCP roster."""
     return (
-        "1. Point to loc_id: call `resolve_point` with one coordinate or a bounded array; check the returned hierarchy for covered levels. For deeper administrative coverage, group results by `deep_scope_loc_id` and pass it as `shallow_loc_id` to `resolve_deep_point` on `/mcp/geography` with the original coordinates.\n"
+        "1. Point to loc_id: call `resolve_point` with one coordinate or a bounded array; check the returned hierarchy for covered levels. For deeper administrative coverage, group results by `deep_scope_loc_id` and pass it as `shallow_loc_id` to `resolve_deep_point` on the same Geometry connection with the original coordinates.\n"
         "2. What a loc_id is directly connected to in the selected reference graph: call `get_loc_id_info`; results are capped per ID and say when more connections exist.\n"
         "3. Dataset to loc_id: pass bounded named columns to `identify_dataset_geography`; it selects only a recognized code column or coordinate pair. If a code column was selected, declare one country_scope and call `identify_reference_system` on its bounded values to determine the system. Resolve a known outside code or name with `convert_reference` and omit `to_system`; provide `to_system` only when another reference system is the desired output.\n"
         "4. Shape lookup: call `get_shape` with an exact loc_id and default `include_polygon=false` for availability, bbox, and centroid. A response without polygons can still use shape data. Set `include_polygon=true` only when shape coordinates are needed. If the requested record is historical, return it first; present any `supersession` prompt as a second question and do not fetch the successor until the caller chooses it.\n"
@@ -326,7 +326,7 @@ def agent_ai_plugin_description_for_model(*, app_origin: str, docs_origin: str, 
         )
     else:
         base += (
-            " and /mcp/server.json first. "
+            ". Append /server.json to the selected URL for metadata. "
             "For raw HTTP discovery, start with GET /api/v1/catalog, then GET /api/v1/packs/{pack_id}, "
             "then POST /api/v1/query/dataset with the structured body from quick_start.first_query_template. "
         )
@@ -391,8 +391,8 @@ def render_app_llms_txt(*, app_origin: str = DEFAULT_APP_ORIGIN, site_origin: st
         "This host is the human-facing app at app.daedalmap.com.\n"
         "Agents, crawlers, and developer bots can use the MCP server and agent docs below.\n\n"
         f"{hosted_mcp_connections_section(app_origin, site_origin)}"
-        "## MCP metadata\n"
-        f"- Remote MCP server: {app_origin}/mcp\n"
+        "## Combined MCP metadata\n"
+        f"- Combined MCP server: {app_origin}/mcp\n"
         f"- MCP server metadata: {app_origin}/mcp/server.json\n"
         "- Registry identity: com.daedalmap/county-map\n"
         "- Current transport: streamable HTTP\n"
@@ -528,7 +528,7 @@ def render_site_llms_full(*, app_origin: str = DEFAULT_APP_ORIGIN, site_origin: 
         "## Lane split\n\n"
         "- `www.daedalmap.com` is the documentation and marketing lane\n"
         "- `app.daedalmap.com` is the human-facing runtime\n"
-        f"- `{app_origin}/mcp` is the bot-facing runtime\n"
+        f"- `{app_origin}/mcp` supports existing combined clients\n"
         "- bots should use the MCP server first and the direct HTTP API second\n"
         "- bots should not treat the human mapping app as the primary programmable interface\n\n"
         "## Canonical bot docs\n\n"
@@ -591,11 +591,11 @@ def render_site_llms_full(*, app_origin: str = DEFAULT_APP_ORIGIN, site_origin: 
         "- MCP\n"
         "- remote MCP\n\n"
         "## First successful flow\n\n"
-        "1. Read `GET /mcp/server.json`, then call `tools/list` on `POST /mcp`.\n"
+        "1. Read `GET /mcp/free/research/server.json`, then call `tools/list` on `POST /mcp/free/research`.\n"
         "2. Read `GET /api/v1/catalog` and one pack detail from `GET /api/v1/packs/{pack_id}`.\n"
         f"3. Make one bounded free request for {_code_list(example_free_pack_ids())}.\n"
         "4. Inspect returned rows, source information, and the resolved query.\n"
-        "5. For a paid pack, expect HTTP `402` or MCP `payment_choice_required` with the price, then retry with an authenticated payment-aware client.\n"
+        "5. Free Research refuses paid work. Check standard Research access and pricing before authorizing any metered operation.\n"
         "`request_id` is optional and supports tracing and idempotent retries.\n\n"
         "## Current access behavior\n\n"
         f"- {free_pack_display_csv()} are free lanes\n"

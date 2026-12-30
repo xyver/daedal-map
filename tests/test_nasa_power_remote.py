@@ -623,3 +623,24 @@ def test_missing_month_shows_earlier_observation_without_another_fetch(payload, 
     assert execute(payload)[1]["rows"] == []
     payload["filters"]["time"] = {"value": "2024-01"}
     assert execute(payload)[1]["rows"] == []
+
+
+@pytest.mark.parametrize("facade,expected", [
+    ("free/data", "/mcp/free/geometry"), ("free/research", "/mcp/free/research"),
+    ("research", "/mcp/research"), ("free", "/mcp/free"), ("data", "/mcp/geography"),
+])
+def test_unmapped_boundary_handoff_keeps_access_scope(payload, monkeypatch, facade, expected):
+    from starlette.requests import Request
+    from mapmover.mcp_facade_catalog import _facade_tool_names
+
+    req = Request({"type": "http", "method": "POST", "path": "/mcp/" + facade,
+                   "headers": [], "client": ("127.0.0.1", 1), "query_string": b""})
+    req.state.mcp_facade_pack_id = facade
+    payload["filters"]["region_ids"] = ["CAN-ON-3520"]
+    monkeypatch.setattr(power, "administrative_loc_id_aliases", lambda ids: {})
+    response = asyncio.run(execute_query_dataset_payload(req, payload))
+    body = json.loads(response.body)
+    assert response.status_code == 400, body.get("error")
+    step = body["next_step"]
+    assert step["endpoint"] == expected
+    assert step["tool"] in _facade_tool_names(expected.removeprefix("/mcp/"))
