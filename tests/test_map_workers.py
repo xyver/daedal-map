@@ -124,3 +124,47 @@ def test_slow_bridge_call_does_not_block_health_or_discovery(monkeypatch):
             assert response.json()["result"]["structuredContent"]["ok"]
 
     asyncio.run(check())
+
+
+def test_explore_geometry_stays_on_first_party_display_routes(monkeypatch):
+    """A map click or a display refresh must not require MCP spending authority."""
+    from pathlib import Path
+    import msgpack
+    from fastapi import FastAPI
+    from fastapi.testclient import TestClient
+    from mapmover.routes import geometry
+
+    modules = Path(__file__).resolve().parents[1] / "static" / "modules"
+    for module, expected in {
+        "map-adapter.js": ["/geometry/resolve-point"],
+        "chat-panel.js": ["/geometry/features", "/chat/stream"],
+        "selection-manager.js": ["/geometry/selection"],
+        "viewport-loader.js": ["/geometry/index", "/geometry/display-features"],
+    }.items():
+        source = (modules / module).read_text(encoding="utf-8")
+        assert all(path in source for path in expected), module
+        for forbidden in ("/mcp/", "tools/call", "/api/v1/resolve/points", "X-API-Key",
+                          "X-DaedalMap-Credit-Authorization"):
+            assert forbidden not in source, (module, forbidden)
+
+    def features(ids):
+        return {"type": "FeatureCollection", "features": [{"id": item} for item in ids]}
+
+    monkeypatch.setattr(geometry, "get_selection_geometries_handler", features)
+    monkeypatch.setattr(geometry, "get_display_geometries_handler", features)
+    monkeypatch.setattr(geometry, "log_api_query_event", lambda **kwargs: None)
+    monkeypatch.setattr(geometry, "resolve_single_point", lambda body: (
+        {"loc_id": "USA-CA"}, {"target_admin_level": 1, "max_admin_level": 1, "country_scope": "USA"}, None))
+    app = FastAPI()
+    app.include_router(geometry.router)
+    client = TestClient(app)
+
+    def post(path, body):
+        response = client.post("/geometry/" + path, content=msgpack.packb(body),
+                               headers={"Content-Type": "application/msgpack"})
+        assert response.status_code == 200
+        return msgpack.unpackb(response.content, raw=False)
+
+    assert post("resolve-point", {"lon": -122.4, "lat": 37.8})["loc_id"] == "USA-CA"
+    for path in ("selection", "features", "display-features"):
+        assert post(path, {"loc_ids": ["USA-CA"]}) == features(["USA-CA"])
