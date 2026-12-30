@@ -28,9 +28,11 @@ def rectangle_bounds(corners: list[dict[str, Any]]) -> tuple[float, float, float
             raise ValueError("corners require finite WGS84 coordinates within ±85 latitude and ±180 longitude")
         pairs.append((float(lon), float(lat)))
     lons, lats = sorted({p[0] for p in pairs}), sorted({p[1] for p in pairs})
+    if len(lons) == 2 and lons[1] - lons[0] > 180:
+        raise ValueError("Longitude span exceeds 180 degrees. For an antimeridian crossing, split the box "
+                         "into two requests ending at +180 and starting at -180. Otherwise use narrower boxes.")
     if (len(lons) != 2 or len(lats) != 2 or len(set(pairs)) != 4
-            or set(pairs) != {(x, y) for x in lons for y in lats}
-            or lons[1] - lons[0] > 180):
+            or set(pairs) != {(x, y) for x in lons for y in lats}):
         raise ValueError("corners must define one non-wrapping axis-aligned rectangle")
     return lons[0], lats[0], lons[1], lats[1]
 

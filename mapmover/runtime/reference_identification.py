@@ -346,7 +346,7 @@ def _reference_graph_candidates(
 
         for identifier in identifiers:
             lookup = identifier
-            if reference_system and reference_system != "overlay_zcta":
+            if (reference_system and reference_system != "overlay_zcta") or country_scope == "GBR":
                 lookup = _normalize_source_loc_id(reference_system, identifier, country_scope)
             lookup_to_original[lookup].append(identifier)
 

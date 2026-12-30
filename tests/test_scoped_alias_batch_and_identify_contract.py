@@ -157,8 +157,8 @@ def test_zip_aliases_keep_canonical_identity_and_do_not_invent_county(monkeypatc
 def test_column_candidates_and_coordinate_safety():
     from mapmover.runtime.dataset_column_selection import identify_dataset_geography as detect
 
-    for name in ("code_insee", "commune", "cod_mun", "code_postal"):
-        item = detect([{"name": name, "values": ["75056"]}])["candidates"][0]
+    for name, value in [("code_insee", "75056"), ("commune", "Paris"), ("cod_mun", "3550308"), ("code_postal", "75001")]:
+        item = detect([{"name": name, "values": [value]}])["candidates"][0]
         assert item["header"] == name and item["catalog"]["status"] == "not_checked"
     def pair(lat, lon):
         return detect([{"name": "lat", "values": lat}, {"name": "lon", "values": lon}])
@@ -188,3 +188,49 @@ def test_county_batches_check_the_requested_edition(monkeypatch):
     assert [x.get("resolved_loc_id") for x in rows] == ["USA-AK-261", "USA-SD-113", None]
     assert rows[0]["source_vintage"] == "census_2012"
     assert rows[2]["error"]["code"] == "reference_not_found"
+
+
+def test_static_dates_never_fall_through_to_current_results():
+    for system, country, value in [("zip", "USA", "06604"), ("overlay_zcta", "USA", "06604"),
+                                   ("usa.census.2020.zcta5.geoid", "USA", "06604"),
+                                   ("admin.native_id", "GBR", "E09000033")]:
+        args = dict(from_system=system, iso3=country, value=value, as_of="2020-06-01")
+        for result in [reference_exchange.convert_reference(**args),
+                       reference_exchange.convert_references_batch([args])[0],
+                       reference_exchange.resolve_reference(**args),
+                       reference_exchange.resolve_references_batch([args])[0]]:
+            assert not result["ok"] and result["error"]["code"] == "unsupported_as_of"
+            assert "2020-06-01" in result["error"]["message"] and not result["results"]
+
+
+def test_official_header_families_and_sample_validation():
+    from mapmover.runtime.dataset_column_selection import identify_dataset_geography
+
+    def detect(header, *values, country=None):
+        return identify_dataset_geography([{"name": header, "values": list(values)}], country_scope=country)
+
+    for key, value, country in [("LAD23CD", "e09000033", "GBR"), ("MSOA21CD", "E02000001", "GBR"),
+                                ("AGS", "09162000", "DEU"), ("PLZ", "10115", "DEU"),
+                                ("CSDUID", "5915022", "CAN"), ("DAUID", "12345678", "CAN")]:
+        result = detect(key, value, country=country)
+        assert result["recommended_candidate_id"] and result["candidates"][0]["formatMatchRate"] == 1
+    assert not detect("zip", "report.zip")["candidates"]
+    mixed = detect("zip", "06604", "report.zip")
+    assert not mixed["recommended_candidate_id"] and mixed["candidates"][0]["formatMatchRate"] == 0.5
+    assert not detect("country_code", "NA", "DE")["recommended_candidate_id"]
+    assert not detect("AGS", "09162000", country="GBR")["recommended_candidate_id"]
+
+
+def test_absent_shape_bank_does_not_advertise_free_access():
+    from mapmover.runtime.geometry_catalog import free_shape_access_summary
+    summary = free_shape_access_summary([])
+    assert summary["metadata"] == summary["polygon"] == "none"
+    assert summary["policy_status"] == "no_selected_bank"
+
+
+def test_dateline_box_explains_split_and_uk_codes_normalize():
+    import pytest
+    from mapmover.runtime.bbox_geometry import rectangle_bounds
+    with pytest.raises(ValueError, match="split.*180"):
+        rectangle_bounds([{"lat": y, "lon": x} for x in (179, -179) for y in (10, 11)])
+    assert reference_exchange._normalize_source_loc_id("admin.native_id", "e09000033", "GBR") == "E09000033"

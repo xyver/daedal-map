@@ -31,6 +31,31 @@ def _header(name: Any) -> str:
     return re.sub(r"[^a-z0-9]+", "_", split.lower()).strip("_")
 
 
+# These are format checks only. They do not assert an identity or an edition.
+_OFFICIAL_FORMATS = {
+    "ags": ("DEU", r"[0-9]{8}"), "ars": ("DEU", r"[0-9]{12}"),
+    "plz": ("DEU", r"[0-9]{5}"), "csduid": ("CAN", r"[0-9]{7}"),
+    "cduid": ("CAN", r"[0-9]{4}"), "pruid": ("CAN", r"[0-9]{2}"),
+    "dauid": ("CAN", r"[0-9]{8}"), "codeinsee": ("FRA", r"(?:[0-9]{2}|2[AB])[0-9]{3}"),
+    "codepostal": ("FRA", r"[0-9]{5}"), "codmun": ("BRA", r"[0-9]{6,7}"),
+}
+
+
+def _sample_format(header, country):
+    compact = header.replace("_", "")
+    if re.fullmatch(r"(?:lad|cty|wd|msoa|lsoa|oa|rgn|ctry)(?:[0-9]{2})?cd", compact):
+        return "GBR", r"[A-Z][0-9]{8}"
+    if compact in _OFFICIAL_FORMATS:
+        return _OFFICIAL_FORMATS[compact]
+    if compact in {"zip", "zipcode", "zcta", "zcta5"} or (country == "USA" and compact in {"postcode", "postalcode"}):
+        return "USA", r"[0-9]{5}(?:-[0-9]{4})?"
+    if compact in {"iso3", "countrycode"}:
+        return "", r"[A-Z]{3}" if compact == "iso3" else r"[A-Z]{2,3}|[0-9]{3}"
+    if compact in {"geoid", "geoid10", "geoid20", "fips", "statefips", "countyfips"}:
+        return "USA", r"[0-9]{2,15}"
+    return None
+
+
 def _axis(name: str) -> tuple[str, str] | None:
     parts = _header(name).split("_")
     if parts == ["y"]:
@@ -118,24 +143,43 @@ def identify_dataset_geography(
                     "recommended_binding": {"mode": "coordinates", "columns": [latitude["name"], longitude["name"]]}}})
     for column in clean:
         header = _header(column["name"])
-        if header not in _IDENTIFIER_HEADERS | _GEOGRAPHIC_NAME_HEADERS or not any(column["values"]):
+        rule = _sample_format(header, country)
+        values = [v for v in column["values"] if v]
+        if not values or (not rule and header not in _IDENTIFIER_HEADERS | _GEOGRAPHIC_NAME_HEADERS):
             continue
         is_name = header in _GEOGRAPHIC_NAME_HEADERS
+        rate = 0.0
+        if rule:
+            scope, pattern = rule
+            rate = round(sum(bool(re.fullmatch(pattern, v, re.I)) for v in values) / len(values), 6)
+            if scope and country and scope != country:
+                warnings.append({"code": "header_scope_mismatch", "column": column["name"],
+                                 "message": f"This header usually identifies {scope} codes. Confirm the country."})
+                continue
+            if rate < 1:
+                warnings.append({"code": "identifier_format_mismatch", "column": column["name"],
+                                 "message": "Some samples do not fit this code format. Check the column and leading zeros."})
+                if not rate:
+                    continue
+        if header in {"country_code", "country_name"} and any(v.upper() == "NA" for v in values):
+            warnings.append({"code": "ambiguous_missing_value", "column": column["name"],
+                             "message": "NA may mean Namibia or a missing value. Confirm the spreadsheet convention."})
         candidates.append({"id": f"dataset-column-{len(candidates) + 1}",
             "kind": "reference", "header": column["name"], "columns": [column["name"]],
             "sampleValues": list(dict.fromkeys(value for value in column["values"] if value)),
             "nonempty": int(column["nonempty_count"] or len(column["values"])),
-            "formatMatchRate": 0.0 if is_name else 1.0, "localConfidence": "", "serverHinted": True,
+            "formatMatchRate": rate, "localConfidence": "", "serverHinted": True,
             "confidenceScore": 0.0, "expectedSystem": "admin_boundary" if is_name else "",
             "expectedLevel": "admin_2" if header == "county_name" else "",
             "countryScope": country, "catalog": {"ok": True, "status": "not_checked",
                 "recommended_binding": None}})
     candidates.sort(key=lambda item: (item["kind"] != "coordinates", item["header"].lower()))
-    status = "matched" if len(candidates) == 1 else "ambiguous" if candidates else "unmatched"
+    uncertain = any(w.get("column") == candidates[0]["header"] for w in warnings) if candidates else False
+    status = "matched" if len(candidates) == 1 and not uncertain else "ambiguous" if candidates else "unmatched"
     return {"ok": True, "status": status, "column_count": len(clean),
         "sample_value_count": sum(len(item["values"]) for item in clean),
         "candidates": candidates,
-        "recommended_candidate_id": candidates[0]["id"] if len(candidates) == 1 else None,
+        "recommended_candidate_id": candidates[0]["id"] if status == "matched" else None,
         "warnings": (warnings if warnings or candidates else [{"code": "geography_column_not_found",
             "message": "Choose the geography column; its header is not recognized."}]),
         "clarification": {"required": status != "matched",
