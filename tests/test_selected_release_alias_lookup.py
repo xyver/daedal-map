@@ -328,3 +328,34 @@ def test_owner_partitioned_admin_parent_lookup_skips_other_states(tmp_path):
         except reference_graph.ReferenceRouteUnavailable:
             pass
     opened.assert_called_once_with(ct)
+
+
+def test_selected_graph_exact_codes_without_derivative(tmp_path, monkeypatch):
+    import pytest
+    import pyarrow as pa
+    import pyarrow.parquet as pq
+    g = reference_graph
+    root = tmp_path / "geometry/units/DEU/releases/r1/selected/runtime/reference_graph"
+    root.mkdir(parents=True)
+    payload = root / "native.parquet"
+    pq.write_table(pa.Table.from_pylist([
+        {"reference_system": "admin.native_id", "external_id": key, "loc_id": loc}
+        for key, loc in [("091620000000", "DEU-09-1-62-NULL4-0000000"), ("000000000000", "DEU")]
+    ]), payload)
+    monkeypatch.setattr(g, "DATA_ROOT", tmp_path)
+    monkeypatch.setattr(g, "reference_graph_available", lambda: True)
+    monkeypatch.setattr(g, "reference_graph_roots", lambda: {"DEU": root})
+    monkeypatch.setattr(g, "_country_discovery_index_current", lambda *a: False)
+    monkeypatch.setattr(g, "_country_discovery_pin", lambda c: {})
+    monkeypatch.setattr(g, "_graph_json", lambda p: dict(status="PASS", graph_scope="country", country="DEU", release_id="r1"))
+    monkeypatch.setattr(g, "_alias_system_index_rows", lambda *a: (("admin.native_id", "native"),))
+    monkeypatch.setattr(g, "_partition_source_map", lambda *a: {"native": payload})
+    monkeypatch.setattr(g, "path_to_uri", str)
+    rows = g.identify_aliases(["09162000", "00000000", "091620000000"], iso3="DEU")
+    assert [r["external_id"] for r in rows] == ["09162000", "091620000000"]
+    assert rows[0]["regional_key"] == "091620000000"
+    assert g.identify_aliases(["09162000"], iso3="DEU", reference_system="admin.native_id") == rows[:1]
+    assert not g.identify_aliases(["09162000"], iso3="DEU", reference_system="other")
+    monkeypatch.setattr(g, "_country_discovery_pin", lambda c: {"sha256": "broken"})
+    with pytest.raises(g.ReferenceRouteUnavailable):
+        g.identify_aliases(["09162000"], iso3="DEU")

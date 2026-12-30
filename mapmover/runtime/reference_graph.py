@@ -1679,16 +1679,33 @@ def aliases_for_loc_id(
             connection.close()
 
 
+def _selected_country_aliases(root: Path, country: str) -> bool:
+    manifest = _graph_json(root / "manifest.json") or {}
+    release_base = DATA_ROOT / "geometry" / "units" / country / "releases"
+    return bool(root.resolve().is_relative_to(release_base.resolve())
+                and "selected" in root.parts and manifest.get("status") == "PASS"
+                and manifest.get("graph_scope") == "country"
+                and str(manifest.get("country") or "").upper() == country
+                and manifest.get("release_id"))
+
+
+def _direct_alias_route(root: Path, country: str) -> bool:
+    # A broken explicit pin must fail closed. Only releases without a
+    # discovery derivative can use their selected alias-system routes.
+    return not _country_discovery_pin(country) and _selected_country_aliases(root, country)
+
+
 def exact_alias_system_route_available(reference_system: str, iso3: str) -> bool:
     """Admit a source system only when the selected country's pinned alias route exists.
 
-    The compact discovery index must belong to the same selected graph. This
+    The discovery index or direct routes must belong to the selected graph. This
     lets conversion use systems that identification actually verified without
     admitting an arbitrary string or scanning every alias partition.
     """
     country = str(iso3 or "").strip().upper()
     root = reference_graph_roots().get(country)
-    if root is None or not _country_discovery_index_current(country, is_cloud_mode(), str(root)):
+    if root is None or not (_country_discovery_index_current(country, is_cloud_mode(), str(root))
+                            or _direct_alias_route(root, country)):
         return False
     routes = _route_paths(
         root, ALIAS_SYSTEM_ROUTE_INDEX, "reference_system", [str(reference_system)],
@@ -2066,14 +2083,7 @@ def indexed_public_alias_candidates(loc_ids: list[str]) -> dict[str, list[dict[s
         # A selected release graph can answer exact public IDs from its pinned
         # alias partitions. The separate compact discovery derivative is optional
         # for this layout; older graph layouts still require their index.
-        manifest = _graph_json(root / "manifest.json") or {}
-        release_base = DATA_ROOT / "geometry" / "units" / country / "releases"
-        if (not root.resolve().is_relative_to(release_base.resolve())
-                or "selected" not in root.parts
-                or manifest.get("status") != "PASS"
-                or manifest.get("graph_scope") != "country"
-                or str(manifest.get("country") or "").upper() != country
-                or not manifest.get("release_id")):
+        if not _selected_country_aliases(root, country):
             return None
         paths = _selected_alias_paths(root, prefixes=(PUBLIC_REFERENCE_PREFIX,
                                                      LEGACY_PUBLIC_REFERENCE_PREFIX))
@@ -2226,13 +2236,20 @@ def identify_aliases(
     selected_countries = [country] if country in roots_by_country else (
         [] if country else sorted(roots_by_country)
     )
+    direct = {}
     for selected_country in selected_countries:
-        if not _country_discovery_index_current(
-            selected_country, is_cloud_mode(), str(roots_by_country[selected_country]),
-        ):
-            raise ReferenceRouteUnavailable(
-                f"exact alias index unavailable or stale: {selected_country}"
-            )
+        root = roots_by_country[selected_country]
+        if _country_discovery_index_current(selected_country, is_cloud_mode(), str(root)):
+            continue
+        if not _direct_alias_route(root, selected_country):
+            raise ReferenceRouteUnavailable(f"exact alias index unavailable or stale: {selected_country}")
+        routes = _alias_system_index_rows(str(root), is_cloud_mode())
+        if not routes:
+            raise ReferenceRouteUnavailable(f"empty alias routes: {selected_country}")
+        systems = tuple(system for system, _ in routes if not reference_system or
+                        system.replace("-", "_").replace(" ", "_") ==
+                        reference_system.lower().replace("-", "_").replace(" ", "_"))
+        direct[selected_country] = _selected_alias_paths(root, systems=systems)
     placeholders = ", ".join("?" for _ in requested)
     connection = _connection()
     try:
@@ -2245,20 +2262,41 @@ def identify_aliases(
         maximum = max(1, int(limit))
         rows: list[dict[str, Any]] = []
         for selected_country in selected_countries:
-            path, _ = _country_discovery_paths(selected_country)
             if cancelled:
                 cancelled()
-            parameters = [path_to_uri(path), *requested]
-            parameters.append(selected_country)
+            if selected_country in direct:
+                paths = direct[selected_country]
+                if not paths:
+                    continue
+                source = "SELECT *, ? AS country_scope FROM read_parquet(?, union_by_name=true)"
+                parameters = [selected_country, [path_to_uri(path) for path in paths]]
+            else:
+                path, _ = _country_discovery_paths(selected_country)
+                source = "SELECT * FROM read_parquet(?)"
+                parameters = [path_to_uri(path)]
+            # German AGS omits the four association digits of the 12-digit
+            # regional key (ARS). Match only municipal records, retaining
+            # every candidate and the original publisher key.
+            ags = [v for v in requested if re.fullmatch(r"[0-9]{8}", v)] if selected_country == "DEU" else []
+            if ags and reference_system in (None, "", "admin.native_id"):
+                source = f"""WITH aliases AS ({source})
+                    SELECT *, NULL AS regional_key FROM aliases
+                    UNION ALL
+                    SELECT * REPLACE (left(external_id,5) || right(external_id,3) AS external_id),
+                           external_id AS regional_key FROM aliases
+                    WHERE reference_system = 'admin.native_id' AND loc_id LIKE 'DEU-%'
+                      AND regexp_full_match(external_id, '[0-9]{{12}}')"""
+            parameters.extend([*requested, selected_country])
             if reference_system:
                 parameters.append(str(reference_system).strip().lower().replace("-", "_").replace(" ", "_"))
             parameters.append(maximum * 8)
-            cursor = connection.execute(
-                f"""SELECT * FROM read_parquet(?)
-                    WHERE external_id IN ({placeholders}) AND country_scope = ?{system_filter}
-                    ORDER BY reference_system, external_id, loc_id LIMIT ?""",
-                parameters,
-            )
+            try:
+                cursor = connection.execute(
+                    f"""SELECT * FROM ({source}) AS selected_aliases
+                        WHERE external_id IN ({placeholders}) AND country_scope = ?{system_filter}
+                        ORDER BY reference_system, external_id, loc_id LIMIT ?""", parameters)
+            except Exception as exc:
+                raise ReferenceRouteUnavailable(f"cannot read selected alias routes: {selected_country}") from exc
             columns = [item[0] for item in cursor.description]
             rows.extend(dict(zip(columns, row)) for row in cursor.fetchall())
         rows = select_dated_aliases(rows, as_of)

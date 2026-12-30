@@ -3039,7 +3039,9 @@ def resolve_reference(
         return _clean_json({"ok": True, "from_system": system, "input": value,
             "normalized_input": text, "resolved_loc_id": loc_ids[0],
             "resolved_family": classify_loc_id_family(loc_ids[0]),
-            "match_type": "country_exact_alias_index"})
+            "match_type": "country_exact_alias_index",
+            **({"regional_key": rows[0]["regional_key"], "code_type": "AGS derived from ARS"}
+               if rows[0].get("regional_key") else {})})
     if system == "us_census_geoid":
         from .reference_identification import census_geoid_level, census_geoid_to_loc_id, invalid_census_geoid_message
 
@@ -3717,13 +3719,14 @@ def _resolve_reference_rows(requests):
                 if row.get("loc_id")
             }
             for index, request, value in members:
-                expected_level = int(str(admin_level_name(
-                    request.get("target_admin_level") or "admin_2"
-                )).removeprefix("admin_"))
+                # target_admin_level describes the destination. Applying its
+                # default to source IDs discarded municipalities in batches.
+                hint = request.get("admin_level_hint")
                 matches = [
                     alias for alias in by_value.get(value, [])
                     if str(alias.get("loc_id") or "") in identity_by_id
-                    and int(identity_by_id[str(alias.get("loc_id") or "")]["admin_level"]) == expected_level
+                    and (hint is None or admin_level_name(identity_by_id[str(alias["loc_id"])]["admin_level"])
+                         == admin_level_name(hint))
                 ]
                 if len(matches) == 1:
                     loc_id = str(matches[0].get("loc_id") or "")
@@ -3737,6 +3740,8 @@ def _resolve_reference_rows(requests):
                         "resolved_family": "admin_boundary",
                         "admin_level": admin_level_name(node.get("admin_level")),
                         "match_type": "admin_spine_exact",
+                        **({"regional_key": matches[0]["regional_key"], "code_type": "AGS derived from ARS"}
+                           if matches[0].get("regional_key") else {}),
                     }
                 else:
                     results[index] = {
@@ -4175,8 +4180,47 @@ def _source_conversion_error(resolved: dict[str, Any]) -> dict[str, Any]:
     }
 
 
+def _zcta_counties(resolved, target, limit, min_share, as_of, vintage):
+    from .loc_id_graph_info import graph_info_items
+    from .reference_identification import US_STATE_FIPS_TO_ABBR
+
+    zcta = resolved["resolved_loc_id"]
+    base = {"from": resolved, "loc_id": zcta, "to_system": target, "results": [], "ok": False}
+    when = datetime.fromisoformat(str(as_of)).date() if as_of else None
+    info = graph_info_items([zcta], connection_group="overlaps", connection_family="admin_2",
+                            min_overlap_share=float(min_share or 0), as_of=when)[0]
+    if info.get("error"):
+        return {**base, "error": info["error"]}
+    state_codes = {abbr: code for code, abbr in US_STATE_FIPS_TO_ABBR.items()}
+    rows = []
+    for edge in info.get("connections", []):
+        if vintage and edge.get("relationship_vintage") != vintage:
+            continue
+        county = edge.get("loc_id", "")
+        match = re.fullmatch(r"USA-([A-Z]{2})-([0-9]{3})", county)
+        if not match or match[1] not in state_codes:
+            return {**base, "error": {"code": "reference_route_unavailable",
+                                      "message": "County overlap lacks a verified county identifier."}}
+        geoid = state_codes[match[1]] + match[2]
+        rows.append({"system": target, "value": geoid if target == "us_census_geoid" else county,
+                     "loc_id": county, "name": edge.get("name"), "geoid": geoid,
+                     "share_of_zcta_area": edge.get("share_of_queried_place"),
+                     "relationship_vintage": edge.get("relationship_vintage")})
+    if not rows:
+        return {**base, "error": {"code": "no_county_overlaps",
+                                  "message": "No matching county overlaps for this Census ZIP area and filters."}}
+    cap = max(1, int(limit or 10))
+    truncated = bool(info.get("has_more") or len(rows) > cap or info.get("connection_order") == "graph_index_prefix")
+    return _clean_json({**base, "ok": True, "results": rows[:cap], "truncated": truncated,
+                        "share_basis": "Fraction of ZCTA area, not population or postal deliveries.",
+                        **({"warning": "Partial county list. Use get_loc_id_info with admin_2 overlaps for pagination."}
+                           if truncated else {})})
+
+
 def _loc_id_conversion(target: str, loc_id: str, resolved: dict[str, Any]) -> dict[str, Any]:
     row = {"system": target, "value": loc_id}
+    if loc_id.startswith("FRA-PLACE-") and ".commune_code" in str(resolved.get("from_system")):
+        resolved = {**resolved, "scope_note": "This is a place record. For the administrative boundary, look up the same INSEE code as admin.native_id with iso3 FRA."}
     if resolved.get("query_layout") == "global_admin0_catalog" and resolved.get("name"):
         row["name"] = resolved["name"]
     return _clean_json({"ok": True, "from": resolved, "to_system": target, "results": [row]})
@@ -4262,6 +4306,8 @@ def convert_reference(
                 "Counties can overlap a ZCTA. Area shares are not population shares."
             )
             if target in {"admin_local", "us_census_geoid"}:
+                if admin_level_name(target_admin_level or "admin_2") == "admin_2":
+                    return _zcta_counties(postal_resolved, target, limit, min_share, as_of, relationship_vintage)
                 zcta = postal_resolved["resolved_loc_id"]
                 return {"ok": False, "from": postal_resolved, "loc_id": zcta,
                         "to_system": target, "results": [], "error": {

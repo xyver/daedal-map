@@ -129,7 +129,13 @@ def test_county_fips_suggests_verified_padding_without_choosing_a_system(monkeyp
 
 def test_zip_aliases_keep_canonical_identity_and_do_not_invent_county(monkeypatch):
     from mapmover.runtime import reference_graph as graph
+    from mapmover.runtime import loc_id_graph_info
     zcta = "USA-ZCTA-42223"
+    def overlaps(ids, **kwargs):
+        assert ids == [zcta] and kwargs["connection_family"] == "admin_2"
+        return [{"connections": [{"loc_id": "USA-TN-125", "share_of_queried_place": .5514},
+                                 {"loc_id": "USA-KY-047", "share_of_queried_place": .4486}]}]
+    monkeypatch.setattr(loc_id_graph_info, "graph_info_items", overlaps)
     monkeypatch.setattr(graph, "resolve_alias", lambda *args, **kwargs: [{"loc_id": zcta}])
     for source in ("zip", "overlay_zcta", "zcta"):
         args = dict(iso3="USA", from_system=source, value="42223")
@@ -138,6 +144,11 @@ def test_zip_aliases_keep_canonical_identity_and_do_not_invent_county(monkeypatc
         assert "2020 Census" in result["from"]["scope_note"]
         for target in ("admin_local", "us_census_geoid"):
             result = reference_exchange.convert_reference(**args, to_system=target)
+            expected = ["47125", "21047"] if target == "us_census_geoid" else ["USA-TN-125", "USA-KY-047"]
+            assert result["ok"] and [r["value"] for r in result["results"]] == expected
+            assert result["results"][0]["share_of_zcta_area"] == .5514 and not result["truncated"]
+            assert reference_exchange.convert_reference(**args, to_system=target, limit=1)["truncated"]
+            result = reference_exchange.convert_reference(**args, to_system=target, target_admin_level="state")
             assert not result["ok"] and not result["results"]
             assert zcta in result["error"]["retry_hint"]
             assert "admin_2" in result["error"]["retry_hint"]
