@@ -330,6 +330,7 @@ def _candidate(
 def _reference_graph_candidates(
     identifiers: list[str], *, country_scope: str = "", reference_system: str | None = None,
     expected_level: str | None = None,
+    padding_matches: dict[str, str] | None = None,
     cancelled: Callable[[], bool] | None = None,
 ) -> list[dict[str, Any]]:
     lookup_to_original: dict[str, list[str]] = defaultdict(list)
@@ -350,8 +351,11 @@ def _reference_graph_candidates(
                 lookup = _normalize_source_loc_id(reference_system, identifier, country_scope)
             lookup_to_original[lookup].append(identifier)
 
+        from .reference_exchange import native_padding_candidates
+
+        padding = native_padding_candidates(country_scope, identifiers) if padding_matches is not None else {}
         alias_rows = identify_aliases(
-            list(lookup_to_original),
+            list(dict.fromkeys([*lookup_to_original, *padding.values()])),
             limit=max(100, len(identifiers) * 25),
             iso3=country_scope or None,
             reference_system=graph_system,
@@ -366,6 +370,10 @@ def _reference_graph_candidates(
     except Exception as exc:
         raise ReferenceRouteUnavailable("selected alias lookup failed") from exc
     grouped: dict[str, dict[str, list[str]]] = defaultdict(lambda: defaultdict(list))
+    if padding and padding_matches is not None:
+        verified = {row.get("external_id") for row in alias_rows
+                    if row.get("reference_system") == "admin.native_id" and row.get("loc_id")}
+        padding_matches.update({v: code for v, code in padding.items() if code in verified})
     for row in alias_rows:
         system = normalize_identifier_system(row.get("reference_system"))
         external_id = str(row.get("external_id") or "")
@@ -373,7 +381,7 @@ def _reference_graph_candidates(
         if country_scope and not (loc_id == country_scope or loc_id.startswith(country_scope + "-")):
             continue
         if system and external_id and loc_id:
-            for original in lookup_to_original.get(external_id, [external_id]):
+            for original in lookup_to_original.get(external_id, []):
                 grouped[system][original].append(loc_id)
     if expected_level and not reference_system:
         if expected_level.startswith("admin_"):
@@ -506,11 +514,10 @@ def _dataset_interpretations(
         if str(value).strip()
     ]
     row_geography = str(dataset_context.get("row_geography") or "").strip().lower()
-    normalized_column = re.sub(r"[^a-z0-9]+", "_", column_name.lower()).strip("_")
-    normalized_columns = {
-        re.sub(r"[^a-z0-9]+", "_", value.lower()).strip("_")
-        for value in column_names
-    }
+    from .dataset_column_selection import geography_header
+
+    normalized_column = geography_header(column_name)
+    normalized_columns = {geography_header(value) for value in column_names}
     local_format_match_rate = dataset_context.get("local_format_match_rate")
     try:
         local_format_match_rate = max(0.0, min(1.0, float(local_format_match_rate)))
@@ -525,7 +532,7 @@ def _dataset_interpretations(
         census_geoid_level(value.zfill(5)) == "admin_2" for value in identifiers
     )
     has_state_component = bool(normalized_columns & {
-        "statefp", "state_fips", "statefips", "stusps", "state_abbr",
+        "statefp", "state_fips", "statefips", "stusps", "stateabbr",
     })
     has_county_component = bool(normalized_columns & {
         "countyfp", "county_fips", "countyfips", "county_code", "county_name",
@@ -924,12 +931,16 @@ def identify_reference_system(
         }
         for candidate in candidates
     )
+    suggestions = {}
     if not expected_system_fully_matched and not geoboundaries_code_checked:
         graph_kwargs: dict[str, Any] = {
             "country_scope": country,
             "reference_system": expected_system or None,
             "expected_level": expected_level,
         }
+        from .reference_exchange import native_padding_candidates
+        if (not expected_system or expected_system == "admin.native_id") and native_padding_candidates(country, values):
+            graph_kwargs["padding_matches"] = suggestions
         if cancelled is not None:
             graph_kwargs["cancelled"] = cancelled
         from .reference_graph import ReferenceRouteUnavailable
@@ -1418,6 +1429,15 @@ def identify_reference_system(
         guidance = {"action": "ask_user_then_retry", "message": "Choose CSD or CCS once; the offered system defaults to its latest admitted source vintage. Supply the dataset's actual vintage when known."}
 
     next_call = None
+    if suggestions and (not selected or selected.get("system") == "admin.native_id"):
+        status, recommended_binding, next_call, guidance = "ambiguous", None, None, None
+        warnings.append({"code": "possible_native_leading_zero_loss",
+                         "suggested_identifiers": suggestions,
+                         "message": "A leading zero gives a maintained native code. Confirm the original width."})
+        clarification = {"required": True, "reason": "confirm_identifier_width",
+                         "questions": [{"id": "width", "maps_to": "identifiers",
+                                        "prompt": "Which exact codes appear in the original source?"}]}
+
     if recommended_binding and recommended_binding.get("country_scope") and values:
         from .reference_exchange import reference_source_admission_error
 

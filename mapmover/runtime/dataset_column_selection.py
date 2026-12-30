@@ -8,27 +8,45 @@ The selected identifier column is verified separately by
 from __future__ import annotations
 
 import re
+import unicodedata
 from typing import Any, Callable
 
 
-_IDENTIFIER_HEADERS = {
-    "loc_id", "locid", "daedalmap_loc_id", "geoid", "geoid10", "geoid20",
-    "cod_mun", "code_insee", "code_postal",
-    "fips", "state_fips", "county_fips", "county_code", "zip", "zip_code", "zipcode",
-    "zcta", "zcta5", "postal_code", "postcode", "country_code", "iso3",
-    "iso_3", "location_code", "municipality_code", "place_code",
-    "admin_code", "admin_id", "region_code", "region_id", "district_code",
-    "district_id", "watershed_code", "watershed_id", "huc", "huc8",
-    "huc10", "huc12", "aiannhce", "reference_id", "geography_id",
-}
 _AXIS_TOKENS = {"latitude", "lat", "longitude", "lon", "lng", "long"}
-_GEOGRAPHIC_NAME_HEADERS = {"commune", "country_name", "state_name", "province_name", "county_name",
-                            "municipality_name", "city_name", "place_name", "district_name"}
+_UNITS = ("country", "state", "province", "county", "municipality", "municipio", "commune", "city",
+          "district", "region", "place", "locality", "ward", "borough", "parish", "tract",
+          "township", "suburb", "watershed", "territory", "department", "municipal",
+          "location", "geography", "admin", "censusblock", "blockgroup", "censustract")
+# A modifier must describe the role of a field, never a statistic or a file.
+_ROLE = r"(?:home|work|workplace|residence|origin|destination|birth|mailing|shipping|billing|primary|secondary|source|target|current|previous|customer|office|site|school|facility|registered)"
+_VINTAGE = r"(?:19|20)[0-9]{2}"
 
 
 def _header(name: Any) -> str:
-    split = re.sub(r"([a-z0-9])([A-Z])", r"\1_\2", str(name or ""))
-    return re.sub(r"[^a-z0-9]+", "_", split.lower()).strip("_")
+    text = unicodedata.normalize("NFKD", str(name or ""))
+    text = "".join(c for c in text if not unicodedata.combining(c))
+    text = re.sub(r"([A-Z]+)([A-Z][a-z])", r"\1_\2", text)
+    text = re.sub(r"([a-z0-9])([A-Z])", r"\1_\2", text)
+    return re.sub(r"[^a-z0-9]+", "_", text.lower()).strip("_")
+
+
+def geography_header(name: Any) -> str:
+    """Canonical field stem shared with reference-system scoring."""
+    token = _header(name).replace("_", "")
+    token = re.sub(rf"^(?:{_ROLE}|{_VINTAGE}){{1,3}}", "", token)
+    token = re.sub(rf"(?:{_ROLE}|{_VINTAGE}){{1,3}}$", "", token)
+    token = re.sub(r"(fips|geoid)(?:code|id)$", r"\1", token)
+    token = re.sub(r"^(?:codigo|cod)(?=ibge|municipio|estado)", "code", token)
+    if token in _UNITS:
+        return token + "_name"
+    # Keep numbered code families intact (ISO3, HUC12, SA2, etc.).
+    for unit in _UNITS:
+        for kind in ("code", "id", "name", "fips", "geoid"):
+            if token in (unit + kind, kind + unit):
+                return f"{unit}_{kind}"
+    return {"postalcode": "postal_code", "codepostal": "code_postal",
+            "zipcode": "zip_code", "locid": "loc_id", "referenceid": "reference_id",
+            "daedalmaplocid": "loc_id", "commune": "commune_name"}.get(token, token)
 
 
 # These are format checks only. They do not assert an identity or an edition.
@@ -37,22 +55,61 @@ _OFFICIAL_FORMATS = {
     "plz": ("DEU", r"[0-9]{5}"), "csduid": ("CAN", r"[0-9]{7}"),
     "cduid": ("CAN", r"[0-9]{4}"), "pruid": ("CAN", r"[0-9]{2}"),
     "dauid": ("CAN", r"[0-9]{8}"), "codeinsee": ("FRA", r"(?:[0-9]{2}|2[AB])[0-9]{3}"),
+    "codeibge": ("BRA", r"[0-9]{7}"), "ibgecode": ("BRA", r"[0-9]{7}"),
     "codepostal": ("FRA", r"[0-9]{5}"), "codmun": ("BRA", r"[0-9]{6,7}"),
 }
 
 
 def _sample_format(header, country):
     compact = header.replace("_", "")
-    if re.fullmatch(r"(?:lad|cty|wd|msoa|lsoa|oa|rgn|ctry)(?:[0-9]{2})?cd", compact):
+    # ONS field names carry a geography, optional year and CD suffix.
+    # Accept an unfamiliar year-qualified family only with UK scope and
+    # corroborating GSS-shaped values. Never infer a country from "CD".
+    if (re.fullmatch(r"(?:lad|cty|wd|msoa|lsoa|oa|rgn|ctry)(?:[0-9]{2})?cd", compact)
+            or (country == "GBR" and re.fullmatch(r"[a-z]{2,8}(?:[0-9]{2}|20[0-9]{2})cd", compact))):
         return "GBR", r"[A-Z][0-9]{8}"
+    if country == "CAN" and re.fullmatch(r"(?:cma|ca|ct|er|ccs|fed|popctr|ada|db|dpl)uid", compact):
+        return "CAN", r"[0-9]{2,11}"
+    aus = re.fullmatch(r"(sa[1-4]|lga|poa|gccsa|ste|mb)(?:code|maincode|cod)", compact)
+    if aus:
+        formats = {"sa1": r"(?:[0-9]{7}|[0-9]{11})", "sa2": r"[0-9]{9}",
+                   "sa3": r"[0-9]{5}", "sa4": r"[0-9]{3}", "lga": r"[0-9]{5}",
+                   "poa": r"[0-9]{4}", "gccsa": r"[0-9][A-Z0-9]{4}",
+                   "ste": r"[0-9]", "mb": r"[0-9]{11}"}
+        return "AUS", formats[aus[1]]
+    if compact in {"postcode", "postalcode"}:
+        if country == "CAN":
+            return "CAN", r"[ABCEGHJ-NPRSTVXY][0-9][ABCEGHJ-NPRSTVWXYZ][ -]?[0-9][ABCEGHJ-NPRSTVWXYZ][0-9]"
+        if country == "GBR":
+            return "GBR", r"[A-Z]{1,2}[0-9][A-Z0-9]? ?[0-9][A-Z]{2}"
+        if country in {"FRA", "DEU", "ITA", "MEX"}:
+            return country, r"[0-9]{5}"
+        if country != "USA":
+            return "", r"(?=.*[0-9])[A-Z0-9][A-Z0-9 -]{1,11}"
+    if compact in {"iso2", "isoalpha2", "iso31661alpha2"}:
+        return "", r"[A-Z]{2}"
+    if compact in {"isoalpha3", "iso31661alpha3"}:
+        return "", r"[A-Z]{3}"
+    if compact == "locid":
+        return "", r"(?:[A-Z]{3}|GLOBAL|MARINE)(?:-[A-Z0-9]+)*"
+    if re.fullmatch(r"huc(?:2|4|6|8|10|12)?", compact):
+        width = compact[3:]
+        return "USA", (rf"[0-9]{{{width}}}" if width else r"(?:[0-9]{2}){1,6}")
+    if re.fullmatch(r"(?:state|county|tract|block|place|blkgrp|zcta5)(?:fp|ce)?[0-9]{2}", compact) or compact in {"statefp", "countyfp", "tractce", "blockce", "placefp", "blkgrpce", "aiannhce"}:
+        return "USA", r"[0-9]{1,6}"
     if compact in _OFFICIAL_FORMATS:
         return _OFFICIAL_FORMATS[compact]
     if compact in {"zip", "zipcode", "zcta", "zcta5"} or (country == "USA" and compact in {"postcode", "postalcode"}):
         return "USA", r"[0-9]{5}(?:-[0-9]{4})?"
     if compact in {"iso3", "countrycode"}:
         return "", r"[A-Z]{3}" if compact == "iso3" else r"[A-Z]{2,3}|[0-9]{3}"
-    if compact in {"geoid", "geoid10", "geoid20", "fips", "statefips", "countyfips"}:
-        return "USA", r"[0-9]{2,15}"
+    if header.endswith("_fips") or compact == "fips":
+        return "USA", {"state_fips": r"[0-9]{2}", "county_fips": r"(?:[0-9]{3}|[0-9]{5})"}.get(
+            header, r"(?:[0-9]{2,3}|[0-9]{5})")
+    if header.endswith("_geoid") or re.fullmatch(r"geoid(?:[0-9]{2})?", compact):
+        return "USA", r"(?:[0-9]{2}|[0-9]{5}|[0-9]{11,12}|[0-9]{15})"
+    if header.endswith(("_code", "_id")):
+        return "", r"[A-Z0-9][A-Z0-9_-]{0,63}"
     return None
 
 
@@ -74,7 +131,7 @@ def identify_dataset_geography(
     columns: list[dict[str, Any]], *, dataset_context: dict[str, Any] | None = None,
     country_scope: str | None = None, cancelled: Callable[[], bool] | None = None,
 ) -> dict[str, Any]:
-    """Select recognized columns without interpreting their identifier values."""
+    """Profile sampled formats without asserting catalog matches."""
     del dataset_context
     if not isinstance(columns, list) or not columns:
         return {"ok": False, "status": "invalid_request", "error": {
@@ -97,13 +154,18 @@ def identify_dataset_geography(
                       "nonempty_count": raw.get("nonempty_count")})
     candidates: list[dict[str, Any]] = []
     warnings = []
-    axes: dict[tuple[str, str], dict[str, Any]] = {}
+    axes: dict[tuple[str, str], dict[str, Any] | None] = {}
     for column in clean:
         axis = _axis(column["name"])
         if axis:
-            axes[axis] = column
+            if axis in axes:
+                axes[axis] = None
+                warnings.append({"code": "ambiguous_coordinate_axis", "column": column["name"],
+                                 "message": "Multiple columns describe the same axis. Select the pair explicitly."})
+            else:
+                axes[axis] = column
     for (kind, stem), latitude in axes.items():
-        if kind != "lat" or ("lon", stem) not in axes:
+        if kind != "lat" or not latitude or not axes.get(("lon", stem)):
             continue
         longitude = axes[("lon", stem)]
         pairs = []
@@ -142,13 +204,32 @@ def identify_dataset_geography(
                 "countryScope": country, "catalog": {"ok": True, "status": "matched",
                     "recommended_binding": {"mode": "coordinates", "columns": [latitude["name"], longitude["name"]]}}})
     for column in clean:
-        header = _header(column["name"])
+        header = geography_header(column["name"])
         rule = _sample_format(header, country)
         values = [v for v in column["values"] if v]
-        if not values or (not rule and header not in _IDENTIFIER_HEADERS | _GEOGRAPHIC_NAME_HEADERS):
+        is_name = header.endswith("_name") and header[:-5] in _UNITS
+        if not values:
             continue
-        is_name = header in _GEOGRAPHIC_NAME_HEADERS
+        # Offer distinctive values under neutral headers for confirmation.
+        # Numeric IDs alone cannot distinguish ZIPs, FIPS, years or amounts.
+        if not rule and not is_name:
+            if header not in {"id", "key", "code", "area", "geo", "identifier", "geocode"}:
+                continue
+            if len(set(values)) < 2:
+                continue
+            if country == "GBR" and all(re.fullmatch(r"[A-Z][0-9]{8}", v, re.I) for v in values):
+                rule = ("GBR", r"[A-Z][0-9]{8}")
+            elif all(re.fullmatch(r"[A-Z]{3}(?:-[A-Z0-9]+)+", v, re.I) for v in values):
+                rule = ("", r"[A-Z]{3}(?:-[A-Z0-9]+)+")
+            elif country in {"CAN", "GBR"} and all(re.fullmatch(_sample_format("postal_code", country)[1], v, re.I) for v in values):
+                rule = _sample_format("postal_code", country)
+            else:
+                continue
+            warnings.append({"code": "confirm_geographic_column", "column": column["name"],
+                             "message": "Values resemble geographic codes. Confirm the column before conversion."})
         rate = 0.0
+        if is_name:
+            rule = ("", r"(?=.*[^\W\d_])(?!.*(?:://|[.](?:zip|csv|xlsx?|pdf)$)).+")
         if rule:
             scope, pattern = rule
             rate = round(sum(bool(re.fullmatch(pattern, v, re.I)) for v in values) / len(values), 6)
@@ -161,7 +242,7 @@ def identify_dataset_geography(
                                  "message": "Some samples do not fit this code format. Check the column and leading zeros."})
                 if not rate:
                     continue
-        if header in {"country_code", "country_name"} and any(v.upper() == "NA" for v in values):
+        if header in {"country_code", "country_name", "iso2", "isoalpha2", "iso31661alpha2"} and any(v.upper() == "NA" for v in values):
             warnings.append({"code": "ambiguous_missing_value", "column": column["name"],
                              "message": "NA may mean Namibia or a missing value. Confirm the spreadsheet convention."})
         candidates.append({"id": f"dataset-column-{len(candidates) + 1}",

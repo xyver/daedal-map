@@ -255,13 +255,27 @@ def _identity_state(loc_id: str, when: date | None, *, include_successors: bool 
 
     graph_identity = identity_at(canonical, when, include_scope=True)
     lifecycle = (lifecycle_info(canonical, as_of=when, report_absence=True)
-                 if include_successors and (graph_identity or when is not None) else {})
+                 if when is not None or (include_successors and graph_identity) else {})
     if lifecycle.get("observed_period_absent"):
         return {"loc_id": canonical, "as_of": when.isoformat(), "valid_at_requested_time": False,
                 "lifecycle_status": "absent_from_selected_source_edition", "direct_successors": [],
                 "present_day_descendants": []}
     if graph_identity:
         valid_at = _valid_on(graph_identity, when)
+        history = lifecycle.get("identity_history") or {}
+        if when and valid_at is not False:
+            first = history.get("first_observed_year")
+            last = history.get("last_observed_year")
+            active_from = _parse_date(history.get("code_active_from"), field="code_active_from")
+            active_to = _parse_date(history.get("code_active_to_exclusive"), field="code_active_to_exclusive")
+            if (active_from and when < active_from) or (active_to and when >= active_to):
+                valid_at = False
+            elif ((first and when.year < int(first)) or (last and when.year > int(last))
+                  or when.year in (history.get("unobserved_years") or [])):
+                valid_at = None
+            elif not (graph_identity.get("valid_from") or active_from
+                      or when.year in (history.get("observed_years") or [])):
+                valid_at = None
         metadata = dict(graph_identity)
         if (metadata.get("geometry_status") == "historical_temporal_only"
                 and re.fullmatch(r"USA-[A-Z]{2}-[0-9]{3}-[0-9]{6}", canonical)):
@@ -292,7 +306,8 @@ def _identity_state(loc_id: str, when: date | None, *, include_successors: bool 
             "as_of": when.isoformat() if when else None,
             "valid_at_requested_time": valid_at,
             "lifecycle_status": "reference_graph_versioned",
-            "temporal_confidence": "authority_release_window",
+            "temporal_confidence": ("insufficient_date_evidence" if when and valid_at is None
+                                    else "authority_release_window"),
             "direct_successors": [],
             "present_day_descendants": [],
             **lifecycle,
@@ -809,6 +824,15 @@ def compare_geographies(
             "geometry_loaded": False,
             "spatial_relation": "not_evaluated",
             "reason": "one or more identities are not valid at the requested time",
+        }
+    if temporal_relation == "coexistence_unknown" and left_when is not None:
+        return {
+            "ok": True, "left": left_response, "right": right_response,
+            "temporal_relation": temporal_relation,
+            "relationship_basis": "selected_reference_graph",
+            "geometry_loaded": False, "spatial_relation": "unknown",
+            "reason": "The selected sources do not establish both identities on this date. "
+                      "First observation is not proof of a creation date.",
         }
     if left_when != right_when and (left_when is not None or right_when is not None):
         return {

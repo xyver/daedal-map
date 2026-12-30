@@ -56,7 +56,8 @@ from .external_reference_adapters import (
     lookup_loc_id_edges_batch,
 )
 from .geography_relationships import resolve_historical_country_reference
-from .loc_id_resolution import country_scope_guidance, resolve_admin_text_to_loc_id, resolve_country_name
+from .loc_id_resolution import (country_scope_guidance, resolve_admin_text_to_loc_id,
+                                resolve_country_name, reviewed_admin_alias)
 from .family_admin_crosswalk import (
     admin_level_name,
     resolve_admin_ids_to_family,
@@ -677,6 +678,21 @@ def _crosswalk_artifacts(
 def _first_crosswalk_artifact(**filters: Any) -> dict[str, Any] | None:
     artifacts = _crosswalk_artifacts(**filters)
     return artifacts[0] if artifacts else None
+
+
+def native_padding_candidates(country, values):
+    """One missing digit in fixed-width official codes. Never auto-correct."""
+    widths = {"DEU": (5, 8, 12), "MEX": (5,), "FRA": (5,), "ITA": (6,)}
+    return {v: "0" + v for v in values if v.isascii() and v.isdigit()
+            and len(v) + 1 in widths.get(country, ())}
+
+
+def _padding_error(value, padded):
+    return {"ok": False, "from_system": "admin.native_id", "input": value,
+            "error": {"code": "needs_clarification",
+                      "message": f"{padded} also appears in the country index. Check the original "
+                                 "column width and source edition before choosing an identity.",
+                      "suggested_identifier": padded}}
 
 
 def _normalize_source_loc_id(source_family: str, value: str, iso3: str) -> str:
@@ -2907,10 +2923,32 @@ def _unsupported_date(system, value, when):
 
 
 def _static_code_date_error(system, value, when):
-    if when is not None and (_normalize_system(system) in PUBLIC_ZIP_ALIASES
-                             or _normalize_system(system) == "admin.native_id"):
+    if when is None:
+        return None
+    source = _normalize_system(system)
+    if (source in PUBLIC_ZIP_ALIASES or source in {
+        "un.m49", "geoboundaries.code", "admin.native_id", LOC_ID_SYSTEM, "admin_local",
+        "water_body", "marine_eez", "regional_base",
+    } or source.startswith(("public.", "daedalmap.public.")) or get_external_adapter(source)):
         return _unsupported_date(system, value, when)
     return None
+
+
+def _check_conversion_date(request, result):
+    """A dated success must carry evidence from the actual selection route."""
+    when = request.get("as_of")
+    if when is None or not result.get("ok"):
+        return result
+    source = result.get("from") or result
+    target = _normalize_system(request.get("to_system") or LOC_ID_SYSTEM)
+    if target in {LOC_ID_SYSTEM, "admin_local", "admin_geometry", ADMIN_SYSTEM} and (
+        source.get("match_type") in {"selected_source_edition_identity", "selected_source_edition_name"}
+        or (source.get("year_selection") and source.get("requested_as_of"))
+        or (_normalize_system(request.get("from_system")) == "historical_country"
+            and source.get("valid_at_requested_time") is True)
+    ):
+        return result
+    return _unsupported_date(request.get("from_system"), request.get("value"), when)
 
 
 def _resolve_us_zcta(value: str, *, limit: int | None, as_of: str | None = None) -> dict[str, Any]:
@@ -2975,10 +3013,32 @@ def _edition_alias_matches(country, selected, name, when, levels, owner):
     from .detail_temporal_release import find_admin_name
     from .graph_name_lookup import spine_candidates
 
-    hits = spine_candidates(country, name, levels=list(levels), parent_loc_id=owner,
+    alias, owner, clarification = reviewed_admin_alias(
+        name, country, levels[0] if len(levels) == 1 else None, owner)
+    if clarification:
+        return []
+    target = alias if isinstance(alias, dict) else {"name": alias}
+    if target.get("also_admin") and len(levels) > 1:
+        # A modern alias can span several levels. Require a specific one
+        # rather than silently choosing the first searchable spelling.
+        return []
+    if target.get("admin_level") is not None:
+        if target["admin_level"] not in levels:
+            return []
+        levels = (target["admin_level"],)
+    search = target.get("name") or name
+    if search != name and not target.get("include_literal"):
+        exact = find_admin_name(selected, search, as_of=when, levels=levels)
+        if owner:
+            exact = [row for row in exact if row["loc_id"].startswith(owner + "-")]
+        if exact:
+            return exact
+    hits = spine_candidates(country, search, levels=list(levels), parent_loc_id=owner,
                             include_all_levels=len(levels) > 1)
     candidates = [hits["match"]] if hits.get("status") == "matched" else hits.get("candidates", [])
     terms = {(row["name"], row["admin_level"]) for row in candidates if row.get("name") and row["name"] != name}
+    if target.get("include_literal"):
+        terms.update((label, level) for level in levels for label in (name, search))
     # Never select one arbitrary subset of ambiguous spellings.
     if len(terms) > 8:
         return []
@@ -3045,7 +3105,10 @@ def resolve_reference(
                 "code": "country_scope_required", "message": "admin.native_id requires one ISO3 country."}}
         try:
             text = _normalize_source_loc_id(system, text, country)
-            rows = identify_aliases([text], iso3=country, reference_system=system, limit=11)
+            padding = native_padding_candidates(country, [text])
+            rows = identify_aliases([text, *padding.values()], iso3=country, reference_system=system, limit=22)
+            if padding and any(row.get("external_id") == padding[text] for row in rows):
+                return _padding_error(text, padding[text])
         except ReferenceRouteUnavailable as exc:
             return {"ok": False, "from_system": system, "input": value, "error": {
                 "code": "reference_route_unavailable", "message": str(exc)}}
@@ -3077,8 +3140,10 @@ def resolve_reference(
                     "message": invalid_census_geoid_message(text),
                 },
             }
+        if as_of is not None and level not in {"admin_1", "admin_2", "admin_3"}:
+            return _unsupported_date(system, value, as_of)
         source_vintage = "census_2020"
-        if loc_id.startswith("USA-CT-") or level in {"admin_2", "admin_3"}:
+        if as_of is not None or loc_id.startswith("USA-CT-") or level in {"admin_2", "admin_3"}:
             from .reference_graph import identity
 
             node = (identity(loc_id) or {}) if as_of is None else {}
@@ -3102,12 +3167,18 @@ def resolve_reference(
                     try:
                         historical = read_identity_metadata(detail[0], int(level[6:]), loc_id, as_of=when)
                     except (KeyError, ValueError):
+                        editions = detail[0].get("records", {}).get(int(level[6:]), [])
+                        start = min((row["selection_start"] for row in editions if row.get("selection_start")), default=None)
+                        message = (f"Coverage for this level begins on {start}. No current result was substituted."
+                                   if start and when < start else "GEOID is absent from the selected source edition.")
                         return _clean_json({"ok": False, "from_system": system, "input": value,
-                            "error": {"code": "reference_not_found", "message": "GEOID is absent from the selected source edition."}})
+                            "error": {"code": "reference_not_found", "message": message}})
                     return _clean_json({"ok": True, "from_system": system, "input": value,
                         "normalized_input": text, "resolved_loc_id": loc_id, "resolved_family": "admin_boundary",
                         "admin_level": level, "match_type": "selected_source_edition_identity",
                         "source_vintage": f"census_{historical['source_year']}"})
+        if as_of is not None:
+            return _unsupported_date(system, value, as_of)
         availability = get_geometry_availability([loc_id])
         item = (availability.get("items") or [{}])[0]
         return _clean_json({
@@ -3160,6 +3231,8 @@ def resolve_reference(
         # postal text.  Only accept this interpretation when the maintained
         # geometry exists; otherwise preserve the general admin-text path.
         country = str(country_hint or iso3 or "").strip().upper()
+        if as_of is not None and country in {"", "GLOBAL", "MARINE"}:
+            return _unsupported_date(system, value, as_of)
         if country == "GLOBAL":
             guidance = country_scope_guidance(text)
             if guidance:
@@ -3176,7 +3249,9 @@ def resolve_reference(
                 "code": "reference_not_found",
                 "message": "No published country name or synonym matched. Use an ISO3 country scope for subnational names."}}
         if country == "USA" and text.isdigit() and len(text) in {2, 5, 11, 12, 15}:
-            census_result = resolve_reference(from_system="us_census_geoid", value=text, iso3="USA")
+            census_result = resolve_reference(from_system="us_census_geoid", value=text, iso3="USA", as_of=as_of)
+            if as_of is not None:
+                return census_result
             if census_result.get("ok") and census_result.get("geometry_available"):
                 census_result["from_system"] = system
                 census_result["match_type"] = "fips_exact_identifier_crosswalk"
@@ -3195,18 +3270,24 @@ def resolve_reference(
                 name, separator, region = text.partition(",")
                 owner = None
                 if separator:
-                    from .graph_name_lookup import spine_candidates
-
-                    parent = spine_candidates(country, region.strip(), levels=[1])
-                    if parent.get("status") == "matched":
-                        owner = str(parent["match"]["loc_id"])
+                    parents = find_admin_name(detail[0], region.strip(), as_of=when, levels=(1,))
+                    if not parents:
+                        parents = _edition_alias_matches(country, detail[0], region.strip(), when, (1,), None)
+                    if len(parents) == 1:
+                        owner = str(parents[0]["loc_id"])
                     else:
                         name = text
                 name = name.strip()
-                matches = find_admin_name(detail[0], name, as_of=when, levels=levels)
+                alias, _, clarification = reviewed_admin_alias(name, country, admin_level_hint, owner)
+                if isinstance(alias, dict) and alias.get("also_admin") and len(levels) > 1:
+                    clarification = "This alias has multiple administrative interpretations. Specify the level or official name."
+                if clarification:
+                    return {"ok": False, "from_system": system, "input": value, "as_of": as_of,
+                            "error": {"code": "needs_clarification", "message": clarification}}
+                matches = [] if alias else find_admin_name(detail[0], name, as_of=when, levels=levels)
                 if owner:
                     matches = [row for row in matches if row["loc_id"].startswith(owner + "-")]
-                if not matches and name.lower().endswith(" county") and 2 in levels:
+                if not matches and not alias and name.lower().endswith(" county") and 2 in levels:
                     matches = find_admin_name(detail[0], name[:-7].rstrip(), as_of=when, levels=(2,))
                     if owner:
                         matches = [row for row in matches if row["loc_id"].startswith(owner + "-")]
@@ -3226,6 +3307,7 @@ def resolve_reference(
                                         "message": "Administrative name is ambiguous in the selected source editions."
                                                    if matches else "Administrative name is absent from the selected source editions."},
                                     "candidate_loc_ids": sorted({row["loc_id"] for row in matches})})
+            return _unsupported_date(system, value, as_of)
         current = _admin_text_result(text, country_hint=country_hint or iso3,
                                      admin_level_hint=admin_level_hint, request_system=system)
         if (not current.get("ok") and not current.get("candidates") and as_of is None
@@ -3504,7 +3586,7 @@ def _resolve_reference_rows(requests):
 
             value = str(request.get("value") or "").strip()
             loc_id = census_geoid_to_loc_id(value)
-            if loc_id and (loc_id.startswith("USA-CT-") or (request.get("as_of") and census_geoid_level(value) in {"admin_2", "admin_3"})):
+            if loc_id and (loc_id.startswith("USA-CT-") or request.get("as_of") is not None):
                 results[index] = resolve_reference(**request)
                 continue
             census_candidates.append((index, request, value, loc_id, census_geoid_level(value)))
@@ -3721,11 +3803,12 @@ def _resolve_reference_rows(requests):
 
         for country, members in native_admin_groups.items():
             values = list(dict.fromkeys(value for _, _, value in members if value))
+            padding = native_padding_candidates(country, values)
             aliases = identify_aliases(
-                values,
+                list(dict.fromkeys([*values, *padding.values()])),
                 iso3=country or None,
                 reference_system="admin.native_id",
-                limit=max(500, len(values) * 10),
+                limit=max(500, (len(values) + len(padding)) * 10),
             )
             by_value: dict[str, list[dict[str, Any]]] = {}
             for alias in aliases:
@@ -3745,6 +3828,9 @@ def _resolve_reference_rows(requests):
                 if row.get("loc_id")
             }
             for index, request, value in members:
+                if value in padding and by_value.get(padding[value]):
+                    results[index] = _padding_error(value, padding[value])
+                    continue
                 # target_admin_level describes the destination. Applying its
                 # default to source IDs discarded municipalities in batches.
                 hint = request.get("admin_level_hint")
@@ -4268,6 +4354,16 @@ def _bridge_target_filters(
     return country or None, source_release or None, internal_release or None
 
 
+def _dated_conversion_guard(convert):
+    from functools import wraps
+
+    @wraps(convert)
+    def checked(**request):
+        return _check_conversion_date(request, convert(**request))
+    return checked
+
+
+@_dated_conversion_guard
 def convert_reference(
     *,
     from_system: str,
@@ -4522,6 +4618,11 @@ def convert_reference(
 
 
 def convert_references_batch(requests: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    return [_check_conversion_date(request, result)
+            for request, result in zip(requests, _convert_references_batch(requests), strict=True)]
+
+
+def _convert_references_batch(requests: list[dict[str, Any]]) -> list[dict[str, Any]]:
     """Convert many references with grouped source and target crosswalk scans."""
     results: list[dict[str, Any] | None] = [None] * len(requests)
     requests = [_postal_request(request) for request in requests]

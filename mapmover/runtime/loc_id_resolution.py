@@ -373,6 +373,54 @@ def _related_place(county: dict[str, Any], candidate: dict[str, Any]) -> dict[st
     return None
 
 
+def reviewed_admin_alias(value, country, admin_level_hint=None, parent_scope=None):
+    """Apply the shared name, level and owner rules without selecting an edition."""
+    rules = (load_reference_json("admin_levels.json") or {}).get("_geography_name_aliases") or {}
+    aliases = rules.get(country, {})
+    normalized = _normalize_admin_text(value)
+    literal_name = " ".join(value.casefold().split())
+    explicit_text_level = _explicit_admin_level_from_text(value)
+    matched_alias = None
+    for alias, target in aliases.items():
+        if isinstance(target, dict) and target.get("require_period"):
+            # Keep Penn. (state abbreviation) distinct from Penn (place).
+            if literal_name.replace(" ", "") != alias.casefold() or parent_scope:
+                continue
+            if admin_level_hint in (None, 1):
+                matched_alias = target
+                break
+            continue
+        if isinstance(target, dict) and target.get("literal_only"):
+            # A bare alias must never capture a different qualified area
+            # (e.g. Osaka Prefecture, Guangzhou Province or Hawaii County).
+            if NameStandardizer._normalize_lookup_text(value) != NameStandardizer._normalize_lookup_text(alias):
+                continue
+        if isinstance(target, dict) and target.get("include_literal") and literal_name != alias.casefold():
+            continue
+        if _explicit_admin_level_from_text(alias) is not None and literal_name != alias.casefold():
+            continue
+        alias_parent = target.get("parent_loc_id") if isinstance(target, dict) else None
+        if alias_parent:
+            # Scoped place nicknames are literal. Keep punctuation (L.A. vs LA)
+            # and never reinterpret an explicit administrative level or other state.
+            if admin_level_hint is not None or literal_name != alias.casefold():
+                continue
+            if parent_scope and parent_scope != alias_parent and not parent_scope.startswith(alias_parent + "-"):
+                continue
+            parent_scope = parent_scope or alias_parent
+        elif not normalized or _normalize_admin_text(alias) != normalized:
+            continue
+        if isinstance(target, dict) and target.get("admin_level") is not None:
+            if any(hint is not None and hint != target["admin_level"]
+                   for hint in (admin_level_hint, explicit_text_level)):
+                continue
+        if isinstance(target, dict) and target.get("clarify") and not parent_scope and admin_level_hint is None:
+            return target, parent_scope, target["clarify"]
+        matched_alias = target
+        break
+    return matched_alias, parent_scope, None
+
+
 def resolve_admin_text_to_loc_id(
     query: str,
     *,
@@ -446,50 +494,12 @@ def resolve_admin_text_to_loc_id(
 
     country = str(country_hint or "").strip().upper() or None
 
-    rules = (load_reference_json("admin_levels.json") or {}).get("_geography_name_aliases") or {}
-    aliases = rules.get(country, {})
-    normalized = _normalize_admin_text(value)
-    literal_name = " ".join(value.casefold().split())
     explicit_text_level = _explicit_admin_level_from_text(value)
-    matched_alias = None
-    for alias, target in aliases.items():
-        if isinstance(target, dict) and target.get("require_period"):
-            # Keep Penn. (state abbreviation) distinct from Penn (place).
-            if literal_name.replace(" ", "") != alias.casefold() or parent_scope:
-                continue
-            if admin_level_hint in (None, 1):
-                matched_alias = target
-                break
-            continue
-        if isinstance(target, dict) and target.get("literal_only"):
-            # A bare alias must never capture a different qualified area
-            # (e.g. Osaka Prefecture, Guangzhou Province or Hawaii County).
-            if NameStandardizer._normalize_lookup_text(value) != NameStandardizer._normalize_lookup_text(alias):
-                continue
-        if isinstance(target, dict) and target.get("include_literal") and literal_name != alias.casefold():
-            continue
-        if _explicit_admin_level_from_text(alias) is not None and literal_name != alias.casefold():
-            continue
-        alias_parent = target.get("parent_loc_id") if isinstance(target, dict) else None
-        if alias_parent:
-            # Scoped place nicknames are literal. Keep punctuation (L.A. vs LA)
-            # and never reinterpret an explicit administrative level or other state.
-            if admin_level_hint is not None or literal_name != alias.casefold():
-                continue
-            if parent_scope and parent_scope != alias_parent and not parent_scope.startswith(alias_parent + "-"):
-                continue
-            parent_scope = parent_scope or alias_parent
-        elif not normalized or _normalize_admin_text(alias) != normalized:
-            continue
-        if isinstance(target, dict) and target.get("admin_level") is not None:
-            if any(hint is not None and hint != target["admin_level"]
-                   for hint in (admin_level_hint, explicit_text_level)):
-                continue
-        if isinstance(target, dict) and target.get("clarify") and not parent_scope and admin_level_hint is None:
-            return {"query": value, "matches": {}, "error_code": "needs_clarification",
-                    "error": target["clarify"], "should_persist_deepest_loc_id": False}
-        matched_alias = target
-        break
+    matched_alias, parent_scope, clarification = reviewed_admin_alias(
+        value, country, admin_level_hint, parent_scope)
+    if clarification:
+        return {"query": value, "matches": {}, "error_code": "needs_clarification",
+                "error": clarification, "should_persist_deepest_loc_id": False}
     matched_name = (matched_alias.get("name") if isinstance(matched_alias, dict) else matched_alias) or value
     alias_level = matched_alias.get("admin_level") if isinstance(matched_alias, dict) else None
     effective_level_hint = admin_level_hint if admin_level_hint is not None else (

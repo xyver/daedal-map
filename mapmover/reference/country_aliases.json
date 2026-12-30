@@ -3,6 +3,7 @@
   "_note": "Code systems are keyed by declared source system; numeric UN M49 values are never interpreted as generic country names.",
   "_schema_version": "1.0.0",
   "scope_guidance": {
+    "na": "NA may be a missing value or the ISO code for Namibia. Confirm the source and use NAM for Namibia.",
     "gdr": "GDR means the German Democratic Republic (East Germany). Specify the year and source boundaries before comparing with modern Germany.",
     "south vietnam": "South Vietnam was a historical reporting area. Specify the year and territorial definition. VNM covers modern Vietnam.",
     "republic of vietnam": "For the former Republic of Vietnam (South Vietnam), specify a historical year and source. Use VNM for modern Vietnam.",
