@@ -3058,10 +3058,10 @@ def resolve_reference(
                 },
             }
         source_vintage = "census_2020"
-        if loc_id.startswith("USA-CT-") or level == "admin_3":
+        if loc_id.startswith("USA-CT-") or level in {"admin_2", "admin_3"}:
             from .reference_graph import identity
 
-            node = identity(loc_id) or {}
+            node = (identity(loc_id) or {}) if as_of is None else {}
             if not node and level == "admin_3" and as_of is None:
                 return {"ok": False, "from_system": system, "input": value,
                         "error": {"code": "admin_spine_match_not_found",
@@ -3479,7 +3479,7 @@ def _resolve_reference_rows(requests):
 
             value = str(request.get("value") or "").strip()
             loc_id = census_geoid_to_loc_id(value)
-            if loc_id and (loc_id.startswith("USA-CT-") or (request.get("as_of") and census_geoid_level(value) == "admin_3")):
+            if loc_id and (loc_id.startswith("USA-CT-") or (request.get("as_of") and census_geoid_level(value) in {"admin_2", "admin_3"})):
                 results[index] = resolve_reference(**request)
                 continue
             census_candidates.append((index, request, value, loc_id, census_geoid_level(value)))
@@ -3623,7 +3623,7 @@ def _resolve_reference_rows(requests):
         }
         from .reference_graph import identities
         missing = [loc for _, _, _, loc, level in census_candidates
-                   if loc and loc not in matched_ids and level == "admin_3"]
+                   if loc and loc not in matched_ids and level in {"admin_2", "admin_3"}]
         retired = {row["loc_id"]: row["valid_to"] for row in identities(missing) if row.get("valid_to")}
         for index, request, value, loc_id, level in census_candidates:
             if loc_id in retired:

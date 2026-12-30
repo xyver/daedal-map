@@ -168,3 +168,23 @@ def test_column_candidates_and_coordinate_safety():
     assert pair([49], [-123])["warnings"] == []
     assert pair([49], [2])["warnings"][0]["code"] == "coordinate_order_unverified"
     assert not pair([None, 49], [-123, None])["candidates"]
+
+
+def test_county_batches_check_the_requested_edition(monkeypatch):
+    from mapmover.runtime import detail_temporal_mcp, detail_temporal_release
+
+    def lookup(selected, level, loc_id, *, as_of):
+        assert level == 2 and as_of == "2012-01-01"
+        if loc_id not in {"USA-AK-261", "USA-SD-113"}:
+            raise KeyError(loc_id)
+        return {"source_year": 2012}
+
+    monkeypatch.setattr(detail_temporal_mcp, "selected", lambda *args: ({"route_based": True}, None))
+    monkeypatch.setattr(detail_temporal_release, "read_identity_metadata", lookup)
+    requests = [dict(from_system="us_census_geoid", value=v, iso3="USA", as_of="2012-01-01")
+                for v in ("02261", "46113", "02999")]
+    rows = reference_exchange.resolve_references_batch(requests)
+    assert rows == [reference_exchange.resolve_reference(**q) for q in requests]
+    assert [x.get("resolved_loc_id") for x in rows] == ["USA-AK-261", "USA-SD-113", None]
+    assert rows[0]["source_vintage"] == "census_2012"
+    assert rows[2]["error"]["code"] == "reference_not_found"
