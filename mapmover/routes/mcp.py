@@ -1624,7 +1624,7 @@ def _tool_result(payload: Any, *, is_error: bool = False, structured_only: bool 
             "mcp_execution_capacity", "mcp_execution_timeout", "query_capacity_busy", "rate_limited",
         }
         if "guidance" not in payload:
-            if execution_error_code == "free_material_required":
+            if execution_error_code in {"free_material_required", "free_shape_unavailable"}:
                 guidance = {"action": "stop", "message": error["message"]}
             elif retryable_execution_error:
                 busy = execution_error_code in {"mcp_execution_capacity", "query_capacity_busy"}
@@ -5187,6 +5187,17 @@ async def _execute_get_geometry_tool(request: Request, arguments: dict[str, Any]
                 row = next((r for r in access_rows if str(r.get("loc_id") or "").strip().upper()
                             == loc_id.strip().upper()), {})
                 code = row.get("shape_access_error_code") or "shape_provenance_unavailable"
+                if code == "shape_provenance_unavailable" and not row.get("shape_access_error"):
+                    from mapmover.runtime.reference_graph import _is_global_admin_loc_id
+                    from mapmover.runtime.marine_geometry import is_marine_loc_id
+                    key = loc_id.strip().upper()
+                    if (key.startswith("MARINE-") or is_marine_loc_id(key) or _is_global_admin_loc_id(key)
+                            or (re.fullmatch(r"[A-Z]{3}", key) and key not in _published_country_scopes())):
+                        return {"loc_id": loc_id, "ok": False, "has_shape": False, "error": {
+                            "code": "free_shape_unavailable",
+                            "message": "No verified free shape source is available for this ID. "
+                                       "Catalog coverage and point lookups do not grant boundary access.",
+                        }}
                 seat = re.fullmatch(r"FRA-PLACE-([0-9A-Z]{5})", loc_id.strip().upper())
                 if seat and code == "shape_provenance_unavailable":
                     hint = (f"For a commune boundary, convert {seat[1]} with from_system='admin.native_id' "
@@ -5268,7 +5279,7 @@ async def _execute_get_geometry_tool(request: Request, arguments: dict[str, Any]
         item_errors = [item.get("error") or {} for item in items]
         result_payload["error"] = next(
             (error for error in item_errors if error.get("code") in {
-                "shape_provenance_unavailable", "shape_unavailable", "place_boundary_required", "free_material_required"}),
+                "shape_provenance_unavailable", "shape_unavailable", "place_boundary_required", "free_material_required", "free_shape_unavailable"}),
             {"code": "not_found", "message": "No geometry was found for the selected loc_ids"},
         )
         if result_payload["error"]["code"] == "place_boundary_required":
