@@ -683,6 +683,8 @@ def _normalize_source_loc_id(source_family: str, value: str, iso3: str) -> str:
     text = str(value or "").strip()
     family = _normalize_system(source_family)
     country = str(iso3 or "USA").strip().upper() or "USA"
+    if country == "GBR" and re.fullmatch(r"[a-zA-Z][0-9]{8}", text):
+        return text.upper()
     if family == "overlay_zcta" and text.isdigit() and len(text) == 5:
         return f"{country}-Z-{text}"
     if family == "overlay_nws_public_zone" and len(text) == 6 and text[:2].isalpha() and text[2].upper() == "Z":
@@ -2896,6 +2898,21 @@ def _global_admin0_identity_result(
     }
 
 
+def _unsupported_date(system, value, when):
+    hint = ("Omit as_of only if the published edition is acceptable. "
+            "For a historical location, use a dated point lookup where supported.")
+    return {"ok": False, "from_system": system, "input": value, "requested_as_of": str(when),
+            "results": [], "error": {"code": "unsupported_as_of", "retry_hint": hint,
+            "message": f"{system} cannot verify a match for {when}. No current result was substituted. " + hint}}
+
+
+def _static_code_date_error(system, value, when):
+    if when is not None and (_normalize_system(system) in PUBLIC_ZIP_ALIASES
+                             or _normalize_system(system) == "admin.native_id"):
+        return _unsupported_date(system, value, when)
+    return None
+
+
 def _resolve_us_zcta(value: str, *, limit: int | None, as_of: str | None = None) -> dict[str, Any]:
     """Resolve a US ZIP input against the selected Census ZCTA alias system."""
     from .reference_graph import exact_alias_system_route_available, identify_aliases, resolve_alias
@@ -2990,6 +3007,8 @@ def resolve_reference(
 ) -> dict[str, Any]:
     """Resolve a reference-system value into one or more ``loc_id`` matches."""
     from_system, value = _postal_input(from_system, value, iso3 or country_hint)
+    if date_error := _static_code_date_error(from_system, value, as_of):
+        return date_error
     system = _normalize_system(from_system)
     text = str(value or "").strip()
     if not text:
@@ -3025,6 +3044,7 @@ def resolve_reference(
             return {"ok": False, "from_system": system, "input": value, "error": {
                 "code": "country_scope_required", "message": "admin.native_id requires one ISO3 country."}}
         try:
+            text = _normalize_source_loc_id(system, text, country)
             rows = identify_aliases([text], iso3=country, reference_system=system, limit=11)
         except ReferenceRouteUnavailable as exc:
             return {"ok": False, "from_system": system, "input": value, "error": {
@@ -3314,6 +3334,8 @@ def resolve_reference(
             graph_matches = resolve_alias(system, normalized_alias, limit=limit or 10, iso3=iso3, as_of=as_of)
         except Exception:
             graph_matches = []
+        if as_of is not None and any("in_force" not in match for match in graph_matches):
+            return _unsupported_date(system, value, as_of)
         ended = [match for match in graph_matches if match.get("in_force") is False]
         graph_matches = [match for match in graph_matches if match.get("in_force") is not False]
         if ended and not graph_matches:
@@ -3463,6 +3485,9 @@ def _resolve_reference_rows(requests):
         if request.get("to_system"):
             results[index] = convert_reference(**request)
             continue
+        if date_error := _static_code_date_error(request.get("from_system"), request.get("value"), request.get("as_of")):
+            results[index] = date_error
+            continue
         system = _normalize_system(request.get("from_system"))
         if system in {LOC_ID_SYSTEM, "admin_local", "admin_geometry"}:
             text = str(request.get("value") or "").strip()
@@ -3495,6 +3520,7 @@ def _resolve_reference_rows(requests):
         if system == "admin.native_id":
             country = str(request.get("iso3") or "").strip().upper()
             value = str(request.get("value") or "").strip()
+            value = _normalize_source_loc_id(system, value, country)
             native_admin_groups.setdefault(country, []).append((index, request, value))
             continue
         if get_external_adapter(system):
@@ -3789,6 +3815,9 @@ def _resolve_reference_rows(requests):
                 if isinstance(row, dict) and row.get("loc_id")
             }
             for index, request, value in members:
+                if as_of is not None and any("in_force" not in a for a in by_value.get(value, [])):
+                    results[index] = _unsupported_date(system, value, as_of)
+                    continue
                 matches = [
                     alias for alias in by_value.get(value, [])
                     if str(alias.get("loc_id") or "") in identity_by_id
@@ -4258,6 +4287,8 @@ def convert_reference(
 ) -> dict[str, Any]:
     """Convert a value from one reference system to another through ``loc_id``."""
     from_system, value = _postal_input(from_system, value, iso3)
+    if date_error := _static_code_date_error(from_system, value, as_of):
+        return date_error
     source = _normalize_system(from_system)
     target = _conversion_target(to_system, iso3)
     requested_source = str(from_system or "").strip().lower().replace("-", "_").replace(" ", "_")
@@ -4501,6 +4532,9 @@ def convert_references_batch(requests: list[dict[str, Any]]) -> list[dict[str, A
 
     catalog_by_country: dict[str, list[dict[str, Any]]] = {}
     for index, request in enumerate(requests):
+        if date_error := _static_code_date_error(request.get("from_system"), request.get("value"), request.get("as_of")):
+            results[index] = date_error
+            continue
         from_system = _normalize_system(request.get("from_system"))
         target = _conversion_target(request.get("to_system") or LOC_ID_SYSTEM, request.get("iso3") or "USA")
         requested_source = str(request.get("from_system") or "").strip().lower().replace("-", "_").replace(" ", "_")

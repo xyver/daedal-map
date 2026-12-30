@@ -1624,7 +1624,9 @@ def _tool_result(payload: Any, *, is_error: bool = False, structured_only: bool 
             "mcp_execution_capacity", "mcp_execution_timeout", "query_capacity_busy", "rate_limited",
         }
         if "guidance" not in payload:
-            if retryable_execution_error:
+            if execution_error_code in {"free_material_required", "free_shape_unavailable"}:
+                guidance = {"action": "stop", "message": error["message"]}
+            elif retryable_execution_error:
                 busy = execution_error_code in {"mcp_execution_capacity", "query_capacity_busy"}
                 guidance = {"action": "wait_then_retry", "message": retry_advice(payload.get("retry_after"), busy=busy)}
             elif service_failure:
@@ -2520,7 +2522,7 @@ def _shape_resolve_point_payload(raw: Any, request_id: str) -> dict[str, Any]:
             country_id = country.get("loc_id") if isinstance(country, dict) else country
             if error["code"] == "no_point_overlap" and country_id not in {None, "", "GLOBAL", "MARINE"}:
                 error["message"] += (
-                    ". Check MARINE water_body for named waters or maritime_zone for jurisdiction."
+                    ". The country is the requested scope. Check GLOBAL for another country. For water, check MARINE water_body or maritime_zone."
                 )
         else:
             error = {"code": "resolve_failed", "message": str(raw_error)}
@@ -4139,6 +4141,8 @@ def _normalize_tool_error(value: Any, *, default_code: str, default_message: str
             compatibility = value.get("compatibility_target_systems")
             if isinstance(compatibility, dict):
                 error["compatibility_target_systems"] = compatibility
+        if error["code"] == "unsupported_as_of" and value.get("retry_hint"):
+            error["retry_hint"] = value["retry_hint"]
         historical = value.get("historical_candidates")
         if error["code"] == "historical_reference_requires_as_of" and isinstance(historical, list):
             error["historical_candidates"] = historical
@@ -5183,6 +5187,17 @@ async def _execute_get_geometry_tool(request: Request, arguments: dict[str, Any]
                 row = next((r for r in access_rows if str(r.get("loc_id") or "").strip().upper()
                             == loc_id.strip().upper()), {})
                 code = row.get("shape_access_error_code") or "shape_provenance_unavailable"
+                if code == "shape_provenance_unavailable" and not row.get("shape_access_error"):
+                    from mapmover.runtime.reference_graph import _is_global_admin_loc_id
+                    from mapmover.runtime.marine_geometry import is_marine_loc_id
+                    key = loc_id.strip().upper()
+                    if (key.startswith("MARINE-") or is_marine_loc_id(key) or _is_global_admin_loc_id(key)
+                            or (re.fullmatch(r"[A-Z]{3}", key) and key not in _published_country_scopes())):
+                        return {"loc_id": loc_id, "ok": False, "has_shape": False, "error": {
+                            "code": "free_shape_unavailable",
+                            "message": "No verified free shape source is available for this ID. "
+                                       "Catalog coverage and point lookups do not grant boundary access.",
+                        }}
                 seat = re.fullmatch(r"FRA-PLACE-([0-9A-Z]{5})", loc_id.strip().upper())
                 if seat and code == "shape_provenance_unavailable":
                     hint = (f"For a commune boundary, convert {seat[1]} with from_system='admin.native_id' "
@@ -5199,7 +5214,7 @@ async def _execute_get_geometry_tool(request: Request, arguments: dict[str, Any]
                                 "The server could not verify the boundary and its source. No geometry was released."),
                 }}
             return {"loc_id": loc_id, "ok": False, "has_shape": False, "error": {
-                "code": "free_material_required", "message": "This shape is not cleared for free testing.",
+                "code": "free_material_required", "message": "This boundary is unavailable through free get_shape. Catalog and point coverage do not guarantee boundary access.",
             }}
 
         by_request = {str(item.get("requested_loc_id") or item.get("loc_id") or "").upper(): item
@@ -5264,7 +5279,7 @@ async def _execute_get_geometry_tool(request: Request, arguments: dict[str, Any]
         item_errors = [item.get("error") or {} for item in items]
         result_payload["error"] = next(
             (error for error in item_errors if error.get("code") in {
-                "shape_provenance_unavailable", "shape_unavailable", "place_boundary_required"}),
+                "shape_provenance_unavailable", "shape_unavailable", "place_boundary_required", "free_material_required", "free_shape_unavailable"}),
             {"code": "not_found", "message": "No geometry was found for the selected loc_ids"},
         )
         if result_payload["error"]["code"] == "place_boundary_required":

@@ -781,13 +781,14 @@ class ModernProtocolTests(unittest.TestCase):
 
     def test_temporal_country_size_and_commune_boundary_guidance(self):
         for loc, code, hint in [("CAN", "geometry_too_large_for_inline", "include_polygon=false"),
-                                ("FRA-PLACE-75056", "place_boundary_required", "admin.native_id")]:
+                                ("FRA-PLACE-75056", "place_boundary_required", "admin.native_id"),
+                                ("MARINE-XOA", "free_shape_unavailable", "free shape source")]:
             with (
                 mock.patch("mapmover.runtime.geometry_tool_jobs.resolve_geometry_selection",
                            return_value=([loc], None)),
                 mock.patch("mapmover.runtime.detail_temporal_mcp.access_rows",
                            return_value=[{"loc_id": loc, "bank_id": None}]),
-                mock.patch("mapmover.runtime.detail_temporal_mcp.declaration", return_value={"level": 0}),
+                mock.patch("mapmover.runtime.detail_temporal_mcp.declaration", return_value={"level": 0} if loc == "CAN" else None),
                 mock.patch("mapmover.runtime.detail_temporal_mcp.references") as reader,
                 mock.patch("mapmover.runtime.geometry_catalog.geometry_bank_id_map_for_metadata", return_value={}),
                 mock.patch("mapmover.runtime.geometry_catalog.geometry_bank_citations", return_value=[]),

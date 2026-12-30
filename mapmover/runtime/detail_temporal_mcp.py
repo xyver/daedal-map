@@ -329,7 +329,20 @@ def references(loc_ids: list[str], *, source_year=None, as_of=None,
                 if len(exact["geometry"]) > 16 * 1024 * 1024:
                     raise ValueError("exact geometry too large for inline MCP response")
                 mark_mcp_stage("temporal_exact_geometry_encoding")
-                item["geometry"] = mapping(load_wkb(exact["geometry"]))
+                geometry = load_wkb(exact["geometry"])
+                item["geometry"] = mapping(geometry)
+                if geometry.geom_type in {"Polygon", "MultiPolygon"} and not geometry.is_empty:
+                    from shapely.geometry import Point
+                    center = item["centroid"]
+                    label = geometry.representative_point()
+                    if geometry.contains(label):
+                        item["interior_label_point"] = {"lon": label.x, "lat": label.y}
+                    if center["lon"] is not None and center["lat"] is not None:
+                        item["centroid_inside"] = geometry.covers(Point(center["lon"], center["lat"]))
+                        if not item["centroid_inside"]:
+                            item["centroid_note"] = "The centroid falls outside this polygon."
+            else:
+                item["centroid_note"] = "A centroid may fall outside the boundary or over water."
             rows[loc_id] = item
         except Exception:
             # A malformed or unavailable selected row must not discard other
