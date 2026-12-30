@@ -125,3 +125,35 @@ def test_county_fips_suggests_verified_padding_without_choosing_a_system(monkeyp
     assert result["status"] == "ambiguous"
     assert result["recommended_binding"] is None
     assert result["guidance"]["retry"]["arguments"]["expected"]["geo_level"] == "admin_2"
+
+
+def test_zip_aliases_keep_canonical_identity_and_do_not_invent_county(monkeypatch):
+    from mapmover.runtime import reference_graph as graph
+    zcta = "USA-ZCTA-42223"
+    monkeypatch.setattr(graph, "resolve_alias", lambda *args, **kwargs: [{"loc_id": zcta}])
+    for source in ("zip", "overlay_zcta", "zcta"):
+        args = dict(iso3="USA", from_system=source, value="42223")
+        result = reference_exchange.convert_reference(**args)
+        assert result["results"][0]["value"] == zcta
+        assert "2020 Census" in result["from"]["scope_note"]
+        for target in ("admin_local", "us_census_geoid"):
+            result = reference_exchange.convert_reference(**args, to_system=target)
+            assert not result["ok"] and not result["results"]
+            assert zcta in result["error"]["retry_hint"]
+            assert "admin_2" in result["error"]["retry_hint"]
+
+
+def test_column_candidates_and_coordinate_safety():
+    from mapmover.runtime.dataset_column_selection import identify_dataset_geography as detect
+
+    for name in ("code_insee", "commune", "cod_mun", "code_postal"):
+        item = detect([{"name": name, "values": ["75056"]}])["candidates"][0]
+        assert item["header"] == name and item["catalog"]["status"] == "not_checked"
+    def pair(lat, lon):
+        return detect([{"name": "lat", "values": lat}, {"name": "lon", "values": lon}])
+    wrong = pair([40, -123], [-73, 49])
+    assert not wrong["recommended_candidate_id"]
+    assert wrong["warnings"][0]["code"] == "possible_swapped_coordinates"
+    assert pair([49], [-123])["warnings"] == []
+    assert pair([49], [2])["warnings"][0]["code"] == "coordinate_order_unverified"
+    assert not pair([None, 49], [-123, None])["candidates"]

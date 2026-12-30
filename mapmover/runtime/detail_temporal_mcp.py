@@ -192,16 +192,22 @@ def _selected_spine_bank(catalog: dict, loc_id: str, spec: dict, metadata: dict,
     owner = metadata.get("source_owner")
     owner_path = None
     if not bank_id:
-        # Some selected releases publish one deep bank per owner, with no
-        # single bank for an entire level/year. Bind only a verified route.
+        # Multi-bank releases may omit the level/year shortcut. Match the
+        # selected shared shallow file or the exact deep owner before policy.
         prefix = f"geometry/units/{scope}/releases/{profile['release_id']}/selected/"
-        if (not owner or not loc_id.startswith(owner + "-") or not owner.startswith(scope + "-")
-                or not all(part.isalnum() for part in owner.split("-"))
-                or spec.get("path") != prefix + "temporal"
+        if (spec.get("path") != prefix + "temporal"
                 or not metadata.get("source_package_manifest_sha256")
                 or not str(metadata.get("source_package_manifest") or "").startswith(prefix + "temporal/")):
             return None
-        owner_path = prefix + f"serving_layout/deep/{owner}.parquet"
+        if owner:
+            if (not loc_id.startswith(owner + "-") or not owner.startswith(scope + "-")
+                    or not all(part.isalnum() for part in owner.split("-"))):
+                return None
+            owner_path = prefix + f"serving_layout/deep/{owner}.parquet"
+        elif level in (0, 1, 2, 3):
+            owner_path = prefix + "serving_layout/admin_0_3.parquet"
+        else:
+            return None
         owner_banks = [b for b in catalog["geometry_banks"] if b.get("geometry_path") == owner_path
                        and b.get("publication_status") in {"published", "approved_for_publication"}
                        and b.get("geometry_sha256") and b.get("bank_id")]
@@ -249,7 +255,7 @@ def access_rows(loc_ids: list[str], *, source_year=None, as_of=None, legacy_read
                     pinned = route_banks.get(key)
                     if pinned:
                         bank_id = pinned if bank_id in (None, pinned) else None
-                    elif bank_id or metadata.get("source_owner"):
+                    else:
                         bank_id = _selected_spine_bank(load_geometry_catalog(), loc_id, spec, metadata, bank_id)
                 rows.append({**metadata, "bank_id": bank_id})
         except Exception as exc:

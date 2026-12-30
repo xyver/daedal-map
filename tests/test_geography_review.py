@@ -165,3 +165,35 @@ def test_global_congo_and_turkey(monkeypatch):
     assert lookup("Republic of the Congo")["resolved_loc_id"] == "COG"
     assert lookup("DR Congo")["resolved_loc_id"] == "COD"
     assert lookup("Turkey")["resolved_loc_id"] == "TUR"
+
+
+def test_shared_shallow_bank_requires_selected_file_and_edition(monkeypatch):
+    from mapmover.runtime import detail_temporal_mcp as temporal
+
+    prefix = "geometry/units/CAN/releases/test/selected/"
+    path = prefix + "serving_layout/admin_0_3.parquet"
+    spec = dict(path=prefix + "temporal", access_kind="owner_partitioned_temporal_routes")
+    profile = dict(country_code="CAN", detail_temporal_release=spec, release_status="published",
+                   release_id="test", sources_by_bank={path: {"1": ["survey"]}})
+    bank = dict(bank_id="shallow", scope="CAN", family_id="administrative", bank_role="selected_admin_spine",
+                geometry_path=path, geometry_sha256="a"*64, publication_status="published", source_release_ids=["survey"])
+    edition = dict(scope_id="CAN", family_id="administrative", admin_level=1, edition_year=2026,
+                   source_release_id="survey", bank_id="shallow", publication_status="published")
+    catalog = dict(country_profiles=[profile], geometry_banks=[bank], family_edition_index=[edition])
+    row = dict(loc_id="CAN-BC", admin_level=1, source_year=2026, source_release="survey", source_owner=None,
+               source_edition={"source_release_id": "test"}, source_package_manifest_sha256="b"*64,
+               source_package_manifest=prefix+"temporal/packages/admin.json")
+    monkeypatch.setattr(temporal, "load_geometry_catalog", lambda: catalog)
+    monkeypatch.setattr(temporal, "_read", lambda *args: (row, spec))
+    def selected():
+        return temporal.access_rows(["CAN-BC"])[0]["bank_id"]
+    assert selected() == "shallow"
+    for key, value in (("source_year", 2025), ("source_owner", "CAN-AB"),
+                       ("source_package_manifest_sha256", None), ("source_release", "other"),
+                       ("source_package_manifest", "unselected/manifest.json")):
+        original = row[key]
+        row[key] = value
+        assert selected() is None
+        row[key] = original
+    catalog["geometry_banks"].append(dict(bank, bank_id="duplicate"))
+    assert selected() is None

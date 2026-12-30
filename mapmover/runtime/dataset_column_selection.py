@@ -13,6 +13,7 @@ from typing import Any, Callable
 
 _IDENTIFIER_HEADERS = {
     "loc_id", "locid", "daedalmap_loc_id", "geoid", "geoid10", "geoid20",
+    "cod_mun", "code_insee", "code_postal",
     "fips", "state_fips", "county_fips", "county_code", "zip", "zip_code", "zipcode",
     "zcta", "zcta5", "postal_code", "postcode", "country_code", "iso3",
     "iso_3", "location_code", "municipality_code", "place_code",
@@ -21,7 +22,7 @@ _IDENTIFIER_HEADERS = {
     "huc10", "huc12", "aiannhce", "reference_id", "geography_id",
 }
 _AXIS_TOKENS = {"latitude", "lat", "longitude", "lon", "lng", "long"}
-_GEOGRAPHIC_NAME_HEADERS = {"country_name", "state_name", "province_name", "county_name",
+_GEOGRAPHIC_NAME_HEADERS = {"commune", "country_name", "state_name", "province_name", "county_name",
                             "municipality_name", "city_name", "place_name", "district_name"}
 
 
@@ -64,11 +65,13 @@ def identify_dataset_geography(
     for raw in columns:
         if not isinstance(raw, dict) or not str(raw.get("name") or "").strip():
             continue
-        values = [str(value).strip() for value in (raw.get("values") or [])[:32]
-                  if isinstance(value, (str, int, float))]
+        # Preserve empty rows so axis samples from different records never get paired.
+        values = [str(value).strip() if isinstance(value, (str, int, float)) else ""
+                  for value in (raw.get("values") or [])[:32]]
         clean.append({"name": str(raw["name"]).strip(), "values": values,
                       "nonempty_count": raw.get("nonempty_count")})
     candidates: list[dict[str, Any]] = []
+    warnings = []
     axes: dict[tuple[str, str], dict[str, Any]] = {}
     for column in clean:
         axis = _axis(column["name"])
@@ -79,23 +82,40 @@ def identify_dataset_geography(
             continue
         longitude = axes[("lon", stem)]
         pairs = []
+        reversed_count = 0
+        invalid_count = 0
         for raw_lat, raw_lon in zip(latitude["values"], longitude["values"]):
             try:
                 lat, lon = float(raw_lat), float(raw_lon)
             except ValueError:
+                if raw_lat and raw_lon:
+                    invalid_count += 1
                 continue
             if -90 <= lat <= 90 and -180 <= lon <= 180:
                 pairs.append(f"{lat},{lon}")
+            elif -90 <= lon <= 90 and -180 <= lat <= 180:
+                reversed_count += 1
+            else:
+                invalid_count += 1
+        if reversed_count or invalid_count:
+            warnings.append({
+                "code": "possible_swapped_coordinates" if reversed_count else "invalid_coordinate_range",
+                "columns": [latitude["name"], longitude["name"]],
+                "message": (f"{reversed_count} sample pairs fit only with latitude and longitude reversed. "
+                            f"{invalid_count} fit neither order. Check the axes and units before resolving points."),
+            })
+            continue
         if pairs:
+            if all(abs(float(pair.split(",")[1])) <= 90 for pair in pairs):
+                warnings.append({"code": "coordinate_order_unverified",
+                                 "columns": [latitude["name"], longitude["name"]],
+                                 "message": "Both axis orders fit the sampled ranges. Verify the column labels."})
             candidates.append({"id": f"dataset-coordinates-{stem or 'default'}",
                 "kind": "coordinates", "header": f"{latitude['name']} + {longitude['name']}",
                 "columns": [latitude["name"], longitude["name"]], "sampleValues": pairs,
                 "nonempty": len(pairs), "formatMatchRate": round(len(pairs) / max(1, len(latitude["values"])), 6),
                 "countryScope": country, "catalog": {"ok": True, "status": "matched",
                     "recommended_binding": {"mode": "coordinates", "columns": [latitude["name"], longitude["name"]]}}})
-    if len(candidates) > 1:
-        candidates = [max(candidates, key=lambda item: (len(item["sampleValues"]),
-            int(item["nonempty"]), item["header"]))]
     for column in clean:
         header = _header(column["name"])
         if header not in _IDENTIFIER_HEADERS | _GEOGRAPHIC_NAME_HEADERS or not any(column["values"]):
@@ -116,7 +136,7 @@ def identify_dataset_geography(
         "sample_value_count": sum(len(item["values"]) for item in clean),
         "candidates": candidates,
         "recommended_candidate_id": candidates[0]["id"] if len(candidates) == 1 else None,
-        "warnings": ([] if candidates else [{"code": "geography_column_not_found",
+        "warnings": (warnings if warnings or candidates else [{"code": "geography_column_not_found",
             "message": "Choose the geography column; its header is not recognized."}]),
         "clarification": {"required": status != "matched",
             "reason": "select_geography_column" if status != "matched" else None}}

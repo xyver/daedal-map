@@ -1615,8 +1615,11 @@ def _tool_result(payload: Any, *, is_error: bool = False, structured_only: bool 
     if is_error and isinstance(payload, dict):
         error = payload.get("error")
         execution_error_code = error.get("code") if isinstance(error, dict) else None
-        service_failure = (str(execution_error_code).endswith(("_failed", "_upstream_error"))
-                           and not error.get("retry_hint"))
+        service_failure = (
+            execution_error_code in {"reference_route_unavailable", "shape_provenance_unavailable", "shape_unavailable"}
+            or (str(execution_error_code).endswith(("_failed", "_upstream_error"))
+                and not error.get("retry_hint"))
+        )
         retryable_execution_error = execution_error_code in {
             "mcp_execution_capacity", "mcp_execution_timeout", "query_capacity_busy", "rate_limited",
         }
@@ -5180,8 +5183,10 @@ async def _execute_get_geometry_tool(request: Request, arguments: dict[str, Any]
                             == loc_id.strip().upper()), {})
                 code = row.get("shape_access_error_code") or "shape_provenance_unavailable"
                 return {"loc_id": loc_id, "ok": False, "has_shape": False, "error": {
-                    "code": code, "message": "Could not verify the shape and its source for the selected edition. "
-                                              "Check the ID and observation date. No geometry was released.",
+                    "code": code,
+                    "message": ("No source edition matches this date. Check the observation date."
+                                if code == "source_edition_unavailable" else
+                                "The server could not verify the boundary and its source. No geometry was released."),
                 }}
             return {"loc_id": loc_id, "ok": False, "has_shape": False, "error": {
                 "code": "free_material_required", "message": "This shape is not cleared for free testing.",
@@ -5245,10 +5250,13 @@ async def _execute_get_geometry_tool(request: Request, arguments: dict[str, Any]
         result_payload["geometry_bank_citations"] = citations
     is_error = available_count == 0
     if is_error:
-        result_payload["error"] = {
-            "code": "not_found",
-            "message": "No geometry was found for the selected loc_ids",
-        }
+        # A failed material check is not evidence that the requested area is absent.
+        item_errors = [item.get("error") or {} for item in items]
+        result_payload["error"] = next(
+            (error for error in item_errors if error.get("code") in {
+                "shape_provenance_unavailable", "shape_unavailable"}),
+            {"code": "not_found", "message": "No geometry was found for the selected loc_ids"},
+        )
     elif not access_bank_ids:
         # An unexpected successful row without a catalog bank id must not evade
         # the material gate. Missing rows still return the ordinary not-found

@@ -779,6 +779,24 @@ class ModernProtocolTests(unittest.TestCase):
         self.assertEqual(payload["items"][1]["error"]["code"], "free_material_required")
         self.assertEqual(payload["items"][2]["error"]["code"], "not_found")
 
+    def test_shape_provenance_failure_is_not_a_missing_place(self):
+        with (
+            mock.patch("mapmover.runtime.geometry_tool_jobs.resolve_geometry_selection",
+                       return_value=(["CAN-BC"], None)),
+            mock.patch("mapmover.runtime.detail_temporal_mcp.access_rows",
+                       return_value=[{"loc_id": "CAN-BC", "bank_id": None}]),
+            mock.patch("mapmover.runtime.detail_temporal_mcp.references") as reader,
+            mock.patch("mapmover.runtime.geometry_catalog.geometry_bank_id_map_for_metadata", return_value={}),
+            mock.patch("mapmover.runtime.geometry_catalog.geometry_bank_citations", return_value=[]),
+            mock.patch("mapmover.routes.mcp._log_mcp_tool_usage_event"),
+        ):
+            response = self._modern("tools/call", {"name": "get_shape", "arguments": {"loc_id": "CAN-BC"}},
+                                    name="get_shape")
+        reader.assert_not_called()
+        payload = response.json()["result"]["structuredContent"]
+        self.assertEqual(payload["error"]["code"], "shape_provenance_unavailable")
+        self.assertEqual(payload["guidance"]["action"], "report_failure")
+
     def test_base64_encoded_mcp_name_is_decoded_before_comparison(self) -> None:
         encoded = "=?base64?" + base64.b64encode(b"get_tool_help").decode() + "?="
         with mock.patch("mapmover.routes.mcp.log_api_query_event"):

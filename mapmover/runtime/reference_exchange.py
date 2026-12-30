@@ -72,7 +72,7 @@ FAMILY_DEFAULT_SYSTEMS = {
     "marine_jurisdiction": "marine_eez",
 }
 US_ZCTA_GEOID_SYSTEM = "usa.census.2020.zcta5.geoid"
-PUBLIC_ZIP_ALIASES = frozenset({US_ZCTA_GEOID_SYSTEM, "zcta", "zip", "zip_code", "zipcode", "postal_code"})
+PUBLIC_ZIP_ALIASES = frozenset({US_ZCTA_GEOID_SYSTEM, "overlay_zcta", "zcta", "zip", "zip_code", "zipcode", "postal_code"})
 
 SYSTEM_ALIASES = {
     "loc_id": LOC_ID_SYSTEM,
@@ -4256,6 +4256,19 @@ def convert_reference(
     postal_resolved = None
     if requested_source in PUBLIC_ZIP_ALIASES and str(iso3 or "").upper() == "USA" and not crosswalk_id:
         postal_resolved = _resolve_us_zcta(value, limit=limit, as_of=as_of)
+        if postal_resolved.get("ok"):
+            postal_resolved["scope_note"] = (
+                "2020 Census ZIP Code Tabulation Area (ZCTA). Postal delivery areas can differ. "
+                "Counties can overlap a ZCTA. Area shares are not population shares."
+            )
+            if target in {"admin_local", "us_census_geoid"}:
+                zcta = postal_resolved["resolved_loc_id"]
+                return {"ok": False, "from": postal_resolved, "loc_id": zcta,
+                        "to_system": target, "results": [], "error": {
+                            "code": "unsupported_target_system",
+                            "message": f"{zcta} identifies a Census ZIP area. This conversion has no unique administrative target.",
+                            "retry_hint": f"Use get_loc_id_info on {zcta} with connection_group='overlaps' and connection_family='admin_2' for county overlaps by area.",
+                        }}
     target_adapter = get_external_adapter(target)
     if source in {LOC_ID_SYSTEM, "admin_local", "admin_geometry"} and target_adapter:
         # A typed identity bridge is already a loc_id <-> external-id index.

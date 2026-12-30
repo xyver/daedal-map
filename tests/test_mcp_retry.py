@@ -131,3 +131,10 @@ def test_free_geometry_paths_share_tool_budget(monkeypatch, first, second):
 
     assert check(first) is None
     assert check(second).status_code == 429
+
+
+@pytest.mark.parametrize("code", ["reference_route_unavailable", "shape_provenance_unavailable", "shape_unavailable"])
+def test_missing_server_artifact_is_not_bad_input(code):
+    data = mcp._tool_result({"error": {"code": code}}, is_error=True)["structuredContent"]
+    assert data["guidance"]["action"] == "report_failure"
+    assert data["clarification"]["reason"] == "service_failure"
