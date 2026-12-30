@@ -779,6 +779,27 @@ class ModernProtocolTests(unittest.TestCase):
         self.assertEqual(payload["items"][1]["error"]["code"], "free_material_required")
         self.assertEqual(payload["items"][2]["error"]["code"], "not_found")
 
+    def test_temporal_country_size_and_commune_boundary_guidance(self):
+        for loc, code, hint in [("CAN", "geometry_too_large_for_inline", "include_polygon=false"),
+                                ("FRA-PLACE-75056", "place_boundary_required", "admin.native_id")]:
+            with (
+                mock.patch("mapmover.runtime.geometry_tool_jobs.resolve_geometry_selection",
+                           return_value=([loc], None)),
+                mock.patch("mapmover.runtime.detail_temporal_mcp.access_rows",
+                           return_value=[{"loc_id": loc, "bank_id": None}]),
+                mock.patch("mapmover.runtime.detail_temporal_mcp.declaration", return_value={"level": 0}),
+                mock.patch("mapmover.runtime.detail_temporal_mcp.references") as reader,
+                mock.patch("mapmover.runtime.geometry_catalog.geometry_bank_id_map_for_metadata", return_value={}),
+                mock.patch("mapmover.runtime.geometry_catalog.geometry_bank_citations", return_value=[]),
+                mock.patch("mapmover.routes.mcp._log_mcp_tool_usage_event"),
+            ):
+                response = self._modern("tools/call", {"name": "get_shape", "arguments": {
+                    "loc_id": loc, "include_polygon": True}}, name="get_shape")
+            reader.assert_not_called()
+            payload = response.json()["result"]["structuredContent"]
+            self.assertEqual(payload["error"]["code"], code)
+            self.assertIn(hint, payload["guidance"]["message"])
+
     def test_shape_provenance_failure_is_not_a_missing_place(self):
         with (
             mock.patch("mapmover.runtime.geometry_tool_jobs.resolve_geometry_selection",

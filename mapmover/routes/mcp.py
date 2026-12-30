@@ -1646,7 +1646,7 @@ def _tool_result(payload: Any, *, is_error: bool = False, structured_only: bool 
                         "server_timeout" if execution_error_code == "mcp_execution_timeout"
                         else "rate_limited" if execution_error_code == "rate_limited"
                         else "access_restricted" if execution_error_code in {"free_pack_required", "free_material_required"}
-                        else "request_too_large" if execution_error_code == "free_facade_limit_exceeded"
+                        else "request_too_large" if execution_error_code in {"free_facade_limit_exceeded", "geometry_too_large_for_inline"}
                         else "service_failure" if service_failure
                         else "server_busy" if retryable_execution_error
                         else "client_call_correction"
@@ -5073,29 +5073,30 @@ async def _execute_get_geometry_tool(request: Request, arguments: dict[str, Any]
         )
 
         for row in access_rows or []:
-            if _is_country_shape_request(row) and declaration(row.get("loc_id") or ""):
-                return _jsonrpc_error(rpc_request_id, -32602, "exact temporal Admin 0 is too large for inline MCP response")
             country_id = str(row.get("loc_id") or "").strip().upper()
-            if (len(country_id) != 3 or not country_id.isalpha()
-                    or int(row.get("admin_level") or 0) != 0
-                    or not layout_available(country_id)):
-                continue
-            estimated_bytes = await run_mcp_blocking(
-                "get_geometry_admin0_size_preflight",
-                admin0_inline_geometry_bytes,
-                country_id,
-            )
-            if estimated_bytes > 16 * 1024 * 1024:
-                error_payload = _batch_error_payload(
-                    request_id=request_id, batch_id=batch_id,
-                    code="geometry_too_large_for_inline",
-                    message=(
-                        f"Exact {country_id} Admin0 geometry exceeds the bounded "
-                        "inline response size; use its Detail download."
-                    ),
-                    loc_id_count=len(loc_ids),
+            temporal_country = _is_country_shape_request(row) and declaration(country_id)
+            estimated_bytes = None
+            if not temporal_country:
+                if (len(country_id) != 3 or not country_id.isalpha()
+                        or int(row.get("admin_level") or 0) != 0
+                        or not layout_available(country_id)):
+                    continue
+                estimated_bytes = await run_mcp_blocking(
+                    "get_geometry_admin0_size_preflight", admin0_inline_geometry_bytes, country_id,
                 )
-                error_payload["estimated_wkb_bytes"] = estimated_bytes
+            if temporal_country or estimated_bytes > 16 * 1024 * 1024:
+                message = (
+                    f"The exact {country_id} country boundary cannot be returned inline. "
+                    "Set include_polygon=false for metadata or request a smaller administrative area. "
+                    "Do not retry the same polygon request."
+                )
+                error_payload = _batch_error_payload(
+                    request_id=request_id, batch_id=batch_id, code="geometry_too_large_for_inline",
+                    message=message, loc_id_count=len(loc_ids),
+                )
+                error_payload["guidance"] = {"action": "reduce_request", "message": message}
+                if estimated_bytes is not None:
+                    error_payload["estimated_wkb_bytes"] = estimated_bytes
                 return _jsonrpc_response(
                     _tool_result(error_payload, is_error=True), rpc_request_id,
                 )
@@ -5182,6 +5183,15 @@ async def _execute_get_geometry_tool(request: Request, arguments: dict[str, Any]
                 row = next((r for r in access_rows if str(r.get("loc_id") or "").strip().upper()
                             == loc_id.strip().upper()), {})
                 code = row.get("shape_access_error_code") or "shape_provenance_unavailable"
+                seat = re.fullmatch(r"FRA-PLACE-([0-9A-Z]{5})", loc_id.strip().upper())
+                if seat and code == "shape_provenance_unavailable":
+                    hint = (f"For a commune boundary, convert {seat[1]} with from_system='admin.native_id' "
+                            "and iso3='FRA', then request the resulting administrative ID.")
+                    return {"loc_id": loc_id, "ok": False, "has_shape": False, "error": {
+                        "code": "place_boundary_required",
+                        "message": "This place ID does not establish a commune boundary. " + hint,
+                        "retry_hint": hint,
+                    }}
                 return {"loc_id": loc_id, "ok": False, "has_shape": False, "error": {
                     "code": code,
                     "message": ("No source edition matches this date. Check the observation date."
@@ -5254,9 +5264,12 @@ async def _execute_get_geometry_tool(request: Request, arguments: dict[str, Any]
         item_errors = [item.get("error") or {} for item in items]
         result_payload["error"] = next(
             (error for error in item_errors if error.get("code") in {
-                "shape_provenance_unavailable", "shape_unavailable"}),
+                "shape_provenance_unavailable", "shape_unavailable", "place_boundary_required"}),
             {"code": "not_found", "message": "No geometry was found for the selected loc_ids"},
         )
+        if result_payload["error"]["code"] == "place_boundary_required":
+            result_payload["guidance"] = {"action": "correct_call_then_retry",
+                                          "message": result_payload["error"]["message"]}
     elif not access_bank_ids:
         # An unexpected successful row without a catalog bank id must not evade
         # the material gate. Missing rows still return the ordinary not-found
