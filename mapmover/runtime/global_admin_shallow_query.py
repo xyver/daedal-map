@@ -13,7 +13,8 @@ from ..paths import GEOMETRY_DIR
 from .geometry_catalog import load_geometry_catalog
 from .geometry_predicate_query import read_bbox_candidates_for_points, read_rows_by_ids
 from .geometry_storage_layout import catalog_artifact_path
-from .global_admin_spine_policy import GLOBAL_ADMIN2_SYSTEMS, admitted_admin_match, global_admin_display_name
+from .global_admin_spine_policy import (GLOBAL_ADMIN2_SYSTEMS, DISTRICT_HOLDS, admitted_admin_match,
+    district_metadata, district_sources, global_admin_display_name)
 
 GLOBAL_POINT_GAP = (
     "No GLOBAL polygon covers this coordinate. This does not establish that the point is water. "
@@ -33,7 +34,9 @@ def global_point_review(stack, countries):
     else:
         region = stack[1]
         label = region["name"].strip().casefold()
-        alternate = load_country_name_to_iso3_map().get(label)
+        from .loc_id_resolution import _country_forms
+        names = load_country_name_to_iso3_map()
+        alternate = names.get(label) or next((names[key] for key in _country_forms(label) if key in names), None)
         if alternate and alternate != stack[0]["loc_id"]:
             issues.append({"reason": "region_name_matches_other_reporting_area",
                            "loc_id": region["loc_id"], "name": region["name"],
@@ -116,6 +119,7 @@ def resolve_global_admin_shallow_points(points: Iterable[dict[str, Any]]) -> lis
     by_position: dict[int, set[str]] = {}
     for row in bbox.itertuples(index=False):
         by_position.setdefault(int(row.point_position), set()).add(str(row.loc_id))
+    sources = district_sources(load_geometry_catalog())
     geometries = {}
     output = []
     for position, item in enumerate(point_items):
@@ -147,7 +151,8 @@ def resolve_global_admin_shallow_points(points: Iterable[dict[str, Any]]) -> lis
             _area, loc_id, row = min(options, key=lambda value: (value[0], value[1]))
             stack.append({"loc_id": loc_id, "baseline_loc_id": loc_id,
                           "name": global_admin_display_name(row.get("name") or loc_id),
-                          "admin_level": level, "family": "administrative"})
+                          "admin_level": level, "family": "administrative",
+                          **(district_metadata(loc_id, sources) if level == 2 else {})})
         if not stack:
             scopes = {key.split("-", 1)[0] for level in (1, 2) for _, key, _ in candidates[level]}
             if not scopes:
@@ -162,9 +167,12 @@ def resolve_global_admin_shallow_points(points: Iterable[dict[str, Any]]) -> lis
                            "message": GLOBAL_POINT_GAP}, **hint})
             continue
         deepest = stack[-1]
+        hold = next((note for product, note in DISTRICT_HOLDS.items()
+                     if product in sources and product.startswith(stack[0]["loc_id"] + "-")), None)
         review = global_point_review(stack, [key for _, key, _ in candidates[0]])
         output.append({"point": coordinate,
                        "country": {"loc_id": stack[0]["loc_id"], "name": stack[0]["name"]},
+                       **({"warnings": [{"code": "district_labels_unverified", "message": hold}]} if hold else {}),
                        **({"geometry_review": review} if review else {}),
                        "matched": deepest, "stack": stack,
                        "deepest_resolved_loc_id": deepest["loc_id"],

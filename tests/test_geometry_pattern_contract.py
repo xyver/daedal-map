@@ -164,3 +164,33 @@ def test_mixed_dated_preflight_preserves_valid_rows_and_never_reads_current_shap
     monkeypatch.setattr(api, "declaration", lambda key: None)
     result = api.references(["OLD"], as_of="2010-01-01", preselected_rows=rows)
     assert result["results"][0]["error"]["code"] == "source_edition_unavailable"
+
+
+@pytest.mark.parametrize("label,expected", [("Macau Special Administrative Region", "MAC"),
+                                            ("Hong Kong Special Administrative Region", "HKG"),
+                                            ("Macao Special Administrative Region", "MAC")])
+def test_reporting_area_long_forms(label, expected):
+    from mapmover.runtime.global_admin_shallow_query import global_point_review
+    review = global_point_review([{"loc_id": "CHN"}, {"name": label, "loc_id": "CHN-G1"}], ["CHN"])
+    assert review["issues"][0]["candidate_loc_id"] == expected
+
+
+def test_district_hold_is_source_specific():
+    from mapmover.runtime.global_admin_spine_policy import admitted_admin_match, district_metadata
+    old = "COG-G167827341B35635210457277-G21427508B97285860455499"
+    assert not admitted_admin_match(old, 2)
+    assert admitted_admin_match(old.rsplit("-", 1)[0], 1)
+    assert admitted_admin_match(old.replace("1427508", "9999999"), 2)
+    assert admitted_admin_match(old.replace("COG", "COD"), 2)
+    key = "UKR-G114850775B26941409899318-G274538382B46853229377150"
+    assert district_metadata(key, {"UKR-ADM2-74538382": "2006"})["source_year"] == 2006
+    assert "source_year" not in district_metadata(key, {"UKR-ADM2-999": "2026"})
+
+
+def test_plz_precedes_unrelated_exact_aliases():
+    from mapmover.runtime.reference_identification import identify_reference_system
+    profile_result = profile([{"name": "PLZ", "values": ["10115"]}], country_scope="DEU")
+    assert profile_result["warnings"][0]["code"] == "postal_conversion_unavailable"
+    result = identify_reference_system(["10115"], country_scope="DEU", dataset_context={"column_name": "PLZ"})
+    assert result["error"]["code"] == "postal_conversion_unavailable"
+    assert not result.get("recommended_binding")

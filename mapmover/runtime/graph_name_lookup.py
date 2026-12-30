@@ -138,7 +138,13 @@ def _spine_source(country: str) -> tuple[str, Callable[[], pa.Table], int] | Non
         paths = graph.table_paths_for_roots("identities", [global_root])
         if not paths:
             raise LookupError(f"Global Baseline identity partitions could not be resolved for {country}")
-        return queries.global_spine_names(paths, country, SPINE_MAX_LEVEL_GLOBAL)
+        from .global_admin_spine_policy import DISTRICT_HOLDS, admitted_admin_match
+        table = queries.global_spine_names(paths, country, SPINE_MAX_LEVEL_GLOBAL)
+        if any(product.startswith(country + "-") for product in DISTRICT_HOLDS):
+            table = table.filter(pa.array([admitted_admin_match(key, level)
+                for key, level in zip(table["loc_id"].to_pylist(), table["admin_level"].to_pylist())],
+                type=pa.bool_()))
+        return table
 
     return str(global_root), load_global, SPINE_MAX_LEVEL_GLOBAL
 

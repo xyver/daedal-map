@@ -11,7 +11,9 @@ from ..duckdb_helpers import lease_query_connection, parquet_available, path_to_
 from ..mcp_execution import mark_mcp_stage, record_mcp_file
 from .geometry_predicate_query import read_rows_by_ids
 from .global_admin_shallow_query import GLOBAL_ADMIN2_SYSTEMS, _selected_layout
-from .global_admin_spine_policy import admitted_admin_match, global_admin_display_name
+from .global_admin_spine_policy import (admitted_admin_match, district_metadata, district_sources,
+                                        global_admin_display_name)
+from .geometry_catalog import load_geometry_catalog
 from .bbox_geometry import MAX_BBOX_CANDIDATES, _AREA_TRANSFORM, rectangle_bounds, exact_overlap_percentages, rank_admin_matches
 
 _MAX_CANDIDATES = MAX_BBOX_CANDIDATES
@@ -66,13 +68,20 @@ def resolve_global_admin_bbox(corners: list[dict[str, Any]]) -> dict[str, Any]:
                             "admin_level": level,
                             "parent_baseline_loc_id": str(row.get("parent_id") or ""),
                             **percentages})
+    sources = district_sources(load_geometry_catalog())
     for row in matched:
         row["loc_id"] = row["baseline_loc_id"]
+        if row["admin_level"] == 2:
+            row.update(district_metadata(row["loc_id"], sources))
+    overlap = sum(row["view_coverage_pct"] for row in matched if row["admin_level"] == 0) > 100.001
     rank_admin_matches(matched)
     by_level = {str(level): [row for row in matched if row["admin_level"] == level][:5]
                 for level in range(3)}
     best = matched[0] if matched else None
     return {"bbox": {"west": west, "south": south, "east": east, "north": north},
+            **({"warnings": [{"code": "overlapping_country_boundaries",
+                              "message": "Country polygons overlap in this box. Verify the reporting area before joining data."}]}
+               if overlap else {}),
             "best_match": best, "matches_by_admin_level": by_level,
             "ranking": "highest equal-area intersection-over-union",
             "geometry_release": layout["release"], "query_layout": "global_admin0_2_point",

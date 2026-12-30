@@ -100,6 +100,9 @@ def _country_forms(query: str):
     """Try only reviewed names. Keep internal articles and expand whole tokens."""
     key = _country_key(query)
     yield key
+    if key.endswith(" special administrative region"):
+        yield key.removesuffix(" special administrative region") + " sar"
+        yield key.removesuffix(" special administrative region")
     bare = re.sub(r"^the | the$", "", key)
     if bare != key:
         yield bare

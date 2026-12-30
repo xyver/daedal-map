@@ -728,6 +728,14 @@ def identify_reference_system(
     expected_internal_release = str(expected.get("internal_release") or "").strip() or None
     country = str(country_scope or expected.get("country_scope") or "").strip().upper()
 
+    from .dataset_column_selection import geography_header, postal_format_only
+    if postal_format_only(geography_header((dataset_context or {}).get("column_name")), country):
+        return _invalid_identification_contract(
+            code="postal_conversion_unavailable",
+            message="German PLZ postcodes cannot be converted here. Matching district codes are unrelated.",
+            reason="unsupported_postal_system", question_id="alternate_geography",
+            prompt="Can you supply coordinates or a municipality name?", maps_to="identifiers")
+
     listing: dict[str, Any] = {}
     if country:
         from .reference_exchange import list_reference_systems

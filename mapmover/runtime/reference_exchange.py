@@ -2815,6 +2815,10 @@ def _admin_text_result(value: str, *, country_hint: str | None, admin_level_hint
         scope_note += ". Confirm the locality before using its data."
     if raw.get("historical_name") and scope_note:
         scope_note += " Historical name. Check the year and boundaries before using this modern match."
+    from .global_admin_spine_policy import district_metadata, district_product, district_sources
+    if loc_id and district_product(loc_id):
+        raw.update(district_metadata(loc_id, district_sources(load_geometry_catalog())))
+        scope_note = " ".join(filter(None, (scope_note, raw["source_note"])))
     for candidate in [*(raw.get("candidates") or []), *(raw.get("same_area") or [])]:
         if candidate.get("loc_id") and type(candidate.get("admin_level")) is int:
             candidate["admin_level_label"] = administrative_level_label(candidate["loc_id"][:3], candidate["admin_level"])

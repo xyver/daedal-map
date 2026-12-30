@@ -2634,7 +2634,7 @@ def _shape_resolve_point_payload(raw: Any, request_id: str) -> dict[str, Any]:
     matched = dict(raw.get("matched") or {})
     if stack and matched.get("loc_id") == stack[-1].get("loc_id"):
         matched.update({key: stack[-1][key] for key in (
-            "name", "source_name", "level_label", "source_year", "source_edition", "source_product", "source_evidence_url",
+            "name", "source_name", "level_label", "source_year", "source_edition", "source_product", "source_evidence_url", "source_note",
             "parent_id", "source_parent_loc_id", "parent_link_status", "geometry_hash",
             "municipality_code", "municipality_code_system",
         ) if key in stack[-1]})
@@ -2694,6 +2694,8 @@ def _shape_resolve_point_payload(raw: Any, request_id: str) -> dict[str, Any]:
         from mapmover.runtime.usa_point_warnings import usa_point_warnings
 
         warnings = usa_point_warnings(point, stack, matched)
+    if global_route:
+        warnings.extend(raw.get("warnings") or [])
     review = raw.get("geometry_review") or {}
     if global_route and review.get("geometry_review_required"):
         notice = review["geometry_review_notice"]

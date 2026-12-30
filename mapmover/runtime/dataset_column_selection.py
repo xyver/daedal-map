@@ -68,6 +68,10 @@ _OFFICIAL_FORMATS = {
 }
 
 
+def postal_format_only(header, country):
+    return header == "plz" or (country == "DEU" and header in {"postcode", "postal_code"})
+
+
 def _sample_format(header, country):
     compact = header.replace("_", "")
     # ONS field names carry a geography, optional year and CD suffix.
@@ -258,6 +262,10 @@ def identify_dataset_geography(
                                  "message": "Some samples do not fit this code format. Check the column and leading zeros."})
                 if not rate:
                     continue
+        if postal_format_only(header, country):
+            warnings.append({"code": "postal_conversion_unavailable", "header": column["name"],
+                             "message": "German postcode format recognized. No PLZ conversion is available. "
+                                        "Do not use a matching administrative code. Supply coordinates or a municipality name."})
         if header in {"country_code", "country_name", "iso2", "isoalpha2", "iso31661alpha2"} and any(v.upper() == "NA" for v in values):
             warnings.append({"code": "ambiguous_missing_value", "column": column["name"],
                              "message": "NA may mean Namibia or a missing value. Confirm the spreadsheet convention."})
