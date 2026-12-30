@@ -11,6 +11,7 @@ from copy import deepcopy
 from typing import Any
 
 from contracts.mcp_discovery import data_access_workflow, factbook_profile_example
+from contracts.access_policy import GEOMETRY_FACADES
 from contracts.research import CORPUS_TOOL, RESEARCH_FACADES, corpus_tool_definition
 
 from contracts.tool_access import (
@@ -387,7 +388,7 @@ def topic_help_payload(
 ) -> dict[str, Any]:
     """Return task-oriented help with executable first calls on the current facade."""
     selected = str(topic or "overview").strip().lower()
-    if (selected == "overview" and facade_id not in {*RESEARCH_FACADES, "geometry", "free/geography"}
+    if (selected == "overview" and facade_id not in {*RESEARCH_FACADES, *GEOMETRY_FACADES}
             and any(term in str(question or "").lower() for term in ("identity bridge", "gers", "overture"))):
         selected = "bridges"
     research_topics = {"place", "comparison", "study"}
@@ -421,7 +422,7 @@ def topic_help_payload(
 
     if scoped_pack and data_calls:
         catalog_data = data_calls[0]
-    if not data_calls and "list_bridges" in available and facade_id not in {"geometry", "free/geography"}:
+    if not data_calls and "list_bridges" in available and facade_id not in GEOMETRY_FACADES:
         remote = _step("list_bridges", {"type": "remote_data"}, "List published Index Bridges.")
 
     tasks = [

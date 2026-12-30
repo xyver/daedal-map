@@ -22,7 +22,7 @@ from fastapi import APIRouter, Request
 from fastapi.responses import JSONResponse, Response
 
 from contracts.research import CORPUS_TOOL, RESEARCH_FACADES, RESEARCH_WORKFLOW, boundary_error, prepare_corpus
-from contracts.access_policy import FREE_MCP_FACADES, FREE_MCP_SCOPES, MODE_LAUNCH_FREE, bulk_payment_waived, free_facade_data_row_limit, resolve_effective_access, load_access_policy
+from contracts.access_policy import FREE_GEOMETRY_FACADES, GEOMETRY_FACADES, FREE_MCP_FACADES, FREE_MCP_SCOPES, MODE_LAUNCH_FREE, bulk_payment_waived, free_facade_data_row_limit, resolve_effective_access, load_access_policy
 from contracts.mcp_surface import MARINE_POINT_FAMILIES
 from contracts.mcp_data_contract import apply_metric_choices, normalize_data_tool_error
 from contracts.mcp_retry import FAILURE_ADVICE, rate_limit_fields, retry_advice, wait_message
@@ -517,7 +517,7 @@ def _prompt_facade(pack_id: str | None) -> str | None:
     normalized = _normalize_pack_id(raw)
     if not raw:
         return None
-    if normalized in STATIC_UTILITY_FACADE_IDS or normalized in {"bridges", "free/geography"} or normalized is None:
+    if normalized in STATIC_UTILITY_FACADE_IDS or normalized in {"bridges", *FREE_GEOMETRY_FACADES} or normalized is None:
         return "__utility__"
     if normalized in FREE_MCP_FACADES:
         return "__free__"
@@ -551,7 +551,7 @@ def _resource_allowed_for_facade(uri: str, pack_id: str | None) -> bool:
     normalized = _normalize_pack_id(pack_id)
     if not normalized:
         return True
-    if normalized in {"geometry", "free/geography"}:
+    if normalized in GEOMETRY_FACADES:
         return uri == "daedalmap://docs/loc-id"
     if normalized in FREE_MCP_FACADES:
         return uri in {"daedalmap://catalog", "daedalmap://docs/loc-id"}
@@ -6056,7 +6056,7 @@ async def mcp_endpoint_info(pack_id: str | None = None):
             "Use list_bridges to discover Identity Bridges and Remote Data Bridges.",
             "Use query_bridge for identities and get_data on /mcp/data for remote observations.",
         ]
-    elif normalized_pack_id in {"geometry", "free/geography", "geography", "reverse-geocoding", "boundaries"}:
+    elif normalized_pack_id in {*GEOMETRY_FACADES, "geography", "reverse-geocoding", "boundaries"}:
         how_to_start = [
             "Call get_tool_help with topic='geometry' for the family workflow.",
             "Call get_catalog with catalog='geometry', then get_geography for one family or scope.",
@@ -6379,12 +6379,12 @@ def _bridge_tool_payload(tool_name, arguments, request_id, normalized_pack_id):
     if tool_name == "list_bridges":
         from mapmover.runtime.catalog_directory import remote_bridges
         kind = arguments.get("type")
-        if normalized_pack_id in {"geometry", "free/geography"} and kind == "remote_data":
+        if normalized_pack_id in GEOMETRY_FACADES and kind == "remote_data":
             return _jsonrpc_error(request_id, -32602, "Only identity bridges are available here")
         if set(arguments) - {"type"} or ("type" in arguments and kind not in ("identity", "remote_data")):
             return _jsonrpc_error(request_id, -32602, "Use type='identity' or 'remote_data', or omit it for both.")
         payload = bridge_mcp.list_bridges() if kind != "remote_data" else {"ok": True, "bridges": []}
-        if kind != "identity" and normalized_pack_id not in {"geometry", "free/geography"}:
+        if kind != "identity" and normalized_pack_id not in GEOMETRY_FACADES:
             listing = _filter_catalog_payload_for_facade(load_api_catalog() or {}, "free" if normalized_pack_id == "free" else None)
             payload["bridges"].extend(remote_bridges(listing.get("packs", []),
                 has_data_tools=_tool_allowed_for_facade("get_data", normalized_pack_id), facade=normalized_pack_id))
@@ -6988,7 +6988,7 @@ async def _mcp_endpoint_impl(request: Request, pack_id: str | None = None):
         except ValueError as exc:
             return _jsonrpc_error(request_id, -32602, str(exc))
         catalog = arguments["catalog"]
-        if normalized_pack_id in {"geometry", "free/geography"} and catalog != "geometry":
+        if normalized_pack_id in GEOMETRY_FACADES and catalog != "geometry":
             return _jsonrpc_error(request_id, -32602, "Only the geometry catalog is available here")
         if normalized_pack_id in {"data", "free/data", *RESEARCH_FACADES} and catalog != "data":
             return _jsonrpc_error(request_id, -32602, "This MCP facade exposes catalog='data' only")

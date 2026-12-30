@@ -105,7 +105,7 @@ def test_connector_pricing_and_routes_are_reviewed_together():
     routes["free/data"] = routes["data"]
     routes["research"] = routes["data"] | {"prepare_research_corpus", "get_loc_id_info", "resolve_point", "resolve_deep_point", "convert_reference", "compare_geographies"}
     routes["free/research"] = routes["research"]
-    routes["geometry"] = routes["free/geography"] = routes["geography"] - {"get_pack"}
+    routes["geometry"] = routes["free/geometry"] = routes["free/geography"] = routes["geography"] - {"get_pack"}
     for route, names in routes.items():
         assert _facade_tool_names(route) == names, route
         assert {tool["name"] for tool in _facade_tools(route)} == names, route
@@ -258,13 +258,19 @@ class ModernProtocolTests(unittest.TestCase):
                                 dict(polygon, footprint_basis=" "), dict(polygon, pack_id="tsunamis")):
                     self.assertEqual(call(invalid)["error"]["code"], -32602)
 
+    def test_free_geometry_alias_preserves_tool_contract(self):
+        def tools(scope):
+            return self._modern("tools/list", path="/mcp/free/" + scope).json()["result"]["tools"]
+
+        self.assertEqual(tools("geography"), tools("geometry"))
+
     def test_split_free_discovery_and_attribution(self):
         from mapmover.routes.system import router as system_router
         app = FastAPI()
         app.include_router(system_router)
         app.include_router(mcp_router)
         client = TestClient(app)
-        for scope, catalog, count in (("data", "data", 5), ("research", "data", 11), ("geography", "geometry", 16)):
+        for scope, catalog, count in (("data", "data", 5), ("research", "data", 11), ("geography", "geometry", 16), ("geometry", "geometry", 16)):
             path = f"/mcp/free/{scope}"
             info = client.get(path).json()
             self.assertEqual(info["serverInfo"]["name"], f"com.daedalmap/free-{scope}")
@@ -283,7 +289,7 @@ class ModernProtocolTests(unittest.TestCase):
             tools = {t["name"]: t for t in response.json()["result"]["tools"]}
             self.assertEqual(set(tools), set(info["tools"]))
             self.assertEqual(tools["get_catalog"]["inputSchema"]["properties"]["catalog"]["enum"], [catalog])
-            self.assertEqual(self.captured["mcp_product"], scope)
+            self.assertEqual(self.captured["mcp_product"], "geography" if scope == "geometry" else scope)
             self.assertEqual(self.captured["mcp_facade_pack_id"], "free/" + scope)
             self.assertEqual(self.captured["mcp_source_registry"], "claude")
             self.assertEqual(self.captured["mcp_entry"], "code")
@@ -293,8 +299,8 @@ class ModernProtocolTests(unittest.TestCase):
             resources = self._modern("resources/list", path=path).json()["result"]["resources"]
             uris = {r["uri"] for r in resources}
             self.assertIn("daedalmap://docs/loc-id", uris)
-            self.assertEqual("daedalmap://catalog" in uris, scope != "geography")
-            if scope == "geography":
+            self.assertEqual("daedalmap://catalog" in uris, scope not in {"geography", "geometry"})
+            if scope in {"geography", "geometry"}:
                 self.assertEqual(self._modern("prompts/list", path=path).json()["result"]["prompts"], [])
                 denied = self._modern("resources/read", {"uri": "daedalmap://catalog"}, path=path)
                 self.assertIn("error", denied.json())
@@ -466,9 +472,9 @@ class ModernProtocolTests(unittest.TestCase):
                                 path="/mcp/free/" + scope, name=name).json()
 
         for scope, name in (("data", "resolve_point"), ("geography", "get_data"),
-                            ("geography", "get_pack"), ("data", "get_shape")):
+                            ("geometry", "get_data"), ("geometry", "get_pack"), ("geography", "get_pack"), ("data", "get_shape")):
             self.assertEqual(call(scope, name, {})["error"]["code"], -32601)
-        for scope, catalog in (("data", "geometry"), ("geography", "data")):
+        for scope, catalog in (("data", "geometry"), ("geography", "data"), ("geometry", "data")):
             self.assertEqual(call(scope, "get_catalog", {"catalog": catalog})["error"]["code"], -32602)
             help_data = call(scope, "get_tool_help", {})["result"]["structuredContent"]
             for workflow in help_data["workflows"]:
@@ -476,6 +482,7 @@ class ModernProtocolTests(unittest.TestCase):
                 if step["tool"] == "get_catalog":
                     self.assertNotEqual(step["arguments"]["catalog"], catalog)
                 self.assertNotEqual(step["arguments"].get("type"), "remote_data")
+        self.assertIn("error", call("geometry", "list_bridges", {"type": "remote_data"}))
         self.assertIn("error", call("geography", "list_bridges", {"type": "remote_data"}))
         with mock.patch("mapmover.routes.mcp.execute_query_dataset_payload") as execute, (
             mock.patch("mapmover.routes.mcp._authorize_paid_batch_tool")
@@ -497,8 +504,9 @@ class ModernProtocolTests(unittest.TestCase):
                 result = call("data", "get_pack", {"pack_id": "paid"})
                 self.assertEqual(result["result"]["structuredContent"]["error"]["code"], "free_pack_required")
             with mock.patch("mapmover.routes.mcp._tool_batch_item_limit", return_value=1):
-                result = call("geography", "resolve_point", {"points": [{"lat": 1, "lon": 2}] * 2})
-                self.assertEqual(result["result"]["structuredContent"]["error"]["code"], "free_facade_limit_exceeded")
+                for scope in ("geography", "geometry"):
+                    result = call(scope, "resolve_point", {"points": [{"lat": 1, "lon": 2}] * 2})
+                    self.assertEqual(result["result"]["structuredContent"]["error"]["code"], "free_facade_limit_exceeded")
             execute.assert_not_called()
             authorize.assert_not_called()
 

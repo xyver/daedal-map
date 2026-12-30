@@ -6,7 +6,7 @@ from copy import deepcopy
 from functools import lru_cache
 from typing import Any
 
-from contracts.access_policy import FREE_MCP_FACADES, FREE_MCP_SCOPES, free_facade_data_row_limit, policy_fingerprint
+from contracts.access_policy import FREE_GEOMETRY_FACADES, GEOMETRY_FACADES, FREE_MCP_FACADES, FREE_MCP_SCOPES, free_facade_data_row_limit, policy_fingerprint
 from contracts.mcp_tool_help import HOSTED_CONCURRENCY
 from contracts.mcp_surface import build_mcp_instructions, build_tool_definitions
 from contracts.research import CORPUS_TOOL, RESEARCH_FACADES, RESEARCH_WORKFLOW, corpus_tool_definition, source_boundary_schema
@@ -97,9 +97,15 @@ PRODUCT_FACADE_PROFILES = {
 }
 
 
+PRODUCT_FACADE_PROFILES["free/geometry"] = {
+    **PRODUCT_FACADE_PROFILES["free/geography"],
+    "name": "com.daedalmap/free-geometry",
+    "title": "DaedalMap Free Geometry",
+}
+
 CONNECTOR_HELP_TOPICS = {
     **{name: ("overview", "place", "data", "comparison", "disasters", "remote_data", "study") for name in RESEARCH_FACADES},
-    **{key: ("overview", "geometry", "custom_data", "bridges") for key in ("geometry", "free/geography")},
+    **{key: ("overview", "geometry", "custom_data", "bridges") for key in GEOMETRY_FACADES},
     "free/data": ("overview", "data", "disasters", "remote_data"),
 }
 
@@ -196,7 +202,7 @@ def _facade_tool_names(pack_id: str | None) -> set[str] | None:
         permitted = PRODUCT_FACADE_TOOL_NAMES["free"]
         if normalized == "free/research":
             permitted = permitted | {CORPUS_TOOL}
-        return (scoped & permitted) - ({"get_pack"} if normalized == "free/geography" else set())
+        return (scoped & permitted) - ({"get_pack"} if normalized in FREE_GEOMETRY_FACADES else set())
     if normalized in PRODUCT_FACADE_TOOL_NAMES:
         # Tool discovery must be stable even while the catalog is warming.
         # Material eligibility is checked against the requested pack at execution.
@@ -288,7 +294,7 @@ def _scope_connector_tool(definition, allowed, pack_id):
         properties["tool_name"]["enum"] = sorted(allowed)
         schema["examples"] = [{}, {"topic": topics[1]}, {"tool_name": "get_catalog"}]
     if name == "get_catalog":
-        catalog = "geometry" if pack_id in {"geometry", "free/geography"} else "data"
+        catalog = "geometry" if pack_id in GEOMETRY_FACADES else "data"
         properties["catalog"]["enum"] = [catalog]
         if catalog == "geometry":
             schema["properties"] = {"catalog": properties["catalog"]}
@@ -299,7 +305,7 @@ def _scope_connector_tool(definition, allowed, pack_id):
         properties["type"]["enum"] = ["identity"]
         schema["examples"] = [{"type": "identity"}]
         definition["description"] = "List geographic identity bridges for external place identifiers."
-    if pack_id in {"geometry", "free/geography"}:
+    if pack_id in GEOMETRY_FACADES:
         contract = definition.get("_meta", {}).get("com.daedalmap/geometry-contract")
         if contract and "discovery_flow" in contract:
             contract["discovery_flow"] = ["get_catalog", "get_geography"]

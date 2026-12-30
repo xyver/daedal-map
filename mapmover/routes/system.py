@@ -13,7 +13,7 @@ from urllib.parse import urlparse
 from fastapi import APIRouter, Request, Response
 from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, RedirectResponse
 
-from contracts.access_policy import FREE_MCP_FACADES, FREE_MCP_SCOPES
+from contracts.access_policy import FREE_GEOMETRY_FACADES, FREE_MCP_FACADES, FREE_MCP_SCOPES
 from contracts.agent_surface import agent_ai_plugin_description_for_model
 from mapmover.admin_access import _require_admin, _require_local_or_admin
 from mapmover.auth_context import build_session_cache_key, get_authenticated_user
@@ -1424,7 +1424,7 @@ def _mcp_pricing_payload(pack_id: str | None = None) -> dict:
         return {
             "model": "free",
             "notes": f"No account key or payment is accepted for execution on /mcp/{normalized}. Paid material and above-free batches return typed errors.",
-            **({"free_data_row_limit": free_facade_data_row_limit()} if normalized != "free/geography" else {}),
+            **({"free_data_row_limit": free_facade_data_row_limit()} if normalized not in FREE_GEOMETRY_FACADES else {}),
         }
     if normalized == "bridges":
         return {"model": "free", "notes": "Bridge discovery and identity queries are free. Remote retrieval follows pack policy."}

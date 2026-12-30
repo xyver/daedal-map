@@ -115,3 +115,19 @@ def test_unexpected_failure_does_not_invite_argument_changes():
     assert data["guidance"]["action"] == "report_failure"
     assert data["clarification"]["reason"] == "service_failure"
     assert "retry_after" not in data
+
+
+@pytest.mark.parametrize("first,second", [("geography", "geometry"), ("geometry", "geography")])
+def test_free_geometry_paths_share_tool_budget(monkeypatch, first, second):
+    monkeypatch.setattr(mcp, "rate_limiter", SlidingWindowRateLimiter())
+    monkeypatch.setattr(mcp, "_tool_rate_limit_for_tier", lambda *args: (1, 60))
+    monkeypatch.setattr(mcp, "_trusted_artifact_access", lambda _: (None, None))
+
+    def check(scope):
+        req = Request({"type": "http", "path": "/mcp/free/" + scope,
+                       "headers": [], "client": ("203.0.113.1", 1)})
+        req.state.mcp_facade_pack_id = "free/" + scope
+        return mcp._live_tool_rate_limit_response(req, "resolve_point", 1)
+
+    assert check(first) is None
+    assert check(second).status_code == 429
