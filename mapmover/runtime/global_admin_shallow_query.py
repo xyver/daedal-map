@@ -15,6 +15,40 @@ from .geometry_predicate_query import read_bbox_candidates_for_points, read_rows
 from .geometry_storage_layout import catalog_artifact_path
 from .global_admin_spine_policy import GLOBAL_ADMIN2_SYSTEMS, admitted_admin_match, global_admin_display_name
 
+GLOBAL_POINT_GAP = (
+    "No GLOBAL polygon covers this coordinate. This does not establish that the point is water. "
+    "Coasts, reclaimed land and territory boundaries may have gaps. Check the place name or "
+    "a detailed country scope. For known water, try scope_id=MARINE with family=water_body or family=maritime_zone."
+)
+
+
+def global_point_review(stack, countries):
+    """Flag uncertain statistical joins without assigning a territory by proximity."""
+    from .admin_spine_query import _geometry_review
+    from .geography_reference import load_country_name_to_iso3_map
+
+    issues = []
+    if len(stack) == 1:
+        issues.append({"reason": "country_only", "loc_id": stack[0]["loc_id"]})
+    else:
+        region = stack[1]
+        label = region["name"].strip().casefold()
+        alternate = load_country_name_to_iso3_map().get(label)
+        if alternate and alternate != stack[0]["loc_id"]:
+            issues.append({"reason": "region_name_matches_other_reporting_area",
+                           "loc_id": region["loc_id"], "name": region["name"],
+                           "candidate_loc_id": alternate})
+    review = _geometry_review({0: countries}, issues=issues)
+    if review:
+        reason = ("Several country polygons cover this point." if review["conflicts"] else
+                  "Only a country polygon matched. No regional boundary confirms it." if len(stack) == 1 else
+                  f"The region name also identifies reporting area {alternate}.")
+        review["geometry_review_notice"] = (
+            reason + " Territory boundaries may differ. Verify the place name and reporting ID "
+            "before joining country statistics.")
+    return review
+
+
 logger = logging.getLogger(__name__)
 
 def _selected_layout() -> dict[str, Any] | None:
@@ -125,11 +159,13 @@ def resolve_global_admin_shallow_points(points: Iterable[dict[str, Any]]) -> lis
                               catalog, key.split("-", 1)[0]).get("global_point_handoff")}
             hint = {"detail_scope_hint": next(iter(scopes))} if len(scopes) == 1 else {}
             output.append({"point": coordinate, "error": {"code": "no_point_overlap",
-                           "message": "No Global country polygon covers this point. For an ocean point, try scope_id=MARINE with family=water_body or family=maritime_zone, depending on the feature you need."}, **hint})
+                           "message": GLOBAL_POINT_GAP}, **hint})
             continue
         deepest = stack[-1]
+        review = global_point_review(stack, [key for _, key, _ in candidates[0]])
         output.append({"point": coordinate,
                        "country": {"loc_id": stack[0]["loc_id"], "name": stack[0]["name"]},
+                       **({"geometry_review": review} if review else {}),
                        "matched": deepest, "stack": stack,
                        "deepest_resolved_loc_id": deepest["loc_id"],
                        "deepest_resolved_admin_level": deepest["admin_level"],

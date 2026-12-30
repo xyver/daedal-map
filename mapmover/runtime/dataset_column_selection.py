@@ -15,7 +15,7 @@ from typing import Any, Callable
 _AXIS_TOKENS = {"latitude", "lat", "longitude", "lon", "lng", "long"}
 _UNITS = ("country", "state", "province", "county", "municipality", "municipio", "commune", "city",
           "district", "region", "place", "locality", "ward", "borough", "parish", "tract",
-          "township", "suburb", "watershed", "territory", "department", "municipal",
+          "township", "suburb", "watershed", "territory", "department", "canton", "municipal",
           "location", "geography", "admin", "censusblock", "blockgroup", "censustract")
 # A modifier must describe the role of a field, never a statistic or a file.
 _ROLE = r"(?:home|work|workplace|residence|origin|destination|birth|mailing|shipping|billing|primary|secondary|source|target|current|previous|customer|office|site|school|facility|registered)"
@@ -37,6 +37,14 @@ def geography_header(name: Any) -> str:
     token = re.sub(rf"(?:{_ROLE}|{_VINTAGE}){{1,3}}$", "", token)
     token = re.sub(r"(fips|geoid)(?:code|id)$", r"\1", token)
     token = re.sub(r"^(?:codigo|cod)(?=ibge|municipio|estado)", "code", token)
+    # Normalize field roles independently of the geographic unit.
+    for local, canonical in (("departement", "department"), ("region", "region"),
+                             ("commune", "commune"), ("arrondissement", "district"),
+                             ("canton", "canton")):
+        for prefix, kind in (("nom", "name"), ("libelle", "name"), ("num", "code"),
+                             ("numero", "code"), ("code", "code")):
+            if token in {prefix + local, local + prefix}:
+                return canonical + "_" + kind
     if token in _UNITS:
         return token + "_name"
     # Keep numbered code families intact (ISO3, HUC12, SA2, etc.).
@@ -97,6 +105,14 @@ def _sample_format(header, country):
         return "USA", (rf"[0-9]{{{width}}}" if width else r"(?:[0-9]{2}){1,6}")
     if re.fullmatch(r"(?:state|county|tract|block|place|blkgrp|zcta5)(?:fp|ce)?[0-9]{2}", compact) or compact in {"statefp", "countyfp", "tractce", "blockce", "placefp", "blkgrpce", "aiannhce"}:
         return "USA", r"[0-9]{1,6}"
+    if compact in {"codeofficielgeographique", "cog"}:
+        return "FRA", r"(?:[0-9]{2,3}|2[AB]|(?:[0-9]{2}|2[AB])[0-9]{3})"
+    if country == "FRA" and header in {"department_code", "commune_code", "region_code"}:
+        return "FRA", {"department_code": r"(?:[0-9]{2,3}|2[AB])",
+                       "commune_code": _OFFICIAL_FORMATS["codeinsee"][1],
+                       "region_code": r"[0-9]{2}"}[header]
+    if header == "state_code":
+        return country, (r"(?:[A-Z]{2}|[0-9]{2})" if country == "USA" else r"[A-Z0-9][A-Z0-9_-]{1,15}")
     if compact in _OFFICIAL_FORMATS:
         return _OFFICIAL_FORMATS[compact]
     if compact in {"zip", "zipcode", "zcta", "zcta5"} or (country == "USA" and compact in {"postcode", "postalcode"}):
@@ -109,7 +125,7 @@ def _sample_format(header, country):
     if header.endswith("_geoid") or re.fullmatch(r"geoid(?:[0-9]{2})?", compact):
         return "USA", r"(?:[0-9]{2}|[0-9]{5}|[0-9]{11,12}|[0-9]{15})"
     if header.endswith(("_code", "_id")):
-        return "", r"[A-Z0-9][A-Z0-9_-]{0,63}"
+        return "", r"[A-Z0-9][A-Z0-9_-]{1,63}"
     return None
 
 

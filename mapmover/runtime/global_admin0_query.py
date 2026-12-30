@@ -222,7 +222,7 @@ def _south_pole_result(coordinate, layout):
 def resolve_global_scope_points(points: Iterable[dict[str, Any]]) -> list[dict[str, Any]]:
     """Resolve the selected Global Admin0-2 layout, or the active Admin0 predecessor."""
     point_items = list(points)
-    from .global_admin_shallow_query import resolve_global_admin_shallow_points
+    from .global_admin_shallow_query import GLOBAL_POINT_GAP, global_point_review, resolve_global_admin_shallow_points
 
     shallow = resolve_global_admin_shallow_points(point_items)
     if shallow is not None:
@@ -241,7 +241,7 @@ def resolve_global_scope_points(points: Iterable[dict[str, Any]]) -> list[dict[s
             continue
         if match is None:
             results.append({"point": coordinate, "error": {
-                "code": "no_point_overlap", "message": "No Global administrative polygon covers this point. For an ocean point, try scope_id=MARINE with family=water_body or family=maritime_zone, depending on the feature you need."
+                "code": "no_point_overlap", "message": GLOBAL_POINT_GAP
             }})
             continue
         loc_id = str(match.get("loc_id") or "")
@@ -251,6 +251,7 @@ def resolve_global_scope_points(points: Iterable[dict[str, Any]]) -> list[dict[s
             "point": coordinate,
             "country": {"loc_id": loc_id, "name": name},
             "matched": selected,
+            "geometry_review": match.get("geometry_review") or global_point_review([selected], [loc_id]),
             "stack": [selected],
             "deepest_resolved_loc_id": loc_id,
             "deepest_resolved_admin_level": 0,

@@ -110,3 +110,57 @@ def test_shared_country_and_local_spellings():
     assert not names.resolve_country_name("na", allow_iso2=True)
     assert set(graph_name_lookup.name_keys("St Louis County")["exact"]) == set(
         graph_name_lookup.name_keys("Saint Louis County")["exact"])
+
+
+def test_field_roles_across_french_units_and_decoy_values():
+    for label, value in [("nom_commune", "Lyon"), ("num_departement", "2A"),
+                         ("Code officiel g\xe9ographique", "75056"), ("libell\xe9 R\xe9gion", "Bretagne"),
+                         ("commune_code_2023", "2A004")]:
+        assert profile([{"name": label, "values": [value]}], country_scope="FRA")["status"] == "matched"
+    for label in ("state_code", "county_code", "city_tax", "country_manager", "zip_file_size"):
+        assert not profile([{"name": label, "values": ["A", "B"]}], country_scope="USA")["recommended_candidate_id"]
+
+
+def test_global_reporting_review_uses_shared_aliases_and_exact_hits(monkeypatch):
+    from mapmover.runtime.global_admin_shallow_query import global_point_review
+    from mapmover.routes.mcp import _shape_resolve_point_payload
+    from mapmover.runtime import geometry_catalog
+    monkeypatch.setattr(geometry_catalog, "load_geometry_catalog", lambda: {})
+    parent = {"loc_id": "USA", "name": "United States", "admin_level": 0}
+    stack = [parent, {"loc_id": "USA-G1", "name": "United States Virgin Islands", "admin_level": 1}]
+    review = global_point_review(stack, ["USA"])
+    assert review["issues"][0]["candidate_loc_id"] == "VIR"
+    assert global_point_review([parent], ["USA"])["reason"] == "country_only"
+    assert global_point_review(stack, ["USA", "VIR"])["conflicts"][0]["candidate_loc_ids"] == ["USA", "VIR"]
+    assert not global_point_review([parent, {"name": "Colorado"}], ["USA"])
+    row = _shape_resolve_point_payload({"country": parent, "matched": stack[-1], "stack": stack,
+        "point": {"lon": -64.93, "lat": 18.342}, "query_layout": "global_admin0_2_point",
+        "geometry_review": review}, "test")
+    assert row["join_guidance"]["verification_required"]
+    assert "verify_reporting_area" in {w["code"] for w in row["warnings"]}
+
+
+def test_preactivation_hides_parent_and_edges(monkeypatch):
+    from mapmover.runtime import loc_id_graph_info as info, geometry_catalog
+    monkeypatch.setattr(geometry_catalog, "load_geometry_catalog", lambda: {})
+    monkeypatch.setattr(detail_temporal_mcp, "coverage", lambda *a, **kw: None)
+    monkeypatch.setattr(info, "indexed_public_alias_candidates", lambda _: {})
+    monkeypatch.setattr(info, "identities", lambda *a, **kw: [
+        {"loc_id": "USA-CO-014", "geography_family": "admin_2", "parent_loc_id": "USA-CO"}])
+    monkeypatch.setattr(info, "lifecycle_info", lambda *a, **kw: {
+        "identity_history": {"code_active_from": "2001-11-15", "first_observed_year": 2002}})
+    row = info.graph_info_items(["USA-CO-014"], as_of=date(2000, 6, 1))[0]
+    assert row["error"]["code"] == "not_found" and not row.get("parent_id") and not row.get("connections")
+
+
+def test_mixed_dated_preflight_preserves_valid_rows_and_never_reads_current_shapes(monkeypatch):
+    api = detail_temporal_mcp
+    monkeypatch.setattr(api, "_read", lambda key, *a: None if key == "OLD" else (
+        {"loc_id": key, "admin_level": 1, "source_year": 2010}, {}))
+    monkeypatch.setattr(api, "_bank", lambda *a: "selected")
+    rows = api.access_rows(["OLD", "CURRENT"], as_of="2010-01-01",
+                           legacy_reader=lambda *a: pytest.fail("undated read"))
+    assert rows[1]["bank_id"] == "selected"
+    monkeypatch.setattr(api, "declaration", lambda key: None)
+    result = api.references(["OLD"], as_of="2010-01-01", preselected_rows=rows)
+    assert result["results"][0]["error"]["code"] == "source_edition_unavailable"

@@ -687,6 +687,19 @@ def graph_info_items(loc_ids: list[str], *, connection_offset: int = 0,
                 str(family or "").startswith("admin_") or family == "administrative"
                 or (canonical.startswith("USA-") and identity.get("admin_level") in (2, 3))
             ) else {}
+            if as_of:
+                history = lifecycle.get("identity_history") or {}
+                start = history.get("code_active_from") or valid_from
+                end = history.get("code_active_to_exclusive") or identity.get("valid_to")
+                first = history.get("first_observed_year")
+                if ((start and as_of.isoformat() < str(start)[:10])
+                        or (end and as_of.isoformat() >= str(end)[:10])
+                        or (first and as_of.year < int(first))):
+                    prepared[canonical] = {"loc_id": canonical, "error": {
+                        "code": "not_found",
+                        "message": "This identity is inactive or unconfirmed on the requested date. "
+                                   "No current relationships were substituted."}}
+                    continue
             if lifecycle.get("observed_period_absent"):
                 prepared[canonical] = {"loc_id": canonical, "error": {
                     "code": "not_found", "message": "No observation for this code in the requested year"}}

@@ -2694,6 +2694,12 @@ def _shape_resolve_point_payload(raw: Any, request_id: str) -> dict[str, Any]:
         from mapmover.runtime.usa_point_warnings import usa_point_warnings
 
         warnings = usa_point_warnings(point, stack, matched)
+    review = raw.get("geometry_review") or {}
+    if global_route and review.get("geometry_review_required"):
+        notice = review["geometry_review_notice"]
+        warnings.append({"code": "verify_reporting_area", "message": notice})
+        if join_guidance:
+            join_guidance.update(verification_required=True, message=notice)
     if discovery.get("point_notices") and family == "administrative":
         from mapmover.runtime.selected_discovery import point_notices
 
@@ -2758,7 +2764,7 @@ async def _add_point_country_ids(results: list[dict]) -> None:
             row["country_loc_id"] = pairs[row["loc_id"]]
     for point in points:
         alias = pairs.get(point.get("deepest_resolved_loc_id"))
-        if alias:
+        if alias and not point["join_guidance"].get("verification_required"):
             point["join_guidance"]["country_loc_id"] = alias
             point["join_guidance"]["mapping"] = "global_to_preferred_lookup"
             level = alias.count("-")
@@ -5051,9 +5057,9 @@ async def _execute_get_geometry_tool(request: Request, arguments: dict[str, Any]
     # free-only and blocked material are decided by the same catalog facts.
     from mapmover.geometry_handlers import get_selection_geometry_metadata
 
-    if (payload.get("source_year") is not None or payload.get("as_of") is not None) and any(
-        declaration(loc_id) is None for loc_id in loc_ids
-    ):
+    free_only = getattr(request.state, "mcp_facade_pack_id", None) in FREE_MCP_FACADES
+    dated = payload.get("source_year") is not None or payload.get("as_of") is not None
+    if not free_only and dated and any(declaration(loc_id) is None for loc_id in loc_ids):
         return _jsonrpc_error(rpc_request_id, -32602, "time selection unavailable for selected legacy release")
     try:
         access_rows = await run_mcp_blocking(
@@ -5077,6 +5083,8 @@ async def _execute_get_geometry_tool(request: Request, arguments: dict[str, Any]
         )
 
         for row in access_rows or []:
+            if row.get("shape_access_error"):
+                continue
             country_id = str(row.get("loc_id") or "").strip().upper()
             temporal_country = _is_country_shape_request(row) and declaration(country_id)
             estimated_bytes = None
@@ -5108,7 +5116,6 @@ async def _execute_get_geometry_tool(request: Request, arguments: dict[str, Any]
 
     access_bank_by_loc_id = geometry_bank_id_map_for_metadata(access_rows or [])
     access_bank_ids = set(access_bank_by_loc_id.values())
-    free_only = getattr(request.state, "mcp_facade_pack_id", None) in FREE_MCP_FACADES
     denied_ids = set()
     unresolved_ids = set()
     missing_ids = set()

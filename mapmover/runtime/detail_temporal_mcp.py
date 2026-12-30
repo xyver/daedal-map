@@ -242,7 +242,11 @@ def access_rows(loc_ids: list[str], *, source_year=None, as_of=None, legacy_read
         try:
             found = _read(loc_id, source_year, as_of)
             if found is None:
-                legacy.append(loc_id)
+                if source_year is not None or as_of is not None:
+                    rows.append({"loc_id": loc_id, "shape_access_error": True,
+                                 "shape_access_error_code": "source_edition_unavailable"})
+                else:
+                    legacy.append(loc_id)
             elif found[0]:
                 metadata, spec = found
                 level, year = metadata["admin_level"], metadata["source_year"]
@@ -266,8 +270,6 @@ def access_rows(loc_ids: list[str], *, source_year=None, as_of=None, legacy_read
                     else "shape_unavailable")
             rows.append({"loc_id": loc_id, "shape_access_error": True, "shape_access_error_code": code})
     if legacy:
-        if source_year is not None or as_of is not None:
-            raise ValueError("time selection unavailable for selected legacy release")
         try:
             rows.extend(legacy_reader(legacy))
         except Exception:
@@ -285,8 +287,8 @@ def references(loc_ids: list[str], *, source_year=None, as_of=None,
     preselected = {str(row.get("loc_id") or "").upper(): row for row in preselected_rows or []}
     for loc_id in loc_ids:
         spec = declaration(loc_id)
-        found = ((preselected.get(loc_id.upper(), {}), spec) if spec
-                 else None)
+        selected_row = preselected.get(loc_id.upper(), {})
+        found = (selected_row, spec) if spec or selected_row.get("shape_access_error") else None
         if found is None:
             legacy.append(loc_id)
             continue
