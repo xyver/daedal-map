@@ -244,7 +244,10 @@ def geometry_tool_output_schema(tool_name: str) -> dict[str, Any] | None:
                         "loc_id": {"type": ["string", "null"], "description": "Join key for this shape."},
                         "has_shape": {"type": "boolean"},
                         "source_year": {"type": ["integer", "string", "null"]},
-                        "source_edition": {"type": ["string", "null"]},
+                        "source_edition": {
+                            "description": "Edition metadata, a source label, or null when unavailable.",
+                            "anyOf": [{"type": "object"}, {"type": "string"}, {"type": "null"}],
+                        },
                         "geometry": {"type": ["object", "null"],
                                      "description": "GeoJSON geometry when requested and available."},
                     },

@@ -151,3 +151,19 @@ def test_hosted_concurrency_guidance():
     args = dict(tool_definition=tool, available_on_facades=["free"])
     assert "Retry-After" in tool_help_payload("get_data", **args)["concurrency"]
     assert "concurrency" not in tool_help_payload("get_data", local_installed=True, **args)
+
+
+def test_get_shape_edition_accepts_temporal_and_snapshot_metadata():
+    tool = next(t for t in build_tool_definitions() if t["name"] == "get_shape")
+    validator = Draft202012Validator(tool["outputSchema"])
+    item = {"loc_id": "USA-CA-075", "source_year": 2026}
+    result = {"ok": True, "selection": "exact_loc_ids", "items": [item]}
+    validator.validate(result)
+    for edition in ({"admin_level": 2, "source_year": 2026, "source_release_id": "annual"},
+                    {"selection_basis": "selected_snapshot", "source_vintage": "2026"},
+                    "2026", None):
+        item["source_edition"] = edition
+        validator.validate(result)
+    for invalid in (True, 2026, []):
+        item["source_edition"] = invalid
+        assert not validator.is_valid(result)
