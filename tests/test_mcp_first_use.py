@@ -16,7 +16,7 @@ from mapmover.runtime import geography_source_credits as credits
 from mapmover.runtime.disaster_presentation import annotate_disaster_rows
 
 
-@pytest.mark.parametrize("scope", ["free", "free/geography", "free/data", "bridges", "geography", "data"])
+@pytest.mark.parametrize("scope", ["free", "free/geometry", "free/geography", "free/data", "bridges", "geography", "data"])
 def test_overview_lists_every_callable_tool(scope):
     names = [tool["name"] for tool in _facade_tools(scope)]
     help_data = topic_help_payload("overview", available_tool_names=names, facade_id=scope)
@@ -145,3 +145,23 @@ def test_pack_error_guidance_matches_published_suggestions(query, expected):
     assert payload["guidance"]["message"] == payload["error"]["retry_hint"]
     for metric in expected:
         assert metric in payload["guidance"]["message"]
+
+
+def test_hosted_setup_separates_primary_and_saved_connections():
+    from contracts import agent_surface as surface
+
+    primary = ["/mcp/free/research", "/mcp/free/geometry", "/mcp/research", "/mcp/geometry", "/mcp/account"]
+    saved = {"/mcp/free/geography", "/mcp/free", "/mcp", "/mcp/free/data", "/mcp/geography",
+             "/mcp/data", "/mcp/bridges", "/mcp/reverse-geocoding", "/mcp/boundaries"}
+    paths = [row[0] for row in surface.HOSTED_MCP_CONNECTIONS]
+    assert len(paths) == len(set(paths))
+    assert set(paths) == set(primary) | saved
+    for render in (surface.render_app_llms_txt, surface.render_site_llms_txt, surface.render_site_llms_full):
+        text = render(app_origin="https://example.org")
+        assert "Smithery remains pointed" not in text
+        setup = text.split("## Hosted MCP connections", 1)[1]
+        choices, existing = setup.split("### Existing connections and specialist tools", 1)
+        assert all(f"`https://example.org{path}`" in choices for path in primary)
+        for path in saved:
+            link = f"`https://example.org{path}`"
+            assert link not in choices and link in existing

@@ -1742,7 +1742,7 @@ def _geography_tool_result(payload: dict[str, Any], *, is_error: bool = False, f
                     **{key: summary[key] for key in ("scope_id", "release_id", "release_version", "citation_scope")
                        if key in summary},
                     "full_terms": {"tool": "get_geography",
-                                   **({"mcp_endpoint": "/mcp/free/geography"} if facade in RESEARCH_FACADES else {}),
+                                   **({"mcp_endpoint": "/mcp/free/geometry"} if facade in RESEARCH_FACADES else {}),
                                    "arguments": {"scope_id": "GLOBAL", "detail": "full"}},
                 } if summary.get("scope_id") == "GLOBAL" else summary
                 for summary in summaries

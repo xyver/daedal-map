@@ -23,41 +23,39 @@ or this repository, which is the open runtime behind all of them.
 
 ## Connect an agent
 
-The hosted MCP server needs no install or account for discovery:
+Choose **Research** for sourced observations or **Geometry** to prepare
+geographic data. These free connections require no account. Add the one you need.
 
-```text
-https://app.daedalmap.com/mcp?registry=github
-```
-
-Claude Code:
+Claude Code
 
 ```bash
-claude mcp add --transport http daedalmap 'https://app.daedalmap.com/mcp?registry=github'
+claude mcp add --transport http daedalmap-research 'https://app.daedalmap.com/mcp/free/research?registry=github'
+claude mcp add --transport http daedalmap-geometry 'https://app.daedalmap.com/mcp/free/geometry?registry=github'
 ```
 
-Codex:
+Codex
 
 ```bash
-codex mcp add daedalmap --url 'https://app.daedalmap.com/mcp?registry=github'
+codex mcp add daedalmap-research --url 'https://app.daedalmap.com/mcp/free/research?registry=github'
+codex mcp add daedalmap-geometry --url 'https://app.daedalmap.com/mcp/free/geometry?registry=github'
 ```
 
-Any client that supports streamable HTTP MCP can use the same URL. Start with
+Any client that supports streamable HTTP MCP can use either URL. Start with
 `get_tool_help({})` for task-specific calls available on this connection. Setup for other clients is in the
 [agent docs](https://www.daedalmap.com/agents).
 
 After a server update, refresh the client's MCP tool list. If the client caches
 tool names or parameters, disconnect and reconnect DaedalMap to load the current tools.
 
-Discovery is free. Check `hosted_access` in `get_catalog(catalog='data')` or
-`get_pack` for current retrieval pricing by operation. A `launch_free` waiver
-means the operation is free under the current policy. The free endpoint enforces
-the listed row limit and never charges account credit.
+The free connections reject requests that require payment. They never
+charge account credit. For standard Research, check `hosted_access` in
+`get_catalog(catalog='data')` or `get_pack` for current retrieval pricing.
 
-Large `get_pack` responses list sources and metric counts by default. Add
+**Research.** Large `get_pack` responses list sources and metric counts by default. Add
 `source_id` for one source's fields, `search` for a keyword, or `metrics` for
 up to ten exact IDs. Use `detail='full'` alone with the pack ID to expand the roster.
 
-For coordinates, try `resolve_point(scope_id='GLOBAL', lat=49.28, lon=-123.12)`.
+**Geometry.** For coordinates, try `resolve_point(scope_id='GLOBAL', lat=49.28, lon=-123.12)`.
 GLOBAL and country scopes default to administrative boundaries. For MARINE,
 choose a family from `get_geography(scope_id='MARINE')`.
 
@@ -70,7 +68,7 @@ establish equivalence. Overlap and containment describe separate relationships.
 | Goal | Hosted | Download |
 | --- | --- | --- |
 | Find what is known about a place, compare observations, or restrict a study to specific sources | `/mcp/free/research` or `/mcp/research` | [Research MCP](tools/research-mcp/README.md) |
-| Identify geographic columns, convert codes, inspect overlaps or extract shapes | `/mcp/geometry` or `/mcp/free/geography` | [Geometry MCP](tools/geometry-mcp/README.md) |
+| Identify geographic columns, convert codes, inspect overlaps or extract shapes | `/mcp/free/geometry` or `/mcp/geometry` | [Geometry MCP](tools/geometry-mcp/README.md) |
 
 Research resolves names and coordinates itself. For example, find Vancouver,
 check which geography the source covers, and retrieve evidence for that
@@ -79,7 +77,12 @@ inspect boundaries before joining a dataset. Both use the same `loc_id` system.
 Free routes reject operations that require payment. Check `get_tool_help` for
 current limits and check the source license before reusing data.
 
-### Other supported routes
+### Existing connections and specialist tools
+
+Keep saved URLs and registry tags. The original `/mcp/free/geography` shares
+the free Geometry tools and limits. The combined GitHub setup at
+`https://app.daedalmap.com/mcp?registry=github` still works. Switching a
+combined or specialist client to a focused connector changes its tool set.
 
 - **Geography** remains available on `/mcp/geography` for existing integrations.
 - **Data Packs** contain maintained observations. On `/mcp/data`, try
@@ -90,8 +93,8 @@ current limits and check the source license before reusing data.
 - **Remote Data Bridges** index upstream observations. Discover them with
   `list_bridges(type='remote_data')` and query through `get_pack` and `get_data` on `/mcp/data`.
 
-The combined endpoints are `/mcp`, `/mcp/free` for strictly free execution, and
-`/mcp/account` for clients using account credit. The HTTP catalog accepts the
+Use `/mcp/free` for existing combined free clients. For account credit,
+connect to `/mcp/account` with a scoped API key in `X-API-Key`. The HTTP catalog accepts the
 same data filters, for example `/api/v1/catalog?country=USA&geographic_level=3&delivery=stored`.
 
 ### Research by place

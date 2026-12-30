@@ -316,7 +316,7 @@ def agent_ai_plugin_description_for_model(*, app_origin: str, docs_origin: str, 
         "Resolve geographic references to loc_id identities, inspect relationships, discover and "
         "retrieve reusable geometry, follow published crosswalks, and query the currently published "
         "data packs. Discover Identity Bridges and Remote Data Bridges via /mcp/bridges. "
-        f"If your runtime supports remote MCP, start with {app_origin.rstrip('/')}/mcp"
+        f"For remote MCP, use {app_origin.rstrip('/')}/mcp/free/research for evidence or {app_origin.rstrip('/')}/mcp/free/geometry for geographic preparation"
     )
     if include_examples:
         base += (
@@ -344,29 +344,42 @@ def agent_ai_plugin_description_for_model(*, app_origin: str, docs_origin: str, 
     return base
 
 
-HOSTED_MCP_CONNECTIONS = (
+PRIMARY_MCP_CONNECTIONS = (
     ("/mcp/free/research", "DaedalMap Research (free)", "Start with a place, discover data, prepare an optional corpus and retrieve evidence."),
+    ("/mcp/free/geometry", "DaedalMap Geometry (free)", "Prepare geographic columns, convert codes and inspect eligible boundaries within free limits."),
     ("/mcp/research", "DaedalMap Research", "Use the same research workflow with standard hosted access."),
     ("/mcp/geometry", "DaedalMap Geometry", "Prepare geographic columns, convert codes, inspect crosswalks and retrieve boundaries."),
-    ("/mcp/free/geography", "Free Geography & Boundaries", "Resolve places and coordinates, convert codes and inspect eligible boundaries."),
-    ("/mcp/free", "Free assistant tools", "Official ChatGPT and Claude connections and custom clients using the same bounded tools."),
+    ("/mcp/account", "Account credit", "Use the combined tool set with a scoped API key in X-API-Key."),
+)
+
+COMPATIBILITY_MCP_CONNECTIONS = (
+    ("/mcp/free/geography", "Free Geography & Boundaries", "Same free tools and limits as /mcp/free/geometry. Existing clients can stay connected."),
+    ("/mcp/free", "Combined free tools", "Keep this URL for existing assistant installations that use the combined free tool set."),
+    ("/mcp", "Combined", "Use Geography, Data Packs, and bridges from one connection."),
     ("/mcp/free/data", "Free Data Explorer", "Discover free data packs and retrieve bounded observations or event details."),
     ("/mcp/geography", "Geography", "Resolve coordinates and reference codes, inspect identities, and retrieve shapes."),
     ("/mcp/data", "Data Packs", "Discover packs and query rows or exact disaster events."),
     ("/mcp/bridges", "Identity Bridges and Remote Data Bridges", "Query external identities and discover provider indexes. Retrieve observations on /mcp/data."),
-    ("/mcp", "Combined", "Use Geography, Data Packs, and bridges from one connection."),
-    ("/mcp/account", "Account credit", "Use the combined tool set with a scoped API key in X-API-Key."),
+    ("/mcp/reverse-geocoding", "Reverse Geocoding", "Resolve coordinates with the existing point lookup tools."),
+    ("/mcp/boundaries", "Boundaries", "Inspect shapes through the existing boundary connector."),
 )
+
+# Keep catalog consumers on the complete, flat list.
+HOSTED_MCP_CONNECTIONS = PRIMARY_MCP_CONNECTIONS + COMPATIBILITY_MCP_CONNECTIONS
 
 
 def hosted_mcp_connections_section(app_origin: str, site_origin: str) -> str:
-    endpoints = "".join(
-        f"- **{label}**: `{app_origin.rstrip('/')}{path}` — {purpose}\n"
-        for path, label, purpose in HOSTED_MCP_CONNECTIONS
-    )
+    def links(connections):
+        return "".join(
+            f"- **{label}**: `{app_origin.rstrip('/')}{path}` ? {purpose}\n"
+            for path, label, purpose in connections
+        )
+
     return (
         "## Hosted MCP connections\n\n"
-        + endpoints
+        + links(PRIMARY_MCP_CONNECTIONS)
+        + "\n### Existing connections and specialist tools\n\n"
+        + links(COMPATIBILITY_MCP_CONNECTIONS)
         + f"\nUse Streamable HTTP. See {site_origin}/agents for official assistant setup and "
         f"{site_origin}/devs for local MCP programs, downloads, and self-hosting.\n\n"
     )
@@ -569,8 +582,8 @@ def render_site_llms_full(*, app_origin: str = DEFAULT_APP_ORIGIN, site_origin: 
         "- remote MCP server for catalog-backed data queries\n"
         "- free discovery plus mixed free and paid structured retrieval\n"
         "- deterministic outputs over a maintained geographic reference graph and reusable geometry library\n"
-        f"- the umbrella MCP is the canonical live product; pack facades such as `{pack_sentence()}` are narrow official-registry entrypoints over the same shared backend\n"
-        "- Smithery remains pointed at the umbrella MCP entrypoint\n\n"
+        f"- the umbrella MCP supports existing combined clients. Pack facades such as `{pack_sentence()}` are narrow official-registry entrypoints over the same shared backend\n"
+        "\n"
         "Suggested tags:\n\n"
         "- geographic intelligence\n"
         "- disaster intelligence\n"
@@ -592,7 +605,7 @@ def render_site_llms_full(*, app_origin: str = DEFAULT_APP_ORIGIN, site_origin: 
         "## MCP note\n\n"
         "MCP exposes the same published data and geography contracts as the hosted API.\n"
         "Discovery, request limits, and payment behavior follow the selected pack.\n"
-        f"If a client supports remote MCP, use `{app_origin}/mcp` as the first choice.\n"
+        f"For remote MCP, choose `{app_origin}/mcp/free/research` for evidence or `{app_origin}/mcp/free/geometry` for geographic preparation.\n"
         "If not, use the hosted HTTP API lane directly.\n"
         f"For official-registry discoverability, narrow facades such as {_code_list(example_facade_ids(), prefix=app_origin + '/mcp/', conjunction='and')} can be listed as pack-specific entrypoints without changing the runtime architecture.\n\n"
         "## Geography note\n\n"

@@ -1,10 +1,21 @@
 # DaedalMap Free Geography store submission
 
-Status: OpenAI portal draft uploaded on 2026-11-11. The user reports tool scanning and domain verification completed. Review submission and approval are not recorded here. Claude connector submission is being prepared separately.
+## Existing ChatGPT connection
 
-The free production MCP endpoint is /mcp/free. The OpenAI package source uses https://app.daedalmap.com/mcp/free?registry=openai in .mcp.json; the Claude connector submission uses https://app.daedalmap.com/mcp/free?registry=claude. These optional URL tags distinguish the listing endpoint when a client preserves the query string. They do not identify a person or prove that a tool call came from a directory suggestion. Updating these source files does not update either live listing; submit each URL through its store controls. The package source is .codex-plugin/plugin.json, .mcp.json, and assets/icon.svg in this directory.
+[DaedalMap Geography](https://chatgpt.com/plugins/plugin_asdk_app_6af52b177a8c81919a1378c4e71bb5b0)
+uses the combined free tool set. Keep the package name, installation ID and
+`https://app.daedalmap.com/mcp/free?registry=openai` in `.mcp.json` stable.
+The plain and tagged URLs both exposed 19 tools on December 30, 2026.
+The tag is a caller-supplied hint. It cannot identify a person or verify an installation.
 
-Claude's portal fields, tool test checklist, and fresh-chat prompts are in [CLAUDE_SUBMISSION.md](CLAUDE_SUBMISSION.md).
+New Research and Geometry connections require separate packages and permission
+reviews. Neither focused route preserves all combined workflows. Changing this
+file does not update a live listing.
+
+## November 2026 draft archive
+
+The following copy and examples describe the original submission. Verify
+current tool schemas, limits and source coverage before reuse.
 
 ## Listing text
 
