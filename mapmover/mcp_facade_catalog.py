@@ -302,6 +302,7 @@ def _scope_connector_tool(definition, allowed, pack_id):
         definition["description"] = ("Discover free data packs by topic, location or year."
                                      if catalog == "data" else "Discover geographic families and country coverage.")
     elif name == "list_bridges":
+        definition["title"] = definition["annotations"]["title"] = "List Geographic Identity Bridges"
         properties["type"]["enum"] = ["identity"]
         schema["examples"] = [{"type": "identity"}]
         definition["description"] = "List geographic identity bridges for external place identifiers."

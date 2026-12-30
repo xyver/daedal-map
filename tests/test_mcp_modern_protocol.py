@@ -258,6 +258,22 @@ class ModernProtocolTests(unittest.TestCase):
                                 dict(polygon, footprint_basis=" "), dict(polygon, pack_id="tsunamis")):
                     self.assertEqual(call(invalid)["error"]["code"], -32602)
 
+    def test_list_bridges_title_matches_facade_scope(self):
+        for path in ("/mcp/geometry", "/mcp/free/geometry", "/mcp/free/geography",
+                     "/mcp/free", "/mcp/bridges"):
+            with self.subTest(path=path):
+                tools = self._modern("tools/list", path=path).json()["result"]["tools"]
+                tool = next(t for t in tools if t["name"] == "list_bridges")
+                types = tool["inputSchema"]["properties"]["type"]["enum"]
+                if path in ("/mcp/free", "/mcp/bridges"):
+                    self.assertIn("remote_data", types)
+                    title = "List Identity and Index Bridges"
+                else:
+                    self.assertEqual(types, ["identity"])
+                    title = "List Geographic Identity Bridges"
+                self.assertEqual(tool["title"], title)
+                self.assertEqual(tool["annotations"]["title"], title)
+
     def test_free_geometry_alias_preserves_tool_contract(self):
         def tools(scope):
             return self._modern("tools/list", path="/mcp/free/" + scope).json()["result"]["tools"]
