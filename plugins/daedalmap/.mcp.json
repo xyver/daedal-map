@@ -1,0 +1,12 @@
+{
+  "mcpServers": {
+    "daedalmap-research": {
+      "type": "http",
+      "url": "https://app.daedalmap.com/mcp/free/research"
+    },
+    "daedalmap-geometry": {
+      "type": "http",
+      "url": "https://app.daedalmap.com/mcp/free/geometry"
+    }
+  }
+}

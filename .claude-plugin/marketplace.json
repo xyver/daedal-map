@@ -1,0 +1,16 @@
+{
+  "name": "daedalmap-tools",
+  "owner": {
+    "name": "DaedalMap"
+  },
+  "plugins": [
+    {
+      "name": "daedalmap",
+      "source": "./plugins/daedalmap",
+      "category": "data"
+    }
+  ],
+  "metadata": {
+    "description": "Geographic data and GIS workflows from DaedalMap."
+  }
+}

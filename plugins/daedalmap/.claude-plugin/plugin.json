@@ -1,0 +1,23 @@
+{
+  "name": "daedalmap",
+  "displayName": "DaedalMap - Geographic Data & GIS",
+  "version": "0.1.0",
+  "description": "Compare GDP, population and UN indicators, explore disasters, climate and exchange rates, and match spreadsheet codes and coordinates to GIS boundaries using stable place IDs.",
+  "author": {
+    "name": "DaedalMap",
+    "url": "https://www.daedalmap.com"
+  },
+  "homepage": "https://www.daedalmap.com/agents",
+  "repository": "https://github.com/xyver/daedal-map",
+  "license": "MIT",
+  "keywords": [
+    "geography",
+    "gis",
+    "world-bank",
+    "sdg",
+    "disasters",
+    "geojson",
+    "census"
+  ],
+  "privacyPolicyUrl": "https://www.daedalmap.com/privacy"
+}
