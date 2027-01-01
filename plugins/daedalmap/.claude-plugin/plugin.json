@@ -1,7 +1,7 @@
 {
   "name": "daedalmap",
   "displayName": "DaedalMap - Geographic Data & GIS",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "description": "Compare GDP, population and UN indicators, explore disasters, climate and exchange rates, and match spreadsheet codes and coordinates to GIS boundaries using stable place IDs.",
   "author": {
     "name": "DaedalMap",
