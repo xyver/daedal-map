@@ -28,7 +28,7 @@ For a join across both connectors, ask Claude to identify UN codes 076 and 380 i
 - Research provides place identification, published data and historical events.
 - Geometry provides matching, crosswalks and supported boundaries.
 
-Tool arguments go to DaedalMap. These may include coordinates, names, dates, codes and sample values. Use public locations and small, non-sensitive samples. The connectors have no independent file access. Selected requests can send relevant query parameters to external data providers such as NASA POWER and Frankfurter.
+DaedalMap receives the values in each tool request. These may include coordinates, names, dates, codes and sample values. Use public locations and small, non-sensitive samples. The connectors have no independent file access. Selected requests can send relevant query parameters to external data providers such as NASA POWER and Frankfurter.
 
 ## Interpreting results
 
